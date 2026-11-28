@@ -245,10 +245,23 @@ fn compare(name: &str, base: &Row, cur: &Row) -> Vec<String> {
 fn no_regression_against_the_baseline() {
     let mut rows = Vec::new();
     let mut problems = Vec::new();
-    for name in PARTS {
-        let started = std::time::Instant::now();
-        let (row, mesh, painted, dev) = measure(name);
-        problems.extend(check_outputs(name, &mesh, &painted, &dev));
+    // the parts are independent: each on its own thread, reported in order
+    let measured: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = PARTS
+            .map(|name| {
+                scope.spawn(move || {
+                    let started = std::time::Instant::now();
+                    let (row, mesh, painted, dev) = measure(name);
+                    let bad = check_outputs(name, &mesh, &painted, &dev);
+                    (row, bad, started.elapsed().as_secs_f64())
+                })
+            })
+            .into_iter()
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (name, (row, bad, seconds)) in PARTS.into_iter().zip(measured) {
+        problems.extend(bad);
         println!(
             "{name:<32} {:>4} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  clean {:5.1}%  {:.1} s",
             row["groups"],
@@ -256,7 +269,7 @@ fn no_regression_against_the_baseline() {
             row["rms_rel"],
             100.0 * row["on"],
             100.0 * row["clean"],
-            started.elapsed().as_secs_f64()
+            seconds
         );
         rows.push((name.to_string(), row));
     }

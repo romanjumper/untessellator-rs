@@ -55,13 +55,16 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 - **Freeform faces.** On a part whose area is mostly in exact groups, a group further than 1e-4 of the diagonal from
   its surface is labelled freeform. On the watch stand this gives 11 such groups; its STEP has 13 B-spline faces.
   The studio's freeform merge (joining a B-spline face's pieces) and its learned group typer are not ported.
+- **Threads.** `par.rs` spreads the independent work over every core: seed scores, the classifier's five fits, the
+  six axis searches of a cylinder or cone fit, and the final typing of each group. Results are gathered in serial
+  order, so the output is the same as on one thread (`UNTESSELLATOR_THREADS=1`). The fills stay in seed order.
 
 ## CI
 
 `ci/check.sh` is the gate to run before every push. It checks the test data checksums, formatting, a build with
 warnings as errors, and the tests, including `tests/regression.rs`. That test compares every part's group counts,
 deviation and truth scores against `ci/baseline.tsv`, and fails on anything worse or any changed count. The
-script then runs the CLI on every part and checks what it writes. `.github/workflows/ci.yml` runs the same script.
+script also runs the CLI on every part, in parallel with the tests, and checks what it writes. `.github/workflows/ci.yml` runs the same script.
 `AGENTS.md` has the rules, including when the baseline may be regenerated.
 
 ## Tests

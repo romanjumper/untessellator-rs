@@ -21,17 +21,30 @@ fn auto_paint_matches_the_truth() {
         "part", "faces", "groups", "clean", "typed", "whole", "secs"
     );
     let mut worst = 1.0f64;
-    for name in parts {
-        let started = std::time::Instant::now();
-        let mesh = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap());
-        let painted = paint::auto_paint(&mesh, &mut |_, _| {});
-        let seconds = started.elapsed().as_secs_f64();
-        let s = score(&mesh, &painted, &read_truth(name).expect("labelled"));
+    // the parts are independent: each on its own thread, reported in order
+    let painted: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = parts
+            .map(|name| {
+                scope.spawn(move || {
+                    let started = std::time::Instant::now();
+                    let mesh =
+                        Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap());
+                    let painted = paint::auto_paint(&mesh, &mut |_, _| {});
+                    let seconds = started.elapsed().as_secs_f64();
+                    let s = score(&mesh, &painted, &read_truth(name).expect("labelled"));
+                    (painted.groups.len(), s, seconds)
+                })
+            })
+            .into_iter()
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (name, (groups, s, seconds)) in parts.into_iter().zip(painted) {
         println!(
             "{:<20} {:>6} {:>6} {:>7.1}% {:>7.1}% {:>5}/{:<4} {:>7.2}",
             name,
             s.faces,
-            painted.groups.len(),
+            groups,
             100.0 * s.clean,
             100.0 * s.typed,
             s.whole,

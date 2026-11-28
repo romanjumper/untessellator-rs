@@ -7,6 +7,7 @@
 
 use crate::geom::*;
 use crate::mesh::{exact_key, Mesh};
+use crate::par::par_map;
 use crate::surface::{Kind, Surface};
 use std::collections::HashMap;
 
@@ -1373,8 +1374,11 @@ pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
             };
             let mut best: Option<Fit> = None;
             let mut found: Vec<Fit> = Vec::new();
-            for seed in axis_seeds(&g) {
-                let Some(r) = refine_axis(&g, seed, fit_fn) else {
+            // the axis searches are independent: in parallel, taken in seed order
+            let seeds = axis_seeds(&g);
+            let searched = par_map(seeds.len(), |i| refine_axis(&g, seeds[i], fit_fn));
+            for r in searched {
+                let Some(r) = r else {
                     continue;
                 };
                 if !r.residual.is_finite() {
@@ -1429,29 +1433,34 @@ pub fn classify(tris: &[usize], mesh: &Mesh) -> Classified {
             }
         }
     };
-    let plane = fit_plane(&g);
-    let mut starts = vec![plane];
-    starts.extend(plane_starts(&g, 8));
-    push(Some(
-        refine_best(&g, &pos, starts, Kind::Plane, true).unwrap_or(plane),
-    ));
     let mut axes = vec![vectors[0]];
     if values[1] > 0.0 && values[0] / values[1] > 0.1 {
         axes.push(vectors[1]);
     }
-    let (mut cyls, mut cones) = (Vec::new(), Vec::new());
-    for ax in axes {
-        if let Some(c) = fit_cylinder(&g, ax) {
-            cyls.push(c);
+    // the five primitives are fitted independently: in parallel, kept in this order
+    let fitted = par_map(5, |which| match which {
+        0 => {
+            let plane = fit_plane(&g);
+            let mut starts = vec![plane];
+            starts.extend(plane_starts(&g, 8));
+            Some(refine_best(&g, &pos, starts, Kind::Plane, true).unwrap_or(plane))
         }
-        if let Some(c) = fit_cone(&g, ax) {
-            cones.push(c);
+        1 => {
+            let cyls = axes.iter().filter_map(|&ax| fit_cylinder(&g, ax)).collect();
+            refine_best(&g, &pos, cyls, Kind::Cylinder, true)
         }
+        2 => {
+            let cones = axes.iter().filter_map(|&ax| fit_cone(&g, ax)).collect();
+            refine_best(&g, &pos, cones, Kind::Cone, true)
+        }
+        3 => {
+            fit_sphere(&g).map(|s| refine_best(&g, &pos, vec![s], Kind::Sphere, false).unwrap_or(s))
+        }
+        _ => fit_torus(&g),
+    });
+    for f in fitted {
+        push(f);
     }
-    push(refine_best(&g, &pos, cyls, Kind::Cylinder, true));
-    push(refine_best(&g, &pos, cones, Kind::Cone, true));
-    push(fit_sphere(&g).map(|s| refine_best(&g, &pos, vec![s], Kind::Sphere, false).unwrap_or(s)));
-    push(fit_torus(&g));
     if candidates.is_empty() {
         return Classified {
             fit: None,

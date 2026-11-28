@@ -9,6 +9,7 @@ use crate::grow::{
     Region,
 };
 use crate::mesh::{exact_key, Mesh};
+use crate::par::par_map;
 use crate::surface::{Kind, Surface};
 use std::collections::{HashMap, HashSet};
 
@@ -284,15 +285,13 @@ pub fn coherence_of(t: usize, mesh: &Mesh) -> f64 {
 
 /// Facets best seed first: lowest coherence, larger facet on ties; degenerate facets left out.
 pub fn seed_order(mesh: &Mesh) -> Vec<usize> {
-    let scores: Vec<f64> = (0..mesh.count)
-        .map(|t| {
-            if mesh.degenerate[t] {
-                f64::INFINITY
-            } else {
-                coherence_of(t, mesh)
-            }
-        })
-        .collect();
+    let scores: Vec<f64> = par_map(mesh.count, |t| {
+        if mesh.degenerate[t] {
+            f64::INFINITY
+        } else {
+            coherence_of(t, mesh)
+        }
+    });
     let mut ids: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
     ids.sort_by(|&a, &b| {
         let (sa, sb) = (scores[a], scores[b]);
@@ -622,19 +621,28 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     }
 
     let mut owner = vec![-1i64; n];
-    let mut out_groups = Vec::with_capacity(groups.len());
-    for (id, (mut tris, painted)) in groups.into_iter().enumerate() {
+    for (id, (tris, _)) in groups.iter_mut().enumerate() {
         tris.sort_unstable();
-        for &t in &tris {
+        for &t in tris.iter() {
             owner[t] = id as i64;
         }
-        let (kind, typed_by) = type_final_group(&tris, mesh, painted);
-        let fit = kind.and_then(|k| fit_region_as(k, &tris, mesh));
+    }
+    // each group is typed and fitted on its own: in parallel
+    let typed = par_map(groups.len(), |id| {
+        let (tris, painted) = &groups[id];
+        let (kind, typed_by) = type_final_group(tris, mesh, *painted);
+        let fit = kind.and_then(|k| fit_region_as(k, tris, mesh));
         let max_deviation = fit.map_or(f64::NAN, |f| {
-            vertex_distances(&tris, mesh, &f.surface)
+            vertex_distances(tris, mesh, &f.surface)
                 .into_iter()
                 .fold(0.0, f64::max)
         });
+        (kind, typed_by, fit, max_deviation)
+    });
+    let mut out_groups = Vec::with_capacity(groups.len());
+    for (id, ((tris, painted), (kind, typed_by, fit, max_deviation))) in
+        groups.into_iter().zip(typed).enumerate()
+    {
         out_groups.push(Group {
             id,
             tris,

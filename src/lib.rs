@@ -9,5 +9,6 @@ pub mod geom;
 pub mod grow;
 pub mod mesh;
 pub mod paint;
+pub mod par;
 pub mod stl;
 pub mod surface;

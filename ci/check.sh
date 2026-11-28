@@ -26,6 +26,17 @@ cargo fmt --check || fail "run cargo fmt"
 step "build (warnings are errors)"
 RUSTFLAGS="-D warnings" cargo build --release --all-targets || fail "build"
 
+if [[ $quick == 0 ]]; then
+  # The CLI end-to-end run needs only the release binary: start it now, every part at once, so it overlaps clippy
+  # and the tests; its outputs are checked below.
+  out=$(mktemp -d)
+  cli_log=$(mktemp)
+  trap 'kill "${cli_pid:-}" 2>/dev/null || true; rm -rf "$out" "$cli_log"' EXIT
+  printf '%s\0' testdata/*.stl | OUT="$out" xargs -0 -n1 -P "$(nproc)" bash -c \
+    './target/release/untessellator "$1" -o "$OUT" -q || { echo "CLI failed on $1"; exit 1; }' _ >"$cli_log" 2>&1 &
+  cli_pid=$!
+fi
+
 step "clippy (report only)"
 cargo clippy --release --all-targets 2>&1 | grep -E "^(warning|error)" | sort | uniq -c | sort -rn | head -20 || true
 
@@ -36,11 +47,11 @@ grep -q "^test result: ok" /tmp/untessellator-ci-test.log || fail "no test resul
 
 if [[ $quick == 0 ]]; then
   step "CLI end to end"
-  out=$(mktemp -d)
-  trap 'rm -rf "$out"' EXIT
-  for stl in testdata/*.stl; do
-    ./target/release/untessellator "$stl" -o "$out" -q || fail "CLI on $stl"
-  done
+  if ! wait "$cli_pid"; then
+    cat "$cli_log"
+    fail "CLI (see above)"
+  fi
+  cli_pid=
   python3 - "$out" <<'EOF' || fail "CLI outputs"
 import json, os, struct, sys
 out = sys.argv[1]
