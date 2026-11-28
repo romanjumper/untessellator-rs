@@ -34,13 +34,14 @@ ci/check.sh --quick    # skips the CLI end-to-end step; fine while iterating, ne
 ## No regressions: the baseline
 
 `ci/baseline.tsv` holds, per test part:
-- group and type counts
+- group and type counts, and supergroups
 - worst and RMS deviation (× the diagonal)
 - the area share on its surface, doubtful, likely wrong and with no surface
 - clean and typed shares and faces found whole, for labelled parts
 
 The regression test fails when any of these gets worse, and when any count changes at all. Auto-paint is
-deterministic, so a changed count always means changed behaviour.
+deterministic, so a changed count always means changed behaviour. The one count that may move one way is
+`supergroups` (groups recognised as one surface): more is better, fewer fails.
 
 - **Never edit `ci/baseline.tsv` by hand, and never regenerate it to make a failure go away.**
 - Regenerate it only when the change is intended and is an improvement or a deliberate trade-off:

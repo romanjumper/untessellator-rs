@@ -30,13 +30,14 @@ const ON_FACE: f64 = 1e-5;
 /// Slack for float noise in shares.
 const SHARE_SLACK: f64 = 1e-3;
 
-const COLUMNS: [&str; 10] = [
+const COLUMNS: [&str; 11] = [
     "triangles",
     "step_faces",
     "faces",
     "merged",
     "labelled",
     "groups",
+    "supergroups",
     "counts",
     "clean",
     "typed",
@@ -305,6 +306,7 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     row.insert("merged", truth.merged as f64);
     row.insert("labelled", labelled / total);
     row.insert("groups", painted.groups.len() as f64);
+    row.insert("supergroups", painted.supergroups.len() as f64);
     row.insert("counts", if counts { 1.0 } else { 0.0 });
     row.insert("clean", clean / labelled);
     row.insert("typed", typed / labelled);
@@ -393,6 +395,12 @@ fn compare(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &m
         } else if cur[k] > base[k] + SHARE_SLACK {
             notes.push(line(k) + " (better)");
         }
+    }
+    // more groups recognised as one surface is better
+    if cur["supergroups"] < base["supergroups"] {
+        worse.push(line("supergroups") + " (fewer supergroups)");
+    } else if cur["supergroups"] > base["supergroups"] {
+        notes.push(line("supergroups") + " (more)");
     }
     if base["groups"] != cur["groups"] {
         notes.push(line("groups"));

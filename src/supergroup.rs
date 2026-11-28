@@ -1,0 +1,556 @@
+//! SUPERGROUPS: face groups that lie on one surface, so that an export can write that surface once and have each
+//! group's face use it (in STEP, several ADVANCED_FACEs referencing one surface entity). Found after painting, by
+//! fitting the union of groups: a supergroup's surface holds every vertex of every member, within the exactness of
+//! the members' own fits. The members keep their own types: on a tessellated cone a narrow strip can fit a plane or
+//! a cylinder on its own, and only its neighbours on the cone show what it is. (Not in the studio.)
+//!
+//! Candidate surfaces come from each group's own fit, and from the joint fit of groups that repeat round an axis
+//! (a gear's teeth): such copies often lie on one surface of revolution about that axis. Each candidate collects the
+//! groups whose vertices it holds; the candidate holding the most area wins and its groups are taken, then the next.
+
+use crate::deviation::{DOUBT_DEV, PREFLIGHT_DEV};
+use crate::fit::{fit_region_as, Fit};
+use crate::geom::*;
+use crate::grow::tolerances;
+use crate::mesh::Mesh;
+use crate::paint::Group;
+use crate::par::par_map;
+use crate::surface::{Kind, Surface};
+
+/// A group lies on a surface when every vertex is within this many times its own fit's largest deviation of it (it
+/// fits the shared surface about as well as its own), and never less than ON_FLOOR x the diagonal; but never past
+/// the bar of its own verdict (deviation.rs), so sharing a surface never turns a group from on its surface to
+/// doubtful, or doubtful to likely wrong.
+pub const ON_FACTOR: f64 = 4.0;
+pub const ON_FLOOR: f64 = 1e-5;
+/// Lengths (x the diagonal) and angles (radians) within which two surfaces are copies about an axis.
+pub const COPY_LEN: f64 = 1e-3;
+pub const COPY_ANGLE: f64 = 0.5 * std::f64::consts::PI / 180.0;
+/// Copies of one surface round an axis, at least this many, are fitted jointly as a candidate.
+pub const COPIES_MIN: usize = 3;
+/// Axes tried for copies: those of this many of the part's largest coaxial families of cylinders, cones and tori.
+pub const COPY_AXES: usize = 5;
+
+#[derive(Clone, Debug)]
+pub struct SuperGroup {
+    pub id: usize,
+    /// The one surface every member lies on.
+    pub surface: Surface,
+    /// Largest distance of a member's vertex from it.
+    pub max_deviation: f64,
+    /// Member group ids, ascending.
+    pub members: Vec<usize>,
+}
+
+impl SuperGroup {
+    pub fn kind(&self) -> Kind {
+        self.surface.kind()
+    }
+}
+
+/// Every facet of `tris` faces as `s` does there (within growth's angle tolerance): a flat cap triangulated from its
+/// rim alone has every vertex on the cylinder, but is not part of it.
+fn faces_along(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
+    let cos_tol = tolerances(mesh).1;
+    tris.iter().all(|&t| {
+        mesh.degenerate[t] || dot(mesh.normals[t], s.normal(mesh.centroids[t])).abs() >= cos_tol
+    })
+}
+
+/// Largest distance of the vertices of `tris` from `s`, stopping early past `limit`.
+fn worst_distance(tris: &[usize], mesh: &Mesh, s: &Surface, limit: f64) -> f64 {
+    let mut worst = 0.0f64;
+    for &t in tris {
+        for k in 0..3 {
+            worst = worst.max(s.distance(mesh.corner(t, k)).abs());
+            if worst > limit {
+                return worst;
+            }
+        }
+    }
+    worst
+}
+
+/// The tolerance for a group whose own fit is off by `own` (NaN: no fit).
+fn on_tol(own: f64, mesh: &Mesh) -> f64 {
+    let own = if own.is_finite() { own } else { 0.0 };
+    let tol = (ON_FACTOR * own).max(ON_FLOOR * mesh.diagonal);
+    let bar = [PREFLIGHT_DEV, DOUBT_DEV]
+        .into_iter()
+        .map(|b| b * mesh.diagonal)
+        .find(|&b| own <= b);
+    bar.map_or(tol, |b| tol.min(b))
+}
+
+fn parallel(a: V3, b: V3, angle: f64) -> bool {
+    dot(a, b).abs() >= angle.cos()
+}
+
+/// A surface described about a candidate axis: what a rotation about the axis keeps (shape, the height and distance
+/// of a reference point, a direction in the cylindrical frame there). None when the surface is symmetric about it.
+struct Placed {
+    kind: Kind,
+    shape: Vec<f64>,
+    z: f64,
+    r: f64,
+    /// (axial, radial, tangential) components; flippable for planes, cylinders and tori.
+    dir: Option<(V3, bool)>,
+}
+
+fn place(s: &Surface, p: V3, a: V3, len: f64, angle: f64) -> Option<Placed> {
+    let (q, d, flip, shape): (V3, Option<V3>, bool, Vec<f64>) = match *s {
+        Surface::Plane { origin, normal } => (
+            sub(p, scale(normal, dot(sub(p, origin), normal))),
+            Some(normal),
+            true,
+            vec![],
+        ),
+        Surface::Cylinder {
+            axis,
+            point,
+            radius,
+        } => {
+            let b = dot(axis, a);
+            let w = sub(point, p);
+            let q = if 1.0 - b * b < 1e-12 {
+                add(point, scale(axis, -dot(w, axis)))
+            } else {
+                // the cylinder's axis point nearest the line
+                let t = (b * dot(a, w) - dot(axis, w)) / (1.0 - b * b);
+                add(point, scale(axis, t))
+            };
+            (q, Some(axis), true, vec![radius])
+        }
+        Surface::Cone {
+            axis,
+            apex,
+            half_angle,
+        } => (apex, Some(axis), false, vec![half_angle]),
+        Surface::Sphere { center, radius } => (center, None, false, vec![radius]),
+        Surface::Torus {
+            axis,
+            center,
+            major,
+            minor,
+        } => (center, Some(axis), true, vec![major, minor]),
+    };
+    let w = sub(q, p);
+    let z = dot(w, a);
+    let rv = sub(w, scale(a, z));
+    let r = norm(rv);
+    let e_r = if r > len {
+        scale(rv, 1.0 / r)
+    } else {
+        let d = d?;
+        let perp = sub(d, scale(a, dot(d, a)));
+        if norm(perp) < angle.sin() {
+            return None;
+        }
+        normalize(perp)
+    };
+    let e_t = cross(a, e_r);
+    Some(Placed {
+        kind: s.kind(),
+        shape,
+        z,
+        r: if r > len { r } else { 0.0 },
+        dir: d.map(|d| ([dot(d, a), dot(d, e_r), dot(d, e_t)], flip)),
+    })
+}
+
+fn same_placed(x: &Placed, y: &Placed, len: f64, angle: f64) -> bool {
+    if x.kind != y.kind || (x.z - y.z).abs() > len || (x.r - y.r).abs() > len {
+        return false;
+    }
+    let shape_tol = if x.kind == Kind::Cone { angle } else { len };
+    if x.shape
+        .iter()
+        .zip(&y.shape)
+        .any(|(a, b)| (a - b).abs() > shape_tol)
+    {
+        return false;
+    }
+    match (x.dir, y.dir) {
+        (None, None) => true,
+        (Some((u, flip)), Some((v, _))) => {
+            let close = |v: V3| (0..3).all(|i| (u[i] - v[i]).abs() <= angle);
+            close(v) || (flip && close(neg(v)))
+        }
+        _ => false,
+    }
+}
+
+/// Candidate axes: lines shared by the part's cylinders, cones and tori, largest families by area first.
+fn copy_axes(groups: &[Group], mesh: &Mesh, len: f64, angle: f64) -> Vec<(V3, V3)> {
+    let mut lines: Vec<(V3, V3, f64)> = Vec::new();
+    for g in groups {
+        let Some(f) = g.fit else { continue };
+        let (axis, point) = match f.surface {
+            Surface::Cylinder { axis, point, .. } => (axis, point),
+            Surface::Cone { axis, apex, .. } => (axis, apex),
+            Surface::Torus { axis, center, .. } => (axis, center),
+            _ => continue,
+        };
+        let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
+        let found = lines.iter_mut().find(|(a, p, _)| {
+            let d = sub(point, *p);
+            parallel(*a, axis, angle) && norm(sub(d, scale(*a, dot(d, *a)))) <= len
+        });
+        match found {
+            Some(l) => l.2 += area,
+            None => lines.push((normalize(axis), point, area)),
+        }
+    }
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    order.sort_by(|&i, &j| lines[j].2.partial_cmp(&lines[i].2).unwrap().then(i.cmp(&j)));
+    order
+        .into_iter()
+        .take(COPY_AXES)
+        .map(|i| (lines[i].0, lines[i].1))
+        .collect()
+}
+
+/// Sets of typed groups that are copies of one surface round one of the part's axes.
+fn copy_sets(groups: &[Group], mesh: &Mesh) -> Vec<Vec<usize>> {
+    let (len, angle) = (COPY_LEN * mesh.diagonal, COPY_ANGLE);
+    let mut sets = Vec::new();
+    for (a, p) in copy_axes(groups, mesh, len, angle) {
+        let placed: Vec<Option<Placed>> = groups
+            .iter()
+            .map(|g| g.fit.and_then(|f| place(&f.surface, p, a, len, angle)))
+            .collect();
+        let mut taken = vec![false; groups.len()];
+        for i in 0..groups.len() {
+            let Some(x) = &placed[i] else { continue };
+            if taken[i] {
+                continue;
+            }
+            let copies: Vec<usize> = (i..groups.len())
+                .filter(|&j| {
+                    !taken[j]
+                        && placed[j]
+                            .as_ref()
+                            .is_some_and(|y| same_placed(x, y, len, angle))
+                })
+                .collect();
+            if copies.len() >= COPIES_MIN {
+                for &j in &copies {
+                    taken[j] = true;
+                }
+                sets.push(copies);
+            }
+        }
+    }
+    sets
+}
+
+/// The simplest primitive that holds every vertex of `tris` within the tolerance of members of deviation `own`.
+fn joint_fit(tris: &[usize], mesh: &Mesh, own: f64) -> Option<(Surface, f64)> {
+    let tol = on_tol(own, mesh);
+    Kind::ALL.into_iter().find_map(|k| {
+        let f = fit_region_as(k, tris, mesh)?;
+        let d = worst_distance(tris, mesh, &f.surface, tol);
+        (d <= tol && faces_along(tris, mesh, &f.surface)).then_some((f.surface, d))
+    })
+}
+
+/// Candidate surfaces: each group's fit, then each set of copies' joint fit.
+fn candidates(mesh: &Mesh, groups: &[Group]) -> Vec<Surface> {
+    let mut out: Vec<Surface> = groups
+        .iter()
+        .filter_map(|g| g.fit.map(|f| f.surface))
+        .collect();
+    let sets = copy_sets(groups, mesh);
+    out.extend(
+        par_map(sets.len(), |i| {
+            let tris: Vec<usize> = sets[i]
+                .iter()
+                .flat_map(|&m| groups[m].tris.iter().copied())
+                .collect();
+            let own = sets[i]
+                .iter()
+                .map(|&m| groups[m].max_deviation)
+                .fold(0.0, f64::max);
+            joint_fit(&tris, mesh, own).map(|(s, _)| s)
+        })
+        .into_iter()
+        .flatten(),
+    );
+    out
+}
+
+/// A group lies on a surface: every vertex within its tolerance (on_tol), every facet facing along it. A group whose
+/// own fit is likely wrong (past DOUBT_DEV) lies on none: its surface is not to be shared.
+fn lies_on(g: &Group, s: &Surface, mesh: &Mesh) -> bool {
+    if g.max_deviation > DOUBT_DEV * mesh.diagonal {
+        return false;
+    }
+    let tol = on_tol(g.max_deviation, mesh);
+    !g.tris.is_empty()
+        && worst_distance(&g.tris, mesh, s, tol) <= tol
+        && faces_along(&g.tris, mesh, s)
+}
+
+/// For each candidate, the groups lying on it.
+fn holdings(mesh: &Mesh, groups: &[Group], candidates: &[Surface]) -> Vec<Vec<usize>> {
+    par_map(candidates.len(), |c| {
+        (0..groups.len())
+            .filter(|&g| lies_on(&groups[g], &candidates[c], mesh))
+            .collect()
+    })
+}
+
+/// The supergroups of a painted part (after join_neighbours: what is left are groups apart on one surface).
+pub fn find_supergroups(mesh: &Mesh, groups: &[Group]) -> Vec<SuperGroup> {
+    let candidates = candidates(mesh, groups);
+    let holds = holdings(mesh, groups, &candidates);
+    let area: Vec<f64> = groups
+        .iter()
+        .map(|g| g.tris.iter().map(|&t| mesh.areas[t]).sum())
+        .collect();
+
+    // the candidate holding the most area of the groups still free wins, then the next
+    let mut free = vec![true; groups.len()];
+    let mut out: Vec<SuperGroup> = Vec::new();
+    loop {
+        let mut best: Option<(f64, usize)> = None;
+        for (c, h) in holds.iter().enumerate() {
+            let members: Vec<usize> = h.iter().copied().filter(|&g| free[g]).collect();
+            if members.len() < 2 {
+                continue;
+            }
+            let a: f64 = members.iter().map(|&g| area[g]).sum();
+            if best.is_none_or(|(b, _)| a > b) {
+                best = Some((a, c));
+            }
+        }
+        let Some((_, c)) = best else { break };
+        let members: Vec<usize> = holds[c].iter().copied().filter(|&g| free[g]).collect();
+        for &g in &members {
+            free[g] = false;
+        }
+        // the members' joint fit when it holds them as well, else the candidate itself
+        let tris: Vec<usize> = members
+            .iter()
+            .flat_map(|&g| groups[g].tris.iter().copied())
+            .collect();
+        let s0 = candidates[c];
+        let d0 = worst_distance(&tris, mesh, &s0, f64::INFINITY);
+        let (surface, max_deviation) = match fit_region_as(s0.kind(), &tris, mesh) {
+            Some(f) => {
+                let d = worst_distance(&tris, mesh, &f.surface, f64::INFINITY);
+                // as good for every member, and within each member's own tolerance
+                let holds_all = members.iter().all(|&g| {
+                    let tol = on_tol(groups[g].max_deviation, mesh);
+                    worst_distance(&groups[g].tris, mesh, &f.surface, tol) <= tol
+                });
+                if d <= d0 && holds_all && faces_along(&tris, mesh, &f.surface) {
+                    (f.surface, d)
+                } else {
+                    (s0, d0)
+                }
+            }
+            None => (s0, d0),
+        };
+        out.push(SuperGroup {
+            id: 0,
+            surface,
+            max_deviation,
+            members,
+        });
+    }
+    out.sort_by_key(|s| s.members[0]);
+    for (id, s) in out.iter_mut().enumerate() {
+        s.id = id;
+    }
+    out
+}
+
+/// JOINING, before supergroups. Neighbouring groups (sharing mesh edges below the surface type's crease) that one
+/// surface holds are one face split in painting, and become one group carrying that surface. The surfaces tried are
+/// the supergroups' candidates (each group's fit, and the joint fit of groups repeating round an axis), and a group
+/// lies on one as a supergroup's member does. Neighbours join only with one verdict on the surface (on it with on
+/// it, doubtful with doubtful): a group's verdict is its farthest corner's, and a doubtful neighbour must not take a
+/// good face's area with it. The candidate whose joinable neighbours hold the most area joins them first, then the
+/// next. Returns the groups, renumbered (a joined group takes its first member's place), with `owner` updated, and
+/// how many groups were joined into another.
+pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (Vec<Group>, usize) {
+    let n = groups.len();
+    // touching groups, with the steepest edge between them
+    let mut steepest: std::collections::BTreeMap<(usize, usize), f64> = Default::default();
+    for (a, g) in groups.iter().enumerate() {
+        for &t in &g.tris {
+            for e in &mesh.adjacency[t] {
+                let o = owner[e.neighbor];
+                if o >= 0 && o as usize != a {
+                    let key = (a.min(o as usize), a.max(o as usize));
+                    let s = steepest.entry(key).or_insert(0.0);
+                    *s = s.max(e.angle);
+                }
+            }
+        }
+    }
+    if steepest.is_empty() {
+        return (groups, 0);
+    }
+    let area: Vec<f64> = groups
+        .iter()
+        .map(|g| g.tris.iter().map(|&t| mesh.areas[t]).sum())
+        .collect();
+    let candidates = candidates(mesh, &groups);
+    let holds = holdings(mesh, &groups, &candidates);
+    let class = |g: &Group, s: &Surface| {
+        let d = worst_distance(&g.tris, mesh, s, f64::INFINITY) / mesh.diagonal;
+        if d <= PREFLIGHT_DEV {
+            0u8
+        } else if d <= DOUBT_DEV {
+            1
+        } else {
+            2
+        }
+    };
+    // the touching pieces (two groups or more) of the free groups a candidate holds
+    let pieces = |c: usize, free: &[bool]| -> Vec<Vec<usize>> {
+        let s = candidates[c];
+        let crease = crate::grow::crease_for(mesh, s.kind());
+        let members: Vec<usize> = holds[c].iter().copied().filter(|&g| free[g]).collect();
+        if members.len() < 2 {
+            return Vec::new();
+        }
+        let cls: std::collections::HashMap<usize, u8> = members
+            .iter()
+            .map(|&g| (g, class(&groups[g], &s)))
+            .collect();
+        let mut rep: Vec<usize> = (0..n).collect();
+        for (i, &a) in members.iter().enumerate() {
+            for &b in &members[i + 1..] {
+                let joins = steepest.get(&(a, b)).is_some_and(|&angle| angle < crease)
+                    && cls[&a] == cls[&b];
+                if joins {
+                    let (ra, rb) = (find(&mut rep, a), find(&mut rep, b));
+                    rep[ra.max(rb)] = ra.min(rb);
+                }
+            }
+        }
+        let mut by_root: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+        for &g in &members {
+            by_root.entry(find(&mut rep, g)).or_default().push(g);
+        }
+        by_root.into_values().filter(|p| p.len() >= 2).collect()
+    };
+    let mut free = vec![true; n];
+    let mut joins: Vec<(Vec<usize>, Surface)> = Vec::new();
+    loop {
+        let mut best: Option<(f64, usize, Vec<Vec<usize>>)> = None;
+        for c in 0..candidates.len() {
+            let p = pieces(c, &free);
+            let a: f64 = p.iter().flatten().map(|&g| area[g]).sum();
+            if a > 0.0 && best.as_ref().is_none_or(|(b, _, _)| a > *b) {
+                best = Some((a, c, p));
+            }
+        }
+        let Some((_, c, p)) = best else { break };
+        for piece in p {
+            for &g in &piece {
+                free[g] = false;
+            }
+            joins.push((piece, candidates[c]));
+        }
+    }
+    if joins.is_empty() {
+        return (groups, 0);
+    }
+    let joined = joins.iter().map(|(p, _)| p.len() - 1).sum();
+    // each group's join (by its piece's first member)
+    let mut join_of: Vec<Option<usize>> = vec![None; n];
+    for (j, (piece, _)) in joins.iter().enumerate() {
+        for &g in piece {
+            join_of[g] = Some(j);
+        }
+    }
+    let mut slots: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
+    let mut out = Vec::new();
+    for r in 0..n {
+        let mut g = match join_of[r] {
+            None => slots[r].take().unwrap(),
+            Some(j) if joins[j].0[0] != r => continue,
+            Some(j) => {
+                let (piece, candidate) = &joins[j];
+                let members: Vec<Group> = piece.iter().map(|&m| slots[m].take().unwrap()).collect();
+                let mut tris: Vec<usize> = members
+                    .iter()
+                    .flat_map(|m| m.tris.iter().copied())
+                    .collect();
+                tris.sort_unstable();
+                // the joined group's own fit, of the candidate's type, when it holds the group at least as closely
+                // and each member as a candidate must: the candidate only had to hold them within their tolerances
+                let d0 = worst_distance(&tris, mesh, candidate, f64::INFINITY);
+                let refit = fit_region_as(candidate.kind(), &tris, mesh)
+                    .map(|f| f.surface)
+                    .filter(|s| {
+                        worst_distance(&tris, mesh, s, d0) <= d0
+                            && members.iter().all(|m| lies_on(m, s, mesh))
+                    });
+                let surface = &refit.unwrap_or(*candidate);
+                let largest = members.iter().max_by_key(|m| m.tris.len()).unwrap();
+                let d = vertex_distances(&tris, mesh, surface);
+                let max_deviation = d.iter().copied().fold(0.0, f64::max);
+                let residual =
+                    (d.iter().map(|x| x * x).sum::<f64>() / d.len().max(1) as f64).sqrt();
+                Group {
+                    id: 0,
+                    painted: largest.painted,
+                    kind: Some(surface.kind()),
+                    fit: Some(Fit {
+                        surface: *surface,
+                        residual,
+                        score: f64::INFINITY,
+                        axis_cost: f64::INFINITY,
+                        start_only: false,
+                        rel_residual: residual / mesh.diagonal,
+                    }),
+                    max_deviation,
+                    typed_by: "joined: neighbours on one surface",
+                    supergroup: None,
+                    tris,
+                }
+            }
+        };
+        g.id = out.len();
+        for &t in &g.tris {
+            owner[t] = g.id as i64;
+        }
+        out.push(g);
+    }
+    (out, joined)
+}
+
+/// Distances of the distinct vertices of `tris` from `s`.
+fn vertex_distances(tris: &[usize], mesh: &Mesh, s: &Surface) -> Vec<f64> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for &t in tris {
+        for k in 0..3 {
+            let q = mesh.corner(t, k);
+            if seen.insert(crate::mesh::exact_key(q)) {
+                out.push(s.distance(q).abs());
+            }
+        }
+    }
+    out
+}
+
+/// Union-find root, with path compression.
+fn find(parent: &mut [usize], i: usize) -> usize {
+    let mut r = i;
+    while parent[r] != r {
+        r = parent[r];
+    }
+    let mut j = i;
+    while parent[j] != r {
+        let n = parent[j];
+        parent[j] = r;
+        j = n;
+    }
+    r
+}

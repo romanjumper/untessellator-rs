@@ -11,4 +11,5 @@ pub mod mesh;
 pub mod paint;
 pub mod par;
 pub mod stl;
+pub mod supergroup;
 pub mod surface;

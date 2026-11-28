@@ -10,6 +10,7 @@ use crate::grow::{
 };
 use crate::mesh::{exact_key, Mesh};
 use crate::par::par_map;
+use crate::supergroup::{find_supergroups, join_neighbours, SuperGroup};
 use crate::surface::{Kind, Surface};
 use std::collections::{HashMap, HashSet};
 
@@ -532,6 +533,8 @@ pub struct Group {
     /// Largest distance of its vertices from its surface.
     pub max_deviation: f64,
     pub typed_by: &'static str,
+    /// The supergroup it belongs to, if any (supergroup.rs).
+    pub supergroup: Option<usize>,
 }
 
 pub struct Painted {
@@ -541,6 +544,10 @@ pub struct Painted {
     pub second_opinions: usize,
     pub absorbed: usize,
     pub unpainted: usize,
+    /// Groups joined into a neighbour on the same surface (supergroup.rs).
+    pub joined: usize,
+    /// Groups that lie on one surface, each set with that surface (supergroup.rs).
+    pub supergroups: Vec<SuperGroup>,
 }
 
 /// Paint every facet the seeds reach, best seed first; then unpainted islands of up to ABSORB_UP_TO facets join the
@@ -651,9 +658,19 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
             fit,
             max_deviation,
             typed_by,
+            supergroup: None,
         });
     }
     mark_freeform(mesh, &mut out_groups);
+    // neighbours on one surface are one face: joined; then the groups still apart on one surface, supergroups
+    let (out_groups, joined) = join_neighbours(mesh, out_groups, &mut owner);
+    let mut out_groups = out_groups;
+    let supergroups = find_supergroups(mesh, &out_groups);
+    for s in &supergroups {
+        for &m in &s.members {
+            out_groups[m].supergroup = Some(s.id);
+        }
+    }
     let unpainted = owner.iter().filter(|o| **o < 0).count();
     Painted {
         groups: out_groups,
@@ -662,6 +679,8 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
         second_opinions: seconds,
         absorbed,
         unpainted,
+        joined,
+        supergroups,
     }
 }
 

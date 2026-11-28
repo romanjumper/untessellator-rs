@@ -129,7 +129,7 @@ pub fn report_json(
     let mut s = String::new();
     let _ = write!(
         s,
-        "{{\n  \"input\": \"{}\",\n  \"triangles\": {},\n  \"diagonal\": {},\n  \"seconds\": {},\n  \"fills\": {},\n  \"secondOpinions\": {},\n  \"absorbed\": {},\n  \"unpainted\": {},\n",
+        "{{\n  \"input\": \"{}\",\n  \"triangles\": {},\n  \"diagonal\": {},\n  \"seconds\": {},\n  \"fills\": {},\n  \"secondOpinions\": {},\n  \"absorbed\": {},\n  \"joined\": {},\n  \"unpainted\": {},\n",
         esc(name),
         mesh.count,
         num(mesh.diagonal),
@@ -137,6 +137,7 @@ pub fn report_json(
         painted.fills,
         painted.second_opinions,
         painted.absorbed,
+        painted.joined,
         painted.unpainted
     );
     let _ = write!(
@@ -161,7 +162,7 @@ pub fn report_json(
         let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
         let _ = write!(
             s,
-            "    {{\"id\":{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{}}}{}\n",
+            "    {{\"id\":{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{},\"supergroup\":{}}}{}\n",
             g.id,
             esc(&group_name(g)),
             g.kind.map_or("null".to_string(), |k| format!("\"{}\"", k.name())),
@@ -171,7 +172,23 @@ pub fn report_json(
             g.fit.map_or("null".to_string(), |f| surface_json(&f.surface)),
             g.fit.map_or("null".to_string(), |f| num(f.residual)),
             group_deviation_json(&dev.groups[i]),
+            g.supergroup.map_or("null".to_string(), |id| id.to_string()),
             if i + 1 < painted.groups.len() { "," } else { "" }
+        );
+    }
+    // groups on one surface, which an export would write once
+    s.push_str("  ],\n  \"supergroups\": [\n");
+    for (i, sg) in painted.supergroups.iter().enumerate() {
+        let members: Vec<String> = sg.members.iter().map(|m| m.to_string()).collect();
+        let _ = writeln!(
+            s,
+            "    {{\"id\":{},\"type\":\"{}\",\"surface\":{},\"maxDeviation\":{},\"members\":[{}]}}{}",
+            sg.id,
+            sg.kind().name(),
+            surface_json(&sg.surface),
+            num(sg.max_deviation),
+            members.join(","),
+            if i + 1 < painted.supergroups.len() { "," } else { "" }
         );
     }
     s.push_str("  ]\n}\n");
@@ -366,7 +383,8 @@ pub fn base64(data: &[u8]) -> String {
     s
 }
 
-/// A page that shows the part, its groups coloured by group or by type, and the group list with each surface.
+/// A page that shows the part, its groups coloured by group, type, fit, deviation or supergroup, and the group (or
+/// supergroup) list with each surface.
 pub fn viewer_html(title: &str, glb: &[u8], report: &str, painted: &Painted) -> String {
     let type_colors: Vec<String> = [
         Some(Kind::Plane),
@@ -416,12 +434,12 @@ const VIEWER: &str = r##"<!doctype html>
   .app { display: grid; grid-template-columns: 1fr 360px; height: 100%; }
   #view { position: relative; min-height: 0; }
   canvas { display: block; width: 100%; height: 100%; }
-  aside { background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  aside { min-width: 0; background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
   header { padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
   h1 { font-size: 16px; margin: 0 0 4px; }
   .meta { color: var(--dim); }
-  .seg { display: inline-flex; margin-top: 10px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-  .seg button { background: none; border: 0; color: var(--text); padding: 5px 12px; cursor: pointer; font: inherit; }
+  .seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; margin-top: 10px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { background: none; border: 0; color: var(--text); padding: 5px 9px; cursor: pointer; font: inherit; }
   .seg button[aria-pressed="true"] { background: var(--line); }
   ul { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; }
   li { padding: 7px 16px; border-bottom: 1px solid var(--line); cursor: pointer; display: grid; grid-template-columns: 14px 1fr auto; gap: 8px; align-items: center; }
@@ -442,12 +460,12 @@ const VIEWER: &str = r##"<!doctype html>
 </head>
 <body>
 <div class="app">
-  <div id="view"><div class="hint">Drag: orbit · Right-drag: pan · Wheel: zoom · Click a face: select its group</div></div>
+  <div id="view"><div class="hint">Drag: orbit · Right-drag: pan · Wheel: zoom · Click a face: select its group (its supergroup in that view)</div></div>
   <aside>
     <header>
       <h1>__TITLE__</h1>
       <div class="meta" id="meta"></div>
-      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button></div>
+      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="super" aria-pressed="false">Supergroups</button></div>
       <div class="legend" id="legend" hidden></div>
     </header>
     <ul id="list"></ul>
@@ -488,9 +506,21 @@ const heat = (level, out) => {
   return out.copy(HEAT_RGB[i]).lerp(HEAT_RGB[i + 1], x - i);
 };
 const verdictOf = new Map(report.groups.map((g) => [g.id, g.deviation.verdict]));
+// supergroups: groups lying on one surface, which an export would write once
+const supers = report.supergroups ?? [];
+const superOf = new Map();
+for (const s of supers) for (const m of s.members) superOf.set(m, s);
+const superColor = (id) => new THREE.Color().setHSL((id * 0.618034 + 0.08) % 1, 0.7, 0.55, THREE.SRGBColorSpace);
+const NOT_SUPER = new THREE.Color('#5a5560');
+const PLURAL = { plane: 'planes', cylinder: 'cylinders', cone: 'cones', sphere: 'spheres', torus: 'tori' };
+const superName = (s) => `One ${s.type} · ${s.members.length} groups`;
 
 const byGroup = new Map();
+// the selection: a group, or a supergroup ({ super: id }) in the supergroup view
 let selected = null, colorBy = 'group';
+const isSuperSel = () => selected !== null && typeof selected === 'object';
+const highlighted = () => selected === null ? new Set()
+  : isSuperSel() ? new Set(supers[selected.super].members) : new Set([selected]);
 const gltf = await new GLTFLoader().parseAsync(glb, '');
 const root = gltf.scene;
 root.traverse((o) => {
@@ -523,6 +553,7 @@ camera.up.set(0, 0, 1);
 camera.near = size / 1000; camera.far = size * 100; camera.updateProjectionMatrix();
 
 function paint() {
+  const hi = highlighted();
   root.traverse((o) => {
     if (!o.isMesh) return;
     const t = o.userData.type;
@@ -531,11 +562,18 @@ function paint() {
       ? new THREE.Color().setRGB(...(TYPE_COLORS[t ?? 'freeform']), THREE.SRGBColorSpace)
       : colorBy === 'fit' ? new THREE.Color(VERDICTS[g === null || g === undefined ? 'none' : verdictOf.get(g)][0])
       : colorBy === 'deviation' ? new THREE.Color(0xffffff)
+      : colorBy === 'super' ? (superOf.has(g) ? superColor(superOf.get(g).id) : NOT_SUPER)
       : o.userData.groupColor;
     const vc = colorBy === 'deviation';
     if (o.material.vertexColors !== vc) { o.material.vertexColors = vc; o.material.needsUpdate = true; }
     o.material.color.copy(base);
-    o.material.emissive.setHex(selected !== null && o.userData.group === selected ? 0x553311 : 0x000000);
+    o.material.emissive.setHex(hi.has(o.userData.group) ? 0x553311 : 0x000000);
+    // a selected supergroup shows through the rest of the part, which fades to a ghost
+    const ghost = colorBy === 'super' && isSuperSel() && !hi.has(o.userData.group);
+    if (o.material.transparent !== ghost) { o.material.transparent = ghost; o.material.needsUpdate = true; }
+    o.material.opacity = ghost ? 0.12 : 1;
+    o.material.depthWrite = !ghost;
+    for (const c of o.children) if (c.isLineSegments) c.material.opacity = ghost ? 0.08 : 0.6;
   });
 }
 
@@ -543,8 +581,14 @@ const legend = document.getElementById('legend');
 const pct = (x) => (x > 0 && x < 0.001 ? '<0.1' : (100 * x).toFixed(1)) + '%';
 function drawLegend() {
   const d = report.deviation;
-  legend.hidden = colorBy !== 'fit' && colorBy !== 'deviation';
-  if (colorBy === 'deviation') {
+  legend.hidden = colorBy !== 'fit' && colorBy !== 'deviation' && colorBy !== 'super';
+  if (colorBy === 'super') {
+    const members = supers.reduce((n, s) => n + s.members.length, 0);
+    legend.innerHTML = supers.length
+      ? `${members} groups lie on ${supers.length} shared surfaces: an export would write each surface once. ` +
+        `Each in its own colour, grey: on a surface of its own. Select one to see its surface and members.`
+      : 'No supergroups: every group has a surface of its own.';
+  } else if (colorBy === 'deviation') {
     const stops = HEAT.stops.map((h, i) => `${h} ${(100 * i / (HEAT.stops.length - 1)).toFixed(0)}%`).join(', ');
     const ticks = HEAT.stops.map((_, i) => `<span>1e${HEAT.from + i}</span>`).join('');
     legend.innerHTML = `Distance of each corner from its group's surface, × the diagonal (${fmt(report.diagonal)})` +
@@ -567,8 +611,23 @@ const describe = (g) => {
     sphere: () => `radius ${fmt(s.radius)}\ncentre ${v(s.center)}`,
     torus: () => `radii ${fmt(s.majorRadius)} / ${fmt(s.minorRadius)}\ncentre ${v(s.center)}, axis ${v(s.axis)}` };
   const d = g.deviation;
+  if (!d) return lines[g.type]();
+  const sg = superOf.get(g.id);
   return lines[g.type]() + `\n${VERDICTS[d.verdict][1]}: worst ${d.max.toExponential(1)} (${d.maxRel.toExponential(1)} × diagonal)` +
-    `\nRMS ${d.rms.toExponential(1)} · p95 ${d.p95.toExponential(1)} · mean ${d.mean.toExponential(1)} · typed by ${g.typedBy}`;
+    `\nRMS ${d.rms.toExponential(1)} · p95 ${d.p95.toExponential(1)} · mean ${d.mean.toExponential(1)} · typed by ${g.typedBy}` +
+    (sg ? `\nsupergroup ${sg.id}: on one ${sg.type} with ${sg.members.length - 1} other group${sg.members.length > 2 ? 's' : ''}` : '');
+};
+const groupById = new Map(report.groups.map((g) => [g.id, g]));
+const describeSuper = (s) => {
+  const tris = s.members.reduce((n, m) => n + groupById.get(m).triangles, 0);
+  const types = {};
+  for (const m of s.members) { const t = groupById.get(m).type ?? 'freeform'; types[t] = (types[t] ?? 0) + 1; }
+  const painted = Object.entries(types).map(([t, n]) => `${n} ${n === 1 ? t : PLURAL[t] ?? t}`).join(', ');
+  const names = s.members.map((m) => groupById.get(m).name);
+  const surface = describe({ surface: s.surface, type: s.type, deviation: null }).split('\n').slice(0, 2).join('\n');
+  return `${surface}\nevery member within ${s.maxDeviation.toExponential(1)} (${(s.maxDeviation / report.diagonal).toExponential(1)} × diagonal)` +
+    `\n${tris.toLocaleString()} triangles; painted as ${painted}` +
+    `\nmembers: ${names.length > 12 ? names.slice(0, 12).join(', ') + `, … (${names.length})` : names.join(', ')}`;
 };
 
 const list = document.getElementById('list');
@@ -576,26 +635,56 @@ const t = report.types;
 document.getElementById('meta').textContent =
   `${report.triangles.toLocaleString()} triangles · ${report.groups.length} groups · ${t.plane} planes, ${t.cylinder} cylinders, ${t.cone} cones, ${t.sphere} spheres, ${t.torus} tori, ${t.freeform} freeform` +
   (report.unpainted ? ` · ${report.unpainted} unpainted` : '');
-for (const g of report.groups) {
-  const li = document.createElement('li');
-  li.dataset.group = g.id;
-  const c = byGroup.get(g.id)?.userData.groupColor;
-  li.innerHTML = `<span class="sw" style="background:#${c ? c.getHexString() : '888'}"></span><span>${g.name}</span><span class="num">${g.triangles}</span><span class="detail"></span>`;
-  li.querySelector('.detail').textContent = describe(g);
-  li.addEventListener('click', () => select(selected === g.id ? null : g.id));
-  list.append(li);
+function groupRows() {
+  for (const g of report.groups) {
+    const li = document.createElement('li');
+    li.dataset.group = g.id;
+    const c = byGroup.get(g.id)?.userData.groupColor;
+    li.innerHTML = `<span class="sw" style="background:#${c ? c.getHexString() : '888'}"></span><span>${g.name}</span><span class="num">${g.triangles}</span><span class="detail"></span>`;
+    li.querySelector('.detail').textContent = describe(g);
+    li.addEventListener('click', () => select(selected === g.id ? null : g.id));
+    list.append(li);
+  }
 }
+function superRows() {
+  for (const s of supers) {
+    const li = document.createElement('li');
+    li.dataset.super = s.id;
+    li.innerHTML = `<span class="sw" style="background:#${superColor(s.id).getHexString(THREE.SRGBColorSpace)}"></span><span>${superName(s)}</span><span class="num">${s.members.length}</span><span class="detail"></span>`;
+    li.querySelector('.detail').textContent = describeSuper(s);
+    li.addEventListener('click', () => select(isSuperSel() && selected.super === s.id ? null : { super: s.id }));
+    list.append(li);
+  }
+}
+let listOf = null;
+function buildList() {
+  const want = colorBy === 'super' ? 'super' : 'group';
+  if (listOf === want) return;
+  listOf = want;
+  list.replaceChildren();
+  (want === 'super' ? superRows : groupRows)();
+}
+buildList();
 function select(id) {
   selected = id;
-  for (const li of list.children) li.classList.toggle('on', Number(li.dataset.group) === id);
+  for (const li of list.children) {
+    li.classList.toggle('on', isSuperSel() ? Number(li.dataset.super) === selected.super : li.dataset.group !== undefined && Number(li.dataset.group) === id);
+  }
   list.querySelector('li.on')?.scrollIntoView({ block: 'nearest' });
   paint();
 }
 for (const b of document.querySelectorAll('.seg button')) {
   b.addEventListener('click', () => {
+    const was = colorBy;
     colorBy = b.dataset.by;
     for (const o of document.querySelectorAll('.seg button')) o.setAttribute('aria-pressed', String(o === b));
     drawLegend();
+    buildList();
+    // a group selection becomes its supergroup's in the supergroup view, and back
+    if ((was === 'super') !== (colorBy === 'super')) {
+      if (colorBy === 'super') select(selected !== null && superOf.has(selected) ? { super: superOf.get(selected).id } : null);
+      else select(isSuperSel() ? supers[selected.super].members[0] : selected);
+    }
     paint();
   });
 }
@@ -609,7 +698,12 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   ray.setFromCamera(ptr, camera);
   const hit = ray.intersectObject(root, true).find((h) => h.object.isMesh);
   const id = hit?.object.userData.group;
-  select(id === undefined || id === null || id === selected ? null : id);
+  if (colorBy === 'super') {
+    const sg = id === undefined || id === null ? null : superOf.get(id);
+    select(!sg || (isSuperSel() && selected.super === sg.id) ? null : { super: sg.id });
+  } else {
+    select(id === undefined || id === null || id === selected ? null : id);
+  }
 });
 function resize() {
   const w = view.clientWidth, h = view.clientHeight;
@@ -617,7 +711,7 @@ function resize() {
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
 }
-// open in a mode by URL: viewer.html#deviation, #fit, #type
+// open in a mode by URL: viewer.html#deviation, #fit, #type, #super
 document.querySelector(`.seg button[data-by="${location.hash.slice(1)}"]`)?.click();
 new ResizeObserver(resize).observe(view);
 resize();

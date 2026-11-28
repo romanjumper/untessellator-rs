@@ -133,6 +133,16 @@ fn run(input: &Path, out_dir: Option<&Path>, html: bool, quiet: bool) -> Result<
             if painted.unpainted > 0 { format!("; {} triangles unpainted", painted.unpainted) } else { String::new() }
         );
         eprintln!(
+            "{} supergroups: {} groups on {} shared surfaces",
+            painted.supergroups.len(),
+            painted
+                .supergroups
+                .iter()
+                .map(|s| s.members.len())
+                .sum::<usize>(),
+            painted.supergroups.len()
+        );
+        eprintln!(
             "deviation (x diagonal): worst {:.1e}, RMS {:.1e}; area on its surface {:.1}%, doubtful {:.1}%, likely wrong {:.1}%, no surface {:.1}%",
             dev.worst_rel,
             dev.rms_rel,

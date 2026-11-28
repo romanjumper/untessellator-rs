@@ -43,6 +43,7 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 | `grow.rs`: crease barriers, low-poly tolerances, grow and refit | `regionGrow.js` (`paintFrom`) |
 | `deviation.rs`: corner levels, group verdicts | `studio/studio.js` |
 | `paint.rs`: seed coherence and order, the auto-paint loop, island absorption, final typing, the click's second opinion | `autoPaint.js`, `seedFeatures.js`, `paintCore.js` |
+| `supergroup.rs`: neighbours on one surface joined, then groups apart on one surface as supergroups | (not in the studio) |
 
 ## Differences from the studio
 
@@ -55,6 +56,15 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 - **Freeform faces.** On a part whose area is mostly in exact groups, a group further than 1e-4 of the diagonal from
   its surface is labelled freeform. On the watch stand this gives 11 such groups; its STEP has 13 B-spline faces.
   The studio's freeform merge (joining a B-spline face's pieces) and its learned group typer are not ported.
+- **Joining and supergroups.** After painting, two passes find groups on one surface. A group lies on a surface
+  when every vertex is as close to it as to the group's own fit (4x its own deviation, at least 1e-5 of the
+  diagonal, never past its own verdict's bar) and every facet faces along it; the surfaces tried are each group's
+  fit and the joint fit of groups that repeat round one of the part's axes. First, neighbours that one surface
+  holds, with one verdict on it, are one face split in painting: they are joined into one group carrying it. Then
+  the groups still apart on one surface are a supergroup, whose surface an export can write once (in STEP, several
+  faces referencing one surface entity). On the bevel gear in `extended/`, 61 groups are joined into a neighbour,
+  and four surfaces (three cones and a sphere) each hold one piece per tooth, 30 apiece, to 2.5e-6 of the diagonal
+  or better. In the baselines, more supergroups is better.
 - **Threads.** `par.rs` spreads the independent work over every core: seed scores, the classifier's five fits, the
   six axis searches of a cylinder or cone fit, and the final typing of each group. Results are gathered in serial
   order, so the output is the same as on one thread (`UNTESSELLATOR_THREADS=1`). The fills stay in seed order.

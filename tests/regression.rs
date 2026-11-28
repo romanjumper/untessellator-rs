@@ -29,7 +29,7 @@ const PARTS: [&str; 8] = [
 ];
 
 /// Columns of ci/baseline.tsv after the part name.
-const COLUMNS: [&str; 18] = [
+const COLUMNS: [&str; 19] = [
     "triangles",
     "groups",
     "plane",
@@ -39,6 +39,7 @@ const COLUMNS: [&str; 18] = [
     "torus",
     "freeform",
     "unpainted",
+    "supergroups",
     "worst_rel",
     "rms_rel",
     "on",
@@ -76,6 +77,7 @@ fn measure(name: &str, path: &Path) -> (Row, Mesh, Painted, Deviation) {
         row.insert(k, counts[i] as f64);
     }
     row.insert("unpainted", painted.unpainted as f64);
+    row.insert("supergroups", painted.supergroups.len() as f64);
     row.insert("worst_rel", dev.worst_rel);
     row.insert("rms_rel", dev.rms_rel);
     for (i, k) in ["on", "maybe", "off", "none"].into_iter().enumerate() {
@@ -126,6 +128,39 @@ fn check_outputs(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation) ->
     }
     if owned.iter().any(|&c| c > 1) {
         bad.push(format!("{name}: a triangle is in two groups"));
+    }
+    let mut in_super = vec![None; painted.groups.len()];
+    for (i, s) in painted.supergroups.iter().enumerate() {
+        if s.id != i || s.members.len() < 2 || !s.members.windows(2).all(|w| w[0] < w[1]) {
+            bad.push(format!("{name}: supergroup {i} is malformed"));
+        }
+        for &m in &s.members {
+            if m >= painted.groups.len() || in_super[m].replace(i).is_some() {
+                bad.push(format!(
+                    "{name}: supergroup {i} member {m} is missing or shared"
+                ));
+                continue;
+            }
+            // the shared surface holds every member's vertices
+            let tol = s.max_deviation * (1.0 + 1e-9) + 1e-12 * mesh.diagonal;
+            let tris = &painted.groups[m].tris;
+            if tris
+                .iter()
+                .any(|&t| (0..3).any(|k| s.surface.distance(mesh.corner(t, k)).abs() > tol))
+            {
+                bad.push(format!("{name}: supergroup {i} does not hold member {m}"));
+            }
+        }
+    }
+    if painted
+        .groups
+        .iter()
+        .zip(&in_super)
+        .any(|(g, s)| g.supergroup != *s)
+    {
+        bad.push(format!(
+            "{name}: groups' supergroups disagree with the supergroups"
+        ));
     }
     if dev.levels.len() != mesh.count * 3 || dev.groups.len() != painted.groups.len() {
         bad.push(format!("{name}: deviation sizes do not match the mesh"));
@@ -240,6 +275,10 @@ fn compare(name: &str, base: &Row, cur: &Row) -> Vec<String> {
         if cur[k] > base[k] + SHARE_SLACK {
             flag(k, "higher");
         }
+    }
+    // more sets of groups found on one surface is better
+    if cur["supergroups"] < base["supergroups"] {
+        flag("supergroups", "fewer supergroups");
     }
     if cur["whole"] < base["whole"] {
         flag("whole", "fewer faces found whole");
