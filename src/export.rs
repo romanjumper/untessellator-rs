@@ -17,12 +17,12 @@ pub fn group_rgb(id: usize) -> [f64; 3] {
 /// Colour of a type (the studio's filament palette, roughly).
 pub fn type_rgb(kind: Option<Kind>) -> [f64; 3] {
     match kind {
-        Some(Kind::Plane) => [0.47, 0.37, 0.93],
+        Some(Kind::Plane) => [0.25, 0.50, 0.93],
         Some(Kind::Cylinder) => [0.11, 0.67, 0.58],
         Some(Kind::Cone) => [0.62, 0.35, 0.85],
         Some(Kind::Sphere) => [0.98, 0.76, 0.20],
         Some(Kind::Torus) => [0.95, 0.35, 0.48],
-        None => [0.96, 0.55, 0.25],
+        None => [0.55, 0.38, 0.27],
     }
 }
 
@@ -552,18 +552,22 @@ camera.position.copy(centre).add(new THREE.Vector3(0.6, -0.9, 0.7).multiplyScala
 camera.up.set(0, 0, 1);
 camera.near = size / 1000; camera.far = size * 100; camera.updateProjectionMatrix();
 
+// a group's colour in the current view (by type: one colour per type, the same in the list as on the part)
+const typeColor = (t) => new THREE.Color().setRGB(...(TYPE_COLORS[t ?? 'freeform']), THREE.SRGBColorSpace);
+function colorOf(o) {
+  const t = o.userData.type;
+  const g = o.userData.group;
+  return colorBy === 'type' && t !== 'unpainted' ? typeColor(t)
+    : colorBy === 'fit' ? new THREE.Color(VERDICTS[g === null || g === undefined ? 'none' : verdictOf.get(g)][0])
+    : colorBy === 'deviation' ? new THREE.Color(0xffffff)
+    : colorBy === 'super' ? (superOf.has(g) ? superColor(superOf.get(g).id) : NOT_SUPER)
+    : o.userData.groupColor;
+}
 function paint() {
   const hi = highlighted();
   root.traverse((o) => {
     if (!o.isMesh) return;
-    const t = o.userData.type;
-    const g = o.userData.group;
-    const base = colorBy === 'type' && t !== 'unpainted'
-      ? new THREE.Color().setRGB(...(TYPE_COLORS[t ?? 'freeform']), THREE.SRGBColorSpace)
-      : colorBy === 'fit' ? new THREE.Color(VERDICTS[g === null || g === undefined ? 'none' : verdictOf.get(g)][0])
-      : colorBy === 'deviation' ? new THREE.Color(0xffffff)
-      : colorBy === 'super' ? (superOf.has(g) ? superColor(superOf.get(g).id) : NOT_SUPER)
-      : o.userData.groupColor;
+    const base = colorOf(o);
     const vc = colorBy === 'deviation';
     if (o.material.vertexColors !== vc) { o.material.vertexColors = vc; o.material.needsUpdate = true; }
     o.material.color.copy(base);
@@ -575,14 +579,25 @@ function paint() {
     o.material.depthWrite = !ghost;
     for (const c of o.children) if (c.isLineSegments) c.material.opacity = ghost ? 0.08 : 0.6;
   });
+  // the list's swatches follow the view (in the deviation view, the group's own colour)
+  for (const li of list.children) {
+    if (li.dataset.group === undefined) continue;
+    const o = byGroup.get(Number(li.dataset.group));
+    const c = o && colorBy !== 'deviation' ? colorOf(o) : o?.userData.groupColor;
+    li.querySelector('.sw').style.background = '#' + (c ? c.getHexString(THREE.SRGBColorSpace) : '888');
+  }
 }
 
 const legend = document.getElementById('legend');
 const pct = (x) => (x > 0 && x < 0.001 ? '<0.1' : (100 * x).toFixed(1)) + '%';
 function drawLegend() {
   const d = report.deviation;
-  legend.hidden = colorBy !== 'fit' && colorBy !== 'deviation' && colorBy !== 'super';
-  if (colorBy === 'super') {
+  legend.hidden = colorBy === 'group';
+  if (colorBy === 'type') {
+    const row = (k) => `<span class="sw" style="background:#${typeColor(k).getHexString(THREE.SRGBColorSpace)}"></span><span>${k}</span><span class="num">${report.types[k]}</span>`;
+    legend.innerHTML = `Each group in its type's colour; number of groups` +
+      `<div class="key">${['plane', 'cylinder', 'cone', 'sphere', 'torus', 'freeform'].map(row).join('')}</div>`;
+  } else if (colorBy === 'super') {
     const members = supers.reduce((n, s) => n + s.members.length, 0);
     legend.innerHTML = supers.length
       ? `${members} groups lie on ${supers.length} shared surfaces: an export would write each surface once. ` +

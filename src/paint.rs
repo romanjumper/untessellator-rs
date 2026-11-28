@@ -10,7 +10,7 @@ use crate::grow::{
 };
 use crate::mesh::{exact_key, Mesh};
 use crate::par::par_map;
-use crate::supergroup::{find_supergroups, join_neighbours, SuperGroup};
+use crate::supergroup::{adopt_shared, find_supergroups, join_neighbours, SuperGroup};
 use crate::surface::{Kind, Surface};
 use std::collections::{HashMap, HashSet};
 
@@ -666,11 +666,7 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     let (out_groups, joined) = join_neighbours(mesh, out_groups, &mut owner);
     let mut out_groups = out_groups;
     let supergroups = find_supergroups(mesh, &out_groups);
-    for s in &supergroups {
-        for &m in &s.members {
-            out_groups[m].supergroup = Some(s.id);
-        }
-    }
+    adopt_shared(mesh, &mut out_groups, &supergroups);
     let unpainted = owner.iter().filter(|o| **o < 0).count();
     Painted {
         groups: out_groups,

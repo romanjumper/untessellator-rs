@@ -62,7 +62,7 @@ distance from its group's surface is divided by the part's diagonal, so parts of
   fit and the joint fit of groups that repeat round one of the part's axes. First, neighbours that one surface
   holds, with one verdict on it, are one face split in painting: they are joined into one group carrying it. Then
   the groups still apart on one surface are a supergroup, whose surface an export can write once (in STEP, several
-  faces referencing one surface entity). On the bevel gear in `extended/`, 61 groups are joined into a neighbour,
+  faces referencing one surface entity); its members take that surface, and its type, as their own. On the bevel gear in `extended/`, 61 groups are joined into a neighbour,
   and four surfaces (three cones and a sphere) each hold one piece per tooth, 30 apiece, to 2.5e-6 of the diagonal
   or better. In the baselines, more supergroups is better.
 - **Threads.** `par.rs` spreads the independent work over every core: seed scores, the classifier's five fits, the

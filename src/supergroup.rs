@@ -493,22 +493,12 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
                     });
                 let surface = &refit.unwrap_or(*candidate);
                 let largest = members.iter().max_by_key(|m| m.tris.len()).unwrap();
-                let d = vertex_distances(&tris, mesh, surface);
-                let max_deviation = d.iter().copied().fold(0.0, f64::max);
-                let residual =
-                    (d.iter().map(|x| x * x).sum::<f64>() / d.len().max(1) as f64).sqrt();
+                let (fit, max_deviation) = fit_on(&tris, mesh, surface);
                 Group {
                     id: 0,
                     painted: largest.painted,
                     kind: Some(surface.kind()),
-                    fit: Some(Fit {
-                        surface: *surface,
-                        residual,
-                        score: f64::INFINITY,
-                        axis_cost: f64::INFINITY,
-                        start_only: false,
-                        rel_residual: residual / mesh.diagonal,
-                    }),
+                    fit: Some(fit),
                     max_deviation,
                     typed_by: "joined: neighbours on one surface",
                     supergroup: None,
@@ -523,6 +513,42 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
         out.push(g);
     }
     (out, joined)
+}
+
+/// A given surface as the fit of `tris`, with its largest deviation.
+fn fit_on(tris: &[usize], mesh: &Mesh, surface: &Surface) -> (Fit, f64) {
+    let d = vertex_distances(tris, mesh, surface);
+    let max_deviation = d.iter().copied().fold(0.0, f64::max);
+    let residual = (d.iter().map(|x| x * x).sum::<f64>() / d.len().max(1) as f64).sqrt();
+    let fit = Fit {
+        surface: *surface,
+        residual,
+        score: f64::INFINITY,
+        axis_cost: f64::INFINITY,
+        start_only: false,
+        rel_residual: residual / mesh.diagonal,
+    };
+    (fit, max_deviation)
+}
+
+/// Members of a supergroup take its surface (and so its type) as their own: one surface, one type, as an export
+/// writes it. Membership already keeps each member's verdict (on_tol never passes its verdict's bar). Each member's
+/// `supergroup` is set. Returns how many members changed surface.
+pub fn adopt_shared(mesh: &Mesh, groups: &mut [Group], supergroups: &[SuperGroup]) -> usize {
+    let mut adopted = 0;
+    for sg in supergroups {
+        for &m in &sg.members {
+            let g = &mut groups[m];
+            g.supergroup = Some(sg.id);
+            let (fit, max_deviation) = fit_on(&g.tris, mesh, &sg.surface);
+            g.fit = Some(fit);
+            g.kind = Some(sg.surface.kind());
+            g.max_deviation = max_deviation;
+            g.typed_by = "shared: its supergroup's surface";
+            adopted += 1;
+        }
+    }
+    adopted
 }
 
 /// Distances of the distinct vertices of `tris` from `s`.
