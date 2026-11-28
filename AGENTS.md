@@ -51,24 +51,29 @@ deterministic, so a changed count always means changed behaviour.
 - Never loosen the tolerances in `tests/regression.rs` (`SHARE_SLACK`, `DEV_FACTOR`, `DEV_FLOOR`) or
   `tests/truth.rs` to pass.
 
-## Deep CI: the gallery
+## Deep CI: the gallery and the extended set
 
 `ci/deep-check.sh` paints every part of the Untessellator Gallery (the `gallery` git submodule, 185 CAD parts) and
-scores each face by face against its original STEP, against `ci/gallery-baseline.tsv`. It takes minutes, so it is
-not part of `ci/check.sh`.
+scores each face by face against its original STEP, against `ci/gallery-baseline.tsv`. Then it measures the
+extended set (`extended/`, meshes without CAD) like SampleBracket, against `ci/extended-baseline.tsv`. It takes
+about 7 minutes, so it is not part of `ci/check.sh`.
 
 - Run it before pushing any change to the painting or fitting (`src/paint.rs`, `src/grow.rs`, `src/fit.rs`,
   `src/surface.rs`, `src/mesh.rs`), as well as `ci/check.sh`. It must end with `Deep CI passed`.
-- The baseline follows the same rules as `ci/baseline.tsv`: never edit it by hand, regenerate it
+- Both baselines follow the same rules as `ci/baseline.tsv`: never edit it by hand, regenerate it
   (`ci/deep-check.sh --update`) only for an intended change, commit it with that change, and get the user's
   approval for a trade-off.
-- `GALLERY_ONLY=<id>,<id> ci/deep-check.sh` runs some parts while iterating (it never writes the baseline).
+- `GALLERY_ONLY=<id>,<id> ci/deep-check.sh` runs some gallery parts, and not the extended set, while iterating (it
+  never writes a baseline).
 - Don't modify `gallery/`. Moving the submodule to a newer gallery commit is a change of its own: bump it, run
   `ci/deep-check.sh --update`, and commit both together, saying which parts were added or removed.
 
 ## Test data
 
-- Don't modify files in `testdata/`.
+- Don't modify files in `testdata/` or `extended/`.
+- To add to the extended set: put the `.stl` files in `extended/<set>/` with their license and source in
+  `extended/README.md`, regenerate `sha256sum extended/*/*.stl > ci/extended.sha256` and the baselines
+  (`ci/deep-check.sh --update`), and commit all of it together. Only add meshes whose license allows it.
 - To add a part: add the `.stl` (and a `.truth.json` if it's labelled), add it to `PARTS` in
   `tests/regression.rs`, regenerate the checksums with `sha256sum testdata/* > ci/testdata.sha256` and the
   baseline, and commit all of it together.

@@ -10,7 +10,7 @@ mod common;
 use common::{read_truth, score, testdata};
 use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use untessellator::deviation::{self, Deviation};
 use untessellator::export;
 use untessellator::mesh::Mesh;
@@ -57,8 +57,9 @@ const DEV_FLOOR: f64 = 1e-7;
 
 type Row = BTreeMap<&'static str, f64>;
 
-fn measure(name: &str) -> (Row, Mesh, Painted, Deviation) {
-    let mesh = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap());
+/// Paint and measure the part at `path`; `name` finds its labels in testdata/ (none: NaN scores).
+fn measure(name: &str, path: &Path) -> (Row, Mesh, Painted, Deviation) {
+    let mesh = Mesh::new(stl::load(path).unwrap());
     let painted = paint::auto_paint(&mesh, &mut |_, _| {});
     let dev = deviation::measure(&mesh, &painted);
     let mut counts = [0usize; 6];
@@ -161,13 +162,17 @@ fn check_outputs(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation) ->
     bad
 }
 
-fn baseline_path() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("ci/baseline.tsv")
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
 
-fn read_baseline() -> BTreeMap<String, Row> {
-    let text = std::fs::read_to_string(baseline_path())
-        .expect("ci/baseline.tsv (create it with UPDATE_BASELINE=1)");
+fn baseline_path() -> PathBuf {
+    root().join("ci/baseline.tsv")
+}
+
+fn read_baseline(path: &Path) -> BTreeMap<String, Row> {
+    let text = std::fs::read_to_string(path)
+        .unwrap_or_else(|_| panic!("{} (create it with UPDATE_BASELINE=1)", path.display()));
     let mut lines = text
         .lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty());
@@ -186,18 +191,19 @@ fn read_baseline() -> BTreeMap<String, Row> {
         .collect()
 }
 
-fn write_baseline(rows: &[(String, Row)]) {
-    let mut s = String::from(
-        "# Regression baseline for tests/regression.rs: shares are of the part's area, deviations x its diagonal,\n\
-         # clean/typed/whole from testdata/*.truth.json (NaN: no labels). Regenerate only for an intended change:\n\
-         # UPDATE_BASELINE=1 cargo test --release --test regression\n",
-    );
+const BASELINE_HEADER: &str =
+    "# Regression baseline for tests/regression.rs: shares are of the part's area, deviations x its diagonal,\n\
+     # clean/typed/whole from testdata/*.truth.json (NaN: no labels). Regenerate only for an intended change:\n\
+     # UPDATE_BASELINE=1 cargo test --release --test regression\n";
+
+fn write_baseline(path: &Path, header: &str, rows: &[(String, Row)]) {
+    let mut s = String::from(header);
     let _ = writeln!(s, "part\t{}", COLUMNS.join("\t"));
     for (name, row) in rows {
         let cells: Vec<String> = COLUMNS.iter().map(|k| format!("{:e}", row[k])).collect();
         let _ = writeln!(s, "{name}\t{}", cells.join("\t"));
     }
-    std::fs::write(baseline_path(), s).unwrap();
+    std::fs::write(path, s).unwrap();
 }
 
 /// Each way `cur` is worse than (or, for counts, different from) `base`.
@@ -251,7 +257,8 @@ fn no_regression_against_the_baseline() {
             .map(|name| {
                 scope.spawn(move || {
                     let started = std::time::Instant::now();
-                    let (row, mesh, painted, dev) = measure(name);
+                    let path = testdata().join(format!("{name}.stl"));
+                    let (row, mesh, painted, dev) = measure(name, &path);
                     let bad = check_outputs(name, &mesh, &painted, &dev);
                     (row, bad, started.elapsed().as_secs_f64())
                 })
@@ -279,11 +286,11 @@ fn no_regression_against_the_baseline() {
             "outputs are malformed, not writing a baseline:\n{}",
             problems.join("\n")
         );
-        write_baseline(&rows);
+        write_baseline(&baseline_path(), BASELINE_HEADER, &rows);
         println!("wrote {}", baseline_path().display());
         return;
     }
-    let base = read_baseline();
+    let base = read_baseline(&baseline_path());
     for (name, row) in &rows {
         match base.get(name) {
             Some(b) => problems.extend(compare(name, b, row)),
@@ -294,6 +301,94 @@ fn no_regression_against_the_baseline() {
         problems.is_empty(),
         "\n{} regression(s) against ci/baseline.tsv:\n  {}\nIf the change is intended, regenerate with \
          UPDATE_BASELINE=1 cargo test --release --test regression and commit the baseline diff.\n",
+        problems.len(),
+        problems.join("\n  ")
+    );
+}
+
+/// The extended set (extended/**/*.stl): parts with no labels, measured like SampleBracket. Slow, so ignored by a
+/// plain `cargo test`; ci/deep-check.sh runs it. Baseline: ci/extended-baseline.tsv, same rules as ci/baseline.tsv.
+#[test]
+#[ignore = "deep CI: run ci/deep-check.sh"]
+fn extended_against_the_baseline() {
+    let dir = root().join("extended");
+    let mut parts: Vec<(u64, String)> = Vec::new();
+    for set in std::fs::read_dir(&dir).expect("extended/").flatten() {
+        let Ok(files) = std::fs::read_dir(set.path()) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let p = f.path();
+            if p.extension().is_some_and(|e| e == "stl") {
+                let rel = p.strip_prefix(&dir).unwrap().with_extension("");
+                let size = f.metadata().map_or(0, |m| m.len());
+                parts.push((size, rel.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    assert!(!parts.is_empty(), "no parts in extended/");
+    // largest first, so the long ones do not finish last
+    parts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(parts.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let measured = std::sync::Mutex::new(BTreeMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((_, name)) = parts.get(i) else { break };
+                let started = std::time::Instant::now();
+                let path = dir.join(format!("{name}.stl"));
+                let (row, mesh, painted, dev) = measure(name, &path);
+                let bad = check_outputs(name, &mesh, &painted, &dev);
+                println!(
+                    "{name:<40} {:>6} tris {:>5} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  {:.1} s",
+                    row["triangles"],
+                    row["groups"],
+                    row["worst_rel"],
+                    row["rms_rel"],
+                    100.0 * row["on"],
+                    started.elapsed().as_secs_f64()
+                );
+                measured.lock().unwrap().insert(name.clone(), (row, bad));
+            });
+        }
+    });
+    let measured = measured.into_inner().unwrap();
+    let path = root().join("ci/extended-baseline.tsv");
+    let mut problems: Vec<String> = measured.values().flat_map(|(_, b)| b.clone()).collect();
+    let rows: Vec<(String, Row)> = measured.into_iter().map(|(n, (r, _))| (n, r)).collect();
+    if std::env::var_os("UPDATE_BASELINE").is_some() {
+        assert!(
+            problems.is_empty(),
+            "outputs are malformed, not writing a baseline:\n{}",
+            problems.join("\n")
+        );
+        write_baseline(
+            &path,
+            "# Extended baseline for tests/regression.rs (extended/, no labels): shares are of the part's area,\n\
+             # deviations x its diagonal. Regenerate only for an intended change: ci/deep-check.sh --update\n",
+            &rows,
+        );
+        println!("wrote {}", path.display());
+        return;
+    }
+    let base = read_baseline(&path);
+    for (name, row) in &rows {
+        match base.get(name) {
+            Some(b) => problems.extend(compare(name, b, row)),
+            None => problems.push(format!("{name}: not in the baseline")),
+        }
+    }
+    for name in base.keys().filter(|n| !rows.iter().any(|(r, _)| r == *n)) {
+        problems.push(format!("{name}: in the baseline but not in extended/"));
+    }
+    assert!(
+        problems.is_empty(),
+        "\n{} regression(s) against ci/extended-baseline.tsv:\n  {}\nIf the change is intended, regenerate with \
+         ci/deep-check.sh --update and commit the baseline diff.\n",
         problems.len(),
         problems.join("\n  ")
     );

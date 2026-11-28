@@ -67,7 +67,7 @@ deviation and truth scores against `ci/baseline.tsv`, and fails on anything wors
 script also runs the CLI on every part, in parallel with the tests, and checks what it writes. `.github/workflows/ci.yml` runs the same script.
 `AGENTS.md` has the rules, including when the baseline may be regenerated.
 
-## Deep CI: the gallery
+## Deep CI: the gallery and the extended set
 
 `gallery/` is the [Untessellator Gallery](https://github.com/h0witzer/Untessellator-Gallery) as a git submodule:
 185 CAD parts (ABC dataset parts meshed by Onshape, plus hand-painted ones), each a zip with the input STL and the
@@ -81,9 +81,13 @@ original STEP. `ci/deep-check.sh` fetches it if needed, extracts the parts to `t
   is 1 when the groups are the original's faces exactly, by number and type: the gallery's own second criterion.
 - **The gate** compares every part with `ci/gallery-baseline.tsv` and fails on anything worse. Each run's table is
   written to `target/gallery-report.tsv`.
+- **The extended set** (`extended/`, see its README for sources and licenses) is meshes with no CAD to compare
+  with: 17 gears from Thingiverse, up to 151k triangles, many with involute (freeform) flanks. The ignored test
+  `extended_against_the_baseline` in `tests/regression.rs` measures them like SampleBracket (counts, deviation,
+  area on the surfaces) against `ci/extended-baseline.tsv`, with the regression test's rules.
 
 ```sh
-ci/deep-check.sh                          # all parts, several minutes
+ci/deep-check.sh                          # all parts, about 7 minutes
 GALLERY_ONLY=00005663,p-00000378 ci/deep-check.sh   # some parts
 ci/deep-check.sh --update                 # regenerate the baseline (intended changes only)
 ```

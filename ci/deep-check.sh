@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Deep CI for untessellator-rs: auto-paint every part of the Untessellator Gallery (the `gallery` submodule) and score
-# it face by face against the part's original STEP, against ci/gallery-baseline.tsv. Minutes, not seconds: run it
-# for changes to the painting or fitting, alongside (not instead of) ci/check.sh.
+# Deep CI for untessellator-rs, against two sets:
+#   - the Untessellator Gallery (the `gallery` submodule): every part scored face by face against its original STEP,
+#     against ci/gallery-baseline.tsv (tests/gallery);
+#   - the extended set (extended/, no labels): measured like SampleBracket, against ci/extended-baseline.tsv
+#     (tests/regression.rs, extended_against_the_baseline).
+# Minutes, not seconds: run it for changes to the painting or fitting, alongside (not instead of) ci/check.sh.
 #
-#   ci/deep-check.sh                  every part; fails on anything worse than the baseline
-#   ci/deep-check.sh --update         regenerate ci/gallery-baseline.tsv (intended changes only, see AGENTS.md)
-#   GALLERY_ONLY=00005663,p-0000 ci/deep-check.sh    only parts whose id contains one of these
+#   ci/deep-check.sh                  every part; fails on anything worse than the baselines
+#   ci/deep-check.sh --update         regenerate both baselines (intended changes only, see AGENTS.md)
+#   GALLERY_ONLY=00005663,p-0000 ci/deep-check.sh    only gallery parts whose id contains one of these (and no
+#                                                    extended set)
 #   GALLERY_JOBS=4 ci/deep-check.sh   parts painted at once (default: every core)
 set -euo pipefail
 export LC_ALL=C
@@ -53,17 +57,24 @@ for d in glob.glob(os.path.join(out, '*')):
 print(f'{len(ids)} parts: {n} extracted, {fresh} already there')
 PY
 
+step "extended set unchanged (ci/extended.sha256)"
+sha256sum --quiet -c ci/extended.sha256 || fail "extended/ differs from ci/extended.sha256 (if intended: sha256sum extended/*/*.stl > ci/extended.sha256)"
+untracked=$(comm -13 <(awk '{print $2}' ci/extended.sha256 | sort) <(ls extended/*/*.stl | sort))
+[[ -z "$untracked" ]] || fail "extended files missing from ci/extended.sha256: $untracked"
+
 step "build"
 RUSTFLAGS="-D warnings" cargo build --release --tests || fail "build"
 
-step "paint and score every part"
+step "paint and score every part: gallery, then the extended set"
 log=target/gallery-test.log
 # the parts run one per core; each paints on its own thread (same result, no oversubscription)
 extra=(); [[ $update == 1 ]] && extra=(UPDATE_BASELINE=1)
 env UNTESSELLATOR_THREADS=1 "${extra[@]}" \
-  RUSTFLAGS="-D warnings" cargo test --release --test gallery -- --ignored --nocapture 2>&1 | tee "$log" \
+  RUSTFLAGS="-D warnings" cargo test --release --test gallery --test regression -- --ignored --nocapture \
+    ${GALLERY_ONLY:+--exact gallery_against_the_baseline} 2>&1 | tee "$log" \
   | grep -vE "^\s*(Compiling|Running|Finished)" || true
 grep -qE "^test result: FAILED|panicked" "$log" && fail "gallery (see above; this run's table: target/gallery-report.tsv)"
-grep -q "^test result: ok. 1 passed" "$log" || fail "no test result"
+want=2; [[ -n "${GALLERY_ONLY:-}" ]] && want=1
+[[ $(grep -c "^test result: ok. 1 passed" "$log") == "$want" ]] || fail "missing test results"
 
 printf '\n\033[32mDeep CI passed\033[0m\n'
