@@ -1,0 +1,312 @@
+//! Just enough of an ISO 10303-21 (STEP) reader for the gallery's original parts: every ADVANCED_FACE with its
+//! analytic surface (plane, cylinder, cone, sphere, torus). No trims: the faces' boundaries come from the mesh
+//! (see main.rs).
+
+use std::collections::HashMap;
+use untessellator::geom::*;
+use untessellator::surface::Surface;
+
+#[derive(Clone, Debug)]
+enum Arg {
+    Ref(usize),
+    Num(f64),
+    List(Vec<Arg>),
+    /// Strings, enums, `$`, `*` and typed values: not needed here.
+    Other,
+}
+
+struct Entity {
+    name: String,
+    args: Vec<Arg>,
+}
+
+pub struct Step {
+    /// One per ADVANCED_FACE, in file order: its surface, or None when it is not analytic (a B-spline, say).
+    pub faces: Vec<Option<Surface>>,
+}
+
+/// The DATA section's entities, split at `;` outside strings.
+fn records(text: &str) -> Vec<&str> {
+    let data = match text.find("DATA;") {
+        Some(i) => &text[i + 5..],
+        None => text,
+    };
+    let mut out = Vec::new();
+    let (mut start, mut quoted) = (0, false);
+    for (i, c) in data.char_indices() {
+        match c {
+            '\'' => quoted = !quoted,
+            ';' if !quoted => {
+                out.push(data[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+struct Parser<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl Parser<'_> {
+    fn ws(&mut self) {
+        while self.i < self.s.len() && self.s[self.i].is_ascii_whitespace() {
+            self.i += 1;
+        }
+    }
+
+    fn args(&mut self) -> Vec<Arg> {
+        // at '('
+        self.i += 1;
+        let mut out = Vec::new();
+        loop {
+            self.ws();
+            if self.i >= self.s.len() {
+                return out;
+            }
+            match self.s[self.i] {
+                b')' => {
+                    self.i += 1;
+                    return out;
+                }
+                b',' => self.i += 1,
+                _ => out.push(self.arg()),
+            }
+        }
+    }
+
+    fn arg(&mut self) -> Arg {
+        let c = self.s[self.i];
+        match c {
+            b'(' => Arg::List(self.args()),
+            b'#' => {
+                self.i += 1;
+                let a = self.i;
+                while self.i < self.s.len() && self.s[self.i].is_ascii_digit() {
+                    self.i += 1;
+                }
+                std::str::from_utf8(&self.s[a..self.i])
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .map_or(Arg::Other, Arg::Ref)
+            }
+            b'\'' => {
+                self.i += 1;
+                while self.i < self.s.len() {
+                    if self.s[self.i] == b'\'' {
+                        if self.s.get(self.i + 1) == Some(&b'\'') {
+                            self.i += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    self.i += 1;
+                }
+                self.i += 1;
+                Arg::Other
+            }
+            b'-' | b'+' | b'.' | b'0'..=b'9'
+                if c != b'.' || self.s.get(self.i + 1).is_some_and(|d| d.is_ascii_digit()) =>
+            {
+                let a = self.i;
+                while self.i < self.s.len()
+                    && matches!(
+                        self.s[self.i],
+                        b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+                    )
+                {
+                    self.i += 1;
+                }
+                std::str::from_utf8(&self.s[a..self.i])
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .map_or(Arg::Other, Arg::Num)
+            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
+                // a typed value, e.g. LENGTH_MEASURE(1.0)
+                while self.i < self.s.len()
+                    && (self.s[self.i].is_ascii_alphanumeric() || self.s[self.i] == b'_')
+                {
+                    self.i += 1;
+                }
+                self.ws();
+                if self.s.get(self.i) == Some(&b'(') {
+                    self.args();
+                }
+                Arg::Other
+            }
+            _ => {
+                // .ENUM., $, *
+                self.i += 1;
+                while self.i < self.s.len() && !matches!(self.s[self.i], b',' | b')') {
+                    self.i += 1;
+                }
+                Arg::Other
+            }
+        }
+    }
+}
+
+fn entities(text: &str) -> HashMap<usize, Entity> {
+    let mut out = HashMap::new();
+    for r in records(text) {
+        let Some(rest) = r.strip_prefix('#') else {
+            continue;
+        };
+        let Some(eq) = rest.find('=') else { continue };
+        let Ok(id) = rest[..eq].trim().parse::<usize>() else {
+            continue;
+        };
+        let body = rest[eq + 1..].trim();
+        // complex entities ("( A() B() )") are units and the like: skipped
+        let Some(open) = body.find('(') else { continue };
+        let name = body[..open].trim();
+        if name.is_empty() {
+            continue;
+        }
+        let mut p = Parser {
+            s: body.as_bytes(),
+            i: open,
+        };
+        out.insert(
+            id,
+            Entity {
+                name: name.to_string(),
+                args: p.args(),
+            },
+        );
+    }
+    out
+}
+
+pub fn parse(text: &str) -> Result<Step, String> {
+    let e = entities(text);
+    // angles are radians unless the file converts them from degrees
+    let angle = if text.contains("'DEGREE'") {
+        std::f64::consts::PI / 180.0
+    } else {
+        1.0
+    };
+    let get = |id: &Arg, name: &str| -> Option<&Entity> {
+        match id {
+            Arg::Ref(r) => e.get(r).filter(|x| x.name == name),
+            _ => None,
+        }
+    };
+    let num = |a: &Arg| match a {
+        Arg::Num(v) => Some(*v),
+        _ => None,
+    };
+    let triple = |a: &Arg| -> Option<V3> {
+        match a {
+            Arg::List(v) if v.len() == 3 => Some([num(&v[0])?, num(&v[1])?, num(&v[2])?]),
+            _ => None,
+        }
+    };
+    let point = |a: &Arg| triple(&get(a, "CARTESIAN_POINT")?.args.get(1)?.clone());
+    let direction = |a: &Arg| Some(normalize(triple(get(a, "DIRECTION")?.args.get(1)?)?));
+    // (location, axis)
+    let placement = |a: &Arg| -> Option<(V3, V3)> {
+        let p = get(a, "AXIS2_PLACEMENT_3D")?;
+        Some((point(p.args.get(1)?)?, direction(p.args.get(2)?)?))
+    };
+    let surface = |a: &Arg| -> Option<Surface> {
+        let Arg::Ref(r) = a else { return None };
+        let s = e.get(r)?;
+        let (o, z) = placement(s.args.get(1)?)?;
+        let p = |i: usize| s.args.get(i).and_then(num);
+        Some(match s.name.as_str() {
+            "PLANE" => Surface::Plane {
+                origin: o,
+                normal: z,
+            },
+            "CYLINDRICAL_SURFACE" => Surface::Cylinder {
+                axis: z,
+                point: o,
+                radius: p(2)?,
+            },
+            "CONICAL_SURFACE" => {
+                // radius at the placement, widening along +axis
+                let (r, a) = (p(2)?, p(3)? * angle);
+                if a.is_nan() || a <= 0.0 {
+                    return None;
+                }
+                Surface::Cone {
+                    axis: z,
+                    apex: sub(o, scale(z, r / a.tan())),
+                    half_angle: a,
+                }
+            }
+            "SPHERICAL_SURFACE" => Surface::Sphere {
+                center: o,
+                radius: p(2)?,
+            },
+            "TOROIDAL_SURFACE" => Surface::Torus {
+                axis: z,
+                center: o,
+                major: p(2)?,
+                minor: p(3)?,
+            },
+            _ => return None,
+        })
+    };
+    let mut ids: Vec<&usize> = e.keys().collect();
+    ids.sort_unstable();
+    let mut faces = Vec::new();
+    for id in ids {
+        let x = &e[id];
+        if x.name == "ADVANCED_FACE" {
+            faces.push(x.args.get(2).and_then(surface));
+        }
+    }
+    if faces.is_empty() {
+        return Err("no ADVANCED_FACE".into());
+    }
+    Ok(Step { faces })
+}
+
+/// The surface scaled by `k` about the origin (unit conversion).
+pub fn scaled(s: Surface, k: f64) -> Surface {
+    match s {
+        Surface::Plane { origin, normal } => Surface::Plane {
+            origin: scale(origin, k),
+            normal,
+        },
+        Surface::Cylinder {
+            axis,
+            point,
+            radius,
+        } => Surface::Cylinder {
+            axis,
+            point: scale(point, k),
+            radius: radius * k,
+        },
+        Surface::Cone {
+            axis,
+            apex,
+            half_angle,
+        } => Surface::Cone {
+            axis,
+            apex: scale(apex, k),
+            half_angle,
+        },
+        Surface::Sphere { center, radius } => Surface::Sphere {
+            center: scale(center, k),
+            radius: radius * k,
+        },
+        Surface::Torus {
+            axis,
+            center,
+            major,
+            minor,
+        } => Surface::Torus {
+            axis,
+            center: scale(center, k),
+            major: major * k,
+            minor: minor * k,
+        },
+    }
+}

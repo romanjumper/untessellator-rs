@@ -67,6 +67,27 @@ deviation and truth scores against `ci/baseline.tsv`, and fails on anything wors
 script also runs the CLI on every part, in parallel with the tests, and checks what it writes. `.github/workflows/ci.yml` runs the same script.
 `AGENTS.md` has the rules, including when the baseline may be regenerated.
 
+## Deep CI: the gallery
+
+`gallery/` is the [Untessellator Gallery](https://github.com/h0witzer/Untessellator-Gallery) as a git submodule:
+185 CAD parts (ABC dataset parts meshed by Onshape, plus hand-painted ones), each a zip with the input STL and the
+original STEP. `ci/deep-check.sh` fetches it if needed, extracts the parts to `target/gallery/`, and runs
+`tests/gallery/` on them, every part on its own core:
+
+- **The truth** comes from the original STEP (`tests/gallery/step.rs` reads its faces' analytic surfaces). A
+  triangle belongs to the face whose surface holds all three of its corners, within 1e-5 of the diagonal.
+  Faces on one surface are told apart by connectivity; any the mesh joins are scored as one (`merged`).
+- **The scores** are those of `tests/truth.rs`: the clean and typed area shares, and the faces found whole. `counts`
+  is 1 when the groups are the original's faces exactly, by number and type: the gallery's own second criterion.
+- **The gate** compares every part with `ci/gallery-baseline.tsv` and fails on anything worse. Each run's table is
+  written to `target/gallery-report.tsv`.
+
+```sh
+ci/deep-check.sh                          # all parts, several minutes
+GALLERY_ONLY=00005663,p-00000378 ci/deep-check.sh   # some parts
+ci/deep-check.sh --update                 # regenerate the baseline (intended changes only)
+```
+
 ## Tests
 
 ```sh

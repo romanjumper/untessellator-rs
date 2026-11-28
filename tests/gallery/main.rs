@@ -1,0 +1,529 @@
+//! Deep CI: auto-paint against the Untessellator Gallery's parts library (the `gallery` submodule), each part scored
+//! face by face against its original CAD. Run it with `ci/deep-check.sh`, which extracts the parts first; ignored by
+//! a plain `cargo test`.
+//!
+//! The truth comes from each part's original STEP: a triangle belongs to the face whose analytic surface holds all
+//! three of its corners (Onshape's mesher puts every vertex on its face's surface). Faces lying on one surface (two
+//! coplanar faces, a cylinder in two halves) are told apart by connectivity; where the mesh joins them they are
+//! scored as one and counted under `merged`. Scores are those of tests/truth.rs: clean and typed area shares, and
+//! faces found whole. `counts` is 1 when the groups are exactly the original's faces by number and type, the
+//! gallery's own second criterion.
+//!
+//! Results are compared with ci/gallery-baseline.tsv: anything worse fails. After an intended change:
+//! `ci/deep-check.sh --update`, then commit the baseline diff with it.
+
+mod step;
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use untessellator::geom::*;
+use untessellator::mesh::Mesh;
+use untessellator::paint::{self, Painted};
+use untessellator::stl;
+use untessellator::surface::{Kind, Surface};
+
+/// Corner distance (x the diagonal) within which a triangle lies on a face's surface.
+const ON_FACE: f64 = 1e-5;
+/// Slack for float noise in shares.
+const SHARE_SLACK: f64 = 1e-3;
+
+const COLUMNS: [&str; 10] = [
+    "triangles",
+    "step_faces",
+    "faces",
+    "merged",
+    "labelled",
+    "groups",
+    "counts",
+    "clean",
+    "typed",
+    "whole",
+];
+
+type Row = BTreeMap<&'static str, f64>;
+
+struct Truth {
+    /// The true face of each triangle; usize::MAX when no face's surface holds it.
+    label: Vec<usize>,
+    kind: Vec<Kind>,
+    /// Faces in the STEP, and their types (None: not analytic).
+    step_faces: usize,
+    step_types: BTreeMap<Option<Kind>, usize>,
+    /// STEP faces joined to another on the same surface in the mesh, so scored as one.
+    merged: usize,
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
+}
+
+fn cache() -> PathBuf {
+    std::env::var_os("GALLERY_CACHE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root().join("target/gallery"))
+}
+
+fn baseline_path() -> PathBuf {
+    root().join("ci/gallery-baseline.tsv")
+}
+
+/// Two STEP surfaces are the same surface (to `tol`).
+fn same_surface(a: &Surface, b: &Surface, tol: f64) -> bool {
+    let par = |u: V3, v: V3| dot(u, v).abs() > 1.0 - 1e-9;
+    match (*a, *b) {
+        (
+            Surface::Plane { origin, normal },
+            Surface::Plane {
+                origin: o2,
+                normal: n2,
+            },
+        ) => par(normal, n2) && dot(sub(o2, origin), normal).abs() <= tol,
+        (
+            Surface::Cylinder {
+                axis,
+                point,
+                radius,
+            },
+            Surface::Cylinder {
+                axis: a2,
+                point: p2,
+                radius: r2,
+            },
+        ) => {
+            let d = sub(p2, point);
+            par(axis, a2)
+                && (radius - r2).abs() <= tol
+                && norm(sub(d, scale(axis, dot(d, axis)))) <= tol
+        }
+        (
+            Surface::Cone {
+                axis,
+                apex,
+                half_angle,
+            },
+            Surface::Cone {
+                axis: a2,
+                apex: p2,
+                half_angle: h2,
+            },
+        ) => {
+            dot(axis, a2) > 1.0 - 1e-9
+                && norm(sub(apex, p2)) <= tol
+                && (half_angle - h2).abs() < 1e-7
+        }
+        (
+            Surface::Sphere { center, radius },
+            Surface::Sphere {
+                center: c2,
+                radius: r2,
+            },
+        ) => norm(sub(center, c2)) <= tol && (radius - r2).abs() <= tol,
+        (
+            Surface::Torus {
+                axis,
+                center,
+                major,
+                minor,
+            },
+            Surface::Torus {
+                axis: a2,
+                center: c2,
+                major: m2,
+                minor: n2,
+            },
+        ) => {
+            par(axis, a2)
+                && norm(sub(center, c2)) <= tol
+                && (major - m2).abs() <= tol
+                && (minor - n2).abs() <= tol
+        }
+        _ => false,
+    }
+}
+
+/// Label every triangle with its face in the original STEP.
+fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
+    // the STEP's length unit against the STL's (the files say metres, the meshes are in millimetres): the factor
+    // that puts the most of a sample of triangles on some face's surface
+    let tol = ON_FACE * mesh.diagonal;
+    let hits = |k: f64| {
+        let surfaces: Vec<Surface> = step
+            .faces
+            .iter()
+            .flatten()
+            .map(|s| step::scaled(*s, k))
+            .collect();
+        (0..mesh.count)
+            .step_by((mesh.count / 300).max(1))
+            .filter(|&t| {
+                surfaces
+                    .iter()
+                    .any(|s| (0..3).all(|c| s.distance(mesh.corner(t, c)).abs() <= tol))
+            })
+            .count()
+    };
+    let k = [
+        1000.0,
+        1.0,
+        25.4,
+        10.0,
+        100.0,
+        0.1,
+        0.01,
+        0.001,
+        1.0 / 25.4,
+        1000.0 / 25.4,
+    ]
+    .into_iter()
+    .map(|k| (hits(k), k))
+    .fold((0, f64::NAN), |best, c| if c.0 > best.0 { c } else { best })
+    .1;
+    if k.is_nan() {
+        return Err("no unit puts the mesh on the STEP's surfaces".into());
+    }
+    let faces: Vec<Option<Surface>> = step
+        .faces
+        .iter()
+        .map(|f| f.map(|s| step::scaled(s, k)))
+        .collect();
+    let mut step_types = BTreeMap::new();
+    for f in &faces {
+        *step_types.entry(f.map(|s| s.kind())).or_insert(0) += 1;
+    }
+    // distinct surfaces, each with the faces lying on it
+    let mut surfaces: Vec<(Surface, usize)> = Vec::new();
+    for s in faces.iter().flatten() {
+        match surfaces.iter_mut().find(|(u, _)| same_surface(u, s, tol)) {
+            Some((_, n)) => *n += 1,
+            None => surfaces.push((*s, 1)),
+        }
+    }
+    // each triangle on the surface nearest all three corners
+    let mut on = vec![usize::MAX; mesh.count];
+    for (t, slot) in on.iter_mut().enumerate() {
+        let mut best = tol;
+        for (i, (s, _)) in surfaces.iter().enumerate() {
+            let mut d = 0.0f64;
+            for c in 0..3 {
+                d = d.max(s.distance(mesh.corner(t, c)).abs());
+                if d > best {
+                    break;
+                }
+            }
+            if d <= best {
+                best = d;
+                *slot = i;
+            }
+        }
+    }
+    // a surface's faces are its triangles' connected pieces
+    let mut label = vec![usize::MAX; mesh.count];
+    let mut kind = Vec::new();
+    let mut merged = 0;
+    let mut pieces = vec![0usize; surfaces.len()];
+    for s in 0..mesh.count {
+        if on[s] == usize::MAX || label[s] != usize::MAX {
+            continue;
+        }
+        let id = kind.len();
+        kind.push(surfaces[on[s]].0.kind());
+        pieces[on[s]] += 1;
+        label[s] = id;
+        let mut stack = vec![s];
+        while let Some(t) = stack.pop() {
+            for e in &mesh.adjacency[t] {
+                let u = e.neighbor;
+                if on[u] == on[s] && label[u] == usize::MAX {
+                    label[u] = id;
+                    stack.push(u);
+                }
+            }
+        }
+    }
+    for (i, (_, n)) in surfaces.iter().enumerate() {
+        merged += n.saturating_sub(pieces[i].max(1));
+    }
+    Ok(Truth {
+        label,
+        kind,
+        step_faces: faces.len(),
+        step_types,
+        merged,
+    })
+}
+
+/// tests/truth.rs's score over the labelled triangles, plus the gallery's count criterion.
+fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
+    let labelled: f64 = (0..mesh.count)
+        .filter(|&t| truth.label[t] != usize::MAX)
+        .map(|t| mesh.areas[t])
+        .sum();
+    let total: f64 = mesh.areas.iter().sum();
+    let mut face_area = vec![0.0; truth.kind.len()];
+    for t in 0..mesh.count {
+        if truth.label[t] != usize::MAX {
+            face_area[truth.label[t]] += mesh.areas[t];
+        }
+    }
+    let (mut clean, mut typed) = (0.0, 0.0);
+    let mut best_cover = vec![0.0f64; truth.kind.len()];
+    for g in &painted.groups {
+        let mut by_face: HashMap<usize, f64> = HashMap::new();
+        let mut area = 0.0;
+        for &t in &g.tris {
+            if truth.label[t] != usize::MAX {
+                *by_face.entry(truth.label[t]).or_default() += mesh.areas[t];
+                area += mesh.areas[t];
+            }
+        }
+        let Some((&face, &own)) = by_face
+            .iter()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap().then(b.0.cmp(a.0)))
+        else {
+            continue;
+        };
+        if g.kind == Some(truth.kind[face]) {
+            typed += area;
+            if own / area >= 0.9 {
+                clean += area;
+            }
+        }
+        best_cover[face] = best_cover[face].max(own / face_area[face]);
+    }
+    let mut ours = BTreeMap::new();
+    for g in &painted.groups {
+        *ours.entry(g.kind).or_insert(0usize) += 1;
+    }
+    let counts = painted.unpainted == 0 && ours == truth.step_types;
+    let mut row = Row::new();
+    row.insert("triangles", mesh.count as f64);
+    row.insert("step_faces", truth.step_faces as f64);
+    row.insert("faces", truth.kind.len() as f64);
+    row.insert("merged", truth.merged as f64);
+    row.insert("labelled", labelled / total);
+    row.insert("groups", painted.groups.len() as f64);
+    row.insert("counts", if counts { 1.0 } else { 0.0 });
+    row.insert("clean", clean / labelled);
+    row.insert("typed", typed / labelled);
+    row.insert(
+        "whole",
+        best_cover.iter().filter(|c| **c >= 0.9).count() as f64,
+    );
+    row
+}
+
+fn run_part(dir: &Path) -> Result<Row, String> {
+    let mesh = Mesh::new(stl::load(&dir.join("input.stl"))?);
+    let text = std::fs::read_to_string(dir.join("original.step")).map_err(|e| e.to_string())?;
+    let truth = label(&mesh, &step::parse(&text)?)?;
+    let painted = paint::auto_paint(&mesh, &mut |_, _| {});
+    Ok(score(&mesh, &painted, &truth))
+}
+
+fn read_baseline() -> BTreeMap<String, Row> {
+    let Ok(text) = std::fs::read_to_string(baseline_path()) else {
+        return BTreeMap::new();
+    };
+    let mut lines = text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+    let header: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
+    assert_eq!(
+        header.get(1..),
+        Some(&COLUMNS[..]),
+        "gallery baseline columns"
+    );
+    lines
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let row = COLUMNS
+                .iter()
+                .zip(&f[1..])
+                .map(|(k, v)| (*k, v.parse::<f64>().unwrap()))
+                .collect();
+            (f[0].to_string(), row)
+        })
+        .collect()
+}
+
+fn table(rows: &BTreeMap<String, Result<Row, String>>, header: &str) -> String {
+    let mut s = String::from(header);
+    let _ = writeln!(s, "part\t{}", COLUMNS.join("\t"));
+    for (name, row) in rows {
+        match row {
+            Ok(row) => {
+                let cells: Vec<String> = COLUMNS.iter().map(|k| format!("{}", row[k])).collect();
+                let _ = writeln!(s, "{name}\t{}", cells.join("\t"));
+            }
+            Err(e) => {
+                let _ = writeln!(s, "# {name}\terror: {e}");
+            }
+        }
+    }
+    s
+}
+
+/// Each way `cur` is worse than `base`; counts that changed without being worse are notes.
+fn compare(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &mut Vec<String>) {
+    let line = |k: &str| format!("{name}: {k} {} -> {}", base[k], cur[k]);
+    for k in ["triangles", "step_faces", "faces", "merged"] {
+        if base[k] != cur[k] {
+            worse.push(line(k) + " (the truth changed)");
+        }
+    }
+    if (base["labelled"] - cur["labelled"]).abs() > 1e-9 {
+        worse.push(line("labelled") + " (the truth changed)");
+    }
+    if cur["whole"] < base["whole"] {
+        worse.push(line("whole") + " (fewer faces found whole)");
+    } else if cur["whole"] > base["whole"] {
+        notes.push(line("whole") + " (better)");
+    }
+    if cur["counts"] < base["counts"] {
+        worse.push(line("counts") + " (no longer the original's faces)");
+    } else if cur["counts"] > base["counts"] {
+        notes.push(line("counts") + " (now the original's faces)");
+    }
+    for k in ["clean", "typed"] {
+        if cur[k] < base[k] - SHARE_SLACK {
+            worse.push(line(k) + " (lower)");
+        } else if cur[k] > base[k] + SHARE_SLACK {
+            notes.push(line(k) + " (better)");
+        }
+    }
+    if base["groups"] != cur["groups"] {
+        notes.push(line("groups"));
+    }
+}
+
+#[test]
+#[ignore = "deep CI: run ci/deep-check.sh"]
+fn gallery_against_the_baseline() {
+    let dir = cache();
+    let only = std::env::var("GALLERY_ONLY").ok();
+    let mut parts: Vec<(u64, String)> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e} (run ci/deep-check.sh)", dir.display()))
+        .filter_map(|d| d.ok())
+        .filter(|d| d.path().join("input.stl").exists())
+        .map(|d| {
+            let size = std::fs::metadata(d.path().join("input.stl")).map_or(0, |m| m.len());
+            (size, d.file_name().to_string_lossy().into_owned())
+        })
+        .filter(|(_, n)| {
+            only.as_ref()
+                .is_none_or(|o| o.split(',').any(|o| n.contains(o)))
+        })
+        .collect();
+    assert!(!parts.is_empty(), "no parts in {}", dir.display());
+    // largest first, so the long ones do not finish last
+    parts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let workers = std::env::var("GALLERY_JOBS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+        .clamp(1, parts.len());
+    let started = std::time::Instant::now();
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let results = Mutex::new(BTreeMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some((_, name)) = parts.get(i) else { break };
+                let t = std::time::Instant::now();
+                let r = run_part(&dir.join(name));
+                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                match &r {
+                    Ok(row) => eprintln!(
+                        "[{n:>3}/{}] {name:<16} {:>6} tris {:>4} faces {:>4} groups  whole {:>4}  clean {:5.1}%  {}{:.1} s",
+                        parts.len(),
+                        row["triangles"],
+                        row["faces"],
+                        row["groups"],
+                        row["whole"],
+                        100.0 * row["clean"],
+                        if row["counts"] == 1.0 { "counts ok  " } else { "" },
+                        t.elapsed().as_secs_f64()
+                    ),
+                    Err(e) => eprintln!("[{n:>3}/{}] {name:<16} error: {e}", parts.len()),
+                }
+                results.lock().unwrap().insert(name.clone(), r);
+            });
+        }
+    });
+    let results = results.into_inner().unwrap();
+
+    // totals
+    let ok: Vec<&Row> = results.values().filter_map(|r| r.as_ref().ok()).collect();
+    let sum = |k: &str| ok.iter().map(|r| r[k]).sum::<f64>();
+    println!(
+        "\n{} parts in {:.0} s: {} faces found whole of {} ({:.1}%), {} parts painted face for face, mean clean {:.1}%, \
+         typed {:.1}%, {} errors",
+        results.len(),
+        started.elapsed().as_secs_f64(),
+        sum("whole"),
+        sum("faces"),
+        100.0 * sum("whole") / sum("faces"),
+        sum("counts"),
+        100.0 * sum("clean") / ok.len() as f64,
+        100.0 * sum("typed") / ok.len() as f64,
+        results.len() - ok.len()
+    );
+    let header = "# Deep CI baseline for tests/gallery (the gallery submodule's parts against their original STEP):\n\
+                  # shares of the labelled area; whole and faces are faces, counts 1 when groups match the STEP's faces by\n\
+                  # number and type. Regenerate only for an intended change: ci/deep-check.sh --update\n";
+    let report = root().join("target/gallery-report.tsv");
+    let _ = std::fs::write(&report, table(&results, header));
+    println!("this run: {}", report.display());
+
+    let errors: Vec<String> = results
+        .iter()
+        .filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}")))
+        .collect();
+    if std::env::var_os("UPDATE_BASELINE").is_some() {
+        assert!(
+            only.is_none(),
+            "not writing a baseline from a GALLERY_ONLY run"
+        );
+        assert!(
+            errors.is_empty(),
+            "parts failed, not writing a baseline:\n{}",
+            errors.join("\n")
+        );
+        std::fs::write(baseline_path(), table(&results, header)).unwrap();
+        println!("wrote {}", baseline_path().display());
+        return;
+    }
+    let base = read_baseline();
+    let (mut worse, mut notes) = (errors, Vec::new());
+    for (name, r) in &results {
+        let Ok(row) = r else { continue };
+        match base.get(name) {
+            Some(b) => compare(name, b, row, &mut worse, &mut notes),
+            None => worse.push(format!("{name}: not in the baseline")),
+        }
+    }
+    if only.is_none() {
+        for name in base.keys().filter(|n| !results.contains_key(*n)) {
+            worse.push(format!("{name}: in the baseline but not in the gallery"));
+        }
+    }
+    if !notes.is_empty() {
+        println!(
+            "\n{} change(s), not worse:\n  {}",
+            notes.len(),
+            notes.join("\n  ")
+        );
+    }
+    assert!(
+        worse.is_empty(),
+        "\n{} regression(s) against ci/gallery-baseline.tsv:\n  {}\nIf the change is intended, regenerate with \
+         ci/deep-check.sh --update and commit the baseline diff.\n",
+        worse.len(),
+        worse.join("\n  ")
+    );
+}

@@ -51,6 +51,21 @@ deterministic, so a changed count always means changed behaviour.
 - Never loosen the tolerances in `tests/regression.rs` (`SHARE_SLACK`, `DEV_FACTOR`, `DEV_FLOOR`) or
   `tests/truth.rs` to pass.
 
+## Deep CI: the gallery
+
+`ci/deep-check.sh` paints every part of the Untessellator Gallery (the `gallery` git submodule, 185 CAD parts) and
+scores each face by face against its original STEP, against `ci/gallery-baseline.tsv`. It takes minutes, so it is
+not part of `ci/check.sh`.
+
+- Run it before pushing any change to the painting or fitting (`src/paint.rs`, `src/grow.rs`, `src/fit.rs`,
+  `src/surface.rs`, `src/mesh.rs`), as well as `ci/check.sh`. It must end with `Deep CI passed`.
+- The baseline follows the same rules as `ci/baseline.tsv`: never edit it by hand, regenerate it
+  (`ci/deep-check.sh --update`) only for an intended change, commit it with that change, and get the user's
+  approval for a trade-off.
+- `GALLERY_ONLY=<id>,<id> ci/deep-check.sh` runs some parts while iterating (it never writes the baseline).
+- Don't modify `gallery/`. Moving the submodule to a newer gallery commit is a change of its own: bump it, run
+  `ci/deep-check.sh --update`, and commit both together, saying which parts were added or removed.
+
 ## Test data
 
 - Don't modify files in `testdata/`.
