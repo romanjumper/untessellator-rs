@@ -1,0 +1,149 @@
+//! untessellator: auto-paint an STL into face groups and fit each an analytic surface.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
+use untessellator::{deviation, export, mesh::Mesh, paint, stl};
+
+const USAGE: &str = "\
+Usage: untessellator <input.stl> [-o <dir>] [--no-html] [-q]
+
+Auto-paints the mesh into face groups (planes, cylinders, cones, spheres, tori; the rest freeform) and writes:
+  <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
+  <dir>/<name>.json   every group's type, surface parameters and fit quality
+  <dir>/<name>.html   a self-contained viewer of both (open it in a browser)
+
+Options:
+  -o, --out <dir>   where to write (default: the input's directory)
+  --no-html         skip the HTML viewer
+  -q, --quiet       no progress or summary on stderr
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (mut input, mut out_dir, mut html, mut quiet) =
+        (None::<PathBuf>, None::<PathBuf>, true, false);
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "-o" | "--out" => {
+                i += 1;
+                let Some(d) = args.get(i) else {
+                    eprint!("-o needs a directory\n\n{USAGE}");
+                    return ExitCode::from(2);
+                };
+                out_dir = Some(PathBuf::from(d));
+            }
+            "--no-html" => html = false,
+            "-q" | "--quiet" => quiet = true,
+            a if a.starts_with('-') => {
+                eprint!("unknown option {a}\n\n{USAGE}");
+                return ExitCode::from(2);
+            }
+            a => {
+                if input.is_some() {
+                    eprint!("one input file only\n\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+                input = Some(PathBuf::from(a));
+            }
+        }
+        i += 1;
+    }
+    let Some(input) = input else {
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    match run(&input, out_dir.as_deref(), html, quiet) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(input: &Path, out_dir: Option<&Path>, html: bool, quiet: bool) -> Result<(), String> {
+    let started = Instant::now();
+    let positions = stl::load(input)?;
+    if positions.is_empty() {
+        return Err(format!("{}: no triangles", input.display()));
+    }
+    let mesh = Mesh::new(positions);
+    if !quiet {
+        eprintln!("{}: {} triangles", input.display(), mesh.count);
+    }
+    let mut last = Instant::now();
+    let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let painted = paint::auto_paint(&mesh, &mut |done, of| {
+        if !quiet && tty && last.elapsed().as_millis() > 500 {
+            eprint!(
+                "\rauto-paint: {:>5.1}% painted",
+                100.0 * done as f64 / of.max(1) as f64
+            );
+            last = Instant::now();
+        }
+    });
+    let secs = started.elapsed().as_secs_f64();
+    if !quiet && tty {
+        eprint!("\r\x1b[K");
+    }
+
+    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("part");
+    let name = input.file_name().and_then(|s| s.to_str()).unwrap_or("part");
+    let dir = out_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| input.parent().map(Path::to_path_buf).unwrap_or_default());
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dev = deviation::measure(&mesh, &painted);
+    let report = export::report_json(name, &mesh, &painted, &dev, secs);
+    let glb = export::glb(&mesh, &painted, &dev);
+    let write = |ext: &str, data: &[u8]| {
+        let p = dir.join(format!("{stem}.{ext}"));
+        std::fs::write(&p, data).map_err(|e| format!("{}: {e}", p.display()))?;
+        Ok::<PathBuf, String>(p)
+    };
+    let mut written = vec![write("glb", &glb)?, write("json", report.as_bytes())?];
+    if html {
+        written.push(write(
+            "html",
+            export::viewer_html(name, &glb, &report, &painted).as_bytes(),
+        )?);
+    }
+
+    if !quiet {
+        let mut counts = [0usize; 6];
+        for g in &painted.groups {
+            counts[g.kind.map_or(5, |k| k.rank())] += 1;
+        }
+        eprintln!(
+            "{} groups in {:.2} s: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} freeform{}",
+            painted.groups.len(),
+            secs,
+            counts[0],
+            counts[1],
+            counts[2],
+            counts[3],
+            counts[4],
+            counts[5],
+            if painted.unpainted > 0 { format!("; {} triangles unpainted", painted.unpainted) } else { String::new() }
+        );
+        eprintln!(
+            "deviation (x diagonal): worst {:.1e}, RMS {:.1e}; area on its surface {:.1}%, doubtful {:.1}%, likely wrong {:.1}%, no surface {:.1}%",
+            dev.worst_rel,
+            dev.rms_rel,
+            100.0 * dev.share[0],
+            100.0 * dev.share[1],
+            100.0 * dev.share[2],
+            100.0 * dev.share[3]
+        );
+        for p in written {
+            eprintln!("wrote {}", p.display());
+        }
+    }
+    Ok(())
+}

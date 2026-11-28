@@ -1,0 +1,94 @@
+# untessellator-rs
+
+Untessellator's geometry in Rust, as a command-line tool. It loads an STL, auto-paints it into face groups, and fits
+each group an analytic surface: plane, cylinder, cone, sphere or torus. A group that no surface fits exactly is
+labelled freeform.
+
+It is a port of the studio's JavaScript, without its learned models. No dependencies beyond the Rust standard library.
+
+## Use
+
+```sh
+cargo build --release
+./target/release/untessellator testdata/SampleBracket.stl -o out
+```
+
+This writes three files to `out/`:
+
+| File | What it holds |
+|---|---|
+| `SampleBracket.glb` | The part as glTF binary, one coloured node per face group, named like `Cylinder 3`. Its `extras` hold the group id and type, and each corner carries `_LEVEL`, its deviation level. Any glTF viewer opens it. |
+| `SampleBracket.json` | Every group's type, triangle count, area, surface parameters and deviation, plus the part's deviation summary. |
+| `SampleBracket.html` | A self-contained viewer embedding both. Orbit the part, colour it by group, type, fit verdict or deviation heat map (open with `#fit` or `#deviation` to start there), and click a face or a list row to see the group's surface. It loads three.js from jsDelivr. |
+
+Options: `-o <dir>` (default: next to the input), `--no-html`, `-q`.
+
+## Deviation
+
+`deviation.rs` ports the studio's deviation views (`studio.js` `measureTriangle`, `deviationBand`). Every corner's
+distance from its group's surface is divided by the part's diagonal, so parts of any size compare.
+
+- **Per corner:** log10 of that distance, the heat map's level (one colour stop per decade from 1e-7).
+- **Per group:** max, RMS, 95th percentile and mean over its distinct vertices, and a verdict from its farthest one:
+  *on its surface* up to 1e-5 × the diagonal, *doubtful* up to 1e-3, *likely wrong* past that (the export
+  check's bars), *no surface* for freeform.
+- **Per part:** the area share in each verdict, the worst corner, and the area-weighted RMS.
+
+## What is ported
+
+| Rust | From (Untessellator `js/`) |
+|---|---|
+| `mesh.rs`: welding, edge pairing, dihedral adjacency, facet curvature | `meshCore.js`, `bodies.js` (`pairEdges`), `curvature.js` |
+| `fit.rs`: the five fitters, Levenberg–Marquardt refinement with Cauchy weights, start selection, the simplest-first classifier | `gaussMap.js` |
+| `grow.rs`: crease barriers, low-poly tolerances, grow and refit | `regionGrow.js` (`paintFrom`) |
+| `deviation.rs`: corner levels, group verdicts | `studio/studio.js` |
+| `paint.rs`: seed coherence and order, the auto-paint loop, island absorption, final typing, the click's second opinion | `autoPaint.js`, `seedFeatures.js`, `paintCore.js` |
+
+## Differences from the studio
+
+- **No learned models.** Each fill is typed by fitting the 24 triangles around its seed (12 if that is freeform),
+  not by the seed-fill model. Growth has no learned face boundary and no refiner.
+- **Exactness trim.** After each fill, on a CAD mesh whose vertices lie on their surfaces, triangles with a vertex
+  well off the fitted surface are left for another fill. This stands in for the learned boundary. Without it, a
+  flat strip running tangentially into a large fillet was taken by the fillet's cylinder, and the wall's plane took
+  the fillet's first row.
+- **Freeform faces.** On a part whose area is mostly in exact groups, a group further than 1e-4 of the diagonal from
+  its surface is labelled freeform. On the watch stand this gives 11 such groups; its STEP has 13 B-spline faces.
+  The studio's freeform merge (joining a B-spline face's pieces) and its learned group typer are not ported.
+
+## CI
+
+`ci/check.sh` is the gate to run before every push. It checks the test data checksums, formatting, a build with
+warnings as errors, and the tests, including `tests/regression.rs`. That test compares every part's group counts,
+deviation and truth scores against `ci/baseline.tsv`, and fails on anything worse or any changed count. The
+script then runs the CLI on every part and checks what it writes. `.github/workflows/ci.yml` runs the same script.
+`AGENTS.md` has the rules, including when the baseline may be regenerated.
+
+## Tests
+
+```sh
+cargo test --release -- --nocapture
+```
+
+- `tests/fits.rs`: each fitter on an exact tessellation of its own primitive, posed off the axes. It checks the
+  parameters come back and that the classifier names the type.
+- `tests/truth.rs`: auto-paint on the labelled meshes in `testdata/` (`*.truth.json` gives every triangle's true face
+  and each face's type). Every face must be found whole, with the right type.
+
+Deviation is × the diagonal; *on* is the area share whose group is on its surface.
+
+| Part | Faces | Groups | Clean | Worst dev. | RMS dev. | On | Seconds |
+|---|---|---|---|---|---|---|---|
+| tangent-fillet | 4 | 4 | 100% | 1.9e-8 | 4.9e-9 | 100% | 0.5 |
+| ball-seat | 3 | 3 | 100% | 1.3e-8 | 5.4e-9 | 100% | 0.4 |
+| cone-sweep | 10 | 10 | 100% | 1.7e-8 | 4.3e-9 | 100% | 4.9 |
+| countersunk-plate | 5 | 5 | 100% | 1.7e-8 | 4.2e-9 | 100% | 1.9 |
+| strip-fillet-A (synthetic) | 3 | 3 | 100% | 1.3e-8 | 3.7e-9 | 100% | 0.3 |
+| strip-fillet-C (synthetic) | 3 | 3 | 100% | 1.2e-8 | 3.1e-9 | 100% | 0.3 |
+
+`testdata/` also holds two parts without labels:
+
+| Part | Triangles | Groups | Worst dev. | RMS dev. | On | Doubtful | No surface | Seconds |
+|---|---|---|---|---|---|---|---|---|
+| SampleBracket | 1,500 | 24 | 6.0e-8 | 4.3e-9 | 100% | 0% | 0% | 0.7 |
+| Galaxy watch stand | 13,700 | 98 | 7.2e-5 | 6.7e-7 | 65.3% | 0.6% | 34.1% | 9.9 |

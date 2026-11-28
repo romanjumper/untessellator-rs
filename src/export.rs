@@ -1,0 +1,629 @@
+//! Output: a glTF binary (one node per face group, coloured), a JSON report of every group's surface, and a
+//! self-contained HTML viewer embedding both (three.js from a CDN).
+
+use crate::deviation::{Deviation, DOUBT_DEV, PREFLIGHT_DEV};
+use crate::geom::*;
+use crate::mesh::Mesh;
+use crate::paint::{Group, Painted};
+use crate::surface::{Kind, Surface};
+use std::fmt::Write as _;
+
+/// Colour of a group: hues spread by the golden angle, so neighbours differ.
+pub fn group_rgb(id: usize) -> [f64; 3] {
+    let h = (id as f64 * 137.508).rem_euclid(360.0);
+    hsl(h, 0.62, 0.58)
+}
+
+/// Colour of a type (the studio's filament palette, roughly).
+pub fn type_rgb(kind: Option<Kind>) -> [f64; 3] {
+    match kind {
+        Some(Kind::Plane) => [0.47, 0.37, 0.93],
+        Some(Kind::Cylinder) => [0.11, 0.67, 0.58],
+        Some(Kind::Cone) => [0.62, 0.35, 0.85],
+        Some(Kind::Sphere) => [0.98, 0.76, 0.20],
+        Some(Kind::Torus) => [0.95, 0.35, 0.48],
+        None => [0.96, 0.55, 0.25],
+    }
+}
+
+fn hsl(h: f64, s: f64, l: f64) -> [f64; 3] {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match (h / 60.0) as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [r + m, g + m, b + m]
+}
+
+pub fn group_name(g: &Group) -> String {
+    let t = g.kind.map_or("Freeform", |k| match k {
+        Kind::Plane => "Plane",
+        Kind::Cylinder => "Cylinder",
+        Kind::Cone => "Cone",
+        Kind::Sphere => "Sphere",
+        Kind::Torus => "Torus",
+    });
+    format!("{t} {}", g.id + 1)
+}
+
+// ── JSON ────────────────────────────────────────────────────────────────────
+
+fn num(x: f64) -> String {
+    if x.is_finite() {
+        // 10 significant digits, written as briefly as they allow
+        format!("{:.9e}", x)
+            .parse::<f64>()
+            .map(|v| format!("{v}"))
+            .unwrap_or_else(|_| format!("{x}"))
+    } else {
+        "null".into()
+    }
+}
+fn v3(a: V3) -> String {
+    format!("[{},{},{}]", num(a[0]), num(a[1]), num(a[2]))
+}
+fn esc(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn surface_json(s: &Surface) -> String {
+    match *s {
+        Surface::Plane { origin, normal } => {
+            format!("{{\"origin\":{},\"normal\":{}}}", v3(origin), v3(normal))
+        }
+        Surface::Cylinder {
+            axis,
+            point,
+            radius,
+        } => format!(
+            "{{\"axis\":{},\"point\":{},\"radius\":{}}}",
+            v3(axis),
+            v3(point),
+            num(radius)
+        ),
+        Surface::Cone {
+            axis,
+            apex,
+            half_angle,
+        } => format!(
+            "{{\"axis\":{},\"apex\":{},\"halfAngleDeg\":{}}}",
+            v3(axis),
+            v3(apex),
+            num(half_angle.to_degrees())
+        ),
+        Surface::Sphere { center, radius } => {
+            format!("{{\"center\":{},\"radius\":{}}}", v3(center), num(radius))
+        }
+        Surface::Torus {
+            axis,
+            center,
+            major,
+            minor,
+        } => format!(
+            "{{\"axis\":{},\"center\":{},\"majorRadius\":{},\"minorRadius\":{}}}",
+            v3(axis),
+            v3(center),
+            num(major),
+            num(minor)
+        ),
+    }
+}
+
+pub fn report_json(
+    name: &str,
+    mesh: &Mesh,
+    painted: &Painted,
+    dev: &Deviation,
+    secs: f64,
+) -> String {
+    let mut counts = [0usize; 6];
+    for g in &painted.groups {
+        counts[g.kind.map_or(5, |k| k.rank())] += 1;
+    }
+    let mut s = String::new();
+    let _ = write!(
+        s,
+        "{{\n  \"input\": \"{}\",\n  \"triangles\": {},\n  \"diagonal\": {},\n  \"seconds\": {},\n  \"fills\": {},\n  \"secondOpinions\": {},\n  \"absorbed\": {},\n  \"unpainted\": {},\n",
+        esc(name),
+        mesh.count,
+        num(mesh.diagonal),
+        num((secs * 1000.0).round() / 1000.0),
+        painted.fills,
+        painted.second_opinions,
+        painted.absorbed,
+        painted.unpainted
+    );
+    let _ = write!(
+        s,
+        "  \"types\": {{\"plane\":{},\"cylinder\":{},\"cone\":{},\"sphere\":{},\"torus\":{},\"freeform\":{}}},\n",
+        counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]
+    );
+    // the part's deviation: area shares by verdict, its farthest corner and RMS, x the diagonal, and the bars
+    let _ = write!(
+        s,
+        "  \"deviation\": {{\"on\":{},\"maybe\":{},\"off\":{},\"none\":{},\"worstRel\":{},\"rmsRel\":{},\"onBar\":{},\"offBar\":{}}},\n  \"groups\": [\n",
+        num(dev.share[0]),
+        num(dev.share[1]),
+        num(dev.share[2]),
+        num(dev.share[3]),
+        num(dev.worst_rel),
+        num(dev.rms_rel),
+        PREFLIGHT_DEV,
+        DOUBT_DEV
+    );
+    for (i, g) in painted.groups.iter().enumerate() {
+        let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
+        let _ = write!(
+            s,
+            "    {{\"id\":{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{}}}{}\n",
+            g.id,
+            esc(&group_name(g)),
+            g.kind.map_or("null".to_string(), |k| format!("\"{}\"", k.name())),
+            g.typed_by,
+            g.tris.len(),
+            num(area),
+            g.fit.map_or("null".to_string(), |f| surface_json(&f.surface)),
+            g.fit.map_or("null".to_string(), |f| num(f.residual)),
+            group_deviation_json(&dev.groups[i]),
+            if i + 1 < painted.groups.len() { "," } else { "" }
+        );
+    }
+    s.push_str("  ]\n}\n");
+    s
+}
+
+fn group_deviation_json(d: &crate::deviation::GroupDeviation) -> String {
+    format!(
+        "{{\"verdict\":\"{}\",\"max\":{},\"rms\":{},\"p95\":{},\"mean\":{},\"maxRel\":{}}}",
+        d.verdict.name(),
+        num(d.max),
+        num(d.rms),
+        num(d.p95),
+        num(d.mean),
+        num(d.max_rel)
+    )
+}
+
+// ── glTF binary ─────────────────────────────────────────────────────────────
+
+/// One node per group (named, with its type and id in `extras`), flat-shaded, coloured by group; unpainted facets
+/// in a grey node of their own. Each corner carries `_LEVEL`: log10 of its distance from its group's surface, x the
+/// diagonal (deviation::measure; -100 off any surface), for a deviation heat map.
+pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
+    let mut parts: Vec<(String, String, [f64; 3], Vec<usize>)> = painted
+        .groups
+        .iter()
+        .map(|g| {
+            let extras = format!(
+                "{{\"group\":{},\"type\":{},\"triangles\":{}}}",
+                g.id,
+                g.kind
+                    .map_or("null".into(), |k| format!("\"{}\"", k.name())),
+                g.tris.len()
+            );
+            (group_name(g), extras, group_rgb(g.id), g.tris.clone())
+        })
+        .collect();
+    let left: Vec<usize> = (0..mesh.count).filter(|&t| painted.owner[t] < 0).collect();
+    if !left.is_empty() {
+        parts.push((
+            "Unpainted".into(),
+            "{\"group\":null,\"type\":\"unpainted\"}".into(),
+            [0.6, 0.6, 0.62],
+            left,
+        ));
+    }
+
+    let mut bin: Vec<u8> = Vec::new();
+    let (mut views, mut accessors, mut meshes, mut nodes, mut materials) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (i, (name, extras, rgb, tris)) in parts.iter().enumerate() {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        let pos_offset = bin.len();
+        for &t in tris {
+            for k in 0..3 {
+                let p = mesh.corner(t, k);
+                for a in 0..3 {
+                    let v = p[a] as f32;
+                    lo[a] = lo[a].min(v as f64);
+                    hi[a] = hi[a].max(v as f64);
+                    bin.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
+        let pos_len = bin.len() - pos_offset;
+        let nrm_offset = bin.len();
+        for &t in tris {
+            let n = if mesh.degenerate[t] {
+                [0.0, 0.0, 1.0]
+            } else {
+                mesh.normals[t]
+            };
+            for _ in 0..3 {
+                for a in 0..3 {
+                    bin.extend_from_slice(&(n[a] as f32).to_le_bytes());
+                }
+            }
+        }
+        let nrm_len = bin.len() - nrm_offset;
+        let lvl_offset = bin.len();
+        for &t in tris {
+            for k in 0..3 {
+                bin.extend_from_slice(&dev.levels[t * 3 + k].to_le_bytes());
+            }
+        }
+        let lvl_len = bin.len() - lvl_offset;
+        let count = tris.len() * 3;
+        views.push(format!("{{\"buffer\":0,\"byteOffset\":{pos_offset},\"byteLength\":{pos_len},\"target\":34962}}"));
+        views.push(format!("{{\"buffer\":0,\"byteOffset\":{nrm_offset},\"byteLength\":{nrm_len},\"target\":34962}}"));
+        views.push(format!("{{\"buffer\":0,\"byteOffset\":{lvl_offset},\"byteLength\":{lvl_len},\"target\":34962}}"));
+        accessors.push(format!(
+            "{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\",\"min\":[{},{},{}],\"max\":[{},{},{}]}}",
+            3 * i,
+            lo[0] as f32,
+            lo[1] as f32,
+            lo[2] as f32,
+            hi[0] as f32,
+            hi[1] as f32,
+            hi[2] as f32
+        ));
+        accessors.push(format!(
+            "{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\"}}",
+            3 * i + 1
+        ));
+        accessors.push(format!(
+            "{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"SCALAR\"}}",
+            3 * i + 2
+        ));
+        materials.push(format!(
+            "{{\"name\":\"{}\",\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{},{},{},1],\"metallicFactor\":0.0,\"roughnessFactor\":0.7}},\"doubleSided\":true}}",
+            esc(name),
+            srgb_to_linear(rgb[0]),
+            srgb_to_linear(rgb[1]),
+            srgb_to_linear(rgb[2])
+        ));
+        meshes.push(format!(
+            "{{\"name\":\"{}\",\"primitives\":[{{\"attributes\":{{\"POSITION\":{},\"NORMAL\":{},\"_LEVEL\":{}}},\"material\":{i},\"mode\":4}}]}}",
+            esc(name),
+            3 * i,
+            3 * i + 1,
+            3 * i + 2
+        ));
+        nodes.push(format!(
+            "{{\"name\":\"{}\",\"mesh\":{i},\"extras\":{extras}}}",
+            esc(name)
+        ));
+    }
+    let node_ids: Vec<String> = (0..nodes.len()).map(|i| i.to_string()).collect();
+    let json = format!(
+        "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"untessellator-rs\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[{}]}}],\"nodes\":[{}],\"meshes\":[{}],\"materials\":[{}],\"accessors\":[{}],\"bufferViews\":[{}],\"buffers\":[{{\"byteLength\":{}}}]}}",
+        node_ids.join(","),
+        nodes.join(","),
+        meshes.join(","),
+        materials.join(","),
+        accessors.join(","),
+        views.join(","),
+        bin.len()
+    );
+    let mut json = json.into_bytes();
+    while json.len() % 4 != 0 {
+        json.push(b' ');
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let total = 12 + 8 + json.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&json);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"BIN\0");
+    out.extend_from_slice(&bin);
+    out
+}
+
+fn srgb_to_linear(c: f64) -> String {
+    let v = if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    };
+    format!("{:.4}", v)
+}
+
+// ── HTML viewer ─────────────────────────────────────────────────────────────
+
+pub fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity((data.len() + 2) / 3 * 4);
+    for c in data.chunks(3) {
+        let b = [c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        s.push(T[(n >> 18) as usize & 63] as char);
+        s.push(T[(n >> 12) as usize & 63] as char);
+        s.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        s.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    s
+}
+
+/// A page that shows the part, its groups coloured by group or by type, and the group list with each surface.
+pub fn viewer_html(title: &str, glb: &[u8], report: &str, painted: &Painted) -> String {
+    let type_colors: Vec<String> = [
+        Some(Kind::Plane),
+        Some(Kind::Cylinder),
+        Some(Kind::Cone),
+        Some(Kind::Sphere),
+        Some(Kind::Torus),
+        None,
+    ]
+    .iter()
+    .map(|k| {
+        let c = type_rgb(*k);
+        format!(
+            "\"{}\":[{:.3},{:.3},{:.3}]",
+            k.map_or("freeform", |k| k.name()),
+            c[0],
+            c[1],
+            c[2]
+        )
+    })
+    .collect();
+    let _ = painted;
+    VIEWER
+        .replace("__TITLE__", &esc_html(title))
+        .replace("__GLB__", &base64(glb))
+        .replace("__REPORT__", &report.replace("</", "<\\/"))
+        .replace("__TYPECOLORS__", &format!("{{{}}}", type_colors.join(",")))
+}
+
+fn esc_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+const VIEWER: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__ · face groups</title>
+<style>
+  :root { --bg: #1c1626; --panel: #261e33; --line: #3a3048; --text: #ece6f5; --dim: #a79cb8; --hi: #ffc685; }
+  @media (prefers-color-scheme: light) { :root { --bg: #f4f1f8; --panel: #ffffff; --line: #ddd5e8; --text: #241b31; --dim: #6c6080; --hi: #c2410c; } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, sans-serif; }
+  .app { display: grid; grid-template-columns: 1fr 360px; height: 100%; }
+  #view { position: relative; min-height: 0; }
+  canvas { display: block; width: 100%; height: 100%; }
+  aside { background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  header { padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  .meta { color: var(--dim); }
+  .seg { display: inline-flex; margin-top: 10px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { background: none; border: 0; color: var(--text); padding: 5px 12px; cursor: pointer; font: inherit; }
+  .seg button[aria-pressed="true"] { background: var(--line); }
+  ul { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; }
+  li { padding: 7px 16px; border-bottom: 1px solid var(--line); cursor: pointer; display: grid; grid-template-columns: 14px 1fr auto; gap: 8px; align-items: center; }
+  li:hover, li.on { background: color-mix(in srgb, var(--hi) 14%, transparent); }
+  .sw { width: 12px; height: 12px; border-radius: 3px; }
+  .num { color: var(--dim); font-variant-numeric: tabular-nums; }
+  .detail { grid-column: 2 / 4; color: var(--dim); font-size: 12px; display: none; white-space: pre-wrap; }
+  li.on .detail { display: block; }
+  .legend { margin-top: 10px; color: var(--dim); font-size: 12px; }
+  .ramp { height: 10px; border-radius: 3px; margin: 4px 0 2px; }
+  .ticks { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+  .key { display: grid; grid-template-columns: 12px 1fr auto; gap: 6px 8px; align-items: center; margin-top: 4px; }
+  .v { font-weight: 600; }
+  .hint { position: absolute; left: 12px; bottom: 10px; color: var(--dim); font-size: 12px; }
+  @media (max-width: 760px) { .app { grid-template-columns: 1fr; grid-template-rows: 60vh auto; } aside { border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }</script>
+</head>
+<body>
+<div class="app">
+  <div id="view"><div class="hint">Drag: orbit · Right-drag: pan · Wheel: zoom · Click a face: select its group</div></div>
+  <aside>
+    <header>
+      <h1>__TITLE__</h1>
+      <div class="meta" id="meta"></div>
+      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button></div>
+      <div class="legend" id="legend" hidden></div>
+    </header>
+    <ul id="list"></ul>
+  </aside>
+</div>
+<script type="application/json" id="report">__REPORT__</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const report = JSON.parse(document.getElementById('report').textContent);
+const TYPE_COLORS = __TYPECOLORS__;
+const glb = Uint8Array.from(atob('__GLB__'), (c) => c.charCodeAt(0)).buffer;
+
+const view = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+view.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 1e7);
+const controls = new OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x404050, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+camera.add(sun); sun.position.set(1, 1, 2); scene.add(camera);
+
+// The studio's deviation views: a corner's level is log10(distance / diagonal); the heat ramp puts one stop per
+// decade from 1e-7 (js/studio/renderer.js HEAT); a group's verdict is its farthest corner's against the export bars.
+const HEAT = { from: -7, stops: ['#2c5fd6', '#22a6c9', '#3fbf5a', '#f2d43a', '#f0612e', '#b3141b'] };
+const HEAT_RGB = HEAT.stops.map((h) => new THREE.Color(h));
+const NO_SURFACE = new THREE.Color('#6b6b6b');
+const VERDICTS = { on: ['#0ca30c', 'On its surface'], maybe: ['#fab219', 'Doubtful'], off: ['#d03b3b', 'Likely wrong'], none: ['#6b6b6b', 'No surface'] };
+const heat = (level, out) => {
+  if (level <= -99) return out.copy(NO_SURFACE);
+  const x = Math.min(HEAT_RGB.length - 1, Math.max(0, level - HEAT.from));
+  const i = Math.min(HEAT_RGB.length - 2, Math.floor(x));
+  return out.copy(HEAT_RGB[i]).lerp(HEAT_RGB[i + 1], x - i);
+};
+const verdictOf = new Map(report.groups.map((g) => [g.id, g.deviation.verdict]));
+
+const byGroup = new Map();
+let selected = null, colorBy = 'group';
+const gltf = await new GLTFLoader().parseAsync(glb, '');
+const root = gltf.scene;
+root.traverse((o) => {
+  if (!o.isMesh) return;
+  const node = o.userData.group !== undefined ? o : o.parent;
+  o.userData = { ...node.userData };
+  o.userData.groupColor = o.material.color.clone();
+  o.material = o.material.clone();
+  o.material.flatShading = true;
+  // each corner's heat color, from its level
+  const lv = o.geometry.getAttribute('_level');
+  if (lv) {
+    const col = new Float32Array(lv.count * 3), c = new THREE.Color();
+    for (let i = 0; i < lv.count; i++) { heat(lv.getX(i), c); col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
+    o.geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  }
+  if (o.userData.group !== null && o.userData.group !== undefined) byGroup.set(o.userData.group, o);
+  // creases and the group's own boundary only: every tessellation line would stripe the curved faces
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry, 25), new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.6 }));
+  o.add(edges);
+});
+scene.add(root);
+
+const box = new THREE.Box3().setFromObject(root);
+const size = box.getSize(new THREE.Vector3()).length() || 1;
+const centre = box.getCenter(new THREE.Vector3());
+controls.target.copy(centre);
+camera.position.copy(centre).add(new THREE.Vector3(0.6, -0.9, 0.7).multiplyScalar(size));
+camera.up.set(0, 0, 1);
+camera.near = size / 1000; camera.far = size * 100; camera.updateProjectionMatrix();
+
+function paint() {
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const t = o.userData.type;
+    const g = o.userData.group;
+    const base = colorBy === 'type' && t !== 'unpainted'
+      ? new THREE.Color().setRGB(...(TYPE_COLORS[t ?? 'freeform']), THREE.SRGBColorSpace)
+      : colorBy === 'fit' ? new THREE.Color(VERDICTS[g === null || g === undefined ? 'none' : verdictOf.get(g)][0])
+      : colorBy === 'deviation' ? new THREE.Color(0xffffff)
+      : o.userData.groupColor;
+    const vc = colorBy === 'deviation';
+    if (o.material.vertexColors !== vc) { o.material.vertexColors = vc; o.material.needsUpdate = true; }
+    o.material.color.copy(base);
+    o.material.emissive.setHex(selected !== null && o.userData.group === selected ? 0x553311 : 0x000000);
+  });
+}
+
+const legend = document.getElementById('legend');
+const pct = (x) => (x > 0 && x < 0.001 ? '<0.1' : (100 * x).toFixed(1)) + '%';
+function drawLegend() {
+  const d = report.deviation;
+  legend.hidden = colorBy !== 'fit' && colorBy !== 'deviation';
+  if (colorBy === 'deviation') {
+    const stops = HEAT.stops.map((h, i) => `${h} ${(100 * i / (HEAT.stops.length - 1)).toFixed(0)}%`).join(', ');
+    const ticks = HEAT.stops.map((_, i) => `<span>1e${HEAT.from + i}</span>`).join('');
+    legend.innerHTML = `Distance of each corner from its group's surface, × the diagonal (${fmt(report.diagonal)})` +
+      `<div class="ramp" style="background:linear-gradient(90deg, ${stops})"></div><div class="ticks">${ticks}</div>` +
+      `<div style="margin-top:6px">Worst <span class="v">${d.worstRel.toExponential(1)}</span> · RMS <span class="v">${d.rmsRel === null ? '–' : d.rmsRel.toExponential(1)}</span> × diagonal · grey: no surface</div>`;
+  } else if (colorBy === 'fit') {
+    const row = (k) => `<span class="sw" style="background:${VERDICTS[k][0]}"></span><span>${VERDICTS[k][1]}</span><span class="num">${pct(d[k])}</span>`;
+    legend.innerHTML = `Each group by its farthest corner: on its surface up to ${d.onBar.toExponential(0)} × the diagonal, likely wrong past ${d.offBar.toExponential(0)}; share of the area` +
+      `<div class="key">${['on', 'maybe', 'off', 'none'].map(row).join('')}</div>`;
+  }
+}
+
+const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(2) : Number(v.toPrecision(4)).toString());
+const describe = (g) => {
+  if (!g.surface) return 'no analytic surface: the export would fit a B-spline';
+  const s = g.surface, v = (a) => '(' + a.map(fmt).join(', ') + ')';
+  const lines = { plane: () => `normal ${v(s.normal)}\norigin ${v(s.origin)}`,
+    cylinder: () => `radius ${fmt(s.radius)}\naxis ${v(s.axis)} through ${v(s.point)}`,
+    cone: () => `half-angle ${fmt(s.halfAngleDeg)}°\napex ${v(s.apex)}, axis ${v(s.axis)}`,
+    sphere: () => `radius ${fmt(s.radius)}\ncentre ${v(s.center)}`,
+    torus: () => `radii ${fmt(s.majorRadius)} / ${fmt(s.minorRadius)}\ncentre ${v(s.center)}, axis ${v(s.axis)}` };
+  const d = g.deviation;
+  return lines[g.type]() + `\n${VERDICTS[d.verdict][1]}: worst ${d.max.toExponential(1)} (${d.maxRel.toExponential(1)} × diagonal)` +
+    `\nRMS ${d.rms.toExponential(1)} · p95 ${d.p95.toExponential(1)} · mean ${d.mean.toExponential(1)} · typed by ${g.typedBy}`;
+};
+
+const list = document.getElementById('list');
+const t = report.types;
+document.getElementById('meta').textContent =
+  `${report.triangles.toLocaleString()} triangles · ${report.groups.length} groups · ${t.plane} planes, ${t.cylinder} cylinders, ${t.cone} cones, ${t.sphere} spheres, ${t.torus} tori, ${t.freeform} freeform` +
+  (report.unpainted ? ` · ${report.unpainted} unpainted` : '');
+for (const g of report.groups) {
+  const li = document.createElement('li');
+  li.dataset.group = g.id;
+  const c = byGroup.get(g.id)?.userData.groupColor;
+  li.innerHTML = `<span class="sw" style="background:#${c ? c.getHexString() : '888'}"></span><span>${g.name}</span><span class="num">${g.triangles}</span><span class="detail"></span>`;
+  li.querySelector('.detail').textContent = describe(g);
+  li.addEventListener('click', () => select(selected === g.id ? null : g.id));
+  list.append(li);
+}
+function select(id) {
+  selected = id;
+  for (const li of list.children) li.classList.toggle('on', Number(li.dataset.group) === id);
+  list.querySelector('li.on')?.scrollIntoView({ block: 'nearest' });
+  paint();
+}
+for (const b of document.querySelectorAll('.seg button')) {
+  b.addEventListener('click', () => {
+    colorBy = b.dataset.by;
+    for (const o of document.querySelectorAll('.seg button')) o.setAttribute('aria-pressed', String(o === b));
+    drawLegend();
+    paint();
+  });
+}
+const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+let down = null;
+renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  const hit = ray.intersectObject(root, true).find((h) => h.object.isMesh);
+  const id = hit?.object.userData.group;
+  select(id === undefined || id === null || id === selected ? null : id);
+});
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / Math.max(1, h);
+  camera.updateProjectionMatrix();
+}
+// open in a mode by URL: viewer.html#deviation, #fit, #type
+document.querySelector(`.seg button[data-by="${location.hash.slice(1)}"]`)?.click();
+new ResizeObserver(resize).observe(view);
+resize();
+paint();
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>
+"##;

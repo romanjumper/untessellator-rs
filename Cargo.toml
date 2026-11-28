@@ -1,0 +1,11 @@
+[package]
+name = "untessellator"
+version = "0.1.0"
+edition = "2021"
+description = "Untessellator's geometry in Rust: load an STL, auto-paint it into face groups and fit planes, cylinders, cones, spheres and tori."
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+debug = false

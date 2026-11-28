@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# The CI gate for untessellator-rs. Run it before every push; it must end with "CI passed".
+#
+#   ci/check.sh            everything
+#   ci/check.sh --quick    skip the CLI end-to-end run
+#
+# Steps: test data checksums, formatting, build without warnings, clippy (report only), unit and integration tests
+# (fitters, truth, regression against ci/baseline.tsv), and the CLI on every part with its outputs checked.
+set -euo pipefail
+export LC_ALL=C
+cd "$(dirname "$0")/.."
+
+quick=0
+[[ "${1:-}" == "--quick" ]] && quick=1
+step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+fail() { printf '\n\033[31mCI FAILED: %s\033[0m\n' "$*" >&2; exit 1; }
+
+step "test data unchanged (ci/testdata.sha256)"
+sha256sum --quiet -c ci/testdata.sha256 || fail "testdata differs from ci/testdata.sha256 (if intended: sha256sum testdata/* > ci/testdata.sha256)"
+untracked=$(comm -13 <(awk '{print $2}' ci/testdata.sha256 | sort) <(ls testdata/* | sort))
+[[ -z "$untracked" ]] || fail "testdata files missing from ci/testdata.sha256: $untracked"
+
+step "formatting"
+cargo fmt --check || fail "run cargo fmt"
+
+step "build (warnings are errors)"
+RUSTFLAGS="-D warnings" cargo build --release --all-targets || fail "build"
+
+step "clippy (report only)"
+cargo clippy --release --all-targets 2>&1 | grep -E "^(warning|error)" | sort | uniq -c | sort -rn | head -20 || true
+
+step "tests: fitters, truth, regression against ci/baseline.tsv"
+RUSTFLAGS="-D warnings" cargo test --release -- --nocapture 2>&1 | tee /tmp/untessellator-ci-test.log | grep -vE "^\s*(Compiling|Running|Finished|Doc-tests)" || true
+grep -qE "^test result: FAILED|panicked|error(\[E[0-9]+\])?:" /tmp/untessellator-ci-test.log && fail "tests (see above)"
+grep -q "^test result: ok" /tmp/untessellator-ci-test.log || fail "no test results"
+
+if [[ $quick == 0 ]]; then
+  step "CLI end to end"
+  out=$(mktemp -d)
+  trap 'rm -rf "$out"' EXIT
+  for stl in testdata/*.stl; do
+    ./target/release/untessellator "$stl" -o "$out" -q || fail "CLI on $stl"
+  done
+  python3 - "$out" <<'EOF' || fail "CLI outputs"
+import json, os, struct, sys
+out = sys.argv[1]
+bad = []
+for f in sorted(os.listdir(out)):
+    p = os.path.join(out, f)
+    stem, ext = os.path.splitext(f)
+    if ext == '.json':
+        r = json.load(open(p))
+        n = sum(g['triangles'] for g in r['groups']) + r['unpainted']
+        if n != r['triangles']: bad.append(f'{f}: {n} triangles in groups of {r["triangles"]}')
+        for g in r['groups']:
+            if (g['type'] is None) != (g['surface'] is None): bad.append(f'{f}: {g["name"]} type and surface disagree')
+            if g['type'] and g['deviation']['verdict'] == 'none': bad.append(f'{f}: {g["name"]} typed but not measured')
+        if abs(sum(r['deviation'][k] for k in ('on', 'maybe', 'off', 'none')) - 1) > 1e-9: bad.append(f'{f}: shares do not sum to 1')
+        for x in ('glb', 'html'):
+            if not os.path.exists(os.path.join(out, f'{stem}.{x}')): bad.append(f'{stem}.{x} missing')
+    elif ext == '.glb':
+        b = open(p, 'rb').read()
+        magic, ver, length = struct.unpack_from('<4sII', b)
+        if magic != b'glTF' or ver != 2 or length != len(b): bad.append(f'{f}: bad GLB header')
+        jl = struct.unpack_from('<I', b, 12)[0]
+        json.loads(b[20:20 + jl])
+    elif ext == '.html':
+        h = open(p).read()
+        if '__GLB__' in h or '__REPORT__' in h or 'three@0.160.0' not in h: bad.append(f'{f}: viewer incomplete')
+print(f'{len(os.listdir(out))} files checked')
+if bad:
+    print('\n'.join(bad)); sys.exit(1)
+EOF
+fi
+
+printf '\n\033[32mCI passed\033[0m\n'
