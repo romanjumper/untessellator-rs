@@ -31,7 +31,8 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 - **Per corner:** log10 of that distance, the heat map's level (one colour stop per decade from 1e-7).
 - **Per group:** max, RMS, 95th percentile and mean over its distinct vertices, and a verdict from its farthest one:
   *on its surface* up to 1e-5 × the diagonal, *doubtful* up to 1e-3, *likely wrong* past that (the export
-  check's bars), *no surface* for freeform.
+  check's bars), *no surface* for freeform without a fitted B-spline (a freeform extrusion is measured against
+  its B-spline).
 - **Per part:** the area share in each verdict, the worst corner, and the area-weighted RMS.
 
 ## What is ported
@@ -44,6 +45,7 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 | `deviation.rs`: corner levels, group verdicts | `studio/studio.js` |
 | `paint.rs`: seed coherence and order, the auto-paint loop, island absorption, final typing, the click's second opinion | `autoPaint.js`, `seedFeatures.js`, `paintCore.js` |
 | `supergroup.rs`: neighbours on one surface joined, then groups apart on one surface as supergroups | (not in the studio) |
+| `freeform.rs`: freeform groups as B-spline forms: extrusion fitted; revolution, ruled and patch stubs | (not in the studio) |
 
 ## Differences from the studio
 
@@ -65,6 +67,14 @@ distance from its group's surface is divided by the part's diagonal, so parts of
   faces referencing one surface entity); its members take that surface, and its type, as their own. On the bevel gear in `extended/`, 61 groups are joined into a neighbour,
   and four surfaces (three cones and a sphere) each hold one piece per tooth, 30 apiece, to 2.5e-6 of the diagonal
   or better. In the baselines, more supergroups is better.
+- **Freeform forms.** A group no analytic surface fits takes the simplest of the forms STEP writes a freeform face
+  as. An *extrusion* (`SURFACE_OF_LINEAR_EXTRUSION`) is fitted: every facet normal square to one direction, the
+  vertices projected across it falling on one open profile, and a clamped cubic B-spline with as few control points
+  as hold every vertex within 1e-5 of the diagonal. *Revolution* and *ruled* are stubs that never match yet, and
+  the rest is a *patch* with no surface fitted yet. The report gives each freeform group's form, and an extrusion's
+  direction, length, knots and control points. On the gears, every involute flank of the spur gears (gear15mm,
+  planetarygear, half of gear40mm's) is an extrusion of 8 to 13 control points; the helical and bevel flanks are
+  not, and stay patches.
 - **Threads.** `par.rs` spreads the independent work over every core: seed scores, the classifier's five fits, the
   six axis searches of a cylinder or cone fit, and the final typing of each group. Results are gathered in serial
   order, so the output is the same as on one thread (`UNTESSELLATOR_THREADS=1`). The fills stay in seed order.

@@ -5,6 +5,7 @@
 pub mod deviation;
 pub mod export;
 pub mod fit;
+pub mod freeform;
 pub mod geom;
 pub mod grow;
 pub mod mesh;

@@ -502,6 +502,7 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
                     max_deviation,
                     typed_by: "joined: neighbours on one surface",
                     supergroup: None,
+                    freeform: None,
                     tris,
                 }
             }

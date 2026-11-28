@@ -5,6 +5,7 @@
 //! compare. A group's verdict is its farthest corner's, on the export check's bars: up to PREFLIGHT_DEV (1e-5) it is on
 //! its surface; up to DOUBT_DEV (1e-3) doubtful; past that likely wrong. A group with no surface (freeform) has none.
 
+use crate::geom::V3;
 use crate::mesh::{exact_key, Mesh};
 use crate::paint::Painted;
 use std::collections::HashSet;
@@ -88,7 +89,15 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
     let (mut worst_rel, mut sq, mut sq_area) = (0.0f64, 0.0, 0.0);
     for g in &painted.groups {
         let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
-        let Some(fit) = g.fit else {
+        let freeform = g.freeform.as_ref().and_then(|f| f.surface.as_ref());
+        let distance = |q: V3| -> f64 {
+            match (&g.fit, freeform) {
+                (Some(fit), _) => fit.surface.distance(q).abs(),
+                (None, Some(s)) => s.distance(q),
+                (None, None) => f64::NAN,
+            }
+        };
+        if g.fit.is_none() && freeform.is_none() {
             groups.push(GroupDeviation {
                 max: f64::NAN,
                 rms: f64::NAN,
@@ -106,7 +115,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
             let mut tw = 0.0f64;
             for k in 0..3 {
                 let q = mesh.corner(t, k);
-                let mut dist = fit.surface.distance(q).abs();
+                let mut dist = distance(q);
                 if dist.is_nan() {
                     dist = f64::INFINITY; // a NaN distance counts as far
                 }

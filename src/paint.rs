@@ -535,6 +535,8 @@ pub struct Group {
     pub typed_by: &'static str,
     /// The supergroup it belongs to, if any (supergroup.rs).
     pub supergroup: Option<usize>,
+    /// Without an analytic surface: its freeform form and B-spline surface (freeform.rs).
+    pub freeform: Option<crate::freeform::Freeform>,
 }
 
 pub struct Painted {
@@ -659,6 +661,7 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
             max_deviation,
             typed_by,
             supergroup: None,
+            freeform: None,
         });
     }
     mark_freeform(mesh, &mut out_groups);
@@ -667,6 +670,8 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     let mut out_groups = out_groups;
     let supergroups = find_supergroups(mesh, &out_groups);
     adopt_shared(mesh, &mut out_groups, &supergroups);
+    // what still has no analytic surface: its freeform form (an extrusion, ...) and B-spline surface
+    crate::freeform::describe_freeform(mesh, &mut out_groups);
     let unpainted = owner.iter().filter(|o| **o < 0).count();
     Painted {
         groups: out_groups,

@@ -2,6 +2,7 @@
 //! self-contained HTML viewer embedding both (three.js from a CDN).
 
 use crate::deviation::{Deviation, DOUBT_DEV, PREFLIGHT_DEV};
+use crate::freeform::{Freeform, FreeformKind, FreeformSurface};
 use crate::geom::*;
 use crate::mesh::Mesh;
 use crate::paint::{Group, Painted};
@@ -26,6 +27,16 @@ pub fn type_rgb(kind: Option<Kind>) -> [f64; 3] {
     }
 }
 
+/// Colour of a freeform form (a patch: the freeform colour).
+pub fn freeform_rgb(kind: FreeformKind) -> [f64; 3] {
+    match kind {
+        FreeformKind::Extrusion => [0.55, 0.72, 0.18],
+        FreeformKind::Revolution => [0.35, 0.42, 0.52],
+        FreeformKind::Ruled => [0.72, 0.18, 0.20],
+        FreeformKind::Patch => type_rgb(None),
+    }
+}
+
 fn hsl(h: f64, s: f64, l: f64) -> [f64; 3] {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
@@ -42,7 +53,8 @@ fn hsl(h: f64, s: f64, l: f64) -> [f64; 3] {
 }
 
 pub fn group_name(g: &Group) -> String {
-    let t = g.kind.map_or("Freeform", |k| match k {
+    let free = g.freeform.as_ref().map_or("Freeform", |f| f.kind.title());
+    let t = g.kind.map_or(free, |k| match k {
         Kind::Plane => "Plane",
         Kind::Cylinder => "Cylinder",
         Kind::Cone => "Cone",
@@ -115,6 +127,29 @@ fn surface_json(s: &Surface) -> String {
     }
 }
 
+/// A freeform group's form and B-spline surface (an extrusion: its direction and length, and its profile's degree,
+/// knots and control points on its start plane, as STEP's SURFACE_OF_LINEAR_EXTRUSION over a
+/// B_SPLINE_CURVE_WITH_KNOTS); a stub form has no surface.
+fn freeform_json(f: &Freeform) -> String {
+    match &f.surface {
+        None => format!("{{\"kind\":\"{}\",\"surface\":null}}", f.kind.name()),
+        Some(FreeformSurface::Extrusion(e)) => {
+            let knots: Vec<String> = e.profile.knots.iter().map(|&k| num(k)).collect();
+            let points: Vec<String> = (0..e.profile.points.len())
+                .map(|i| v3(e.control_point(i)))
+                .collect();
+            format!(
+                "{{\"kind\":\"extrusion\",\"surface\":{{\"direction\":{},\"length\":{},\"degree\":{},\"knots\":[{}],\"controlPoints\":[{}]}}}}",
+                v3(e.direction),
+                num(e.to - e.from),
+                e.profile.degree,
+                knots.join(","),
+                points.join(",")
+            )
+        }
+    }
+}
+
 pub fn report_json(
     name: &str,
     mesh: &Mesh,
@@ -145,6 +180,12 @@ pub fn report_json(
         "  \"types\": {{\"plane\":{},\"cylinder\":{},\"cone\":{},\"sphere\":{},\"torus\":{},\"freeform\":{}}},\n",
         counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]
     );
+    let free = crate::freeform::kind_counts(&painted.groups);
+    let _ = writeln!(
+        s,
+        "  \"freeformKinds\": {{\"extrusion\":{},\"revolution\":{},\"ruled\":{},\"patch\":{}}},",
+        free[0], free[1], free[2], free[3]
+    );
     // the part's deviation: area shares by verdict, its farthest corner and RMS, x the diagonal, and the bars
     let _ = write!(
         s,
@@ -162,7 +203,7 @@ pub fn report_json(
         let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
         let _ = write!(
             s,
-            "    {{\"id\":{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{},\"supergroup\":{}}}{}\n",
+            "    {{\"id\":{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{},\"supergroup\":{},\"freeform\":{}}}{}\n",
             g.id,
             esc(&group_name(g)),
             g.kind.map_or("null".to_string(), |k| format!("\"{}\"", k.name())),
@@ -173,6 +214,7 @@ pub fn report_json(
             g.fit.map_or("null".to_string(), |f| num(f.residual)),
             group_deviation_json(&dev.groups[i]),
             g.supergroup.map_or("null".to_string(), |id| id.to_string()),
+            g.freeform.as_ref().map_or("null".to_string(), freeform_json),
             if i + 1 < painted.groups.len() { "," } else { "" }
         );
     }
@@ -220,8 +262,11 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
             let extras = format!(
                 "{{\"group\":{},\"type\":{},\"triangles\":{}}}",
                 g.id,
-                g.kind
-                    .map_or("null".into(), |k| format!("\"{}\"", k.name())),
+                match (g.kind, &g.freeform) {
+                    (Some(k), _) => format!("\"{}\"", k.name()),
+                    (None, Some(f)) => format!("\"{}\"", f.kind.name()),
+                    (None, None) => "null".into(),
+                },
                 g.tris.len()
             );
             (group_name(g), extras, group_rgb(g.id), g.tris.clone())
@@ -386,7 +431,7 @@ pub fn base64(data: &[u8]) -> String {
 /// A page that shows the part, its groups coloured by group, type, fit, deviation or supergroup, and the group (or
 /// supergroup) list with each surface.
 pub fn viewer_html(title: &str, glb: &[u8], report: &str, painted: &Painted) -> String {
-    let type_colors: Vec<String> = [
+    let mut type_colors: Vec<String> = [
         Some(Kind::Plane),
         Some(Kind::Cylinder),
         Some(Kind::Cone),
@@ -406,6 +451,16 @@ pub fn viewer_html(title: &str, glb: &[u8], report: &str, painted: &Painted) -> 
         )
     })
     .collect();
+    for k in FreeformKind::ALL {
+        let c = freeform_rgb(k);
+        type_colors.push(format!(
+            "\"{}\":[{:.3},{:.3},{:.3}]",
+            k.name(),
+            c[0],
+            c[1],
+            c[2]
+        ));
+    }
     let _ = painted;
     VIEWER
         .replace("__TITLE__", &esc_html(title))
@@ -594,9 +649,12 @@ function drawLegend() {
   const d = report.deviation;
   legend.hidden = colorBy === 'group';
   if (colorBy === 'type') {
-    const row = (k) => `<span class="sw" style="background:#${typeColor(k).getHexString(THREE.SRGBColorSpace)}"></span><span>${k}</span><span class="num">${report.types[k]}</span>`;
+    const fk = report.freeformKinds;
+    const row = (k) => `<span class="sw" style="background:#${typeColor(k).getHexString(THREE.SRGBColorSpace)}"></span><span>${k}</span><span class="num">${report.types[k] ?? fk[k]}</span>`;
     legend.innerHTML = `Each group in its type's colour; number of groups` +
-      `<div class="key">${['plane', 'cylinder', 'cone', 'sphere', 'torus', 'freeform'].map(row).join('')}</div>`;
+      `<div class="key">${['plane', 'cylinder', 'cone', 'sphere', 'torus'].map(row).join('')}</div>` +
+      `<div style="margin-top:6px">Freeform, as B-spline surfaces (revolution, ruled and patch not fitted yet)</div>` +
+      `<div class="key">${['extrusion', 'revolution', 'ruled', 'patch'].map(row).join('')}</div>`;
   } else if (colorBy === 'super') {
     const members = supers.reduce((n, s) => n + s.members.length, 0);
     legend.innerHTML = supers.length
@@ -618,8 +676,15 @@ function drawLegend() {
 
 const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(2) : Number(v.toPrecision(4)).toString());
 const describe = (g) => {
-  if (!g.surface) return 'no analytic surface: the export would fit a B-spline';
-  const s = g.surface, v = (a) => '(' + a.map(fmt).join(', ') + ')';
+  const v = (a) => '(' + a.map(fmt).join(', ') + ')';
+  if (!g.surface) {
+    const f = g.freeform, d = g.deviation;
+    if (!f || !f.surface) return `${f ? f.kind : 'freeform'}: no B-spline fitted yet (a stub)`;
+    const e = f.surface;
+    return `B-spline extrusion: a profile of ${e.controlPoints.length} control points (degree ${e.degree})\nswept along ${v(e.direction)} over ${fmt(e.length)}` +
+      (d && d.verdict !== 'none' ? `\n${VERDICTS[d.verdict][1]}: worst ${d.max.toExponential(1)} (${d.maxRel.toExponential(1)} × diagonal)\nRMS ${d.rms.toExponential(1)} · typed by ${g.typedBy}` : '');
+  }
+  const s = g.surface;
   const lines = { plane: () => `normal ${v(s.normal)}\norigin ${v(s.origin)}`,
     cylinder: () => `radius ${fmt(s.radius)}\naxis ${v(s.axis)} through ${v(s.point)}`,
     cone: () => `half-angle ${fmt(s.halfAngleDeg)}°\napex ${v(s.apex)}, axis ${v(s.axis)}`,
@@ -649,6 +714,7 @@ const list = document.getElementById('list');
 const t = report.types;
 document.getElementById('meta').textContent =
   `${report.triangles.toLocaleString()} triangles · ${report.groups.length} groups · ${t.plane} planes, ${t.cylinder} cylinders, ${t.cone} cones, ${t.sphere} spheres, ${t.torus} tori, ${t.freeform} freeform` +
+  (t.freeform ? ` (${report.freeformKinds.extrusion} extrusions, ${report.freeformKinds.patch} patches)` : '') +
   (report.unpainted ? ` · ${report.unpainted} unpainted` : '');
 function groupRows() {
   for (const g of report.groups) {

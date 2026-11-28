@@ -67,6 +67,7 @@ fn painted(pieces: &[(Kind, Vec<f64>)]) -> (Mesh, Vec<Group>) {
             max_deviation,
             typed_by: "test",
             supergroup: None,
+            freeform: None,
         });
     }
 

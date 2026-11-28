@@ -121,7 +121,7 @@ fn run(input: &Path, out_dir: Option<&Path>, html: bool, quiet: bool) -> Result<
             counts[g.kind.map_or(5, |k| k.rank())] += 1;
         }
         eprintln!(
-            "{} groups in {:.2} s: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} freeform{}",
+            "{} groups in {:.2} s: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} freeform ({}){}",
             painted.groups.len(),
             secs,
             counts[0],
@@ -130,6 +130,10 @@ fn run(input: &Path, out_dir: Option<&Path>, html: bool, quiet: bool) -> Result<
             counts[3],
             counts[4],
             counts[5],
+            {
+                let f = untessellator::freeform::kind_counts(&painted.groups);
+                format!("{} extrusions, {} revolutions, {} ruled, {} patches", f[0], f[1], f[2], f[3])
+            },
             if painted.unpainted > 0 { format!("; {} triangles unpainted", painted.unpainted) } else { String::new() }
         );
         eprintln!(

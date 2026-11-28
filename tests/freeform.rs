@@ -1,0 +1,89 @@
+//! Freeform forms on made-up tooth flanks: an involute extruded in flat strips is an extrusion (a B-spline profile
+//! swept along the axis) holding every vertex; the same flank twisted round the axis (helical) is not, and stays a
+//! patch.
+
+use untessellator::freeform::{describe, FreeformKind, FreeformSurface};
+use untessellator::geom::*;
+use untessellator::mesh::Mesh;
+
+/// The involute of a circle of radius r at roll angle a.
+fn involute(r: f64, a: f64) -> [f64; 2] {
+    [r * (a.cos() + a * a.sin()), r * (a.sin() - a * a.cos())]
+}
+
+/// The flank as strips: `n` profile segments, `rows` rows along z over 0..h, the profile turned by twist x z / h
+/// round the z axis, then posed off the coordinate axes.
+fn flank(n: usize, rows: usize, h: f64, twist: f64) -> Mesh {
+    let pose = |q: V3| {
+        let (a, b) = (0.3f64, 0.5f64);
+        let r1 = [
+            q[0],
+            q[1] * a.cos() - q[2] * a.sin(),
+            q[1] * a.sin() + q[2] * a.cos(),
+        ];
+        add(
+            [
+                r1[0] * b.cos() + r1[2] * b.sin(),
+                r1[1],
+                -r1[0] * b.sin() + r1[2] * b.cos(),
+            ],
+            [4.0, 1.0, -3.0],
+        )
+    };
+    let at = |i: usize, j: usize| {
+        let p = involute(10.0, 0.1 + 0.6 * i as f64 / n as f64);
+        let z = h * j as f64 / rows as f64;
+        let w = twist * z / h;
+        pose([
+            p[0] * w.cos() - p[1] * w.sin(),
+            p[0] * w.sin() + p[1] * w.cos(),
+            z,
+        ])
+    };
+    let mut pos = Vec::new();
+    for i in 0..n {
+        for j in 0..rows {
+            let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            for q in [a, b, c, a, c, d] {
+                pos.extend_from_slice(&q);
+            }
+        }
+    }
+    Mesh::new(pos)
+}
+
+#[test]
+fn an_extruded_involute_is_an_extrusion() {
+    let mesh = flank(24, 3, 8.0, 0.0);
+    let tris: Vec<usize> = (0..mesh.count).collect();
+    let (f, worst) = describe(&tris, &mesh);
+    assert_eq!(f.kind, FreeformKind::Extrusion);
+    let Some(FreeformSurface::Extrusion(e)) = &f.surface else {
+        panic!("no surface")
+    };
+    assert!(worst <= 1e-5 * mesh.diagonal, "worst {worst}");
+    assert!(
+        e.profile.points.len() < 25,
+        "fewer control points than profile points: {}",
+        e.profile.points.len()
+    );
+    assert!(
+        (e.to - e.from - 8.0).abs() < 1e-9,
+        "length {}",
+        e.to - e.from
+    );
+    for t in 0..mesh.count {
+        for k in 0..3 {
+            assert!(e.distance(mesh.corner(t, k)) <= worst + 1e-12);
+        }
+    }
+}
+
+#[test]
+fn a_helical_flank_is_not_an_extrusion() {
+    let mesh = flank(24, 3, 8.0, 0.3);
+    let tris: Vec<usize> = (0..mesh.count).collect();
+    let (f, worst) = describe(&tris, &mesh);
+    assert_eq!(f.kind, FreeformKind::Patch);
+    assert!(f.surface.is_none() && worst.is_nan());
+}
