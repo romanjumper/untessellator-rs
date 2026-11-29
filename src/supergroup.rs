@@ -57,6 +57,54 @@ pub(crate) fn faces_along(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
     })
 }
 
+/// faces_along, allowing for a coarse mesh of a small radius: a facet with its corners on a curved surface tilts
+/// from its normal by up to about half the angle it spans there, asin(edge / 2r), which on a small hole
+/// (00008948_003: radius 0.4, about 8 facets round, facets 0.49 across) is past growth's angle; each facet may tilt
+/// that far, up to MAX_CHORD_TILT (a flat cap triangulated from its rim faces 90 degrees off and stays out). Only
+/// for a group already painted as the surface's type lying on it (lies_on): elsewhere, on coarse gears, it lets
+/// wrong surfaces through.
+fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
+    let base = tolerances(mesh).1.acos();
+    tris.iter().all(|&t| {
+        if mesh.degenerate[t] {
+            return true;
+        }
+        let c = mesh.centroids[t];
+        let tilt = match curvature_radius(s, c) {
+            Some(r) => {
+                let edge = (0..3)
+                    .map(|k| norm(sub(mesh.corner(t, k), mesh.corner(t, (k + 1) % 3))))
+                    .fold(0.0, f64::max);
+                base.max((edge / (2.0 * r)).min(1.0).asin())
+                    .min(MAX_CHORD_TILT.to_radians())
+            }
+            None => base,
+        };
+        dot(mesh.normals[t], s.normal(c)).abs() >= tilt.cos()
+    })
+}
+
+/// The most a facet may tilt from a curved surface it lies on (faces_along), in degrees.
+const MAX_CHORD_TILT: f64 = 45.0;
+
+/// The surface's smallest radius of curvature at p (None: flat).
+fn curvature_radius(s: &Surface, p: V3) -> Option<f64> {
+    match *s {
+        Surface::Plane { .. } => None,
+        Surface::Cylinder { radius, .. } | Surface::Sphere { radius, .. } => Some(radius),
+        Surface::Torus { minor, .. } => Some(minor),
+        Surface::Cone {
+            axis,
+            apex,
+            half_angle,
+        } => {
+            let v = sub(p, apex);
+            let off = norm(sub(v, scale(axis, dot(v, axis))));
+            Some(off / half_angle.cos().max(1e-9))
+        }
+    }
+}
+
 /// Largest distance of the vertices of `tris` from `s`, stopping early past `limit`.
 pub(crate) fn worst_distance(tris: &[usize], mesh: &Mesh, s: &Surface, limit: f64) -> f64 {
     let mut worst = 0.0f64;
@@ -293,7 +341,10 @@ fn lies_on(g: &Group, s: &Surface, mesh: &Mesh) -> bool {
     } else {
         on_tol(g.max_deviation, mesh)
     };
-    !g.tris.is_empty() && holds(&g.tris, mesh, s, tol)
+    !g.tris.is_empty()
+        && worst_distance(&g.tris, mesh, s, tol) <= tol
+        && (faces_along(&g.tris, mesh, s)
+            || (g.kind == Some(s.kind()) && faces_along_coarse(&g.tris, mesh, s)))
 }
 
 /// For each candidate, the groups lying on it.
@@ -352,7 +403,7 @@ pub fn find_supergroups(mesh: &Mesh, groups: &[Group]) -> Vec<SuperGroup> {
                         let tol = on_tol(groups[g].max_deviation, mesh);
                         worst_distance(&groups[g].tris, mesh, &f.surface, tol) <= tol
                     });
-                    if d <= d0 && holds_all && faces_along(&tris, mesh, &f.surface) {
+                    if d <= d0 && holds_all && faces_along_coarse(&tris, mesh, &f.surface) {
                         (f.surface, d)
                     } else {
                         (s0, d0)

@@ -27,6 +27,10 @@ Run the cheapest checks first and the long ones only when a change is ready:
 2. Before every commit and push: `ci/check.sh`.
 3. Only when a change to the painting or fitting is ready to commit (before a PR): `ci/deep-check.sh`.
 
+When fixing a regression, check the part that regressed first, on its own (`GALLERY_ONLY=<id> ci/deep-check.sh`
+for a gallery part, or that part alone in a probe for a test part or a gear), and only once it is fixed run
+everything else.
+
 Within each tier the tests run shortest first and stop at the first failing group, and every part's regressions
 are printed as soon as it is painted, so a problem shows up early: stop a run as soon as one does, and fix it.
 

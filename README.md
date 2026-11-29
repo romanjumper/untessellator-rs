@@ -111,6 +111,9 @@ distance from its group's surface is divided by the part's diagonal, so parts of
   facets (up to two deep) that a neighbour's surface holds as closely as its own, when what is left then fits one
   surface exactly; and every group takes the simplest type that holds it exactly (1e-5 of the diagonal), so the
   pieces of one surface agree and can join. On gear40mm this paints all 40 teeth alike.
+  Groups of one type lying on one surface join, or make a supergroup, even when a coarse mesh of a small radius
+  tilts their facets past growth's angle: a facet with its corners on the surface may tilt by about half the angle
+  it spans, asin(edge / 2r), up to 45° (00008948_003: a 0.8 mm hole about 8 facets round, in three pieces before).
   Then a sliver (at most 8 facets) whose every vertex lies on a larger neighbour's exact surface joins it when its
   facets face within twice growth's angle tolerance: a coarse mesh's chord facet at a cylinder's end, its normal
   15.0° off the cylinder (00009988_002), is no longer a one-facet plane; a flat cap facet, 90° off, stays out.
