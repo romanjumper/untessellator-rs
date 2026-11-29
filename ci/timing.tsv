@@ -1,11 +1,11 @@
 # Painting time per part in seconds on the machine that wrote it (see tests/common/timing.rs). Rewritten
 # with the baseline, or alone with UPDATE_TIMING=1.
 part	seconds
-SampleBracket	0.55
-ball-seat	0.45
-cone-sweep	1.60
-countersunk-plate	0.75
-obj_1_Galaxy_Watch_Stand.step	7.71
-strip-fillet-A	0.25
-strip-fillet-C	0.26
-tangent-fillet	0.48
+SampleBracket	0.26
+ball-seat	0.30
+cone-sweep	0.54
+countersunk-plate	0.21
+obj_1_Galaxy_Watch_Stand.step	4.79
+strip-fillet-A	0.03
+strip-fillet-C	0.04
+tangent-fillet	0.32

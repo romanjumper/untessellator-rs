@@ -264,6 +264,21 @@ pub fn give_to_extrusions(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) 
         {
             continue;
         }
+        // only an extrusion next to it can take facets: without one, nothing to fit
+        let next_to_one = g.tris.iter().any(|&t| {
+            mesh.adjacency[t].iter().any(|e| {
+                let h = owner[e.neighbor];
+                h >= 0
+                    && h as usize != gi
+                    && groups[h as usize]
+                        .freeform
+                        .as_ref()
+                        .is_some_and(|f| f.kind == FreeformKind::Extrusion)
+            })
+        });
+        if !next_to_one {
+            continue;
+        }
         let Some((surface, out)) = all_but_a_few(&g.tris, mesh, tol) else {
             continue;
         };

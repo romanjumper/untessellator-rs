@@ -32,6 +32,8 @@ pub struct Mesh {
     pub median_size: f64,
     /// Median dihedral of the mesh's bending edges (1-60 degrees): a coarse mesh has a large one.
     pub step_angle: f64,
+    /// The fits made on it so far (fit.rs).
+    pub fits: crate::fit::Cache,
 }
 
 impl Mesh {
@@ -84,6 +86,7 @@ impl Mesh {
             diagonal,
             median_size,
             step_angle: 0.0,
+            fits: Default::default(),
         };
         mesh.adjacency = build_adjacency(&mesh);
         mesh.step_angle = step_angle(&mesh.adjacency);

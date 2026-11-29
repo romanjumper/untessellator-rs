@@ -10,6 +10,7 @@ use crate::mesh::{exact_key, Mesh};
 use crate::par::par_map;
 use crate::surface::{Kind, Surface};
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// A fitted surface. `residual` is the weighted RMS distance of the region's vertices.
 #[derive(Clone, Copy, Debug)]
@@ -241,6 +242,44 @@ fn cone_apex_from_planes(g: &Gather) -> Option<V3> {
 const TRIM_FRACTION: f64 = 0.2;
 const MAX_HALF: f64 = 1.5533; // 89 degrees
 
+/// A cone's axis cost: the spread of the normals' angle to the axis (the variance of n . axis), without the 20%
+/// furthest from its mean on 8 facets or more. It depends on the axis alone, so the axis search ranks a candidate
+/// by it before fitting the cone (refine_axis).
+fn axis_spread(g: &Gather, ax: V3) -> f64 {
+    let mut na = Vec::with_capacity(g.n);
+    let (mut sd, mut sdd) = (0.0, 0.0);
+    for i in 0..g.n {
+        let a = dot(g.nn[i], ax);
+        na.push(a);
+        sd += g.w[i] * a;
+        sdd += g.w[i] * a * a;
+    }
+    let var_na = (sdd / g.wsum - (sd / g.wsum).powi(2)).max(0.0);
+    if g.n < 8 {
+        return var_na;
+    }
+    let mean = sd / g.wsum;
+    let mut order: Vec<usize> = (0..g.n).collect();
+    order.sort_by(|&i, &j| {
+        (na[i] - mean)
+            .abs()
+            .partial_cmp(&(na[j] - mean).abs())
+            .unwrap()
+    });
+    let keep = 4usize.max((g.n as f64 * (1.0 - TRIM_FRACTION)).floor() as usize);
+    let (mut tw, mut ts, mut tss) = (0.0, 0.0, 0.0);
+    for &i in order.iter().take(keep) {
+        tw += g.w[i];
+        ts += g.w[i] * na[i];
+        tss += g.w[i] * na[i] * na[i];
+    }
+    if tw > 0.0 {
+        (tss / tw - (ts / tw).powi(2)).max(0.0)
+    } else {
+        var_na
+    }
+}
+
 fn fit_cone(g: &Gather, axis: V3) -> Option<Fit> {
     let pos = positional(g);
     let origin = wmean(pos.p, pos.w, pos.wsum);
@@ -348,8 +387,7 @@ fn fit_cone(g: &Gather, axis: V3) -> Option<Fit> {
         let d = fr[i] * ca - fz[i] * sa;
         e += pos.w[i] * d * d;
     }
-    let mut na = vec![0.0; g.n];
-    let (mut en, mut sd, mut sdd) = (0.0, 0.0, 0.0);
+    let mut en = 0.0;
     for i in 0..g.n {
         let pp = sub(g.p[i], apex);
         let z = dot(pp, ax);
@@ -361,33 +399,8 @@ fn fit_cone(g: &Gather, axis: V3) -> Option<Fit> {
         let nrm = sub(scale(r, ca), scale(ax, sa));
         let c = dot(g.nn[i], nrm);
         en += g.w[i] * (1.0 - c * c).max(0.0);
-        let a = dot(g.nn[i], ax);
-        na[i] = a;
-        sd += g.w[i] * a;
-        sdd += g.w[i] * a * a;
     }
-    let mut var_na = (sdd / g.wsum - (sd / g.wsum).powi(2)).max(0.0);
-    if g.n >= 8 {
-        // the spread of the normals' angle to the axis, without the 20% furthest from its mean
-        let mean = sd / g.wsum;
-        let mut order: Vec<usize> = (0..g.n).collect();
-        order.sort_by(|&i, &j| {
-            (na[i] - mean)
-                .abs()
-                .partial_cmp(&(na[j] - mean).abs())
-                .unwrap()
-        });
-        let keep = 4usize.max((g.n as f64 * (1.0 - TRIM_FRACTION)).floor() as usize);
-        let (mut tw, mut ts, mut tss) = (0.0, 0.0, 0.0);
-        for &i in order.iter().take(keep) {
-            tw += g.w[i];
-            ts += g.w[i] * na[i];
-            tss += g.w[i] * na[i] * na[i];
-        }
-        if tw > 0.0 {
-            var_na = (tss / tw - (ts / tw).powi(2)).max(0.0);
-        }
-    }
+    let var_na = axis_spread(g, ax);
     let mut fit = Fit::new(
         Surface::Cone {
             axis: ax,
@@ -1302,7 +1315,14 @@ fn axis_cost(f: Option<&Fit>) -> f64 {
 }
 
 /// Pattern search over the axis direction: steps on the tangent plane, halved when nothing improves.
-fn refine_axis(g: &Gather, axis0: V3, fit_fn: fn(&Gather, V3) -> Option<Fit>) -> Option<Fit> {
+/// `pre`, when given, is the fit's axis cost computed alone (a cone's axis_spread): a candidate is fitted only when
+/// that beats the best, as the fit would not be taken otherwise.
+fn refine_axis(
+    g: &Gather,
+    axis0: V3,
+    fit_fn: fn(&Gather, V3) -> Option<Fit>,
+    pre: Option<fn(&Gather, V3) -> f64>,
+) -> Option<Fit> {
     let mut axis = normalize(axis0);
     let mut best = fit_fn(g, axis);
     let mut step = 0.2;
@@ -1323,6 +1343,12 @@ fn refine_axis(g: &Gather, axis0: V3, fit_fn: fn(&Gather, V3) -> Option<Fit>) ->
             (-1.0, -1.0),
         ] {
             let cand = normalize(add(axis, scale(add(scale(t1, du), scale(t2, dv)), step)));
+            if let Some(pre) = pre {
+                let c = pre(g, cand);
+                if c.is_finite() && !(c < axis_cost(best.as_ref())) {
+                    continue;
+                }
+            }
             if let Some(f) = fit_fn(g, cand) {
                 if f.residual.is_finite() && axis_cost(Some(&f)) < axis_cost(best.as_ref()) {
                     best = Some(f);
@@ -1350,6 +1376,10 @@ fn extent(g: &Gather) -> f64 {
 
 /// Fit `tris` as `kind`; None when the region cannot be fitted as one.
 pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
+    mesh.fits.fit(kind, tris, || fit_uncached(kind, tris, mesh))
+}
+
+fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
     let g = gather(tris, mesh);
     if g.n < (if kind == Kind::Plane { 1 } else { 3 }) || g.wsum <= 0.0 {
         return None;
@@ -1376,7 +1406,9 @@ pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
             let mut found: Vec<Fit> = Vec::new();
             // the axis searches are independent: in parallel, taken in seed order
             let seeds = axis_seeds(&g);
-            let searched = par_map(seeds.len(), |i| refine_axis(&g, seeds[i], fit_fn));
+            let pre: Option<fn(&Gather, V3) -> f64> =
+                (kind == Kind::Cone).then_some(axis_spread as _);
+            let searched = par_map(seeds.len(), |i| refine_axis(&g, seeds[i], fit_fn, pre));
             for r in searched {
                 let Some(r) = r else {
                     continue;
@@ -1405,6 +1437,7 @@ pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
 
 /// The simplest primitive explaining a region: plane, cylinder, cone, sphere, torus in that order, the first within
 /// `TOL` of the region's extent and within 4x the best fit's residual; None (freeform) past `MAX_TOL`.
+#[derive(Clone)]
 pub struct Classified {
     pub fit: Option<Fit>,
     pub candidates: Vec<Fit>,
@@ -1414,6 +1447,10 @@ const TOL: f64 = 0.01;
 const MAX_TOL: f64 = 0.05;
 
 pub fn classify(tris: &[usize], mesh: &Mesh) -> Classified {
+    mesh.fits.classify(tris, || classify_uncached(tris, mesh))
+}
+
+fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Classified {
     let g = gather(tris, mesh);
     if g.n < 3 || g.wsum <= 0.0 {
         return Classified {
@@ -1437,8 +1474,8 @@ pub fn classify(tris: &[usize], mesh: &Mesh) -> Classified {
     if values[1] > 0.0 && values[0] / values[1] > 0.1 {
         axes.push(vectors[1]);
     }
-    // the five primitives are fitted independently: in parallel, kept in this order
-    let fitted = par_map(5, |which| match which {
+    // the four simpler primitives are fitted independently: in parallel, kept in this order
+    let mut fitted = par_map(4, |which| match which {
         0 => {
             let plane = fit_plane(&g);
             let mut starts = vec![plane];
@@ -1453,11 +1490,26 @@ pub fn classify(tris: &[usize], mesh: &Mesh) -> Classified {
             let cones = axes.iter().filter_map(|&ax| fit_cone(&g, ax)).collect();
             refine_best(&g, &pos, cones, Kind::Cone, true)
         }
-        3 => {
+        _ => {
             fit_sphere(&g).map(|s| refine_best(&g, &pos, vec![s], Kind::Sphere, false).unwrap_or(s))
         }
-        _ => fit_torus(&g),
     });
+    // the torus (the slowest fit) only when it can matter: when a simpler primitive is within TOL and at the floor
+    // of best_residual (the coordinates' quantum, below), the torus cannot lower best_residual, so which simpler
+    // primitives are acceptable does not depend on it, one of them is, and the torus ranks last
+    let mut big = 0.0f64;
+    for q in pos.p {
+        for v in q {
+            big = big.max(v.abs());
+        }
+    }
+    let settled = fitted
+        .iter()
+        .flatten()
+        .any(|f| f.residual.is_finite() && f.residual <= 6e-8 * big && f.residual / ext <= TOL);
+    if !settled {
+        fitted.push(fit_torus(&g));
+    }
     for f in fitted {
         push(f);
     }
@@ -1469,12 +1521,6 @@ pub fn classify(tris: &[usize], mesh: &Mesh) -> Classified {
     }
     for c in candidates.iter_mut() {
         c.rel_residual = c.residual / ext;
-    }
-    let mut big = 0.0f64;
-    for q in pos.p {
-        for v in q {
-            big = big.max(v.abs());
-        }
     }
     let best_residual = candidates
         .iter()
@@ -1500,4 +1546,36 @@ pub fn classify(tris: &[usize], mesh: &Mesh) -> Classified {
     });
     let fit = (best.rel_residual <= MAX_TOL).then_some(best);
     Classified { fit, candidates }
+}
+
+/// The fits already made on a mesh, by type and facets (in order): painting fits the same facets again and again (a
+/// fill's region when it is trimmed, a group when it is typed and refined), and a fit depends on nothing else.
+#[derive(Default)]
+pub struct Cache {
+    fits: Mutex<HashMap<(Kind, Vec<usize>), Option<Fit>>>,
+    classes: Mutex<HashMap<Vec<usize>, Classified>>,
+}
+
+impl Cache {
+    fn fit(&self, kind: Kind, tris: &[usize], make: impl FnOnce() -> Option<Fit>) -> Option<Fit> {
+        let key = (kind, tris.to_vec());
+        if let Some(f) = self.fits.lock().unwrap().get(&key) {
+            return *f;
+        }
+        let f = make();
+        self.fits.lock().unwrap().insert(key, f);
+        f
+    }
+
+    fn classify(&self, tris: &[usize], make: impl FnOnce() -> Classified) -> Classified {
+        if let Some(c) = self.classes.lock().unwrap().get(tris) {
+            return c.clone();
+        }
+        let c = make();
+        self.classes
+            .lock()
+            .unwrap()
+            .insert(tris.to_vec(), c.clone());
+        c
+    }
 }

@@ -1,20 +1,20 @@
 # Painting time per part in seconds on the machine that wrote it (see tests/common/timing.rs). Rewritten
 # with the baseline, or alone with UPDATE_TIMING=1.
 part	seconds
-gears/stlhardwareparts_bevelgear	82.71
-gears/stlhardwareparts_gear15mm	5.50
-gears/stlhardwareparts_gear32mm	8.53
-gears/stlhardwareparts_gear40mm	131.08
-gears/stlhardwareparts_gear50mm	125.08
-gears/stlhardwareparts_gear6mm	30.22
-gears/stlhardwareparts_gear90	287.59
-gears/stlhardwareparts_internal	101.44
-gears/stlhardwareparts_pawl	0.30
-gears/stlhardwareparts_pinion	52.31
-gears/stlhardwareparts_planetarygear	5.06
-gears/stlhardwareparts_planetaryspinner	0.98
-gears/stlhardwareparts_rack	7.81
-gears/stlhardwareparts_ratchetinggear	0.54
-gears/stlhardwareparts_ringgear	11.30
-gears/stlhardwareparts_worm	90.00
-gears/stlhardwareparts_wormgear	323.62
+gears/stlhardwareparts_bevelgear	40.46
+gears/stlhardwareparts_gear15mm	2.68
+gears/stlhardwareparts_gear32mm	2.95
+gears/stlhardwareparts_gear40mm	58.50
+gears/stlhardwareparts_gear50mm	58.36
+gears/stlhardwareparts_gear6mm	10.16
+gears/stlhardwareparts_gear90	137.07
+gears/stlhardwareparts_internal	54.55
+gears/stlhardwareparts_pawl	0.08
+gears/stlhardwareparts_pinion	24.45
+gears/stlhardwareparts_planetarygear	2.14
+gears/stlhardwareparts_planetaryspinner	0.37
+gears/stlhardwareparts_rack	2.83
+gears/stlhardwareparts_ratchetinggear	0.11
+gears/stlhardwareparts_ringgear	7.74
+gears/stlhardwareparts_worm	41.90
+gears/stlhardwareparts_wormgear	167.52
