@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod timing;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use untessellator::{mesh::Mesh, paint::Painted};

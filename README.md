@@ -101,7 +101,10 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 `ci/check.sh` is the gate to run before every push. It checks the test data checksums, formatting, a build with
 warnings as errors, and the tests, including `tests/regression.rs`. That test compares every part's group counts,
 deviation and truth scores against `ci/baseline.tsv`, and fails on anything worse or any changed count. The
-script also runs the CLI on every part, in parallel with the tests, and checks what it writes. `.github/workflows/ci.yml` runs the same script.
+tests run shortest first and the script stops at the first failing group. Every part's painting time is checked
+too, against `ci/timing.tsv` (`tests/common/timing.rs`): a part more than twice as slow, or a set more than a
+quarter slower, fails, and a watchdog stops a part that hangs. The script then runs the CLI on every part and
+checks what it writes. `.github/workflows/ci.yml` runs the same script.
 `AGENTS.md` has the rules, including when the baseline may be regenerated.
 
 ## Deep CI: the gallery and the extended set
@@ -118,6 +121,9 @@ original STEP. `ci/deep-check.sh` fetches it if needed, extracts the parts to `t
   is 1 when the groups are the original's faces exactly, by number and type: the gallery's own second criterion.
 - **The gate** compares every part with `ci/gallery-baseline.tsv` and fails on anything worse. Each run's table is
   written to `target/gallery-report.tsv`.
+- **Order and time**: the extended set runs first, then the gallery; parts run shortest first and each part's
+  regressions are printed when it is done. Times are checked against `ci/extended-timing.tsv` and
+  `ci/gallery-timing.tsv` like the test parts'.
 - **The extended set** (`extended/`, see its README for sources and licenses) is meshes with no CAD to compare
   with: 17 gears from Thingiverse, up to 151k triangles, many with involute (freeform) flanks. The ignored test
   `extended_against_the_baseline` in `tests/regression.rs` measures them like SampleBracket (counts, deviation,

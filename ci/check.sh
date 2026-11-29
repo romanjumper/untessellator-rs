@@ -26,32 +26,39 @@ cargo fmt --check || fail "run cargo fmt"
 step "build (warnings are errors)"
 RUSTFLAGS="-D warnings" cargo build --release --all-targets || fail "build"
 
-if [[ $quick == 0 ]]; then
-  # The CLI end-to-end run needs only the release binary: start it now, every part at once, so it overlaps clippy
-  # and the tests; its outputs are checked below.
-  out=$(mktemp -d)
-  cli_log=$(mktemp)
-  trap 'kill "${cli_pid:-}" 2>/dev/null || true; rm -rf "$out" "$cli_log"' EXIT
-  printf '%s\0' testdata/*.stl | OUT="$out" xargs -0 -n1 -P "$(nproc)" bash -c \
-    './target/release/untessellator "$1" -o "$OUT" -q || { echo "CLI failed on $1"; exit 1; }' _ >"$cli_log" 2>&1 &
-  cli_pid=$!
-fi
-
 step "clippy (report only)"
 cargo clippy --release --all-targets 2>&1 | grep -E "^(warning|error)" | sort | uniq -c | sort -rn | head -20 || true
 
-step "tests: fitters, truth, regression against ci/baseline.tsv"
-RUSTFLAGS="-D warnings" cargo test --release -- --nocapture 2>&1 | tee /tmp/untessellator-ci-test.log | grep -vE "^\s*(Compiling|Running|Finished|Doc-tests)" || true
-grep -qE "^test result: FAILED|panicked|error(\[E[0-9]+\])?:" /tmp/untessellator-ci-test.log && fail "tests (see above)"
-grep -q "^test result: ok" /tmp/untessellator-ci-test.log || fail "no test results"
+# The tests run shortest first and the gate stops at the first failing group, so a problem shows up in seconds.
+# Nothing else runs meanwhile: the regression test checks each part's painting time (tests/common/timing.rs), and
+# `timeout` stops a group that hangs.
+tests() {
+  local name=$1 limit=$2; shift 2
+  step "tests: $name"
+  local log; log=$(mktemp)
+  { RUSTFLAGS="-D warnings" timeout "$limit" cargo test --release "$@" -- --nocapture 2>&1; echo "exit $?" >"$log.status"; } \
+    | tee "$log" | grep -vE "^\s*(Compiling|Running|Finished|Doc-tests)" || true
+  grep -q "^TIMEOUT" "$log" && fail "tests: $name: a part ran past its time limit (see the TIMEOUT line above)"
+  grep -q "^exit 124" "$log.status" && fail "tests: $name took more than $limit s"
+  rm -f "$log.status"
+  grep -qE "^test result: FAILED|panicked|^TIMEOUT|error(\[E[0-9]+\])?:" "$log" && fail "tests: $name (see above)"
+  grep -q "^test result: ok" "$log" || fail "tests: $name gave no results"
+  rm -f "$log"
+}
+tests "unit, fitters, freeform forms, supergroups" 120 --lib --test fits --test freeform --test supergroups
+tests "truth (labelled parts)" 180 --test truth
+tests "regression against ci/baseline.tsv, and time against ci/timing.tsv" 600 --test regression
 
 if [[ $quick == 0 ]]; then
+  out=$(mktemp -d)
+  trap 'rm -rf "$out"' EXIT
   step "CLI end to end"
-  if ! wait "$cli_pid"; then
-    cat "$cli_log"
-    fail "CLI (see above)"
-  fi
-  cli_pid=
+  printf '%s\0' testdata/*.stl | OUT="$out" timeout 600 xargs -0 -n1 -P "$(nproc)" bash -c \
+    './target/release/untessellator "$1" -o "$OUT" -q || { echo "CLI failed on $1"; exit 1; }' _ \
+    || fail "CLI (see above)"
+fi
+
+if [[ $quick == 0 ]]; then
   python3 - "$out" <<'EOF' || fail "CLI outputs"
 import json, os, struct, sys
 out = sys.argv[1]

@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{read_truth, score, testdata};
+use common::{read_truth, score, testdata, timing};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -321,23 +321,34 @@ fn compare(name: &str, base: &Row, cur: &Row) -> Vec<String> {
 fn no_regression_against_the_baseline() {
     let mut rows = Vec::new();
     let mut problems = Vec::new();
-    // the parts are independent: each on its own thread, reported in order
-    let measured: Vec<_> = std::thread::scope(|scope| {
-        let handles: Vec<_> = PARTS
-            .map(|name| {
-                scope.spawn(move || {
-                    let started = std::time::Instant::now();
-                    let path = testdata().join(format!("{name}.stl"));
-                    let (row, mesh, painted, dev) = measure(name, &path);
-                    let bad = check_outputs(name, &mesh, &painted, &dev);
-                    (row, bad, started.elapsed().as_secs_f64())
-                })
-            })
-            .into_iter()
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    for (name, (row, bad, seconds)) in PARTS.into_iter().zip(measured) {
+    let timing_path = root().join("ci/timing.tsv");
+    let recorded = timing::read(&timing_path);
+    let base = if std::env::var_os("UPDATE_BASELINE").is_some() {
+        BTreeMap::new()
+    } else {
+        read_baseline(&baseline_path())
+    };
+    // one part at a time (each paints on every core), shortest first, so a problem shows up early: a part's
+    // regressions are printed as soon as it is done, and the watchdog stops a part that hangs
+    let mut order: Vec<(u64, String)> = PARTS.iter().map(|n| (0, n.to_string())).collect();
+    timing::shortest_first(&mut order, &recorded);
+    let mut times = BTreeMap::new();
+    for (_, name) in &order {
+        let name = name.as_str();
+        let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
+        let started = std::time::Instant::now();
+        let path = testdata().join(format!("{name}.stl"));
+        let (row, mesh, painted, dev) = measure(name, &path);
+        let seconds = started.elapsed().as_secs_f64();
+        drop(watchdog);
+        times.insert(name.to_string(), seconds);
+        let mut bad = check_outputs(name, &mesh, &painted, &dev);
+        if let Some(b) = base.get(name) {
+            bad.extend(compare(name, b, &row));
+        }
+        for b in &bad {
+            println!("  REGRESSION {b}");
+        }
         problems.extend(bad);
         println!(
             "{name:<32} {:>4} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  clean {:5.1}%  {:.1} s",
@@ -350,6 +361,17 @@ fn no_regression_against_the_baseline() {
         );
         rows.push((name.to_string(), row));
     }
+    rows.sort_by_key(|r| PARTS.iter().position(|p| *p == r.0));
+    if timing::updating() {
+        timing::write(&timing_path, &times);
+        println!("wrote {}", timing_path.display());
+    } else {
+        let (slow, notes) = timing::compare("testdata", &recorded, &times);
+        for n in notes {
+            println!("  time: {n}");
+        }
+        problems.extend(slow);
+    }
     if std::env::var_os("UPDATE_BASELINE").is_some() {
         assert!(
             problems.is_empty(),
@@ -360,11 +382,9 @@ fn no_regression_against_the_baseline() {
         println!("wrote {}", baseline_path().display());
         return;
     }
-    let base = read_baseline(&baseline_path());
-    for (name, row) in &rows {
-        match base.get(name) {
-            Some(b) => problems.extend(compare(name, b, row)),
-            None => problems.push(format!("{name}: not in the baseline")),
+    for (name, _) in &rows {
+        if !base.contains_key(name) {
+            problems.push(format!("{name}: not in the baseline"));
         }
     }
     assert!(
@@ -397,8 +417,16 @@ fn extended_against_the_baseline() {
         }
     }
     assert!(!parts.is_empty(), "no parts in extended/");
-    // largest first, so the long ones do not finish last
-    parts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let timing_path = root().join("ci/extended-timing.tsv");
+    let recorded = timing::read(&timing_path);
+    let path = root().join("ci/extended-baseline.tsv");
+    let base = if std::env::var_os("UPDATE_BASELINE").is_some() {
+        BTreeMap::new()
+    } else {
+        read_baseline(&path)
+    };
+    // shortest first, so a problem shows up early; each part's regressions are printed when it is done
+    timing::shortest_first(&mut parts, &recorded);
     let workers = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(parts.len());
@@ -409,10 +437,19 @@ fn extended_against_the_baseline() {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some((_, name)) = parts.get(i) else { break };
+                let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
                 let started = std::time::Instant::now();
                 let path = dir.join(format!("{name}.stl"));
                 let (row, mesh, painted, dev) = measure(name, &path);
-                let bad = check_outputs(name, &mesh, &painted, &dev);
+                let seconds = started.elapsed().as_secs_f64();
+                drop(watchdog);
+                let mut bad = check_outputs(name, &mesh, &painted, &dev);
+                if let Some(b) = base.get(name.as_str()) {
+                    bad.extend(compare(name, b, &row));
+                }
+                for b in &bad {
+                    println!("  REGRESSION {b}");
+                }
                 println!(
                     "{name:<40} {:>6} tris {:>5} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  {:.1} s",
                     row["triangles"],
@@ -420,16 +457,32 @@ fn extended_against_the_baseline() {
                     row["worst_rel"],
                     row["rms_rel"],
                     100.0 * row["on"],
-                    started.elapsed().as_secs_f64()
+                    seconds
                 );
-                measured.lock().unwrap().insert(name.clone(), (row, bad));
+                measured
+                    .lock()
+                    .unwrap()
+                    .insert(name.clone(), (row, bad, seconds));
             });
         }
     });
     let measured = measured.into_inner().unwrap();
-    let path = root().join("ci/extended-baseline.tsv");
-    let mut problems: Vec<String> = measured.values().flat_map(|(_, b)| b.clone()).collect();
-    let rows: Vec<(String, Row)> = measured.into_iter().map(|(n, (r, _))| (n, r)).collect();
+    let mut problems: Vec<String> = measured.values().flat_map(|(_, b, _)| b.clone()).collect();
+    let times: BTreeMap<String, f64> = measured
+        .iter()
+        .map(|(n, (_, _, t))| (n.clone(), *t))
+        .collect();
+    let rows: Vec<(String, Row)> = measured.into_iter().map(|(n, (r, _, _))| (n, r)).collect();
+    if timing::updating() {
+        timing::write(&timing_path, &times);
+        println!("wrote {}", timing_path.display());
+    } else {
+        let (slow, notes) = timing::compare("extended", &recorded, &times);
+        for n in notes {
+            println!("  time: {n}");
+        }
+        problems.extend(slow);
+    }
     if std::env::var_os("UPDATE_BASELINE").is_some() {
         assert!(
             problems.is_empty(),
@@ -445,11 +498,9 @@ fn extended_against_the_baseline() {
         println!("wrote {}", path.display());
         return;
     }
-    let base = read_baseline(&path);
-    for (name, row) in &rows {
-        match base.get(name) {
-            Some(b) => problems.extend(compare(name, b, row)),
-            None => problems.push(format!("{name}: not in the baseline")),
+    for (name, _) in &rows {
+        if !base.contains_key(name) {
+            problems.push(format!("{name}: not in the baseline"));
         }
     }
     for name in base.keys().filter(|n| !rows.iter().any(|(r, _)| r == *n)) {

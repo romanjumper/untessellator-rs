@@ -4,7 +4,8 @@
 #     against ci/gallery-baseline.tsv (tests/gallery);
 #   - the extended set (extended/, no labels): measured like SampleBracket, against ci/extended-baseline.tsv
 #     (tests/regression.rs, extended_against_the_baseline).
-# Minutes, not seconds: run it for changes to the painting or fitting, alongside (not instead of) ci/check.sh.
+# Minutes, not seconds: run it once a change to the painting or fitting is ready to commit, after ci/check.sh
+# passes (never while iterating: use GALLERY_ONLY then).
 #
 #   ci/deep-check.sh                  every part; fails on anything worse than the baselines
 #   ci/deep-check.sh --update         regenerate both baselines (intended changes only, see AGENTS.md)
@@ -65,16 +66,26 @@ untracked=$(comm -13 <(awk '{print $2}' ci/extended.sha256 | sort) <(ls extended
 step "build"
 RUSTFLAGS="-D warnings" cargo build --release --tests || fail "build"
 
-step "paint and score every part: gallery, then the extended set"
+# Shortest first: the extended set (a couple of minutes), then the gallery; each part is checked against its time
+# (ci/extended-timing.tsv, ci/gallery-timing.tsv; see tests/common/timing.rs) and its regressions are printed as
+# soon as it is done. `timeout` stops a step that hangs.
 log=target/gallery-test.log
-# the parts run one per core; each paints on its own thread (same result, no oversubscription)
 extra=(); [[ $update == 1 ]] && extra=(UPDATE_BASELINE=1)
-env UNTESSELLATOR_THREADS=1 "${extra[@]}" \
-  RUSTFLAGS="-D warnings" cargo test --release --test gallery --test regression -- --ignored --nocapture \
-    ${GALLERY_ONLY:+--exact gallery_against_the_baseline} 2>&1 | tee "$log" \
-  | grep -vE "^\s*(Compiling|Running|Finished)" || true
-grep -qE "^test result: FAILED|panicked" "$log" && fail "gallery (see above; this run's table: target/gallery-report.tsv)"
-want=2; [[ -n "${GALLERY_ONLY:-}" ]] && want=1
-[[ $(grep -c "^test result: ok. 1 passed" "$log") == "$want" ]] || fail "missing test results"
+run() {
+  local name=$1 limit=$2; shift 2
+  step "$name"
+  # the parts run one per core; each paints on its own thread (same result, no oversubscription)
+  { env UNTESSELLATOR_THREADS=1 "${extra[@]}" RUSTFLAGS="-D warnings" timeout "$limit" \
+      cargo test --release "$@" 2>&1; echo "exit $?" >"$log.status"; } | tee "$log" \
+    | grep -vE "^\s*(Compiling|Running|Finished)" || true
+  grep -q "^TIMEOUT" "$log" && fail "$name: a part ran past its time limit (see the TIMEOUT line above)"
+  grep -q "^exit 124" "$log.status" && fail "$name took more than $limit s"
+  grep -qE "^test result: FAILED|panicked|^TIMEOUT" "$log" && fail "$name (see above; the gallery's table: target/gallery-report.tsv)"
+  grep -q "^test result: ok. 1 passed" "$log" || fail "$name: missing test result"
+}
+if [[ -z "${GALLERY_ONLY:-}" ]]; then
+  run "the extended set against ci/extended-baseline.tsv" 900 --test regression -- --ignored --nocapture --exact extended_against_the_baseline
+fi
+run "the gallery against ci/gallery-baseline.tsv" 1800 --test gallery -- --ignored --nocapture --exact gallery_against_the_baseline
 
 printf '\n\033[32mDeep CI passed\033[0m\n'

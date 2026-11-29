@@ -1,0 +1,161 @@
+//! Time budgets for the painting tests: each part's painting time against the time recorded for it (ci/timing.tsv,
+//! ci/extended-timing.tsv, ci/gallery-timing.tsv), so a change that makes processing much slower fails like one
+//! that makes it worse, and a part that hangs stops the run instead of stalling it.
+//!
+//! - A part fails when it takes more than SLOWER x its recorded time + SLACK seconds, and a set fails when its
+//!   total takes more than TOTAL x its recorded total + TOTAL_SLACK.
+//! - A watchdog stops the whole run (exit code 124, a `TIMEOUT:` line) when a part runs past HANG x its recorded
+//!   time + HANG_SLACK, or UNKNOWN seconds for a part with no recorded time.
+//! - Parts run shortest first (by recorded time, else by file size), so a problem shows up early.
+//!
+//! The times are this machine's. They are rewritten with the baselines (UPDATE_BASELINE=1, ci/deep-check.sh
+//! --update) or on their own with UPDATE_TIMING=1, for example on a new machine.
+
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// A part fails beyond SLOWER x its time + SLACK seconds.
+pub const SLOWER: f64 = 2.0;
+pub const SLACK: f64 = 2.0;
+/// A set fails beyond TOTAL x its total + TOTAL_SLACK seconds.
+pub const TOTAL: f64 = 1.25;
+pub const TOTAL_SLACK: f64 = 5.0;
+/// Noted (not failed) beyond NOTE x the time + SLACK.
+pub const NOTE: f64 = 1.25;
+/// The watchdog stops the run beyond HANG x the time + HANG_SLACK seconds, or UNKNOWN seconds with no time.
+pub const HANG: f64 = 5.0;
+pub const HANG_SLACK: f64 = 30.0;
+pub const UNKNOWN: f64 = 1800.0;
+
+/// Recorded seconds per part; empty when the file does not exist yet.
+pub fn read(path: &Path) -> BTreeMap<String, f64> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty() && !l.starts_with("part\t"))
+        .filter_map(|l| {
+            let (name, s) = l.split_once('\t')?;
+            Some((name.to_string(), s.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+/// Whether to rewrite the times: UPDATE_BASELINE or UPDATE_TIMING set.
+pub fn updating() -> bool {
+    std::env::var_os("UPDATE_BASELINE").is_some() || std::env::var_os("UPDATE_TIMING").is_some()
+}
+
+pub fn write(path: &Path, times: &BTreeMap<String, f64>) {
+    let mut s = String::from(
+        "# Painting time per part in seconds on the machine that wrote it (see tests/common/timing.rs). Rewritten\n\
+         # with the baseline, or alone with UPDATE_TIMING=1.\npart\tseconds\n",
+    );
+    for (name, t) in times {
+        s.push_str(&format!("{name}\t{t:.2}\n"));
+    }
+    std::fs::write(path, s).unwrap();
+}
+
+/// The order to run parts in: shortest recorded time first; parts without one by size, after those with one.
+pub fn shortest_first(parts: &mut [(u64, String)], recorded: &BTreeMap<String, f64>) {
+    parts.sort_by(|a, b| {
+        let (ta, tb) = (recorded.get(&a.1), recorded.get(&b.1));
+        match (ta, tb) {
+            (Some(x), Some(y)) => x.total_cmp(y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.0.cmp(&b.0),
+        }
+        .then(a.1.cmp(&b.1))
+    });
+}
+
+/// Stops the run if dropped too late: the part named runs past its hang limit.
+pub struct Watchdog {
+    done: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watchdog {
+    pub fn start(name: &str, recorded: Option<f64>) -> Watchdog {
+        let limit = recorded.map_or(UNKNOWN, |t| HANG * t + HANG_SLACK);
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let name = name.to_string();
+        let thread = std::thread::spawn(move || {
+            let started = Instant::now();
+            let deadline = Duration::from_secs_f64(limit);
+            while !flag.load(Ordering::Relaxed) {
+                let elapsed = started.elapsed();
+                if elapsed >= deadline {
+                    eprintln!(
+                        "\nTIMEOUT: {name} still painting after {:.0} s (recorded {}): stopping the run. A change \
+                         that slows processing this much needs another solution (see AGENTS.md).",
+                        elapsed.as_secs_f64(),
+                        recorded.map_or("none".to_string(), |t| format!("{t:.1} s"))
+                    );
+                    std::process::exit(124);
+                }
+                std::thread::park_timeout((deadline - elapsed).min(Duration::from_millis(200)));
+            }
+        });
+        Watchdog {
+            done,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            t.thread().unpark();
+            let _ = t.join();
+        }
+    }
+}
+
+/// The time problems (failures) and notes of a run against the recorded times. Parts with no recorded time are
+/// noted, not failed.
+pub fn compare(
+    set: &str,
+    recorded: &BTreeMap<String, f64>,
+    times: &BTreeMap<String, f64>,
+) -> (Vec<String>, Vec<String>) {
+    let (mut worse, mut notes) = (Vec::new(), Vec::new());
+    let (mut base_total, mut total) = (0.0, 0.0);
+    for (name, &t) in times {
+        let Some(&b) = recorded.get(name) else {
+            notes.push(format!("{name}: {t:.1} s, no recorded time"));
+            continue;
+        };
+        base_total += b;
+        total += t;
+        if t > SLOWER * b + SLACK {
+            worse.push(format!("{name}: {b:.1} s -> {t:.1} s (slower)"));
+        } else if t > NOTE * b + SLACK {
+            notes.push(format!(
+                "{name}: {b:.1} s -> {t:.1} s (slower, within the budget)"
+            ));
+        }
+    }
+    if total > TOTAL * base_total + TOTAL_SLACK {
+        worse.push(format!(
+            "{set}: total {base_total:.0} s -> {total:.0} s (slower by {:.0}%)",
+            100.0 * (total / base_total - 1.0)
+        ));
+    } else if base_total > 0.0 {
+        notes.push(format!(
+            "{set}: total {base_total:.0} s -> {total:.0} s ({:+.0}%)",
+            100.0 * (total / base_total - 1.0)
+        ));
+    }
+    (worse, notes)
+}

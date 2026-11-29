@@ -13,6 +13,8 @@
 //! `ci/deep-check.sh --update`, then commit the baseline diff with it.
 
 mod step;
+#[path = "../common/timing.rs"]
+mod timing;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -453,8 +455,12 @@ fn gallery_against_the_baseline() {
         })
         .collect();
     assert!(!parts.is_empty(), "no parts in {}", dir.display());
-    // largest first, so the long ones do not finish last
-    parts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let timing_path = root().join("ci/gallery-timing.tsv");
+    let recorded = timing::read(&timing_path);
+    let base = read_baseline();
+    let updating = std::env::var_os("UPDATE_BASELINE").is_some();
+    // shortest first, so a problem shows up early; each part's regressions are printed when it is done
+    timing::shortest_first(&mut parts, &recorded);
     let workers = std::env::var("GALLERY_JOBS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -469,9 +475,19 @@ fn gallery_against_the_baseline() {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some((_, name)) = parts.get(i) else { break };
+                let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
                 let t = std::time::Instant::now();
                 let r = run_part(&dir.join(name));
+                let seconds = t.elapsed().as_secs_f64();
+                drop(watchdog);
                 let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                if let (Ok(row), Some(b), false) = (&r, base.get(name), updating) {
+                    let (mut worse, mut notes) = (Vec::new(), Vec::new());
+                    compare(name, b, row, &mut worse, &mut notes);
+                    for w in worse {
+                        eprintln!("  REGRESSION {w}");
+                    }
+                }
                 match &r {
                     Ok(row) => eprintln!(
                         "[{n:>3}/{}] {name:<16} {:>6} tris {:>4} faces {:>4} groups  whole {:>4}  clean {:5.1}%  {}{:.1} s",
@@ -482,15 +498,18 @@ fn gallery_against_the_baseline() {
                         row["whole"],
                         100.0 * row["clean"],
                         if row["counts"] == 1.0 { "counts ok  " } else { "" },
-                        t.elapsed().as_secs_f64()
+                        seconds
                     ),
                     Err(e) => eprintln!("[{n:>3}/{}] {name:<16} error: {e}", parts.len()),
                 }
-                results.lock().unwrap().insert(name.clone(), r);
+                results.lock().unwrap().insert(name.clone(), (r, seconds));
             });
         }
     });
-    let results = results.into_inner().unwrap();
+    let timed = results.into_inner().unwrap();
+    let times: BTreeMap<String, f64> = timed.iter().map(|(n, (_, t))| (n.clone(), *t)).collect();
+    let results: BTreeMap<String, Result<Row, String>> =
+        timed.into_iter().map(|(n, (r, _))| (n, r)).collect();
 
     // totals
     let ok: Vec<&Row> = results.values().filter_map(|r| r.as_ref().ok()).collect();
@@ -519,7 +538,23 @@ fn gallery_against_the_baseline() {
         .iter()
         .filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}")))
         .collect();
-    if std::env::var_os("UPDATE_BASELINE").is_some() {
+    let (slow, time_notes) = if only.is_none() && !timing::updating() {
+        timing::compare("gallery", &recorded, &times)
+    } else {
+        // a subset: parts against their own times only, not the total
+        let (w, n) = timing::compare("gallery subset", &recorded, &times);
+        (
+            w.into_iter()
+                .filter(|x| !x.starts_with("gallery subset"))
+                .collect(),
+            n,
+        )
+    };
+    if timing::updating() && only.is_none() {
+        timing::write(&timing_path, &times);
+        println!("wrote {}", timing_path.display());
+    }
+    if updating {
         assert!(
             only.is_none(),
             "not writing a baseline from a GALLERY_ONLY run"
@@ -533,8 +568,8 @@ fn gallery_against_the_baseline() {
         println!("wrote {}", baseline_path().display());
         return;
     }
-    let base = read_baseline();
-    let (mut worse, mut notes) = (errors, Vec::new());
+    let (mut worse, mut notes) = (errors, time_notes);
+    worse.extend(slow);
     for (name, r) in &results {
         let Ok(row) = r else { continue };
         match base.get(name) {

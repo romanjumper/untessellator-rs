@@ -18,17 +18,44 @@ ci/check.sh --quick    # skips the CLI end-to-end step; fine while iterating, ne
 - When reporting a push, say that `ci/check.sh` passed and paste its last lines; if you could not run it, say so
   and do not push.
 
+## Test tiers: shortest first
+
+Run the cheapest checks first and the long ones only when a change is ready:
+
+1. While iterating: `cargo test --release --lib --test fits --test freeform --test supergroups` (seconds), then
+   `ci/check.sh --quick`, and for painting changes `GALLERY_ONLY=<id>,<id> ci/deep-check.sh` on the parts concerned.
+2. Before every commit and push: `ci/check.sh`.
+3. Only when a change to the painting or fitting is ready to commit (before a PR): `ci/deep-check.sh`.
+
+Within each tier the tests run shortest first and stop at the first failing group, and every part's regressions
+are printed as soon as it is painted, so a problem shows up early: stop a run as soon as one does, and fix it.
+
+## Processing time is gated
+
+Every part's painting time is checked against the time recorded for it on this machine (`ci/timing.tsv`,
+`ci/extended-timing.tsv`, `ci/gallery-timing.tsv`; `tests/common/timing.rs`):
+- a part fails when it takes more than 2x its recorded time + 2 s, and a set when its total takes more than 1.25x
+  its recorded total + 5 s;
+- a watchdog stops the whole run (a `TIMEOUT:` line, exit code 124) when a part runs past 5x its time + 30 s, and
+  the CI scripts put a `timeout` on every step.
+
+A change that makes processing significantly slower needs another solution, not new times: don't rewrite the
+timing files to get a slower change through. They are rewritten with the baselines (`UPDATE_BASELINE=1`,
+`ci/deep-check.sh --update`) when a change is accepted, or alone with `UPDATE_TIMING=1` on a new machine (no change
+to the code).
+
 ## What the gate checks
 
 1. `testdata/` matches `ci/testdata.sha256`: the test meshes and their truth labels are unchanged.
 2. `cargo fmt --check`.
 3. A release build of everything with warnings as errors.
 4. Clippy, report only.
-5. The tests:
-   - `tests/fits.rs`: each fitter recovers an exact primitive.
+5. The tests, shortest first, stopping at the first failing group:
+   - unit tests, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/freeform.rs`,
+     `tests/supergroups.rs`.
    - `tests/truth.rs`: every labelled face is found whole with the right type.
-   - `tests/regression.rs`: every part's numbers against `ci/baseline.tsv`, and the report, GLB and viewer
-     well formed.
+   - `tests/regression.rs`: every part's numbers against `ci/baseline.tsv` and its time against `ci/timing.tsv`,
+     and the report, GLB and viewer well formed.
 6. The CLI on every `testdata/*.stl`, with its JSON, GLB and HTML checked.
 
 ## The design rule: short, smooth outlines within tolerance
@@ -75,8 +102,9 @@ scores each face by face against its original STEP, against `ci/gallery-baseline
 extended set (`extended/`, meshes without CAD) like SampleBracket, against `ci/extended-baseline.tsv`. It takes
 about 7 minutes, so it is not part of `ci/check.sh`.
 
-- Run it before pushing any change to the painting or fitting (`src/paint.rs`, `src/grow.rs`, `src/fit.rs`,
-  `src/surface.rs`, `src/mesh.rs`), as well as `ci/check.sh`. It must end with `Deep CI passed`.
+- Run it once a change to the painting or fitting (`src/paint.rs`, `src/grow.rs`, `src/fit.rs`, `src/surface.rs`,
+  `src/mesh.rs`, and the passes they call) is ready to commit, after `ci/check.sh` passes; not while iterating. It
+  must end with `Deep CI passed`. It runs the extended set first, then the gallery.
 - Both baselines follow the same rules as `ci/baseline.tsv`: never edit it by hand, regenerate it
   (`ci/deep-check.sh --update`) only for an intended change, commit it with that change, and get the user's
   approval for a trade-off.
