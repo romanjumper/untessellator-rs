@@ -674,6 +674,10 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     if refined > 0 {
         refresh(&mut supergroups, &out_groups);
     }
+    // members of one supergroup the passes above brought together are one face
+    let (out_groups, supergroups, touching) =
+        crate::supergroup::join_touching_members(mesh, out_groups, supergroups, &mut owner);
+    let joined = joined + touching;
     let unpainted = owner.iter().filter(|o| **o < 0).count();
     Painted {
         groups: out_groups,
@@ -698,14 +702,12 @@ fn refresh(supergroups: &mut [SuperGroup], groups: &[Group]) {
     }
 }
 
-/// A group is exact when every vertex is within this (x the diagonal) of its surface.
-pub const EXACT_GROUP: f64 = 1e-5;
 /// On a mostly exact part, a group further than this (x the diagonal) from its surface is freeform.
 pub const FREEFORM_DEV: f64 = 1e-4;
 
 /// FREEFORM FACES. Growth takes a B-spline face as whatever primitive explains it loosely (a cone, a torus): on a CAD
 /// mesh, where the faces' vertices lie on their surfaces, such a group stands out by its distance. When most of the
-/// part's area is in exact groups (EXACT_GROUP), each group further than FREEFORM_DEV from its surface is untyped, the
+/// part's area is in exact groups (within the tolerance, Mesh::exact), each group further than FREEFORM_DEV from its surface is untyped, the
 /// way the studio's export treats a face with no analytic surface (it fits a B-spline). On the watch stand the
 /// groups fall either side of a gap: 7e-5 at most, then 2e-4 and up. A scanned or game mesh has no exact majority
 /// and keeps its types.
@@ -714,7 +716,7 @@ fn mark_freeform(mesh: &Mesh, groups: &mut [Group]) {
     let total: f64 = groups.iter().map(area).sum();
     let exact: f64 = groups
         .iter()
-        .filter(|g| g.fit.is_some() && g.max_deviation <= EXACT_GROUP * mesh.diagonal)
+        .filter(|g| g.fit.is_some() && g.max_deviation <= mesh.exact())
         .map(area)
         .sum();
     if !(total > 0.0) || exact < 0.5 * total {

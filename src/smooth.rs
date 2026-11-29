@@ -246,7 +246,7 @@ pub fn smooth_outlines(
 ) -> usize {
     use crate::supergroup::{fit_on, holds};
     let topo = Topo::new(mesh);
-    let exact = crate::paint::EXACT_GROUP * mesh.diagonal;
+    let exact = mesh.exact();
     let mut size: Vec<usize> = groups.iter().map(|g| g.tris.len()).collect();
     let mut moved = 0;
     let mut changed = vec![false; groups.len()];

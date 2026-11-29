@@ -45,7 +45,7 @@ tests() {
   grep -q "^test result: ok" "$log" || fail "tests: $name gave no results"
   rm -f "$log"
 }
-tests "unit, fitters, freeform forms, supergroups" 120 --lib --test fits --test freeform --test supergroups
+tests "unit, fitters, freeform forms, supergroups, validator" 120 --lib --test fits --test freeform --test supergroups --test validate
 tests "truth (labelled parts)" 180 --test truth
 tests "regression against ci/baseline.tsv, and time against ci/timing.tsv" 600 --test regression
 

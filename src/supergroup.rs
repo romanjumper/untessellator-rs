@@ -8,7 +8,7 @@
 //! (a gear's teeth): such copies often lie on one surface of revolution about that axis. Each candidate collects the
 //! groups whose vertices it holds; the candidate holding the most area wins and its groups are taken, then the next.
 
-use crate::deviation::{DOUBT_DEV, PREFLIGHT_DEV};
+use crate::deviation::DOUBT_DEV;
 use crate::fit::{fit_region_as, Fit};
 use crate::geom::*;
 use crate::grow::tolerances;
@@ -16,13 +16,13 @@ use crate::mesh::Mesh;
 use crate::paint::Group;
 use crate::par::par_map;
 use crate::surface::{Kind, Surface};
+use std::collections::BTreeSet;
 
 /// A group lies on a surface when every vertex is within this many times its own fit's largest deviation of it (it
-/// fits the shared surface about as well as its own), and never less than ON_FLOOR x the diagonal; but never past
+/// fits the shared surface about as well as its own), and never less than the tolerance (Mesh::exact); but never past
 /// the bar of its own verdict (deviation.rs), so sharing a surface never turns a group from on its surface to
 /// doubtful, or doubtful to likely wrong.
 pub const ON_FACTOR: f64 = 4.0;
-pub const ON_FLOOR: f64 = 1e-5;
 /// Lengths (x the diagonal) and angles (radians) within which two surfaces are copies about an axis.
 pub const COPY_LEN: f64 = 1e-3;
 pub const COPY_ANGLE: f64 = 0.5 * std::f64::consts::PI / 180.0;
@@ -79,8 +79,8 @@ pub(crate) fn holds(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64) -> bool 
 /// The tolerance for a group whose own fit is off by `own` (NaN: no fit).
 fn on_tol(own: f64, mesh: &Mesh) -> f64 {
     let own = if own.is_finite() { own } else { 0.0 };
-    let tol = (ON_FACTOR * own).max(ON_FLOOR * mesh.diagonal);
-    let bar = [PREFLIGHT_DEV, DOUBT_DEV]
+    let tol = (ON_FACTOR * own).max(mesh.exact());
+    let bar = [mesh.on_rel, DOUBT_DEV]
         .into_iter()
         .map(|b| b * mesh.diagonal)
         .find(|&b| own <= b);
@@ -285,11 +285,11 @@ fn candidates(mesh: &Mesh, groups: &[Group]) -> Vec<Surface> {
 }
 
 /// A group lies on a surface: every vertex within its tolerance (on_tol), every facet facing along it. A group whose
-/// own fit is likely wrong (past DOUBT_DEV) gets no tolerance from it: it lies on a surface only exactly (ON_FLOOR x
-/// the diagonal), as a piece of a neighbour's face painted with the wrong type does.
+/// own fit is likely wrong (past DOUBT_DEV) gets no tolerance from it: it lies on a surface only exactly (within the
+/// tolerance, Mesh::exact), as a piece of a neighbour's face painted with the wrong type does.
 fn lies_on(g: &Group, s: &Surface, mesh: &Mesh) -> bool {
     let tol = if g.max_deviation > DOUBT_DEV * mesh.diagonal {
-        ON_FLOOR * mesh.diagonal
+        mesh.exact()
     } else {
         on_tol(g.max_deviation, mesh)
     };
@@ -316,10 +316,15 @@ pub fn find_supergroups(mesh: &Mesh, groups: &[Group]) -> Vec<SuperGroup> {
 
     // the candidate holding the most area of the groups still free wins, then the next
     let mut free = vec![true; groups.len()];
+    // candidates whose members split by verdict left fewer than two
+    let mut used = vec![false; candidates.len()];
     let mut out: Vec<SuperGroup> = Vec::new();
     loop {
         let mut best: Option<(f64, usize)> = None;
         for (c, h) in holds.iter().enumerate() {
+            if used[c] {
+                continue;
+            }
             let members: Vec<usize> = h.iter().copied().filter(|&g| free[g]).collect();
             if members.len() < 2 {
                 continue;
@@ -330,33 +335,53 @@ pub fn find_supergroups(mesh: &Mesh, groups: &[Group]) -> Vec<SuperGroup> {
             }
         }
         let Some((_, c)) = best else { break };
-        let members: Vec<usize> = holds[c].iter().copied().filter(|&g| free[g]).collect();
+        let mut members: Vec<usize> = holds[c].iter().copied().filter(|&g| free[g]).collect();
+        let s0 = candidates[c];
+        // the members' joint fit when it holds them as well, else the candidate itself
+        let settle = |members: &[usize]| -> (Surface, f64) {
+            let tris: Vec<usize> = members
+                .iter()
+                .flat_map(|&g| groups[g].tris.iter().copied())
+                .collect();
+            let d0 = worst_distance(&tris, mesh, &s0, f64::INFINITY);
+            match fit_region_as(s0.kind(), &tris, mesh) {
+                Some(f) => {
+                    let d = worst_distance(&tris, mesh, &f.surface, f64::INFINITY);
+                    // as good for every member, and within each member's own tolerance
+                    let holds_all = members.iter().all(|&g| {
+                        let tol = on_tol(groups[g].max_deviation, mesh);
+                        worst_distance(&groups[g].tris, mesh, &f.surface, tol) <= tol
+                    });
+                    if d <= d0 && holds_all && faces_along(&tris, mesh, &f.surface) {
+                        (f.surface, d)
+                    } else {
+                        (s0, d0)
+                    }
+                }
+                None => (s0, d0),
+            }
+        };
+        let (mut surface, mut max_deviation) = settle(&members);
+        // never doubtful members with members on the surface: those of the largest member's verdict stay
+        let on = |g: usize, s: &Surface| {
+            worst_distance(&groups[g].tris, mesh, s, f64::INFINITY) <= mesh.exact()
+        };
+        let lead = *members
+            .iter()
+            .max_by(|&&a, &&b| area[a].total_cmp(&area[b]).then(b.cmp(&a)))
+            .unwrap();
+        let lead_on = on(lead, &surface);
+        if members.iter().any(|&g| on(g, &surface) != lead_on) {
+            members.retain(|&g| on(g, &surface) == lead_on);
+            if members.len() < 2 {
+                used[c] = true;
+                continue;
+            }
+            (surface, max_deviation) = settle(&members);
+        }
         for &g in &members {
             free[g] = false;
         }
-        // the members' joint fit when it holds them as well, else the candidate itself
-        let tris: Vec<usize> = members
-            .iter()
-            .flat_map(|&g| groups[g].tris.iter().copied())
-            .collect();
-        let s0 = candidates[c];
-        let d0 = worst_distance(&tris, mesh, &s0, f64::INFINITY);
-        let (surface, max_deviation) = match fit_region_as(s0.kind(), &tris, mesh) {
-            Some(f) => {
-                let d = worst_distance(&tris, mesh, &f.surface, f64::INFINITY);
-                // as good for every member, and within each member's own tolerance
-                let holds_all = members.iter().all(|&g| {
-                    let tol = on_tol(groups[g].max_deviation, mesh);
-                    worst_distance(&groups[g].tris, mesh, &f.surface, tol) <= tol
-                });
-                if d <= d0 && holds_all && faces_along(&tris, mesh, &f.surface) {
-                    (f.surface, d)
-                } else {
-                    (s0, d0)
-                }
-            }
-            None => (s0, d0),
-        };
         out.push(SuperGroup {
             id: 0,
             surface,
@@ -406,7 +431,7 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
     let holds = holdings(mesh, &groups, &candidates);
     let class = |g: &Group, s: &Surface| {
         let d = worst_distance(&g.tris, mesh, s, f64::INFINITY) / mesh.diagonal;
-        if d <= PREFLIGHT_DEV {
+        if d <= mesh.on_rel {
             0u8
         } else if d <= DOUBT_DEV {
             1
@@ -519,6 +544,91 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
         out.push(g);
     }
     (out, joined)
+}
+
+/// Members of one supergroup that share an edge are one face: joined into the first of them, on the supergroup's
+/// surface (outline smoothing, after the supergroups are found, can bring two members together). Groups are
+/// renumbered, supergroups left with one member dissolved, `owner` follows. Returns how many groups were joined into
+/// another.
+pub fn join_touching_members(
+    mesh: &Mesh,
+    groups: Vec<Group>,
+    supergroups: Vec<SuperGroup>,
+    owner: &mut [i64],
+) -> (Vec<Group>, Vec<SuperGroup>, usize) {
+    let mut rep: Vec<usize> = (0..groups.len()).collect();
+    for t in 0..mesh.count {
+        for e in &mesh.adjacency[t] {
+            let (a, b) = (owner[t], owner[e.neighbor]);
+            if a < 0 || b < 0 || a == b {
+                continue;
+            }
+            let (a, b) = (a as usize, b as usize);
+            if groups[a].supergroup.is_some() && groups[a].supergroup == groups[b].supergroup {
+                let (ra, rb) = (find(&mut rep, a), find(&mut rep, b));
+                rep[ra.max(rb)] = ra.min(rb);
+            }
+        }
+    }
+    let roots: Vec<usize> = (0..groups.len()).map(|g| find(&mut rep, g)).collect();
+    let joined = roots.iter().enumerate().filter(|&(g, &r)| g != r).count();
+    if joined == 0 {
+        return (groups, supergroups, 0);
+    }
+    let mut groups: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
+    for g in 0..groups.len() {
+        let r = roots[g];
+        if r != g {
+            let moved = groups[g].take().unwrap().tris;
+            groups[r].as_mut().unwrap().tris.extend(moved);
+        }
+    }
+    // the groups that took others: on the supergroup's surface
+    let took: BTreeSet<usize> = (0..roots.len())
+        .filter(|&g| roots[g] != g)
+        .map(|g| roots[g])
+        .collect();
+    for &r in &took {
+        let g = groups[r].as_mut().unwrap();
+        let surface = supergroups[g.supergroup.unwrap()].surface;
+        g.tris.sort_unstable();
+        let (fit, max_deviation) = fit_on(&g.tris, mesh, &surface);
+        g.kind = Some(surface.kind());
+        g.fit = Some(fit);
+        g.max_deviation = max_deviation;
+        g.freeform = None;
+        g.typed_by = "joined: touching members of one supergroup";
+    }
+    let mut groups: Vec<Group> = groups.into_iter().flatten().collect();
+    let mut id = vec![usize::MAX; roots.len()];
+    for (i, g) in groups.iter_mut().enumerate() {
+        id[g.id] = i;
+        g.id = i;
+        for &t in &g.tris {
+            owner[t] = i as i64;
+        }
+    }
+    // supergroups keep their members still apart; one left is no supergroup
+    let mut out: Vec<SuperGroup> = Vec::new();
+    for mut sg in supergroups {
+        let mut m: Vec<usize> = sg.members.iter().map(|&g| id[roots[g]]).collect();
+        m.sort_unstable();
+        m.dedup();
+        sg.members = m;
+        if sg.members.len() >= 2 {
+            sg.id = out.len();
+            out.push(sg);
+        }
+    }
+    for g in groups.iter_mut() {
+        g.supergroup = None;
+    }
+    for sg in &out {
+        for &g in &sg.members {
+            groups[g].supergroup = Some(sg.id);
+        }
+    }
+    (groups, out, joined)
 }
 
 /// A given surface as the fit of `tris`, with its largest deviation.

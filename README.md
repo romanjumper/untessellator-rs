@@ -21,7 +21,24 @@ This writes three files to `out/`:
 | `SampleBracket.json` | Every group's type, triangle count, area, surface parameters and deviation, plus the part's deviation summary. |
 | `SampleBracket.html` | A self-contained viewer embedding both. Orbit the part, colour it by group, type, fit verdict or deviation heat map (open with `#fit` or `#deviation` to start there), and click a face or a list row to see the group's surface. It loads three.js from jsDelivr. |
 
-Options: `-o <dir>` (default: next to the input), `--no-html`, `-q`.
+Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--no-html`, `-q`.
+
+`--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
+the part's diagonal, at most 1e-3 ×. Raise it for a part whose mesh you know is that coarse: groups within it join
+and count as on their surface (gallery part 00006241_002 at `--tol 0.01`: its 20 faces exactly, where the default
+leaves 16 slivers a mesher added at the fillets' seams, 7.6 µm off them).
+
+## Validator
+
+`untessellator-validate [-q] [--tol <mm>] <input.stl>...` paints each part and lists what is wrong besides deviation
+(`validate.rs`); it exits 1 when any part has a bug.
+
+- **Bugs**, where the painting contradicts itself: a facet's owner and its group disagree; two groups of one
+  supergroup share an edge (on one surface and touching, they are one face).
+- **Warnings**, probably not what a CAD model has: unpainted facets, a group in pieces, a group of 8 facets or
+  fewer, two touching groups one surface holds exactly, a group likely wrong (past 1e-3 of the diagonal).
+
+The tests fail on any bug: `tests/validate.rs`, `tests/regression.rs` on every test part and gear, and the gallery.
 
 ## Deviation
 
@@ -30,7 +47,7 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 
 - **Per corner:** log10 of that distance, the heat map's level (one colour stop per decade from 1e-7).
 - **Per group:** max, RMS, 95th percentile and mean over its distinct vertices, and a verdict from its farthest one:
-  *on its surface* up to 1e-5 × the diagonal, *doubtful* up to 1e-3, *likely wrong* past that (the export
+  *on its surface* up to 1e-5 × the diagonal (`--tol`), *doubtful* up to 1e-3, *likely wrong* past that (the export
   check's bars), *no surface* for freeform without a fitted B-spline (a freeform extrusion is measured against
   its B-spline).
 - **Per part:** the area share in each verdict, the worst corner, and the area-weighted RMS.
@@ -48,6 +65,7 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 | `freeform.rs`: freeform groups as B-spline forms: extrusion fitted; revolution, ruled and patch stubs | (not in the studio) |
 | `refine.rs`: boundary facets given back to the neighbour they lie on; the simplest exact type | (not in the studio) |
 | `smooth.rs`: the outline's smoothness (total boundary turning) | (not in the studio) |
+| `validate.rs`: bugs and warnings besides deviation (`untessellator-validate`) | (not in the studio) |
 
 ## Differences from the studio
 
@@ -60,7 +78,9 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 - **Freeform faces.** On a part whose area is mostly in exact groups, a group further than 1e-4 of the diagonal from
   its surface is labelled freeform. On the watch stand this gives 11 such groups; its STEP has 13 B-spline faces.
   The studio's freeform merge (joining a B-spline face's pieces) and its learned group typer are not ported.
-- **Joining and supergroups.** After painting, two passes find groups on one surface. A group lies on a surface
+- **Joining and supergroups.** After painting, two passes find groups on one surface. A supergroup never mixes
+  groups doubtful on its surface with groups on it exactly, and once the outlines are smoothed, members of one
+  supergroup that touch are joined into one group: one surface and touching is one face. A group lies on a surface
   when every vertex is as close to it as to the group's own fit (4x its own deviation, at least 1e-5 of the
   diagonal, never past its own verdict's bar) and every facet faces along it; the surfaces tried are each group's
   fit and the joint fit of groups that repeat round one of the part's axes. First, neighbours that one surface

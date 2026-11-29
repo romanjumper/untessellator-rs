@@ -2,7 +2,7 @@
 //!
 //! Painting can end a group a strip too far: on gear40mm, 4 of 80 identical tooth flanks took one facet strip of
 //! the neighbouring face along with them, and no surface fitted them any more. A group without an exact surface
-//! (none within EXACT_GROUP x the diagonal) gives back the facets on its boundary that a neighbour's surface holds
+//! (none within the tolerance (Mesh::exact)) gives back the facets on its boundary that a neighbour's surface holds
 //! as closely as its own facets (every vertex within that, or the bar; the facet facing along it), up to LAYERS
 //! deep; when what is left then fits one surface exactly, the facets go to that neighbour and the group takes the
 //! surface. A group its exact neighbours' surfaces cover entirely is given away to them (on gallery part
@@ -10,7 +10,7 @@
 
 use crate::fit::fit_region_as;
 use crate::mesh::Mesh;
-use crate::paint::{Group, EXACT_GROUP};
+use crate::paint::Group;
 use crate::par::par_map;
 use crate::supergroup::{fit_on, holds};
 use crate::surface::{Kind, Surface};
@@ -61,7 +61,7 @@ fn spread(
     layers: usize,
     exact_only: bool,
 ) -> BTreeMap<usize, usize> {
-    let tol = EXACT_GROUP * mesh.diagonal;
+    let tol = mesh.exact();
     let mut give: BTreeMap<usize, usize> = BTreeMap::new();
     for _ in 0..layers {
         let mut next: Vec<(usize, usize)> = Vec::new();
@@ -142,7 +142,7 @@ pub fn give_back(
     owner: &mut [i64],
     dissolve: bool,
 ) -> (Vec<Group>, usize) {
-    let tol = EXACT_GROUP * mesh.diagonal;
+    let tol = mesh.exact();
     let exact = |g: &Group| has_surface(g) && g.max_deviation <= tol;
     let mut refined = 0;
     for gi in 0..groups.len() {
@@ -196,11 +196,11 @@ pub fn give_back(
     (groups, refined)
 }
 
-/// Every group takes the simplest type holding it exactly (every vertex within EXACT_GROUP x the diagonal, every
+/// Every group takes the simplest type holding it exactly (every vertex within the tolerance (Mesh::exact), every
 /// facet facing along it), when that is simpler than its own: a piece of a cylinder painted on its own can fit a
 /// torus closely too, and then never joins the rest of its cylinder. Returns how many groups changed type.
 pub fn simplest_types(mesh: &Mesh, groups: &mut [Group]) -> usize {
-    let tol = EXACT_GROUP * mesh.diagonal;
+    let tol = mesh.exact();
     let found = par_map(groups.len(), |i| {
         let g = &groups[i];
         let own = g.kind?.rank();
@@ -251,7 +251,7 @@ fn all_but_a_few(tris: &[usize], mesh: &Mesh, tol: f64) -> Option<(Surface, Vec<
 /// its surface. Groups in a supergroup are left alone; ids do not change. Returns how many groups were refined.
 pub fn give_to_extrusions(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> usize {
     use crate::freeform::{describe, FreeformKind};
-    let tol = EXACT_GROUP * mesh.diagonal;
+    let tol = mesh.exact();
     let mut refined = 0;
     for gi in 0..groups.len() {
         let g = &groups[gi];

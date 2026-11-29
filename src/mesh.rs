@@ -34,6 +34,9 @@ pub struct Mesh {
     pub step_angle: f64,
     /// The fits made on it so far (fit.rs).
     pub fits: crate::fit::Cache,
+    /// The tolerance, x the diagonal: a group is exact, and on its surface, when every vertex is within it
+    /// (default PREFLIGHT_DEV, 1e-5; set_tolerance raises it for a part whose maker allows more).
+    pub on_rel: f64,
 }
 
 impl Mesh {
@@ -87,11 +90,36 @@ impl Mesh {
             median_size,
             step_angle: 0.0,
             fits: Default::default(),
+            on_rel: crate::deviation::PREFLIGHT_DEV,
         };
         mesh.adjacency = build_adjacency(&mesh);
         mesh.step_angle = step_angle(&mesh.adjacency);
         mesh.curvature = facet_curvature(&mesh);
         mesh
+    }
+
+    /// The tolerance in model units: on_rel x the diagonal.
+    pub fn exact(&self) -> f64 {
+        self.on_rel * self.diagonal
+    }
+
+    /// Sets the tolerance to `mm` (model units), before painting: at least the default, PREFLIGHT_DEV x the
+    /// diagonal, and at most DOUBT_DEV x the diagonal (past that a group is likely wrong, deviation.rs).
+    pub fn set_tolerance(&mut self, mm: f64) -> Result<(), String> {
+        use crate::deviation::{DOUBT_DEV, PREFLIGHT_DEV};
+        let rel = mm / self.diagonal;
+        if !(rel.is_finite() && rel > 0.0) {
+            return Err(format!("tolerance {mm} is not a positive length"));
+        }
+        if rel > DOUBT_DEV {
+            return Err(format!(
+                "tolerance {mm} is past {:.3e} ({DOUBT_DEV:.0e} x the diagonal), where a group is likely wrong",
+                DOUBT_DEV * self.diagonal
+            ));
+        }
+        // below the default the fitters' own precision decides; the default stays the floor
+        self.on_rel = rel.max(PREFLIGHT_DEV);
+        Ok(())
     }
 
     /// `f` of each distinct vertex of `tris`, in order of first appearance.

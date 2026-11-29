@@ -16,3 +16,4 @@ pub mod smooth;
 pub mod stl;
 pub mod supergroup;
 pub mod surface;
+pub mod validate;

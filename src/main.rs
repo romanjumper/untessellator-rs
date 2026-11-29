@@ -6,7 +6,7 @@ use std::time::Instant;
 use untessellator::{deviation, export, mesh::Mesh, paint, stl};
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl> [-o <dir>] [--no-html] [-q]
+Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--no-html] [-q]
 
 Auto-paints the mesh into face groups (planes, cylinders, cones, spheres, tori; the rest freeform) and writes:
   <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
@@ -15,6 +15,9 @@ Auto-paints the mesh into face groups (planes, cylinders, cones, spheres, tori; 
 
 Options:
   -o, --out <dir>   where to write (default: the input's directory)
+  --tol <mm>        how far a vertex may be from its surface for the group to be exact (on its surface); default
+                    1e-5 x the part's diagonal. Raise it for a part whose mesh is known to be that coarse: groups
+                    within it join, and are counted on their surface. At most 1e-3 x the diagonal.
   --no-html         skip the HTML viewer
   -q, --quiet       no progress or summary on stderr
 ";
@@ -23,6 +26,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mut input, mut out_dir, mut html, mut quiet) =
         (None::<PathBuf>, None::<PathBuf>, true, false);
+    let mut tol: Option<f64> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -37,6 +41,16 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 };
                 out_dir = Some(PathBuf::from(d));
+            }
+            "--tol" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<f64>().ok()) {
+                    Some(v) if v > 0.0 => tol = Some(v),
+                    _ => {
+                        eprint!("--tol needs a positive length in model units\n\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
             }
             "--no-html" => html = false,
             "-q" | "--quiet" => quiet = true,
@@ -58,7 +72,7 @@ fn main() -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     };
-    match run(&input, out_dir.as_deref(), html, quiet) {
+    match run(&input, out_dir.as_deref(), tol, html, quiet) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
@@ -67,15 +81,30 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(input: &Path, out_dir: Option<&Path>, html: bool, quiet: bool) -> Result<(), String> {
+fn run(
+    input: &Path,
+    out_dir: Option<&Path>,
+    tol: Option<f64>,
+    html: bool,
+    quiet: bool,
+) -> Result<(), String> {
     let started = Instant::now();
     let positions = stl::load(input)?;
     if positions.is_empty() {
         return Err(format!("{}: no triangles", input.display()));
     }
-    let mesh = Mesh::new(positions);
+    let mut mesh = Mesh::new(positions);
+    if let Some(t) = tol {
+        mesh.set_tolerance(t)?;
+    }
     if !quiet {
-        eprintln!("{}: {} triangles", input.display(), mesh.count);
+        eprintln!(
+            "{}: {} triangles, tolerance {:.3e} ({:.1e} x the diagonal)",
+            input.display(),
+            mesh.count,
+            mesh.exact(),
+            mesh.on_rel
+        );
     }
     let mut last = Instant::now();
     let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());

@@ -114,10 +114,15 @@ fn measure(name: &str, path: &Path) -> (Row, Mesh, Painted, Deviation) {
     (row, mesh, painted, dev)
 }
 
-/// What the CLI would write: the report is JSON-shaped and consistent, the GLB a valid glTF 2.0 container, the viewer
+/// No validator bugs, and what the CLI would write: the report is JSON-shaped and consistent, the GLB a valid glTF 2.0 container, the viewer
 /// has every placeholder filled.
 fn check_outputs(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<String> {
-    let mut bad = Vec::new();
+    // the validator's bugs: the painting contradicts itself (validate.rs)
+    let mut bad: Vec<String> = untessellator::validate::validate(mesh, painted, dev)
+        .into_iter()
+        .filter(|i| i.severity == untessellator::validate::Severity::Bug)
+        .map(|i| format!("{name}: bug ({}): {}", i.check, i.message))
+        .collect();
     let report = export::report_json(name, mesh, painted, dev, 0.0);
     let (open, close) = (
         report.matches(['{', '[']).count(),

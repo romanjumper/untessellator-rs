@@ -340,6 +340,16 @@ fn run_part(dir: &Path) -> Result<Row, String> {
     let text = std::fs::read_to_string(dir.join("original.step")).map_err(|e| e.to_string())?;
     let truth = label(&mesh, &step::parse(&text)?)?;
     let painted = paint::auto_paint(&mesh, &mut |_, _| {});
+    // the validator's bugs fail the part (validate.rs)
+    let dev = untessellator::deviation::measure(&mesh, &painted);
+    let bugs: Vec<String> = untessellator::validate::validate(&mesh, &painted, &dev)
+        .into_iter()
+        .filter(|i| i.severity == untessellator::validate::Severity::Bug)
+        .map(|i| format!("bug ({}): {}", i.check, i.message))
+        .collect();
+    if !bugs.is_empty() {
+        return Err(bugs.join("; "));
+    }
     Ok(score(&mesh, &painted, &truth))
 }
 

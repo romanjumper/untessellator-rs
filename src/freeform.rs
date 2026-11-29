@@ -11,12 +11,11 @@
 //! An extrusion is found when every facet's normal is square to one direction (the smallest eigenvector of the
 //! normals' spread), the vertices projected across it fall on one open profile (their projections coincide in
 //! profile points, joined by the mesh's edges into a chain), and a clamped cubic B-spline through that profile, with
-//! as few control points as will do, holds every vertex within EXACT_GROUP x the diagonal.
+//! as few control points as will do, holds every vertex within the tolerance (Mesh::exact).
 
-use crate::deviation::PREFLIGHT_DEV;
 use crate::geom::*;
 use crate::mesh::Mesh;
-use crate::paint::{Group, EXACT_GROUP};
+use crate::paint::Group;
 use crate::par::par_map;
 use std::collections::HashMap;
 
@@ -333,7 +332,7 @@ fn fit_profile(pts: &[[f64; 2]], tol: f64) -> Option<BSpline2> {
 
 /// The group as an extrusion, with its largest vertex distance, or None.
 fn fit_extrusion(tris: &[usize], mesh: &Mesh) -> Option<(Extrusion, f64)> {
-    let tol = EXACT_GROUP * mesh.diagonal;
+    let tol = mesh.exact();
     // the direction the normals are square to
     let mut m = [0.0; 6];
     for &t in tris {
@@ -492,7 +491,7 @@ pub fn kind_counts(groups: &[Group]) -> [usize; 4] {
 /// whose analytic surface is only doubtful (past the on bar, PREFLIGHT_DEV) and is on no supergroup takes a fitted
 /// freeform surface instead, when one holds it: identical faces then get one form, however each was painted.
 pub fn describe_freeform(mesh: &Mesh, groups: &mut [Group]) -> usize {
-    let bar = PREFLIGHT_DEV * mesh.diagonal;
+    let bar = mesh.exact();
     let doubtful =
         |g: &Group| g.fit.is_some() && g.supergroup.is_none() && !(g.max_deviation <= bar);
     let free: Vec<usize> = (0..groups.len())

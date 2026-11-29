@@ -28,10 +28,11 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    pub fn of(worst_rel: f64) -> Verdict {
+    /// The verdict of a farthest corner `worst_rel` x the diagonal off, on its surface up to `on_rel`.
+    pub fn of(worst_rel: f64, on_rel: f64) -> Verdict {
         if worst_rel.is_nan() {
             Verdict::None
-        } else if worst_rel <= PREFLIGHT_DEV {
+        } else if worst_rel <= on_rel {
             Verdict::On
         } else if worst_rel <= DOUBT_DEV {
             Verdict::Maybe
@@ -142,7 +143,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
                 .unwrap_or(0.0),
             mean: d.iter().sum::<f64>() / n,
             max_rel: max / diag,
-            verdict: Verdict::of(max / diag),
+            verdict: Verdict::of(max / diag, mesh.on_rel),
         };
         worst_rel = worst_rel.max(gd.max_rel);
         share[match gd.verdict {
