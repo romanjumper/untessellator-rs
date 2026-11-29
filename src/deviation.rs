@@ -3,7 +3,8 @@
 //!
 //! Every corner's distance from its group's surface is measured, divided by the part's diagonal so parts of any size
 //! compare. A group's verdict is its farthest corner's, on the export check's bars: up to PREFLIGHT_DEV (1e-5) it is on
-//! its surface; up to DOUBT_DEV (1e-3) doubtful; past that likely wrong. A group with no surface (freeform) has none.
+//! its surface (or the part's tolerance, Mesh::on_rel); up to DOUBT_DEV (1e-3), or twice the tolerance when that is
+//! more, doubtful; past that likely wrong. A group with no surface (freeform) has none.
 
 use crate::geom::V3;
 use crate::mesh::{exact_key, Mesh};
@@ -14,6 +15,14 @@ use std::collections::HashSet;
 pub const PREFLIGHT_DEV: f64 = 1e-5;
 /// Past this a group is likely wrong (the export check's doubt bar; right 94-100% of the time on Onshape parts).
 pub const DOUBT_DEV: f64 = 1e-3;
+/// The most a tolerance may be (x the diagonal; Mesh::set_tolerance): past it a surface holds what it should not.
+pub const MAX_TOL: f64 = 1e-2;
+
+/// The bar past which a group is likely wrong, for a part on its surface up to `on_rel`: DOUBT_DEV, or twice the
+/// tolerance when that is more (a tolerance raised past half of DOUBT_DEV keeps a doubtful band above it).
+pub fn doubt_rel(on_rel: f64) -> f64 {
+    DOUBT_DEV.max(2.0 * on_rel)
+}
 /// The heat map's log10 range per corner (an exact zero has no log).
 pub const LEVEL_RANGE: (f64, f64) = (-12.0, 3.0);
 /// A corner with no surface to measure against.
@@ -34,7 +43,7 @@ impl Verdict {
             Verdict::None
         } else if worst_rel <= on_rel {
             Verdict::On
-        } else if worst_rel <= DOUBT_DEV {
+        } else if worst_rel <= doubt_rel(on_rel) {
             Verdict::Maybe
         } else {
             Verdict::Off

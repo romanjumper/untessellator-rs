@@ -104,17 +104,18 @@ impl Mesh {
     }
 
     /// Sets the tolerance to `mm` (model units), before painting: at least the default, PREFLIGHT_DEV x the
-    /// diagonal, and at most DOUBT_DEV x the diagonal (past that a group is likely wrong, deviation.rs).
+    /// diagonal, and at most MAX_TOL (1e-2) x the diagonal (a scanned or coarse mesh may need more than DOUBT_DEV).
     pub fn set_tolerance(&mut self, mm: f64) -> Result<(), String> {
-        use crate::deviation::{DOUBT_DEV, PREFLIGHT_DEV};
+        // past DOUBT_DEV the likely-wrong bar rises with it (deviation::doubt_rel)
+        use crate::deviation::{MAX_TOL, PREFLIGHT_DEV};
         let rel = mm / self.diagonal;
         if !(rel.is_finite() && rel > 0.0) {
             return Err(format!("tolerance {mm} is not a positive length"));
         }
-        if rel > DOUBT_DEV {
+        if rel > MAX_TOL {
             return Err(format!(
-                "tolerance {mm} is past {:.3e} ({DOUBT_DEV:.0e} x the diagonal), where a group is likely wrong",
-                DOUBT_DEV * self.diagonal
+                "tolerance {mm} is past {:.3e} ({MAX_TOL:.0e} x the diagonal), where a surface holds what it should not",
+                MAX_TOL * self.diagonal
             ));
         }
         // below the default the fitters' own precision decides; the default stays the floor

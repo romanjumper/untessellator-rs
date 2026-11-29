@@ -17,7 +17,8 @@ Options:
   -o, --out <dir>   where to write (default: the input's directory)
   --tol <mm>        how far a vertex may be from its surface for the group to be exact (on its surface); default
                     1e-5 x the part's diagonal. Raise it for a part whose mesh is known to be that coarse: groups
-                    within it join, and are counted on their surface. At most 1e-3 x the diagonal.
+                    within it join, and are counted on their surface. At most 1e-2 x the diagonal; past 1e-3
+                    (a scan, a very coarse mesh) a group is likely wrong only past twice the tolerance.
   --no-html         skip the HTML viewer
   -q, --quiet       no progress or summary on stderr
 ";

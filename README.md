@@ -24,9 +24,10 @@ This writes three files to `out/`:
 Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--no-html`, `-q`.
 
 `--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
-the part's diagonal, at most 1e-3 ×. Raise it for a part whose mesh you know is that coarse: groups within it join
+the part's diagonal, at most 1e-2 ×. Raise it for a part whose mesh you know is that coarse: groups within it join
 and count as on their surface (gallery part 00006241_002 at `--tol 0.01`: its 20 faces exactly, where the default
-leaves 16 slivers a mesher added at the fillets' seams, 7.6 µm off them).
+leaves 16 slivers a mesher added at the fillets' seams, 7.6 µm off them). Past 1e-3 × the diagonal, for a scan or a
+very coarse mesh, a group is likely wrong only past twice the tolerance, so a doubtful band stays above it.
 
 ## Validator
 
@@ -47,7 +48,7 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 
 - **Per corner:** log10 of that distance, the heat map's level (one colour stop per decade from 1e-7).
 - **Per group:** max, RMS, 95th percentile and mean over its distinct vertices, and a verdict from its farthest one:
-  *on its surface* up to 1e-5 × the diagonal (`--tol`), *doubtful* up to 1e-3, *likely wrong* past that (the export
+  *on its surface* up to 1e-5 × the diagonal (`--tol`), *doubtful* up to 1e-3 (or twice the tolerance when more), *likely wrong* past that (the export
   check's bars), *no surface* for freeform without a fitted B-spline (a freeform extrusion is measured against
   its B-spline).
 - **Per part:** the area share in each verdict, the worst corner, and the area-weighted RMS.

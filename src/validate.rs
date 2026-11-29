@@ -13,7 +13,8 @@
 //! - `sliver`: a group of at most SLIVER facets.
 //! - `same-surface-neighbour`: two touching groups, not one supergroup, where one's surface holds the other within
 //!   the tolerance (Mesh::exact): probably one face.
-//! - `likely-wrong`: a group further than DOUBT_DEV x the diagonal from its surface (deviation.rs).
+//! - `likely-wrong`: a group further than DOUBT_DEV x the diagonal from its surface, or twice the tolerance when
+//!   that is more (deviation::doubt_rel).
 
 use crate::deviation::{Deviation, Verdict};
 use crate::mesh::Mesh;

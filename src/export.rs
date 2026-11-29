@@ -1,7 +1,7 @@
 //! Output: a glTF binary (one node per face group, coloured), a JSON report of every group's surface, and a
 //! self-contained HTML viewer embedding both (three.js from a CDN).
 
-use crate::deviation::{Deviation, DOUBT_DEV};
+use crate::deviation::Deviation;
 use crate::freeform::{Freeform, FreeformKind, FreeformSurface};
 use crate::geom::*;
 use crate::mesh::Mesh;
@@ -206,7 +206,7 @@ pub fn report_json(
         num(dev.worst_rel),
         num(dev.rms_rel),
         mesh.on_rel,
-        DOUBT_DEV
+        crate::deviation::doubt_rel(mesh.on_rel)
     );
     for (i, g) in painted.groups.iter().enumerate() {
         let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();

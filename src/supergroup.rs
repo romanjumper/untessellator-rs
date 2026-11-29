@@ -8,7 +8,6 @@
 //! (a gear's teeth): such copies often lie on one surface of revolution about that axis. Each candidate collects the
 //! groups whose vertices it holds; the candidate holding the most area wins and its groups are taken, then the next.
 
-use crate::deviation::DOUBT_DEV;
 use crate::fit::{fit_region_as, Fit};
 use crate::geom::*;
 use crate::grow::tolerances;
@@ -128,7 +127,7 @@ pub(crate) fn holds(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64) -> bool 
 fn on_tol(own: f64, mesh: &Mesh) -> f64 {
     let own = if own.is_finite() { own } else { 0.0 };
     let tol = (ON_FACTOR * own).max(mesh.exact());
-    let bar = [mesh.on_rel, DOUBT_DEV]
+    let bar = [mesh.on_rel, crate::deviation::doubt_rel(mesh.on_rel)]
         .into_iter()
         .map(|b| b * mesh.diagonal)
         .find(|&b| own <= b);
@@ -333,10 +332,10 @@ fn candidates(mesh: &Mesh, groups: &[Group]) -> Vec<Surface> {
 }
 
 /// A group lies on a surface: every vertex within its tolerance (on_tol), every facet facing along it. A group whose
-/// own fit is likely wrong (past DOUBT_DEV) gets no tolerance from it: it lies on a surface only exactly (within the
+/// own fit is likely wrong (past deviation::doubt_rel) gets no tolerance from it: it lies on a surface only exactly (within the
 /// tolerance, Mesh::exact), as a piece of a neighbour's face painted with the wrong type does.
 fn lies_on(g: &Group, s: &Surface, mesh: &Mesh) -> bool {
-    let tol = if g.max_deviation > DOUBT_DEV * mesh.diagonal {
+    let tol = if g.max_deviation > crate::deviation::doubt_rel(mesh.on_rel) * mesh.diagonal {
         mesh.exact()
     } else {
         on_tol(g.max_deviation, mesh)
@@ -484,7 +483,7 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
         let d = worst_distance(&g.tris, mesh, s, f64::INFINITY) / mesh.diagonal;
         if d <= mesh.on_rel {
             0u8
-        } else if d <= DOUBT_DEV {
+        } else if d <= crate::deviation::doubt_rel(mesh.on_rel) {
             1
         } else {
             2
