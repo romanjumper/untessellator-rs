@@ -275,7 +275,8 @@ pub fn simplest_types(mesh: &Mesh, groups: &mut [Group]) -> usize {
     let found = par_map(groups.len(), |i| {
         let g = &groups[i];
         let own = g.kind?.rank();
-        if own == 0 || g.tris.len() < 3 {
+        // a supergroup's members keep its surface's type
+        if own == 0 || g.tris.len() < 3 || g.supergroup.is_some() {
             return None;
         }
         holding(&g.tris, mesh, tol, &Kind::ALL[..own])

@@ -670,6 +670,9 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     if crate::smooth::smooth_outlines(mesh, &mut out_groups, &mut owner) > 0 {
         // a supergroup's members may have taken facets: its deviation is its members' worst on its surface
         refresh(&mut supergroups, &out_groups);
+        // a group that gave facets away may now be held by a simpler type (00003485_000: a chamfer that held a
+        // facet of its hole as a torus is a cone without it)
+        crate::refine::simplest_types(mesh, &mut out_groups);
     }
     // what still has no analytic surface: its freeform form (an extrusion, ...) and B-spline surface
     crate::freeform::describe_freeform(mesh, &mut out_groups);
