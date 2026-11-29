@@ -21,6 +21,10 @@ use std::collections::HashMap;
 
 /// A facet belongs to an extrusion along d only when its normal is this square to d (|n . d|, about 1 degree).
 const SQUARE: f64 = 0.0175;
+/// An edge runs along an extrusion's direction within about 1, then 0.1 degree (|cos|), refining it.
+const EDGE_ALONG: [f64; 2] = [0.99985, 0.9999985];
+/// The most control points a profile ordered along its main direction (not one chain of edges) may take.
+const MAIN_ORDER_CONTROL: usize = 64;
 /// Projected vertices this close (x the diagonal) are one profile point.
 const SAME_POINT: f64 = 1e-7;
 /// The profile's degree (fewer points than this + 1: one less).
@@ -286,8 +290,10 @@ fn least_squares(pts: &[[f64; 2]], t: &[f64], n: usize) -> Option<BSpline2> {
     Some(curve)
 }
 
-/// The fewest-control-point B-spline holding every one of `pts` within `tol` (None: not even through every point).
-fn fit_profile(pts: &[[f64; 2]], tol: f64) -> Option<BSpline2> {
+/// The fewest-control-point B-spline holding every one of `pts` within `tol` (None: not even through every point),
+/// trying every count of control points in turn; with `search` (points ordered along their main direction), at most
+/// MAIN_ORDER_CONTROL of them.
+fn fit_profile(pts: &[[f64; 2]], tol: f64, search: bool) -> Option<BSpline2> {
     let m = pts.len() - 1;
     // chord-length parameters
     let mut t = vec![0.0; m + 1];
@@ -302,11 +308,9 @@ fn fit_profile(pts: &[[f64; 2]], tol: f64) -> Option<BSpline2> {
         *x /= len;
     }
     let worst = |c: &BSpline2| pts.iter().map(|&q| c.nearest(q).1).fold(0.0, f64::max);
-    for n in 2..=m + 1 {
+    let fit = |n: usize| -> Option<BSpline2> {
         let mut tt = t.clone();
-        let Some(mut c) = least_squares(pts, &tt, n) else {
-            continue;
-        };
+        let mut c = least_squares(pts, &tt, n)?;
         for _ in 0..CORRECTIONS {
             if worst(&c) <= tol {
                 break;
@@ -323,16 +327,62 @@ fn fit_profile(pts: &[[f64; 2]], tol: f64) -> Option<BSpline2> {
                 None => break,
             }
         }
-        if worst(&c) <= tol {
-            return Some(c);
-        }
+        (worst(&c) <= tol).then_some(c)
+    };
+    let most = if search {
+        MAIN_ORDER_CONTROL.min(m + 1)
+    } else {
+        m + 1
+    };
+    (2..=most).find_map(fit)
+}
+
+/// The points of an open chain in order: two ends, every other point between two neighbours (None: not one chain).
+fn chain(links: &[Vec<usize>], n: usize) -> Option<Vec<usize>> {
+    if links.iter().any(|l| l.len() > 2) {
+        return None;
     }
-    None
+    let start = links.iter().position(|l| l.len() == 1)?;
+    let mut order = vec![start];
+    let mut prev = usize::MAX;
+    let mut at = start;
+    while let Some(&next) = links[at].iter().find(|&&n| n != prev) {
+        if order.len() > n {
+            return None;
+        }
+        order.push(next);
+        prev = at;
+        at = next;
+    }
+    (order.len() == n).then_some(order)
+}
+
+/// The points in order along their main direction (their spread's principal axis).
+fn along_main(points: &[[f64; 2]]) -> Vec<usize> {
+    let n = points.len() as f64;
+    let c = points
+        .iter()
+        .fold([0.0, 0.0], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
+    let (mut xx, mut xy, mut yy) = (0.0, 0.0, 0.0);
+    for p in points {
+        let (x, y) = (p[0] - c[0], p[1] - c[1]);
+        xx += x * x;
+        xy += x * y;
+        yy += y * y;
+    }
+    let angle = 0.5 * (2.0 * xy).atan2(xx - yy);
+    let axis = [angle.cos(), angle.sin()];
+    let mut order: Vec<usize> = (0..points.len()).collect();
+    order.sort_by(|&a, &b| {
+        let pa = (points[a][0] - c[0]) * axis[0] + (points[a][1] - c[1]) * axis[1];
+        let pb = (points[b][0] - c[0]) * axis[0] + (points[b][1] - c[1]) * axis[1];
+        pa.total_cmp(&pb)
+    });
+    order
 }
 
 /// The group as an extrusion, with its largest vertex distance, or None.
 fn fit_extrusion(tris: &[usize], mesh: &Mesh) -> Option<(Extrusion, f64)> {
-    let tol = mesh.exact();
     // the direction the normals are square to
     let mut m = [0.0; 6];
     for &t in tris {
@@ -351,6 +401,41 @@ fn fit_extrusion(tris: &[usize], mesh: &Mesh) -> Option<(Extrusion, f64)> {
     {
         return None;
     }
+    // the normals' direction first, as it is; then, when that gives no extrusion, refined by the edges along it
+    extrusion_along(tris, mesh, d, false)
+        .or_else(|| extrusion_along(tris, mesh, along_edges(tris, mesh, d), true))
+}
+
+/// The direction again from the group's edges that run nearly along `d`: skinny facets (a fan to a seam of many close
+/// vertices) have imprecise normals, and a direction a fraction of a degree off parts a profile point's top and
+/// bottom copies (stlhardwareparts_internal: 0.26 degrees, 13 um over a 3 mm tooth). Twice, the second time closer:
+/// a quad strip's diagonals lean all one way, a little further off.
+fn along_edges(tris: &[usize], mesh: &Mesh, d: V3) -> V3 {
+    let mut d = d;
+    for cos in EDGE_ALONG {
+        let mut along = [0.0; 3];
+        for &t in tris {
+            for k in 0..3 {
+                let e = sub(mesh.corner(t, (k + 1) % 3), mesh.corner(t, k));
+                let l = norm(e);
+                if l > 0.0 && (dot(e, d) / l).abs() >= cos {
+                    along = add(along, scale(e, dot(e, d).signum()));
+                }
+            }
+        }
+        if norm(along) > 0.0 {
+            d = normalize(along);
+        }
+    }
+    d
+}
+
+/// The group as an extrusion along `d`, with its largest vertex distance, or None. Its profile's points are ordered as
+/// one open chain of facet edges; with `fallback`, when they are not one (a group's boundary putting points between
+/// the chain's: a seam's vertices on the profile), along their main direction, the final check holding every vertex
+/// to the surface either way.
+fn extrusion_along(tris: &[usize], mesh: &Mesh, d: V3, fallback: bool) -> Option<(Extrusion, f64)> {
+    let tol = mesh.exact();
     let u = perp(d);
     let v = normalize(cross(d, u));
     // profile points: the vertices' projections, those within SAME_POINT one
@@ -398,27 +483,16 @@ fn fit_extrusion(tris: &[usize], mesh: &Mesh) -> Option<(Extrusion, f64)> {
             }
         }
     }
-    // one open chain: two ends, every other point between two neighbours
-    if points.len() < 2 || links.iter().any(|l| l.len() > 2) {
+    if points.len() < 2 {
         return None;
     }
-    let start = links.iter().position(|l| l.len() == 1)?;
-    let mut order = vec![start];
-    let mut prev = usize::MAX;
-    let mut at = start;
-    while let Some(&next) = links[at].iter().find(|&&n| n != prev) {
-        if order.len() > points.len() {
-            return None;
-        }
-        order.push(next);
-        prev = at;
-        at = next;
-    }
-    if order.len() != points.len() {
-        return None;
-    }
+    let (order, search) = match chain(&links, points.len()) {
+        Some(o) => (o, false),
+        None if fallback => (along_main(&points), true),
+        None => return None,
+    };
     let pts: Vec<[f64; 2]> = order.iter().map(|&i| points[i]).collect();
-    let profile = fit_profile(&pts, tol)?;
+    let profile = fit_profile(&pts, tol, search)?;
     let e = Extrusion {
         direction: d,
         u,

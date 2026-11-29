@@ -129,6 +129,10 @@ distance from its group's surface is divided by the part's diagonal, so parts of
   direction, length, knots and control points. On the gears, every involute flank of the spur gears (gear15mm,
   planetarygear, half of gear40mm's) is an extrusion of 8 to 13 control points; the helical and bevel flanks are
   not, and stay patches.
+  When the facet normals' direction gives no extrusion, it is tried again along the direction of the group's edges
+  that run nearly along it (skinny facets fanning to a seam tilt the normals' direction: internal's flanks by
+  0.26°), its profile points ordered along their main direction when they make no single chain of edges, with at
+  most 64 control points: internal's 113 flanks, doubtful as cones, are exact extrusions.
 - **Threads.** `par.rs` spreads the independent work over every core: seed scores, the classifier's five fits, the
   six axis searches of a cylinder or cone fit, and the final typing of each group. Results are gathered in serial
   order, so the output is the same as on one thread (`UNTESSELLATOR_THREADS=1`). The fills stay in seed order.
