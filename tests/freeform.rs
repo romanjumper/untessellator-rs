@@ -1,6 +1,7 @@
-//! Freeform forms on made-up tooth flanks: an involute extruded in flat strips is an extrusion (a B-spline profile
-//! swept along the axis) holding every vertex; the same flank twisted round the axis (helical) is not, and stays a
-//! patch.
+//! Freeform forms on made-up surfaces: an involute extruded in flat strips is an extrusion (a B-spline profile swept
+//! along the axis) holding every vertex; the same flank twisted round the axis (helical) in one strip, two rows of
+//! vertices, is a ruled surface; in three strips it is neither, and no surface is fitted; a smooth bump sampled on a
+//! grid is a B-spline patch.
 
 use untessellator::freeform::{describe, FreeformKind, FreeformSurface};
 use untessellator::geom::*;
@@ -86,4 +87,63 @@ fn a_helical_flank_is_not_an_extrusion() {
     let (f, worst) = describe(&tris, &mesh);
     assert_eq!(f.kind, FreeformKind::Patch);
     assert!(f.surface.is_none() && worst.is_nan());
+}
+
+#[test]
+fn a_twisted_strip_is_ruled() {
+    let mesh = flank(24, 1, 8.0, 0.3);
+    let tris: Vec<usize> = (0..mesh.count).collect();
+    let (f, worst) = describe(&tris, &mesh);
+    assert_eq!(f.kind, FreeformKind::Ruled);
+    let Some(FreeformSurface::Ruled(r)) = &f.surface else {
+        panic!("no surface")
+    };
+    assert!(worst <= 1e-5 * mesh.diagonal, "worst {worst}");
+    assert!(
+        r.first.points.len() < 25,
+        "{} control points",
+        r.first.points.len()
+    );
+    for t in 0..mesh.count {
+        for k in 0..3 {
+            assert!(r.distance(mesh.corner(t, k)) <= worst + 1e-12);
+        }
+    }
+}
+
+#[test]
+fn a_smooth_bump_is_a_patch() {
+    let n = 12;
+    let at = |i: usize, j: usize| {
+        let (x, y) = (i as f64 / n as f64 * 3.0, j as f64 / n as f64 * 2.0);
+        [x, y, 0.2 * (x * 0.8).sin() * (y * 1.1).cos()]
+    };
+    let mut pos = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            for q in [a, b, c, a, c, d] {
+                pos.extend_from_slice(&q);
+            }
+        }
+    }
+    let mesh = Mesh::new(pos);
+    let tris: Vec<usize> = (0..mesh.count).collect();
+    let (f, worst) = describe(&tris, &mesh);
+    assert_eq!(f.kind, FreeformKind::Patch);
+    let Some(FreeformSurface::Patch(p)) = &f.surface else {
+        panic!("no surface")
+    };
+    assert!(worst <= 1e-5 * mesh.diagonal, "worst {worst}");
+    assert!(
+        p.nu * p.nv * 2 <= (n + 1) * (n + 1),
+        "{} x {} control points",
+        p.nu,
+        p.nv
+    );
+    for t in 0..mesh.count {
+        for k in 0..3 {
+            assert!(p.distance(mesh.corner(t, k)) <= worst + 1e-12);
+        }
+    }
 }

@@ -63,7 +63,7 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 | `deviation.rs`: corner levels, group verdicts | `studio/studio.js` |
 | `paint.rs`: seed coherence and order, the auto-paint loop, island absorption, final typing, the click's second opinion | `autoPaint.js`, `seedFeatures.js`, `paintCore.js` |
 | `supergroup.rs`: neighbours on one surface joined, then groups apart on one surface as supergroups | (not in the studio) |
-| `freeform.rs`: freeform groups as B-spline forms: extrusion fitted; revolution, ruled and patch stubs | (not in the studio) |
+| `freeform.rs`: freeform groups as B-spline forms: extrusion, ruled and patch fitted; revolution a stub | (not in the studio) |
 | `refine.rs`: boundary facets given back to the neighbour they lie on; the simplest exact type | (not in the studio) |
 | `smooth.rs`: the outline's smoothness (total boundary turning) | (not in the studio) |
 | `validate.rs`: bugs and warnings besides deviation (`untessellator-validate`) | (not in the studio) |
@@ -124,8 +124,13 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 - **Freeform forms.** A group no analytic surface fits takes the simplest of the forms STEP writes a freeform face
   as. An *extrusion* (`SURFACE_OF_LINEAR_EXTRUSION`) is fitted: every facet normal square to one direction, the
   vertices projected across it falling on one open profile, and a clamped cubic B-spline with as few control points
-  as hold every vertex within 1e-5 of the diagonal. *Revolution* and *ruled* are stubs that never match yet, and
-  the rest is a *patch* with no surface fitted yet. The report gives each freeform group's form, and an extrusion's
+  as hold every vertex within 1e-5 of the diagonal. *Revolution* is a stub that never matches yet. A *ruled*
+  surface (written as `B_SPLINE_SURFACE_WITH_KNOTS` of degree 1 across, form `RULED_SURF`) is a strip of facets
+  between two rows of vertices (each facet's shortest edge on a row), each row held by a cubic B-spline curve on
+  the same knots. A strip trimmed by its neighbours (pinion's flanks, cut by the cones at their ends) has vertices
+  past its rows' ends: its rows are cut at their sharp turns and both rails fitted to every vertex at once. The rest is a *patch* (`B_SPLINE_SURFACE_WITH_KNOTS`): a bicubic B-spline of the height over
+  the group's own plane, the facets all facing one side of it, 4 × 4 up to 12 control points along it and at most
+  half as many as the group's vertices; or no surface when none holds it. The report gives each freeform group's form, and an extrusion's
   direction, length, knots and control points. On the gears, every involute flank of the spur gears (gear15mm,
   planetarygear, half of gear40mm's) is an extrusion of 8 to 13 control points; the helical and bevel flanks are
   not, and stay patches.
@@ -133,6 +138,8 @@ distance from its group's surface is divided by the part's diagonal, so parts of
   that run nearly along it (skinny facets fanning to a seam tilt the normals' direction: internal's flanks by
   0.26°), its profile points ordered along their main direction when they make no single chain of edges, with at
   most 64 control points: internal's 113 flanks, doubtful as cones, are exact extrusions.
+  Ruled surfaces take pinion's bevel flanks (on its surfaces 72% → 99%), bevelgear's (77% → 97%) and most of
+  worm's (38% → 88%, likely wrong 48% → 2%).
 - **Threads.** `par.rs` spreads the independent work over every core: seed scores, the classifier's five fits, the
   six axis searches of a cylinder or cone fit, and the final typing of each group. Results are gathered in serial
   order, so the output is the same as on one thread (`UNTESSELLATOR_THREADS=1`). The fills stay in seed order.

@@ -130,7 +130,8 @@ fn surface_json(s: &Surface) -> String {
 
 /// A freeform group's form and B-spline surface (an extrusion: its direction and length, and its profile's degree,
 /// knots and control points on its start plane, as STEP's SURFACE_OF_LINEAR_EXTRUSION over a
-/// B_SPLINE_CURVE_WITH_KNOTS); a stub form has no surface.
+/// B_SPLINE_CURVE_WITH_KNOTS; a patch: its degree, knots and grid of control points, as B_SPLINE_SURFACE_WITH_KNOTS);
+/// a stub form has no surface.
 fn freeform_json(f: &Freeform) -> String {
     match &f.surface {
         None => format!("{{\"kind\":\"{}\",\"surface\":null}}", f.kind.name()),
@@ -146,6 +147,34 @@ fn freeform_json(f: &Freeform) -> String {
                 e.profile.degree,
                 knots.join(","),
                 points.join(",")
+            )
+        }
+        Some(FreeformSurface::Ruled(r)) => {
+            let knots: Vec<String> = r.first.knots.iter().map(|&k| num(k)).collect();
+            let rows: Vec<String> = (0..r.first.points.len())
+                .map(|i| format!("[{},{}]", v3(r.first.points[i]), v3(r.second.points[i])))
+                .collect();
+            format!(
+                "{{\"kind\":\"ruled\",\"surface\":{{\"degree\":{},\"knotsU\":[{}],\"knotsV\":[0,0,1,1],\"controlPoints\":[{}]}}}}",
+                r.first.degree,
+                knots.join(","),
+                rows.join(",")
+            )
+        }
+        Some(FreeformSurface::Patch(p)) => {
+            let k = |v: &[f64]| v.iter().map(|&x| num(x)).collect::<Vec<_>>().join(",");
+            let rows: Vec<String> = (0..p.nu)
+                .map(|i| {
+                    let row: Vec<String> = (0..p.nv).map(|j| v3(p.control_point(i, j))).collect();
+                    format!("[{}]", row.join(","))
+                })
+                .collect();
+            format!(
+                "{{\"kind\":\"patch\",\"surface\":{{\"degree\":{},\"knotsU\":[{}],\"knotsV\":[{}],\"controlPoints\":[{}]}}}}",
+                p.degree,
+                k(&p.knots_u),
+                k(&p.knots_v),
+                rows.join(",")
             )
         }
     }
@@ -1021,6 +1050,14 @@ const describe = (g) => {
     const f = g.freeform, d = g.deviation;
     if (!f || !f.surface) return `${f ? f.kind : 'freeform'}: no B-spline fitted yet (a stub)`;
     const e = f.surface;
+    if (f.kind === 'ruled') {
+      return `Ruled B-spline surface: lines between two curves of ${e.controlPoints.length} control points (degree ${e.degree})` +
+        (d && d.verdict !== 'none' ? `\n${VERDICTS[d.verdict][1]}: worst ${d.max.toExponential(1)} (${d.maxRel.toExponential(1)} × diagonal)\nRMS ${d.rms.toExponential(1)} · typed by ${g.typedBy}` : '');
+    }
+    if (f.kind === 'patch') {
+      return `B-spline surface: ${e.controlPoints.length} × ${e.controlPoints[0].length} control points (degree ${e.degree})` +
+        (d && d.verdict !== 'none' ? `\n${VERDICTS[d.verdict][1]}: worst ${d.max.toExponential(1)} (${d.maxRel.toExponential(1)} × diagonal)\nRMS ${d.rms.toExponential(1)} · typed by ${g.typedBy}` : '');
+    }
     return `B-spline extrusion: a profile of ${e.controlPoints.length} control points (degree ${e.degree})\nswept along ${dir(e.direction)} over ${mm(e.length)}` +
       (d && d.verdict !== 'none' ? `\n${VERDICTS[d.verdict][1]}: worst ${d.max.toExponential(1)} (${d.maxRel.toExponential(1)} × diagonal)\nRMS ${d.rms.toExponential(1)} · typed by ${g.typedBy}` : '');
   }

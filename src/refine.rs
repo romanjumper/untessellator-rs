@@ -322,7 +322,7 @@ fn all_but_a_few(tris: &[usize], mesh: &Mesh, tol: f64) -> Option<(Surface, Vec<
 /// to it: the neighbour, refitted with them, is still an extrusion holding every vertex exactly, and the group takes
 /// its surface. Groups in a supergroup are left alone; ids do not change. Returns how many groups were refined.
 pub fn give_to_extrusions(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> usize {
-    use crate::freeform::{describe, FreeformKind};
+    use crate::freeform::{extrusion, FreeformKind};
     let tol = mesh.exact();
     let mut refined = 0;
     for gi in 0..groups.len() {
@@ -368,8 +368,10 @@ pub fn give_to_extrusions(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) 
             let mut tris = groups[h].tris.clone();
             tris.extend(&out);
             tris.sort_unstable();
-            let (f, worst) = describe(&tris, mesh);
-            if f.kind != FreeformKind::Extrusion || !(worst <= tol) {
+            let Some((f, worst)) = extrusion(&tris, mesh) else {
+                continue;
+            };
+            if !(worst <= tol) {
                 continue;
             }
             let rest: Vec<usize> = groups[gi]
