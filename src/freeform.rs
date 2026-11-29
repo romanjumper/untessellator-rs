@@ -1313,6 +1313,16 @@ pub fn kind_counts(groups: &[Group]) -> [usize; 4] {
     out
 }
 
+/// How a group with a fitted freeform surface of this kind was typed.
+pub fn typed_by(kind: FreeformKind) -> &'static str {
+    match kind {
+        FreeformKind::Extrusion => "freeform: a B-spline profile swept along a direction",
+        FreeformKind::Revolution => "freeform: a B-spline profile spun round an axis",
+        FreeformKind::Ruled => "freeform: lines between two B-spline curves",
+        FreeformKind::Patch => "freeform: a B-spline patch",
+    }
+}
+
 /// Describes every group without an analytic surface; returns how many were given a freeform surface. A group
 /// whose analytic surface is only doubtful (past the on bar, PREFLIGHT_DEV) and is on no supergroup takes a fitted
 /// freeform surface instead, when one holds it: identical faces then get one form, however each was painted.
@@ -1338,12 +1348,7 @@ pub fn describe_freeform(mesh: &Mesh, groups: &mut [Group]) -> usize {
         }
         if f.surface.is_some() {
             g.max_deviation = worst;
-            g.typed_by = match f.kind {
-                FreeformKind::Extrusion => "freeform: a B-spline profile swept along a direction",
-                FreeformKind::Revolution => "freeform: a B-spline profile spun round an axis",
-                FreeformKind::Ruled => "freeform: lines between two B-spline curves",
-                FreeformKind::Patch => "freeform: a B-spline patch",
-            };
+            g.typed_by = typed_by(f.kind);
             fitted += 1;
         }
         g.freeform = Some(f);

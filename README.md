@@ -139,7 +139,11 @@ distance from its group's surface is divided by the part's diagonal, so parts of
   0.26°), its profile points ordered along their main direction when they make no single chain of edges, with at
   most 64 control points: internal's 113 flanks, doubtful as cones, are exact extrusions.
   Ruled surfaces take pinion's bevel flanks (on its surfaces 72% → 99%), bevelgear's (77% → 97%) and most of
-  worm's (38% → 88%, likely wrong 48% → 2%).
+  worm's (38% → 88%, likely wrong 48% → 2%). A group still without a surface, or only doubtful on its own, is then
+  split (`refine::split_patches`) into exact analytic pieces and a rest whose parts join the neighbours holding
+  them (a ruled flank refitted with them), into at most 3 groups: a tooth's flank painted with the cylinder at its
+  root is a cylinder and the ruled flank, as on the other teeth. Pinion and bevelgear are then 100% on their
+  surfaces.
 - **Threads.** `par.rs` spreads the independent work over every core: seed scores, the classifier's five fits, the
   six axis searches of a cylinder or cone fit, and the final typing of each group. Results are gathered in serial
   order, so the output is the same as on one thread (`UNTESSELLATOR_THREADS=1`). The fills stay in seed order.

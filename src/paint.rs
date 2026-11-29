@@ -676,9 +676,11 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     }
     // what still has no analytic surface: its freeform form (an extrusion, ...) and B-spline surface
     crate::freeform::describe_freeform(mesh, &mut out_groups);
+    // a patch painted with an analytic face beside it: the two apart (refine.rs)
+    let split = crate::refine::split_patches(mesh, &mut out_groups, &mut owner);
     // with the freeform surfaces fitted, an extrusion takes back what a neighbour took of it (ids unchanged)
     let refined = crate::refine::give_to_extrusions(mesh, &mut out_groups, &mut owner);
-    if refined > 0 {
+    if refined + split > 0 {
         refresh(&mut supergroups, &out_groups);
     }
     // members of one supergroup the passes above brought together are one face

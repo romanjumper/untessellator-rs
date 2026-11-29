@@ -507,6 +507,8 @@ fn split_exact(
     region: &[usize],
     around: &[Surface],
     tol: f64,
+    cover: f64,
+    max_misses: usize,
 ) -> Option<(Vec<(Vec<usize>, Surface)>, Vec<usize>)> {
     let area = |p: &[usize]| p.iter().map(|&t| mesh.areas[t]).sum::<f64>();
     let total = area(region);
@@ -524,7 +526,7 @@ fn split_exact(
             continue;
         }
         // past REGROWN the region is settled: pieces still found are kept, the attempt no longer fails
-        let settled = covered >= REGROWN * total;
+        let settled = covered >= cover * total;
         if pieces.len() == MAX_PIECES {
             if settled {
                 break;
@@ -578,7 +580,7 @@ fn split_exact(
         else {
             // the seed may sit where two faces meet: the next one, a few times
             misses += 1;
-            if misses > MISSES {
+            if misses > max_misses {
                 if settled {
                     break;
                 }
@@ -609,11 +611,294 @@ fn split_exact(
         covered += a;
         pieces.push((piece, s));
     }
-    if covered < REGROWN * total {
+    if covered < cover * total {
         return None;
     }
     let left: Vec<usize> = region.iter().copied().filter(|&t| free[t]).collect();
     Some((pieces, left))
+}
+
+/// The connected parts of a set of facets, each sorted.
+fn connected_parts(mesh: &Mesh, tris: &[usize]) -> Vec<Vec<usize>> {
+    let set: std::collections::HashSet<usize> = tris.iter().copied().collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut parts = Vec::new();
+    for &s in tris {
+        if !seen.insert(s) {
+            continue;
+        }
+        let mut part = vec![s];
+        let mut i = 0;
+        while i < part.len() {
+            for e in &mesh.adjacency[part[i]] {
+                if set.contains(&e.neighbor) && seen.insert(e.neighbor) {
+                    part.push(e.neighbor);
+                }
+            }
+            i += 1;
+        }
+        part.sort_unstable();
+        parts.push(part);
+    }
+    parts
+}
+
+/// The groups with an exact analytic surface next to `tris` (of group `gi`).
+fn exact_near(
+    mesh: &Mesh,
+    groups: &[Group],
+    owner: &[i64],
+    tris: &[usize],
+    gi: usize,
+) -> Vec<usize> {
+    let tol = mesh.exact();
+    let mut near: Vec<usize> = tris
+        .iter()
+        .flat_map(|&t| mesh.adjacency[t].iter().map(|e| owner[e.neighbor]))
+        .filter(|&o| o >= 0 && o as usize != gi)
+        .map(|o| o as usize)
+        .filter(|&h| groups[h].fit.is_some() && groups[h].max_deviation <= tol)
+        .collect();
+    near.sort_unstable();
+    near.dedup();
+    near
+}
+
+/// A group splits into at most this many groups (pieces and parts not joining a neighbour).
+const SPLIT_GROUPS: usize = 3;
+/// Seeds whose patches give no piece a split of a patch may have (split_patches) before it stops looking.
+const SPLIT_MISSES: usize = 8;
+
+/// Splits a freeform group with no surface (no B-spline form holds it), or an analytic group only doubtful on its
+/// surface, into exact analytic pieces and a freeform rest: a gear tooth's flank painted with the cylinder at its
+/// root is a patch; apart they are a cylinder and a ruled flank, as on the other teeth. Every facet is tried as a
+/// seed (split_exact, no share of the area required, up to SPLIT_MISSES seeds without a piece). Each connected part of the rest goes to the first that holds
+/// it: an exact analytic neighbour, as it is; a neighbouring ruled or extruded group, refitted with it; a piece,
+/// refitted with it; smaller than a piece, the simplest analytic type (bevelgear: the small face between a root
+/// and a flank, a 2 or 3 facet cone on the other teeth); a freeform face of its own (for a facet or two, any
+/// extrusion: the last resort). Nothing holding a part, the group stays as it was. A piece on an exact neighbour's
+/// surface joins that neighbour; the others are new groups, after the rest (ids stay as they are), at most
+/// SPLIT_GROUPS of them with the group itself. Returns how many
+/// groups were split.
+pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) -> usize {
+    use crate::freeform::{describe, Freeform, FreeformKind};
+    let tol = mesh.exact();
+    let simple = |f: &Freeform, worst: f64| {
+        f.kind != FreeformKind::Patch && f.surface.is_some() && worst <= tol
+    };
+    // freeform groups with no surface, and analytic groups only doubtful on theirs
+    let patches: Vec<usize> = (0..groups.len())
+        .filter(|&g| {
+            let g = &groups[g];
+            let patch = g.freeform.as_ref().is_some_and(|f| f.surface.is_none());
+            let doubtful = g.fit.is_some() && !(g.max_deviation <= tol);
+            (patch || doubtful) && g.supergroup.is_none() && g.tris.len() >= 2 * PIECE_MIN
+        })
+        .collect();
+    let mut split = 0;
+    for gi in patches {
+        let g = &groups[gi];
+        let near = exact_near(mesh, groups, owner, &g.tris, gi);
+        let around: Vec<Surface> = near
+            .iter()
+            .filter_map(|&h| groups[h].fit.map(|f| f.surface))
+            .collect();
+        let Some((mut pieces, rest)) = split_exact(mesh, &g.tris, &around, tol, 0.0, SPLIT_MISSES)
+        else {
+            continue;
+        };
+        if pieces.is_empty() {
+            continue;
+        }
+        // where each part of the rest goes: a neighbouring freeform group (refitted), a group of its own, a piece
+        let mut joins: BTreeMap<usize, (Vec<usize>, Freeform, f64)> = BTreeMap::new();
+        let mut own: Vec<(Vec<usize>, Freeform, f64)> = Vec::new();
+        let mut ok = true;
+        let mut give: BTreeMap<usize, usize> = BTreeMap::new();
+        for part in connected_parts(mesh, &rest) {
+            // an exact analytic neighbour's surface holding it
+            let on = exact_near(mesh, groups, owner, &part, gi)
+                .into_iter()
+                .find(|&h| {
+                    groups[h]
+                        .fit
+                        .is_some_and(|f| holds(&part, mesh, &f.surface, tol))
+                });
+            if let Some(h) = on {
+                give.extend(part.iter().map(|&t| (t, h)));
+                continue;
+            }
+            let mut next: Vec<usize> = part
+                .iter()
+                .flat_map(|&t| mesh.adjacency[t].iter().map(|e| owner[e.neighbor]))
+                .filter(|&o| o >= 0 && o as usize != gi)
+                .map(|o| o as usize)
+                .filter(|&h| {
+                    groups[h].supergroup.is_none()
+                        && groups[h]
+                            .freeform
+                            .as_ref()
+                            .is_some_and(|f| simple(f, groups[h].max_deviation))
+                })
+                .collect();
+            next.sort_unstable();
+            next.dedup();
+            let joined = next.iter().find_map(|&h| {
+                let mut tris = joins
+                    .get(&h)
+                    .map_or_else(|| groups[h].tris.clone(), |j| j.0.clone());
+                tris.extend(&part);
+                tris.sort_unstable();
+                let (f, worst) = describe(&tris, mesh);
+                simple(&f, worst).then_some((h, (tris, f, worst)))
+            });
+            if let Some((h, j)) = joined {
+                joins.insert(h, j);
+                continue;
+            }
+            // a piece's surface, refitted with it, holding both
+            let refit = pieces.iter().enumerate().find_map(|(k, p)| {
+                let mut tris = p.0.clone();
+                tris.extend(&part);
+                let f = fit_region_as(p.1.kind(), &tris, mesh)?;
+                holds(&tris, mesh, &f.surface, tol).then_some((k, tris, f.surface))
+            });
+            if let Some((k, tris, s)) = refit {
+                pieces[k] = (tris, s);
+                continue;
+            }
+            // a face of its own: smaller than a piece, the simplest analytic type holding it; else freeform (a
+            // facet or two fits any extrusion: only the last resort for a small part)
+            if part.len() < PIECE_MIN {
+                if let Some(s) = holding(&part, mesh, tol, &Kind::ALL) {
+                    pieces.push((part, s));
+                    continue;
+                }
+            }
+            let (f, worst) = describe(&part, mesh);
+            if simple(&f, worst) {
+                own.push((part, f, worst));
+                continue;
+            }
+            ok = false;
+            break;
+        }
+        if !ok {
+            continue;
+        }
+        // a few faces, or it stays as it was: a doubtful helicoid (wormgear) cut into many small pieces only makes
+        // the outlines longer
+        let alone = pieces
+            .iter()
+            .filter(|(tris, _)| {
+                !exact_near(mesh, groups, owner, tris, gi).iter().any(|&h| {
+                    groups[h]
+                        .fit
+                        .is_some_and(|f| holds(tris, mesh, &f.surface, tol))
+                })
+            })
+            .count();
+        if alone + own.len() > SPLIT_GROUPS {
+            continue;
+        }
+        let painted = groups[gi].painted;
+        hand_over(mesh, groups, owner, &give);
+        for (h, (tris, f, worst)) in joins {
+            for &t in &tris {
+                owner[t] = h as i64;
+            }
+            let hg = &mut groups[h];
+            hg.tris = tris;
+            hg.max_deviation = worst;
+            hg.typed_by = crate::freeform::typed_by(f.kind);
+            hg.freeform = Some(f);
+        }
+        // the group keeps its largest part (or, with none, its largest piece)
+        own.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+        let mut kept = false;
+        for (tris, f, worst) in own {
+            let typed_by = crate::freeform::typed_by(f.kind);
+            if !kept {
+                let g = &mut groups[gi];
+                g.tris = tris;
+                g.max_deviation = worst;
+                g.typed_by = typed_by;
+                g.freeform = Some(f);
+                g.kind = None;
+                g.fit = None;
+                kept = true;
+                continue;
+            }
+            let id = groups.len();
+            for &t in &tris {
+                owner[t] = id as i64;
+            }
+            groups.push(Group {
+                id,
+                tris,
+                painted,
+                kind: None,
+                fit: None,
+                max_deviation: worst,
+                typed_by,
+                supergroup: None,
+                freeform: Some(f),
+            });
+        }
+        if !kept {
+            groups[gi].tris.clear();
+        }
+        for (mut tris, s) in pieces {
+            tris.sort_unstable();
+            // on an exact neighbour's surface: that neighbour's (the group itself keeps one piece, at least)
+            let near = exact_near(mesh, groups, owner, &tris, gi);
+            let on = near.iter().find(|&&h| {
+                groups[h]
+                    .fit
+                    .is_some_and(|f| holds(&tris, mesh, &f.surface, tol))
+            });
+            if let (Some(&h), false) = (on, groups[gi].tris.is_empty()) {
+                let give: BTreeMap<usize, usize> = tris.iter().map(|&t| (t, h)).collect();
+                hand_over(mesh, groups, owner, &give);
+                continue;
+            }
+            let (fit, max_deviation) = fit_on(&tris, mesh, &s);
+            let (kind, typed_by) = (Some(s.kind()), "split: an exact piece of a freeform patch");
+            if groups[gi].tris.is_empty() {
+                // the group itself becomes its first piece
+                for &t in &tris {
+                    owner[t] = gi as i64;
+                }
+                let g = &mut groups[gi];
+                (
+                    g.tris,
+                    g.kind,
+                    g.fit,
+                    g.max_deviation,
+                    g.typed_by,
+                    g.freeform,
+                ) = (tris, kind, Some(fit), max_deviation, typed_by, None);
+                continue;
+            }
+            let id = groups.len();
+            for &t in &tris {
+                owner[t] = id as i64;
+            }
+            groups.push(Group {
+                id,
+                tris,
+                painted,
+                kind,
+                fit: Some(fit),
+                max_deviation,
+                typed_by,
+                supergroup: None,
+                freeform: None,
+            });
+        }
+        split += 1;
+    }
+    split
 }
 
 /// Regrows the regions without a surface (connected facets of groups with no fit) as a few exact faces: a freeform
@@ -662,7 +947,7 @@ pub fn regrow_freeform(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
             .filter(|&&h| groups[h].max_deviation <= tol)
             .filter_map(|&h| groups[h].fit.map(|f| f.surface))
             .collect();
-        split_exact(mesh, region, &around, tol)
+        split_exact(mesh, region, &around, tol, REGROWN, MISSES)
     });
     let regrown = found.iter().filter(|f| f.is_some()).count();
     if regrown == 0 {
