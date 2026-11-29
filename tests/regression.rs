@@ -29,7 +29,7 @@ const PARTS: [&str; 8] = [
 ];
 
 /// Columns of ci/baseline.tsv after the part name.
-const COLUMNS: [&str; 19] = [
+const COLUMNS: [&str; 23] = [
     "triangles",
     "groups",
     "plane",
@@ -49,6 +49,10 @@ const COLUMNS: [&str; 19] = [
     "clean",
     "typed",
     "whole",
+    "turns",
+    "turns_truth",
+    "perimeter",
+    "perimeter_truth",
 ];
 
 /// Slack for float noise: shares in absolute terms, deviations as a factor (and a floor near STL precision).
@@ -84,13 +88,26 @@ fn measure(name: &str, path: &Path) -> (Row, Mesh, Painted, Deviation) {
         row.insert(k, dev.share[i]);
     }
     // NaN: no labels for this part
-    let (clean, typed, whole) = match read_truth(name) {
+    let (clean, typed, whole, truth_outline) = match read_truth(name) {
         Some(t) => {
             let s = score(&mesh, &painted, &t);
-            (s.clean, s.typed, s.whole as f64)
+            let owner: Vec<i64> = t.seg_of.iter().map(|&f| f as i64).collect();
+            let truth = untessellator::smooth::outline(&mesh, &owner);
+            (
+                s.clean,
+                s.typed,
+                s.whole as f64,
+                [truth.turns, truth.length],
+            )
         }
-        None => (f64::NAN, f64::NAN, f64::NAN),
+        None => (f64::NAN, f64::NAN, f64::NAN, [f64::NAN; 2]),
     };
+    // how smooth (in turns) and short the outlines are, lower is better; and the true faces' for comparison
+    let o = untessellator::smooth::outline(&mesh, &painted.owner);
+    row.insert("turns", o.turns);
+    row.insert("turns_truth", truth_outline[0]);
+    row.insert("perimeter", o.length);
+    row.insert("perimeter_truth", truth_outline[1]);
     row.insert("clean", clean);
     row.insert("typed", typed);
     row.insert("whole", whole);
@@ -274,6 +291,20 @@ fn compare(name: &str, base: &Row, cur: &Row) -> Vec<String> {
     for k in ["maybe", "off", "none"] {
         if cur[k] > base[k] + SHARE_SLACK {
             flag(k, "higher");
+        }
+    }
+    // smoother outlines are better: more turning is worse (a little slack for float noise)
+    if cur["turns"] > base["turns"] * (1.0 + 1e-9) + 1e-9 || cur["turns"].is_nan() {
+        flag("turns", "outlines less smooth");
+    }
+    if cur["perimeter"] > base["perimeter"] * (1.0 + 1e-9) + 1e-9 || cur["perimeter"].is_nan() {
+        flag("perimeter", "outlines longer");
+    }
+    for k in ["turns_truth", "perimeter_truth"] {
+        if base[k].to_bits() != cur[k].to_bits()
+            && (base[k] - cur[k]).abs() > 1e-9 * (1.0 + base[k].abs())
+        {
+            flag(k, "the truth changed");
         }
     }
     // more sets of groups found on one surface is better

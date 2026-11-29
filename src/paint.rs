@@ -665,6 +665,10 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
         });
     }
     mark_freeform(mesh, &mut out_groups);
+    // a group painted a strip too far gives it back to the neighbour it lies on
+    let (mut out_groups, _) = crate::refine::give_back(mesh, out_groups, &mut owner);
+    // the simplest type that holds each group exactly, so the pieces of one surface agree
+    crate::refine::simplest_types(mesh, &mut out_groups);
     // neighbours on one surface are one face: joined; then the groups still apart on one surface, supergroups
     let (out_groups, joined) = join_neighbours(mesh, out_groups, &mut owner);
     let mut out_groups = out_groups;

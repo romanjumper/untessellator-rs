@@ -30,7 +30,7 @@ const ON_FACE: f64 = 1e-5;
 /// Slack for float noise in shares.
 const SHARE_SLACK: f64 = 1e-3;
 
-const COLUMNS: [&str; 11] = [
+const COLUMNS: [&str; 15] = [
     "triangles",
     "step_faces",
     "faces",
@@ -42,6 +42,10 @@ const COLUMNS: [&str; 11] = [
     "clean",
     "typed",
     "whole",
+    "turns",
+    "turns_truth",
+    "perimeter",
+    "perimeter_truth",
 ];
 
 type Row = BTreeMap<&'static str, f64>;
@@ -314,6 +318,18 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
         "whole",
         best_cover.iter().filter(|c| **c >= 0.9).count() as f64,
     );
+    // how smooth the outlines are (in turns, lower is better), and the true faces' (facets on no face border nothing)
+    let o = untessellator::smooth::outline(mesh, &painted.owner);
+    row.insert("turns", o.turns);
+    row.insert("perimeter", o.length);
+    let owner: Vec<i64> = truth
+        .label
+        .iter()
+        .map(|&f| if f == usize::MAX { -1 } else { f as i64 })
+        .collect();
+    let t = untessellator::smooth::outline(mesh, &owner);
+    row.insert("turns_truth", t.turns);
+    row.insert("perimeter_truth", t.length);
     row
 }
 
@@ -395,6 +411,17 @@ fn compare(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &m
         } else if cur[k] > base[k] + SHARE_SLACK {
             notes.push(line(k) + " (better)");
         }
+    }
+    // smoother outlines are better: more turning is worse (a little slack for float noise)
+    if cur["turns"] > base["turns"] * (1.0 + 1e-9) + 1e-9 {
+        worse.push(line("turns") + " (outlines less smooth)");
+    } else if cur["turns"] < base["turns"] - 1e-9 {
+        notes.push(line("turns") + " (smoother)");
+    }
+    if cur["perimeter"] > base["perimeter"] * (1.0 + 1e-9) + 1e-9 {
+        worse.push(line("perimeter") + " (outlines longer)");
+    } else if cur["perimeter"] < base["perimeter"] * (1.0 - 1e-9) - 1e-9 {
+        notes.push(line("perimeter") + " (shorter)");
     }
     // more groups recognised as one surface is better
     if cur["supergroups"] < base["supergroups"] {

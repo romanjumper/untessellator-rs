@@ -46,6 +46,8 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 | `paint.rs`: seed coherence and order, the auto-paint loop, island absorption, final typing, the click's second opinion | `autoPaint.js`, `seedFeatures.js`, `paintCore.js` |
 | `supergroup.rs`: neighbours on one surface joined, then groups apart on one surface as supergroups | (not in the studio) |
 | `freeform.rs`: freeform groups as B-spline forms: extrusion fitted; revolution, ruled and patch stubs | (not in the studio) |
+| `refine.rs`: boundary facets given back to the neighbour they lie on; the simplest exact type | (not in the studio) |
+| `smooth.rs`: the outline's smoothness (total boundary turning) | (not in the studio) |
 
 ## Differences from the studio
 
@@ -67,6 +69,15 @@ distance from its group's surface is divided by the part's diagonal, so parts of
   faces referencing one surface entity); its members take that surface, and its type, as their own. On the bevel gear in `extended/`, 61 groups are joined into a neighbour,
   and four surfaces (three cones and a sphere) each hold one piece per tooth, 30 apiece, to 2.5e-6 of the diagonal
   or better. In the baselines, more supergroups is better.
+- **Short, smooth outlines.** Groups should have outlines as short and smooth as their tolerance allows, and that
+  outranks deviation under a micrometre. `smooth.rs` measures both: the *perimeter* (the length of the boundary
+  between groups, each edge once) and the *turns* (its total turning, in turns: a circular edge is 1; corners where
+  three groups meet don't count). The report has them as `outline`, the CLI prints them, and every baseline has
+  them as `perimeter` and `turns` (lower is better), with the true faces' `*_truth` as the target.
+- **Boundaries and simplest types.** Before joining, a group without an exact surface gives back the boundary
+  facets (up to two deep) that a neighbour's surface holds as closely as its own, when what is left then fits one
+  surface exactly; and every group takes the simplest type that holds it exactly (1e-5 of the diagonal), so the
+  pieces of one surface agree and can join. On gear40mm this paints all 40 teeth alike.
 - **Freeform forms.** A group no analytic surface fits takes the simplest of the forms STEP writes a freeform face
   as. An *extrusion* (`SURFACE_OF_LINEAR_EXTRUSION`) is fitted: every facet normal square to one direction, the
   vertices projected across it falling on one open profile, and a clamped cubic B-spline with as few control points

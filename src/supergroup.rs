@@ -50,7 +50,7 @@ impl SuperGroup {
 
 /// Every facet of `tris` faces as `s` does there (within growth's angle tolerance): a flat cap triangulated from its
 /// rim alone has every vertex on the cylinder, but is not part of it.
-fn faces_along(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
+pub(crate) fn faces_along(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
     let cos_tol = tolerances(mesh).1;
     tris.iter().all(|&t| {
         mesh.degenerate[t] || dot(mesh.normals[t], s.normal(mesh.centroids[t])).abs() >= cos_tol
@@ -58,7 +58,7 @@ fn faces_along(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
 }
 
 /// Largest distance of the vertices of `tris` from `s`, stopping early past `limit`.
-fn worst_distance(tris: &[usize], mesh: &Mesh, s: &Surface, limit: f64) -> f64 {
+pub(crate) fn worst_distance(tris: &[usize], mesh: &Mesh, s: &Surface, limit: f64) -> f64 {
     let mut worst = 0.0f64;
     for &t in tris {
         for k in 0..3 {
@@ -280,12 +280,14 @@ fn candidates(mesh: &Mesh, groups: &[Group]) -> Vec<Surface> {
 }
 
 /// A group lies on a surface: every vertex within its tolerance (on_tol), every facet facing along it. A group whose
-/// own fit is likely wrong (past DOUBT_DEV) lies on none: its surface is not to be shared.
+/// own fit is likely wrong (past DOUBT_DEV) gets no tolerance from it: it lies on a surface only exactly (ON_FLOOR x
+/// the diagonal), as a piece of a neighbour's face painted with the wrong type does.
 fn lies_on(g: &Group, s: &Surface, mesh: &Mesh) -> bool {
-    if g.max_deviation > DOUBT_DEV * mesh.diagonal {
-        return false;
-    }
-    let tol = on_tol(g.max_deviation, mesh);
+    let tol = if g.max_deviation > DOUBT_DEV * mesh.diagonal {
+        ON_FLOOR * mesh.diagonal
+    } else {
+        on_tol(g.max_deviation, mesh)
+    };
     !g.tris.is_empty()
         && worst_distance(&g.tris, mesh, s, tol) <= tol
         && faces_along(&g.tris, mesh, s)
@@ -517,7 +519,7 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
 }
 
 /// A given surface as the fit of `tris`, with its largest deviation.
-fn fit_on(tris: &[usize], mesh: &Mesh, surface: &Surface) -> (Fit, f64) {
+pub(crate) fn fit_on(tris: &[usize], mesh: &Mesh, surface: &Surface) -> (Fit, f64) {
     let d = vertex_distances(tris, mesh, surface);
     let max_deviation = d.iter().copied().fold(0.0, f64::max);
     let residual = (d.iter().map(|x| x * x).sum::<f64>() / d.len().max(1) as f64).sqrt();

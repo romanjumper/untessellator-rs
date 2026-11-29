@@ -31,6 +31,19 @@ ci/check.sh --quick    # skips the CLI end-to-end step; fine while iterating, ne
      well formed.
 6. The CLI on every `testdata/*.stl`, with its JSON, GLB and HTML checked.
 
+## The design rule: short, smooth outlines within tolerance
+
+Group finding must keep the groups' outlines as short and as smooth as it can while every group stays within its
+surface tolerance. The outline outranks precision: a shorter or smoother outline is worth more than a fraction of a
+micrometre less deviation, because a long or jagged outline is a worse face for an export. When a change trades
+the two, prefer the outline.
+
+`smooth::outline` (`src/smooth.rs`) measures it, and every baseline has both numbers (lower is better; a rise
+fails), with the true faces' as the target for labelled parts (`*_truth`):
+- `perimeter`: the length of the boundary between groups (each edge between two groups once: half the sum of the
+  groups' perimeters).
+- `turns`: its total turning, in turns (a circular edge is 1), corners where three or more groups meet not counted.
+
 ## No regressions: the baseline
 
 `ci/baseline.tsv` holds, per test part:
@@ -38,17 +51,20 @@ ci/check.sh --quick    # skips the CLI end-to-end step; fine while iterating, ne
 - worst and RMS deviation (× the diagonal)
 - the area share on its surface, doubtful, likely wrong and with no surface
 - clean and typed shares and faces found whole, for labelled parts
+- the outline's length (`perimeter`) and turning (`turns`), and the true faces' (`*_truth`) for labelled parts
 
 The regression test fails when any of these gets worse, and when any count changes at all. Auto-paint is
 deterministic, so a changed count always means changed behaviour. The one count that may move one way is
-`supergroups` (groups recognised as one surface): more is better, fewer fails.
+`supergroups` (groups recognised as one surface): more is better, fewer fails. `perimeter` and `turns` must not rise.
 
 - **Never edit `ci/baseline.tsv` by hand, and never regenerate it to make a failure go away.**
 - Regenerate it only when the change is intended and is an improvement or a deliberate trade-off:
   `UPDATE_BASELINE=1 cargo test --release --test regression`. Then commit the baseline diff in the same commit
   as the change, and say in the commit message which numbers moved and why.
 - A trade-off, where one part gets better and another worse, needs the user's explicit approval before the
-  baseline is regenerated.
+  baseline is regenerated, with one exception: deviation (worst or RMS) that gets worse but stays under one
+  micrometre (0.001 mm absolute: `*_rel` x the part's diagonal) needs no approval; say in the commit message which
+  numbers moved. A longer `perimeter` or more `turns` always needs approval.
 - Never loosen the tolerances in `tests/regression.rs` (`SHARE_SLACK`, `DEV_FACTOR`, `DEV_FLOOR`) or
   `tests/truth.rs` to pass.
 

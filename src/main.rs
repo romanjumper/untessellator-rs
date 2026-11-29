@@ -155,6 +155,11 @@ fn run(input: &Path, out_dir: Option<&Path>, html: bool, quiet: bool) -> Result<
             100.0 * dev.share[2],
             100.0 * dev.share[3]
         );
+        let o = untessellator::smooth::outline(&mesh, &painted.owner);
+        eprintln!(
+            "outline: {:.2} turns, perimeter {:.1} (lower is better)",
+            o.turns, o.length
+        );
         for p in written {
             eprintln!("wrote {}", p.display());
         }

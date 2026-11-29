@@ -13,6 +13,7 @@
 //! profile points, joined by the mesh's edges into a chain), and a clamped cubic B-spline through that profile, with
 //! as few control points as will do, holds every vertex within EXACT_GROUP x the diagonal.
 
+use crate::deviation::PREFLIGHT_DEV;
 use crate::geom::*;
 use crate::mesh::Mesh;
 use crate::paint::{Group, EXACT_GROUP};
@@ -493,15 +494,29 @@ pub fn kind_counts(groups: &[Group]) -> [usize; 4] {
     out
 }
 
-/// Describes every group without an analytic surface; returns how many were given a freeform surface.
+/// Describes every group without an analytic surface; returns how many were given a freeform surface. A group
+/// whose analytic surface is only doubtful (past the on bar, PREFLIGHT_DEV) and is on no supergroup takes a fitted
+/// freeform surface instead, when one holds it: identical faces then get one form, however each was painted.
 pub fn describe_freeform(mesh: &Mesh, groups: &mut [Group]) -> usize {
+    let bar = PREFLIGHT_DEV * mesh.diagonal;
+    let doubtful =
+        |g: &Group| g.fit.is_some() && g.supergroup.is_none() && !(g.max_deviation <= bar);
     let free: Vec<usize> = (0..groups.len())
-        .filter(|&g| groups[g].fit.is_none() && !groups[g].tris.is_empty())
+        .filter(|&g| {
+            (groups[g].fit.is_none() || doubtful(&groups[g])) && !groups[g].tris.is_empty()
+        })
         .collect();
     let found = par_map(free.len(), |i| describe(&groups[free[i]].tris, mesh));
     let mut fitted = 0;
     for (i, (f, worst)) in found.into_iter().enumerate() {
         let g = &mut groups[free[i]];
+        if g.fit.is_some() {
+            if f.surface.is_none() {
+                continue;
+            }
+            g.fit = None;
+            g.kind = None;
+        }
         if f.surface.is_some() {
             g.max_deviation = worst;
             g.typed_by = match f.kind {

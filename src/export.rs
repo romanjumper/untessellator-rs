@@ -180,6 +180,14 @@ pub fn report_json(
         "  \"types\": {{\"plane\":{},\"cylinder\":{},\"cone\":{},\"sphere\":{},\"torus\":{},\"freeform\":{}}},\n",
         counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]
     );
+    // how smooth the groups' outlines are: total turning, in turns, and their length (the perimeter)
+    let o = crate::smooth::outline(mesh, &painted.owner);
+    let _ = writeln!(
+        s,
+        "  \"outline\": {{\"turns\":{},\"perimeter\":{}}},",
+        num(o.turns),
+        num(o.length)
+    );
     let free = crate::freeform::kind_counts(&painted.groups);
     let _ = writeln!(
         s,
