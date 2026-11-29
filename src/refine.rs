@@ -9,6 +9,7 @@
 //! 00006241_002, two pieces of a cylinder with a few facets of their fillet's edge, painted as spheres).
 
 use crate::fit::fit_region_as;
+use crate::geom::*;
 use crate::mesh::Mesh;
 use crate::paint::Group;
 use crate::par::par_map;
@@ -326,4 +327,323 @@ pub fn give_to_extrusions(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) 
         }
     }
     refined
+}
+
+/// A region is regrown into at most this many pieces, each at least PIECE_SHARE of its area and PIECE_MIN facets,
+/// together at least REGROWN of it; anything else is a freeform face, left alone.
+const MAX_PIECES: usize = 3;
+const PIECE_SHARE: f64 = 0.03;
+const PIECE_MIN: usize = 8;
+const REGROWN: f64 = 0.95;
+/// The patches (facets round a seed) a piece's candidate surfaces are fitted to.
+const PATCHES: [usize; 3] = [4, 8, 16];
+/// Refit-and-grow rounds of a piece.
+const GROW_ROUNDS: usize = 4;
+/// Seeds whose patches give no piece a region may have before it is left as it is.
+const MISSES: usize = 2;
+/// Directions round an axis closer than this (degrees) are one.
+const ANGLE_STEP: f64 = 0.2;
+/// A cylinder, cone or torus piece needs vertices in this many directions round its axis (determined).
+const MIN_DIRECTIONS: usize = 6;
+
+/// `n` facets of `free` round `seed`, grown smoothest edge first: the facet across the gentlest edge from the patch
+/// joins next, so on a coarse cylinder the patch runs along its strips before it crosses into a chamfer.
+fn patch(mesh: &Mesh, seed: usize, free: &[bool], n: usize) -> Vec<usize> {
+    let mut out = vec![seed];
+    while out.len() < n {
+        let next = out
+            .iter()
+            .flat_map(|&t| mesh.adjacency[t].iter())
+            .filter(|e| free[e.neighbor] && !out.contains(&e.neighbor))
+            .min_by(|a, b| {
+                a.angle
+                    .total_cmp(&b.angle)
+                    .then(a.neighbor.cmp(&b.neighbor))
+            });
+        match next {
+            Some(e) => out.push(e.neighbor),
+            None => break,
+        }
+    }
+    out
+}
+
+/// How many distinct directions round the axis of `s` (cylinder, cone, torus) the vertices of `piece` lie in, to
+/// ANGLE_STEP; None for a surface with no axis.
+fn around_axis(mesh: &Mesh, piece: &[usize], s: &Surface) -> Option<usize> {
+    let (axis, at) = match *s {
+        Surface::Cylinder { axis, point, .. } => (axis, point),
+        Surface::Cone { axis, apex, .. } => (axis, apex),
+        Surface::Torus { axis, center, .. } => (axis, center),
+        _ => return None,
+    };
+    let (u, v) = (perp(axis), cross(axis, perp(axis)));
+    let mut ang: Vec<f64> = piece
+        .iter()
+        .flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k)))
+        .map(|q| {
+            let d = sub(q, at);
+            dot(d, v).atan2(dot(d, u))
+        })
+        .collect();
+    ang.sort_by(f64::total_cmp);
+    let step = ANGLE_STEP.to_radians();
+    let mut n = 0;
+    let mut last = f64::NEG_INFINITY;
+    for a in ang {
+        if a - last > step {
+            n += 1;
+        }
+        last = a;
+    }
+    Some(n)
+}
+
+/// A piece pins its surface down: a cylinder, cone or torus needs vertices in at least MIN_DIRECTIONS directions
+/// round its axis. A gear's flank a few facets wide has three to five, and a circle through them fits exactly
+/// whatever the flank's shape; a coarse hole has one per facet strip.
+fn determined(mesh: &Mesh, piece: &[usize], s: &Surface) -> bool {
+    around_axis(mesh, piece, s).is_none_or(|n| n >= MIN_DIRECTIONS)
+}
+
+/// The facets of `free` joined to `seed` through facets `s` holds exactly.
+fn held_piece(mesh: &Mesh, s: &Surface, seed: usize, free: &[bool], tol: f64) -> Vec<usize> {
+    let mut piece = vec![seed];
+    let mut seen = std::collections::HashSet::from([seed]);
+    let mut i = 0;
+    while i < piece.len() {
+        for e in &mesh.adjacency[piece[i]] {
+            let n = e.neighbor;
+            if free[n] && seen.insert(n) && holds(&[n], mesh, s, tol) {
+                piece.push(n);
+            }
+        }
+        i += 1;
+    }
+    piece.sort_unstable();
+    piece
+}
+
+/// Splits a region into a few exact pieces, or None. From the largest facet not yet placed, every type is fitted to
+/// the patches round it; the fit holding the largest connected piece through the seed takes it, refitted to it and
+/// grown again while that holds it and grows (GROW_ROUNDS). A seed whose best piece is too small (PIECE_SHARE, PIECE_MIN) is passed over, and more
+/// than MISSES of them, or too many pieces, end the attempt, so a freeform face costs a few fits. Returns the
+/// pieces and the facets left.
+fn split_exact(
+    mesh: &Mesh,
+    region: &[usize],
+    around: &[Surface],
+    tol: f64,
+) -> Option<(Vec<(Vec<usize>, Surface)>, Vec<usize>)> {
+    let area = |p: &[usize]| p.iter().map(|&t| mesh.areas[t]).sum::<f64>();
+    let total = area(region);
+    let mut free = vec![false; mesh.count];
+    for &t in region {
+        free[t] = true;
+    }
+    let mut order = region.to_vec();
+    order.sort_by(|&a, &b| mesh.areas[b].total_cmp(&mesh.areas[a]).then(a.cmp(&b)));
+    let mut pieces: Vec<(Vec<usize>, Surface)> = Vec::new();
+    let mut covered = 0.0;
+    let mut misses = 0;
+    for &seed in &order {
+        if !free[seed] {
+            continue;
+        }
+        // past REGROWN the region is settled: pieces still found are kept, the attempt no longer fails
+        let settled = covered >= REGROWN * total;
+        if pieces.len() == MAX_PIECES {
+            if settled {
+                break;
+            }
+            return None;
+        }
+        let mut best: Option<(f64, Vec<usize>, Surface)> = None;
+        // a neighbouring face's surface: a sliver of it painted with the region
+        for s in around {
+            if holds(&[seed], mesh, s, tol) {
+                let piece = held_piece(mesh, s, seed, &free, tol);
+                if !determined(mesh, &piece, s) {
+                    continue;
+                }
+                let a = area(&piece);
+                if best.as_ref().is_none_or(|(b, _, _)| a > b * (1.0 + 1e-9)) {
+                    best = Some((a, piece, *s));
+                }
+            }
+        }
+        for n in PATCHES {
+            let p = patch(mesh, seed, &free, n);
+            if p.len() < n {
+                continue;
+            }
+            // a torus only on the largest patch: fitted to a few facets it holds them whatever the face
+            let kinds = if n == PATCHES[PATCHES.len() - 1] {
+                &Kind::ALL[..]
+            } else {
+                &Kind::ALL[..4]
+            };
+            for &k in kinds {
+                let Some(f) = fit_region_as(k, &p, mesh) else {
+                    continue;
+                };
+                if !holds(&p, mesh, &f.surface, tol) {
+                    continue;
+                }
+                let piece = held_piece(mesh, &f.surface, seed, &free, tol);
+                if !determined(mesh, &piece, &f.surface) {
+                    continue;
+                }
+                let a = area(&piece);
+                if best.as_ref().is_none_or(|(b, _, _)| a > b * (1.0 + 1e-9)) {
+                    best = Some((a, piece, f.surface));
+                }
+            }
+        }
+        let Some((a, piece, s)) =
+            best.filter(|(a, p, _)| p.len() >= PIECE_MIN && (settled || *a >= PIECE_SHARE * total))
+        else {
+            // the seed may sit where two faces meet: the next one, a few times
+            misses += 1;
+            if misses > MISSES {
+                if settled {
+                    break;
+                }
+                return None;
+            }
+            continue;
+        };
+        // refitted to the piece and grown again while it grows: a patch's fit reaches only so far
+        let (mut a, mut piece, mut s) = (a, piece, s);
+        for _ in 0..GROW_ROUNDS {
+            let Some(r) = fit_region_as(s.kind(), &piece, mesh).map(|f| f.surface) else {
+                break;
+            };
+            if !holds(&piece, mesh, &r, tol) {
+                break;
+            }
+            let more = held_piece(mesh, &r, seed, &free, tol);
+            s = r;
+            if more.len() <= piece.len() {
+                break;
+            }
+            a = area(&more);
+            piece = more;
+        }
+        for &t in &piece {
+            free[t] = false;
+        }
+        covered += a;
+        pieces.push((piece, s));
+    }
+    if covered < REGROWN * total {
+        return None;
+    }
+    let left: Vec<usize> = region.iter().copied().filter(|&t| free[t]).collect();
+    Some((pieces, left))
+}
+
+/// Regrows the regions without a surface (connected facets of groups with no fit) as a few exact faces: a freeform
+/// group is often simple faces painting merged (a hole's cylinder and the cones of its chamfers, coarsely
+/// tessellated: no two neighbouring facets fit a plane, so growth found no surface). A region is replaced only when
+/// split_exact finds it to be at most MAX_PIECES large exact pieces; the rest stays as it was. Returns the groups
+/// (renumbered) and how many regions were regrown. `owner` follows.
+pub fn regrow_freeform(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (Vec<Group>, usize) {
+    let tol = mesh.exact();
+    let no_fit: Vec<bool> = groups.iter().map(|g| g.fit.is_none()).collect();
+    let free_tri = |t: usize| owner[t] >= 0 && no_fit[owner[t] as usize];
+    // connected regions of facets without a surface
+    let mut seen = vec![false; mesh.count];
+    let mut regions: Vec<Vec<usize>> = Vec::new();
+    for t in 0..mesh.count {
+        if seen[t] || !free_tri(t) {
+            continue;
+        }
+        let mut r = vec![t];
+        seen[t] = true;
+        let mut i = 0;
+        while i < r.len() {
+            for e in &mesh.adjacency[r[i]] {
+                if !seen[e.neighbor] && free_tri(e.neighbor) {
+                    seen[e.neighbor] = true;
+                    r.push(e.neighbor);
+                }
+            }
+            i += 1;
+        }
+        regions.push(r);
+    }
+    let found = par_map(regions.len(), |i| {
+        let region = &regions[i];
+        // the exact surfaces of the groups round it
+        let mut near: Vec<usize> = region
+            .iter()
+            .flat_map(|&t| mesh.adjacency[t].iter().map(|e| owner[e.neighbor]))
+            .filter(|&o| o >= 0 && !no_fit[o as usize])
+            .map(|o| o as usize)
+            .collect();
+        near.sort_unstable();
+        near.dedup();
+        let around: Vec<Surface> = near
+            .iter()
+            .filter(|&&h| groups[h].max_deviation <= tol)
+            .filter_map(|&h| groups[h].fit.map(|f| f.surface))
+            .collect();
+        split_exact(mesh, region, &around, tol)
+    });
+    let regrown = found.iter().filter(|f| f.is_some()).count();
+    if regrown == 0 {
+        return (groups, 0);
+    }
+    // the regrown regions' facets leave their groups
+    let mut out: Vec<Group> = groups;
+    let mut new_groups: Vec<Group> = Vec::new();
+    for (i, f) in found.into_iter().enumerate() {
+        let Some((pieces, left)) = f else { continue };
+        let painted = out[owner[regions[i][0]] as usize].painted;
+        for t in &regions[i] {
+            owner[*t] = -2;
+        }
+        for (tris, s) in pieces {
+            let (fit, max_deviation) = fit_on(&tris, mesh, &s);
+            new_groups.push(Group {
+                id: 0,
+                tris,
+                painted,
+                kind: Some(s.kind()),
+                fit: Some(fit),
+                max_deviation,
+                typed_by: "regrown: an exact piece of a freeform region",
+                supergroup: None,
+                freeform: None,
+            });
+        }
+        if !left.is_empty() {
+            let mut tris = left;
+            tris.sort_unstable();
+            new_groups.push(Group {
+                id: 0,
+                tris,
+                painted,
+                kind: None,
+                fit: None,
+                max_deviation: f64::NAN,
+                typed_by: "freeform (no surface fits it exactly)",
+                supergroup: None,
+                freeform: None,
+            });
+        }
+    }
+    for g in out.iter_mut() {
+        g.tris.retain(|&t| owner[t] != -2);
+    }
+    out.retain(|g| !g.tris.is_empty());
+    out.extend(new_groups);
+    for (id, g) in out.iter_mut().enumerate() {
+        g.id = id;
+        for &t in &g.tris {
+            owner[t] = id as i64;
+        }
+    }
+    (out, regrown)
 }

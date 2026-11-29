@@ -97,6 +97,16 @@ distance from its group's surface is divided by the part's diagonal, so parts of
   smooths the outlines: a boundary facet moves to the neighbouring group across one of its edges when that
   group's surface holds it and the outline there gets shorter or smoother and neither longer nor rougher; on the
   watch stand it takes the outline from 69.6 to 62.2 turns, and its perimeter from 3291 to 3228.
+- **Freeform regions regrown.** A region no surface fits is often a few simple faces painted together: a hole's
+  cylinder and its chamfers' cones, coarsely tessellated, where no two neighbouring facets fit a plane and growth
+  found nothing. From its largest facet not yet placed, the simpler types are fitted to small patches grown
+  smoothest edge first (a torus on the largest patch only), and a neighbouring face's surface is a candidate too;
+  the fit holding the largest connected piece takes it, refitted and grown again. A cylinder, cone or torus piece
+  must have vertices in at least 6 directions round its axis: a gear's flank a few facets wide has 3 to 5, and a
+  circle through them fits whatever the flank's shape, where a coarse hole has one per facet strip. The region is replaced only
+  when at most three pieces, each at least 8 facets and 3% of it, cover 95% of it; a failed seed passes to the
+  next, at most twice, so a freeform face costs a few fits. On the gallery: 00003485_000 56 of 56 faces whole
+  (was 32), 00002138_008 clean 78% to 99%, p-00002618_000 85% to 100%.
 - **Boundaries and simplest types.** Before joining, a group without an exact surface gives back the boundary
   facets (up to two deep) that a neighbour's surface holds as closely as its own, when what is left then fits one
   surface exactly; and every group takes the simplest type that holds it exactly (1e-5 of the diagonal), so the

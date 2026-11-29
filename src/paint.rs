@@ -654,6 +654,8 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     }
     mark_freeform(mesh, &mut out_groups);
     // a group painted a strip too far gives it back to the neighbour it lies on
+    // regions no surface fits, regrown as a few exact faces when they are (refine.rs)
+    let (out_groups, _) = crate::refine::regrow_freeform(mesh, out_groups, &mut owner);
     let (mut out_groups, _) = crate::refine::give_back(mesh, out_groups, &mut owner, true);
     // the simplest type that holds each group exactly, so the pieces of one surface agree
     crate::refine::simplest_types(mesh, &mut out_groups);
