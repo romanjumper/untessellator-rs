@@ -8,11 +8,13 @@ use crate::grow::{
     connected_piece, crease_component, crease_for, crease_ring, paint_from, sorted, tolerances,
     Region,
 };
-use crate::mesh::{exact_key, Mesh};
+use crate::mesh::Mesh;
 use crate::par::par_map;
-use crate::supergroup::{adopt_shared, find_supergroups, join_neighbours, SuperGroup};
-use crate::surface::{Kind, Surface};
-use std::collections::{HashMap, HashSet};
+use crate::supergroup::{
+    adopt_shared, find_supergroups, join_neighbours, vertex_distances, SuperGroup,
+};
+use crate::surface::Kind;
+use std::collections::HashMap;
 
 /// Coherence ring: facets round a seed, within this crease.
 pub const COHERENT_RING: usize = 24;
@@ -320,20 +322,6 @@ pub struct FillOut {
 /// Breadth-first facets round `seed`, never across `crease` or into taken ones (paintCore.around).
 fn around(seed: usize, mesh: &Mesh, want: usize, crease: f64, taken: &[bool]) -> Region {
     crate::grow::neighbourhood(seed, mesh, taken, want, crease)
-}
-
-fn vertex_distances(tris: &[usize], mesh: &Mesh, s: &Surface) -> Vec<f64> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for &t in tris {
-        for k in 0..3 {
-            let q = mesh.corner(t, k);
-            if seen.insert(exact_key(q)) {
-                out.push(s.distance(q).abs());
-            }
-        }
-    }
-    out
 }
 
 /// Whether the surface `kind` fitted to `region` passes through the click (paintCore.holdsClick): fitted without the
@@ -677,26 +665,14 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     // outlines as smooth as the surfaces allow (smooth.rs)
     if crate::smooth::smooth_outlines(mesh, &mut out_groups, &mut owner) > 0 {
         // a supergroup's members may have taken facets: its deviation is its members' worst on its surface
-        for sg in supergroups.iter_mut() {
-            sg.max_deviation = sg
-                .members
-                .iter()
-                .map(|&m| out_groups[m].max_deviation)
-                .fold(0.0, f64::max);
-        }
+        refresh(&mut supergroups, &out_groups);
     }
     // what still has no analytic surface: its freeform form (an extrusion, ...) and B-spline surface
     crate::freeform::describe_freeform(mesh, &mut out_groups);
     // with the freeform surfaces fitted, an extrusion takes back what a neighbour took of it (ids unchanged)
     let refined = crate::refine::give_to_extrusions(mesh, &mut out_groups, &mut owner);
     if refined > 0 {
-        for sg in supergroups.iter_mut() {
-            sg.max_deviation = sg
-                .members
-                .iter()
-                .map(|&m| out_groups[m].max_deviation)
-                .fold(0.0, f64::max);
-        }
+        refresh(&mut supergroups, &out_groups);
     }
     let unpainted = owner.iter().filter(|o| **o < 0).count();
     Painted {
@@ -708,6 +684,17 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
         unpainted,
         joined,
         supergroups,
+    }
+}
+
+/// A supergroup's deviation is its members' worst on its surface: refreshed after they take facets.
+fn refresh(supergroups: &mut [SuperGroup], groups: &[Group]) {
+    for sg in supergroups.iter_mut() {
+        sg.max_deviation = sg
+            .members
+            .iter()
+            .map(|&m| groups[m].max_deviation)
+            .fold(0.0, f64::max);
     }
 }
 

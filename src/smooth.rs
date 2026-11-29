@@ -244,7 +244,7 @@ pub fn smooth_outlines(
     groups: &mut [crate::paint::Group],
     owner: &mut [i64],
 ) -> usize {
-    use crate::supergroup::{faces_along, fit_on, worst_distance};
+    use crate::supergroup::{fit_on, holds};
     let topo = Topo::new(mesh);
     let exact = crate::paint::EXACT_GROUP * mesh.diagonal;
     let mut size: Vec<usize> = groups.iter().map(|g| g.tris.len()).collect();
@@ -277,9 +277,7 @@ pub fn smooth_outlines(
                 let g = &groups[b];
                 let Some(fit) = g.fit else { continue };
                 let near = exact.max(g.max_deviation);
-                if worst_distance(&[t], mesh, &fit.surface, near) > near
-                    || !faces_along(&[t], mesh, &fit.surface)
-                {
+                if !holds(&[t], mesh, &fit.surface, near) {
                     continue;
                 }
                 owner[t] = b as i64;

@@ -94,6 +94,21 @@ impl Mesh {
         mesh
     }
 
+    /// `f` of each distinct vertex of `tris`, in order of first appearance.
+    pub fn vertex_values(&self, tris: &[usize], f: impl Fn(V3) -> f64) -> Vec<f64> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for &t in tris {
+            for k in 0..3 {
+                let q = self.corner(t, k);
+                if seen.insert(exact_key(q)) {
+                    out.push(f(q));
+                }
+            }
+        }
+        out
+    }
+
     #[inline]
     pub fn corner(&self, t: usize, k: usize) -> V3 {
         let o = t * 9 + k * 3;

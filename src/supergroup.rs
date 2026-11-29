@@ -71,6 +71,11 @@ pub(crate) fn worst_distance(tris: &[usize], mesh: &Mesh, s: &Surface, limit: f6
     worst
 }
 
+/// `s` holds `tris`: every vertex within `tol`, every facet facing along it.
+pub(crate) fn holds(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64) -> bool {
+    worst_distance(tris, mesh, s, tol) <= tol && faces_along(tris, mesh, s)
+}
+
 /// The tolerance for a group whose own fit is off by `own` (NaN: no fit).
 fn on_tol(own: f64, mesh: &Mesh) -> f64 {
     let own = if own.is_finite() { own } else { 0.0 };
@@ -288,9 +293,7 @@ fn lies_on(g: &Group, s: &Surface, mesh: &Mesh) -> bool {
     } else {
         on_tol(g.max_deviation, mesh)
     };
-    !g.tris.is_empty()
-        && worst_distance(&g.tris, mesh, s, tol) <= tol
-        && faces_along(&g.tris, mesh, s)
+    !g.tris.is_empty() && holds(&g.tris, mesh, s, tol)
 }
 
 /// For each candidate, the groups lying on it.
@@ -555,18 +558,8 @@ pub fn adopt_shared(mesh: &Mesh, groups: &mut [Group], supergroups: &[SuperGroup
 }
 
 /// Distances of the distinct vertices of `tris` from `s`.
-fn vertex_distances(tris: &[usize], mesh: &Mesh, s: &Surface) -> Vec<f64> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for &t in tris {
-        for k in 0..3 {
-            let q = mesh.corner(t, k);
-            if seen.insert(crate::mesh::exact_key(q)) {
-                out.push(s.distance(q).abs());
-            }
-        }
-    }
-    out
+pub(crate) fn vertex_distances(tris: &[usize], mesh: &Mesh, s: &Surface) -> Vec<f64> {
+    mesh.vertex_values(tris, |q| s.distance(q).abs())
 }
 
 /// Union-find root, with path compression.

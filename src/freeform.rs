@@ -228,21 +228,6 @@ pub struct Freeform {
     pub surface: Option<FreeformSurface>,
 }
 
-/// Distances of the distinct vertices of `tris` from `f`.
-fn vertex_distances(tris: &[usize], mesh: &Mesh, f: &dyn Fn(V3) -> f64) -> Vec<f64> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for &t in tris {
-        for k in 0..3 {
-            let q = mesh.corner(t, k);
-            if seen.insert(crate::mesh::exact_key(q)) {
-                out.push(f(q));
-            }
-        }
-    }
-    out
-}
-
 /// Clamped cubic (or lower) B-spline with `n` control points approximating `pts` at parameters `t` (both ends
 /// interpolated, the rest least squares; knots by averaging, The NURBS Book 9.69).
 fn least_squares(pts: &[[f64; 2]], t: &[f64], n: usize) -> Option<BSpline2> {
@@ -443,7 +428,8 @@ fn fit_extrusion(tris: &[usize], mesh: &Mesh) -> Option<(Extrusion, f64)> {
         to,
         profile,
     };
-    let worst = vertex_distances(tris, mesh, &|q| e.distance(q))
+    let worst = mesh
+        .vertex_values(tris, |q| e.distance(q))
         .into_iter()
         .fold(0.0, f64::max);
     (worst <= tol).then_some((e, worst))

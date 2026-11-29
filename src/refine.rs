@@ -12,7 +12,7 @@ use crate::fit::fit_region_as;
 use crate::mesh::Mesh;
 use crate::paint::{Group, EXACT_GROUP};
 use crate::par::par_map;
-use crate::supergroup::{faces_along, fit_on, worst_distance};
+use crate::supergroup::{fit_on, holds};
 use crate::surface::{Kind, Surface};
 use std::collections::BTreeMap;
 
@@ -21,11 +21,11 @@ const LAYERS: usize = 2;
 /// A group gives back at most this share of its facets: more is a different group, not a boundary fix.
 const AT_MOST: f64 = 0.25;
 
-/// The simplest surface holding `tris` within `tol`, every facet facing along it.
-fn holding(tris: &[usize], mesh: &Mesh, tol: f64) -> Option<Surface> {
-    Kind::ALL.into_iter().find_map(|k| {
+/// The simplest surface of `kinds` holding `tris` within `tol`, every facet facing along it.
+fn holding(tris: &[usize], mesh: &Mesh, tol: f64, kinds: &[Kind]) -> Option<Surface> {
+    kinds.iter().find_map(|&k| {
         let s = fit_region_as(k, tris, mesh)?.surface;
-        (worst_distance(tris, mesh, &s, tol) <= tol && faces_along(tris, mesh, &s)).then_some(s)
+        holds(tris, mesh, &s, tol).then_some(s)
     })
 }
 
@@ -33,8 +33,7 @@ fn holding(tris: &[usize], mesh: &Mesh, tol: f64) -> Option<Surface> {
 /// analytic fit or, without one, its fitted freeform surface (an extrusion); a group with neither holds nothing.
 fn holds_facet(g: &Group, t: usize, mesh: &Mesh, near: f64) -> bool {
     if let Some(fit) = g.fit {
-        return worst_distance(&[t], mesh, &fit.surface, near) <= near
-            && faces_along(&[t], mesh, &fit.surface);
+        return holds(&[t], mesh, &fit.surface, near);
     }
     let Some(s) = g.freeform.as_ref().and_then(|f| f.surface.as_ref()) else {
         return false;
@@ -173,7 +172,7 @@ pub fn give_back(
             .copied()
             .filter(|t| !give.contains_key(t))
             .collect();
-        let Some(surface) = holding(&rest, mesh, tol) else {
+        let Some(surface) = holding(&rest, mesh, tol, &Kind::ALL) else {
             continue;
         };
         let (fit, max_deviation) = fit_on(&rest, mesh, &surface);
@@ -208,11 +207,7 @@ pub fn simplest_types(mesh: &Mesh, groups: &mut [Group]) -> usize {
         if own == 0 || g.tris.len() < 3 {
             return None;
         }
-        Kind::ALL[..own].iter().find_map(|&k| {
-            let s = fit_region_as(k, &g.tris, mesh)?.surface;
-            (worst_distance(&g.tris, mesh, &s, tol) <= tol && faces_along(&g.tris, mesh, &s))
-                .then_some(s)
-        })
+        holding(&g.tris, mesh, tol, &Kind::ALL[..own])
     });
     let mut changed = 0;
     for (g, s) in groups.iter_mut().zip(found) {
@@ -233,7 +228,7 @@ fn all_but_a_few(tris: &[usize], mesh: &Mesh, tol: f64) -> Option<(Surface, Vec<
     let off = |s: &Surface| -> Vec<usize> {
         tris.iter()
             .copied()
-            .filter(|&t| worst_distance(&[t], mesh, s, tol) > tol || !faces_along(&[t], mesh, s))
+            .filter(|&t| !holds(&[t], mesh, s, tol))
             .collect()
     };
     let most = (AT_MOST * tris.len() as f64) as usize;
