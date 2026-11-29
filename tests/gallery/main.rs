@@ -348,6 +348,28 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     row
 }
 
+/// The part's viewer page, `<dir>/<name>.html`, with its true faces for the CAD view.
+fn write_page(
+    dir: &Path,
+    name: &str,
+    mesh: &Mesh,
+    painted: &Painted,
+    dev: &untessellator::deviation::Deviation,
+    truth: &Truth,
+) -> Result<(), String> {
+    use untessellator::export;
+    let reference = export::Reference {
+        kinds: truth.kind.clone(),
+        label: truth.label.clone(),
+    };
+    let report = export::report_json(name, mesh, painted, dev, 0.0);
+    let glb = export::glb(mesh, painted, dev);
+    let cad = export::reference_json(mesh, painted, &reference);
+    let html = export::viewer_html_with(name, &glb, &report, painted, Some(&cad));
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(format!("{name}.html")), html).map_err(|e| e.to_string())
+}
+
 fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<Row, String> {
     let mut mesh = Mesh::new(stl::load(&dir.join("input.stl"))?);
     let name = dir.file_name().unwrap().to_string_lossy();
@@ -364,6 +386,10 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<Row, St
         .collect();
     if !bugs.is_empty() {
         return Err(bugs.join("; "));
+    }
+    // GALLERY_PAGES=<dir>: each part's viewer, with its CAD view (the true faces against the painting)
+    if let Some(pages) = std::env::var_os("GALLERY_PAGES") {
+        write_page(Path::new(&pages), &name, &mesh, &painted, &dev, &truth)?;
     }
     let mut row = score(&mesh, &painted, &truth);
     // deviation (deviation.rs): the farthest corner and RMS x the diagonal, and the area shares by verdict

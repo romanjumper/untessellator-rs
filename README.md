@@ -162,6 +162,10 @@ original STEP. `ci/deep-check.sh` fetches it if needed, extracts the parts to `t
   doubtful, likely-wrong or surfaceless area where the baseline had none fails.
 - **The gate** compares every part with `ci/gallery-baseline.tsv` and fails on anything worse. Each run's table is
   written to `target/gallery-report.tsv`.
+- **Pages**: `GALLERY_PAGES=<dir>` writes each part's viewer to `<dir>/<id>.html` with a **CAD** view: every facet
+  coloured against the original's faces (found whole, missing, wrong type, a stray bit, an extra group, on no
+  face), with the missing faces, wrong types and extra groups listed. For example
+  `GALLERY_PAGES=out/review GALLERY_ONLY=00002906_002 ci/deep-check.sh`.
 - **To review**: each run ends with the parts worth looking at, worst first: those not painted face for face, or
   with any area doubtful, likely wrong or with no surface. A part painted face for face and on its surfaces is
   never listed, however coarse its mesh and however near the tolerance its vertices.

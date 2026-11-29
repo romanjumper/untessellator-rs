@@ -7,6 +7,7 @@ use crate::geom::*;
 use crate::mesh::Mesh;
 use crate::paint::{Group, Painted};
 use crate::surface::{Kind, Surface};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// Colour of a group: hues spread by the golden angle, so neighbours differ.
@@ -438,7 +439,134 @@ pub fn base64(data: &[u8]) -> String {
 
 /// A page that shows the part, its groups coloured by group, type, fit, deviation or supergroup, and the group (or
 /// supergroup) list with each surface.
+/// The original CAD's faces, to compare a painting with: each face's type, and each facet's face (usize::MAX on none).
+pub struct Reference {
+    pub kinds: Vec<Kind>,
+    pub label: Vec<usize>,
+}
+
+/// A face counts as found whole when one group covers this share of it (tests/truth.rs).
+const WHOLE: f64 = 0.9;
+
+/// The reference against the painting, for the viewer's CAD view: every face (type, area share, the group that covers
+/// most of it and how much, whole or missing), the groups that are no face's best ("extra"), and each facet's status
+/// per group, in the GLB's facet order, one letter each: `m` its face's best group (the face found whole), `x` its
+/// face not found whole (missing), `t` its face found whole by a group of another type, `s` its face found whole by
+/// another group (strayed), `e` in an extra group, `n` on no CAD face.
+pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
+    let faces = r.kinds.len();
+    let mut area = vec![0.0; faces];
+    let total: f64 = mesh.areas.iter().sum();
+    let mut cover: Vec<BTreeMap<i64, f64>> = vec![BTreeMap::new(); faces];
+    for t in 0..mesh.count {
+        if r.label[t] != usize::MAX {
+            area[r.label[t]] += mesh.areas[t];
+            *cover[r.label[t]].entry(painted.owner[t]).or_default() += mesh.areas[t];
+        }
+    }
+    // each face's best group (-1: unpainted), how much of the face it covers, and whether that makes it whole
+    let best: Vec<(i64, f64)> = (0..faces)
+        .map(|f| {
+            cover[f]
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
+                .map_or((-1, 0.0), |(&g, &a)| (g, a / area[f]))
+        })
+        .collect();
+    let whole = |f: usize| best[f].0 >= 0 && best[f].1 >= WHOLE;
+    let is_best: BTreeSet<i64> = (0..faces)
+        .filter(|&f| best[f].0 >= 0)
+        .map(|f| best[f].0)
+        .collect();
+    let extra: Vec<usize> = painted
+        .groups
+        .iter()
+        .filter(|g| !is_best.contains(&(g.id as i64)))
+        .map(|g| g.id)
+        .collect();
+    let status = |t: usize| -> char {
+        let f = r.label[t];
+        let g = painted.owner[t];
+        if g >= 0 && !is_best.contains(&g) {
+            'e'
+        } else if f == usize::MAX {
+            'n'
+        } else if !whole(f) {
+            'x'
+        } else if best[f].0 == g && painted.groups[g as usize].kind != Some(r.kinds[f]) {
+            't'
+        } else if best[f].0 == g {
+            'm'
+        } else {
+            's'
+        }
+    };
+    let mut groups: Vec<String> = painted
+        .groups
+        .iter()
+        .map(|g| {
+            format!(
+                "\"{}\":\"{}\"",
+                g.id,
+                g.tris.iter().map(|&t| status(t)).collect::<String>()
+            )
+        })
+        .collect();
+    let left: String = (0..mesh.count)
+        .filter(|&t| painted.owner[t] < 0)
+        .map(status)
+        .collect();
+    if !left.is_empty() {
+        groups.push(format!("\"unpainted\":\"{left}\""));
+    }
+    let face_rows: Vec<String> = (0..faces)
+        .map(|f| {
+            let mut by: Vec<(i64, f64)> =
+                cover[f].iter().map(|(&g, &a)| (g, a / area[f])).collect();
+            by.sort_by(|a, b| b.1.total_cmp(&a.1));
+            format!(
+                "{{\"id\":{f},\"type\":\"{}\",\"area\":{},\"whole\":{},\"typed\":{},\"groups\":[{}]}}",
+                r.kinds[f].name(),
+                num(area[f] / total),
+                whole(f),
+                best[f].0 >= 0 && painted.groups[best[f].0 as usize].kind == Some(r.kinds[f]),
+                by.iter()
+                    .take(4)
+                    .map(|(g, c)| format!("[{g},{}]", num(*c)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+        .collect();
+    let unlabelled: f64 = (0..mesh.count)
+        .filter(|&t| r.label[t] == usize::MAX)
+        .map(|t| mesh.areas[t])
+        .sum();
+    format!(
+        "{{\"faces\":[{}],\"extra\":[{}],\"unlabelled\":{},\"status\":{{{}}}}}",
+        face_rows.join(","),
+        extra
+            .iter()
+            .map(|g| g.to_string())
+            .collect::<Vec<_>>()
+            .join(","),
+        num(unlabelled / total),
+        groups.join(",")
+    )
+}
+
 pub fn viewer_html(title: &str, glb: &[u8], report: &str, painted: &Painted) -> String {
+    viewer_html_with(title, glb, report, painted, None)
+}
+
+/// The viewer, with the CAD view when a reference (reference_json) is given.
+pub fn viewer_html_with(
+    title: &str,
+    glb: &[u8],
+    report: &str,
+    painted: &Painted,
+    reference: Option<&str>,
+) -> String {
     let mut type_colors: Vec<String> = [
         Some(Kind::Plane),
         Some(Kind::Cylinder),
@@ -475,6 +603,10 @@ pub fn viewer_html(title: &str, glb: &[u8], report: &str, painted: &Painted) -> 
         .replace("__GLB__", &base64(glb))
         .replace("__REPORT__", &report.replace("</", "<\\/"))
         .replace("__TYPECOLORS__", &format!("{{{}}}", type_colors.join(",")))
+        .replace(
+            "__REFERENCE__",
+            &reference.unwrap_or("null").replace("</", "<\\/"),
+        )
 }
 
 fn esc_html(s: &str) -> String {
@@ -516,6 +648,7 @@ const VIEWER: &str = r##"<!doctype html>
   .ticks { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
   .key { display: grid; grid-template-columns: 12px 1fr auto; gap: 6px 8px; align-items: center; margin-top: 4px; }
   .v { font-weight: 600; }
+  .pick { cursor: pointer; text-decoration: underline dotted; }
   .hint { position: absolute; left: 12px; bottom: 10px; color: var(--dim); font-size: 12px; }
   @media (max-width: 760px) { .app { grid-template-columns: 1fr; grid-template-rows: 60vh auto; } aside { border-left: 0; border-top: 1px solid var(--line); } }
 </style>
@@ -528,19 +661,27 @@ const VIEWER: &str = r##"<!doctype html>
     <header>
       <h1>__TITLE__</h1>
       <div class="meta" id="meta"></div>
-      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="super" aria-pressed="false">Supergroups</button></div>
+      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="super" aria-pressed="false">Supergroups</button><button data-by="cad" aria-pressed="false" hidden>CAD</button></div>
       <div class="legend" id="legend" hidden></div>
     </header>
     <ul id="list"></ul>
   </aside>
 </div>
 <script type="application/json" id="report">__REPORT__</script>
+<script type="application/json" id="reference">__REFERENCE__</script>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const report = JSON.parse(document.getElementById('report').textContent);
+// the original CAD's faces, when the page was made with them (the gallery): the CAD view
+const reference = JSON.parse(document.getElementById('reference').textContent);
+if (reference) document.querySelector('.seg button[data-by="cad"]').hidden = false;
+const CAD = { m: ['#c9c3d1', 'Face found whole, in its group'], x: ['#ff6a1a', 'Face not found whole (missing)'],
+  t: ['#3b8bd6', 'Face found whole, its group of another type'], s: ['#f2d43a', 'Face found whole, this bit in another group'], e: ['#d23bd6', 'Extra group: no face\'s best'],
+  n: ['#4a4a4a', 'On no CAD face'] };
+const CAD_RGB = Object.fromEntries(Object.entries(CAD).map(([k, v]) => [k, new THREE.Color(v[0])]));
 const TYPE_COLORS = __TYPECOLORS__;
 const glb = Uint8Array.from(atob('__GLB__'), (c) => c.charCodeAt(0)).buffer;
 
@@ -598,7 +739,18 @@ root.traverse((o) => {
   if (lv) {
     const col = new Float32Array(lv.count * 3), c = new THREE.Color();
     for (let i = 0; i < lv.count; i++) { heat(lv.getX(i), c); col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
-    o.geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    o.userData.heat = new THREE.BufferAttribute(col, 3);
+    o.geometry.setAttribute('color', o.userData.heat);
+  }
+  // each facet's colour against the CAD (the GLB's facets are in the reference's order, three corners each)
+  const st = reference?.status[o.userData.group ?? 'unpainted'];
+  if (st) {
+    const col = new Float32Array(st.length * 9);
+    for (let t = 0; t < st.length; t++) {
+      const c = CAD_RGB[st[t]];
+      for (let k = 0; k < 3; k++) { col[t * 9 + k * 3] = c.r; col[t * 9 + k * 3 + 1] = c.g; col[t * 9 + k * 3 + 2] = c.b; }
+    }
+    o.userData.cad = new THREE.BufferAttribute(col, 3);
   }
   if (o.userData.group !== null && o.userData.group !== undefined) byGroup.set(o.userData.group, o);
   // creases and the group's own boundary only: every tessellation line would stripe the curved faces
@@ -622,7 +774,7 @@ function colorOf(o) {
   const g = o.userData.group;
   return colorBy === 'type' && t !== 'unpainted' ? typeColor(t)
     : colorBy === 'fit' ? new THREE.Color(VERDICTS[g === null || g === undefined ? 'none' : verdictOf.get(g)][0])
-    : colorBy === 'deviation' ? new THREE.Color(0xffffff)
+    : colorBy === 'deviation' || colorBy === 'cad' ? new THREE.Color(0xffffff)
     : colorBy === 'super' ? (superOf.has(g) ? superColor(superOf.get(g).id) : NOT_SUPER)
     : o.userData.groupColor;
 }
@@ -631,7 +783,9 @@ function paint() {
   root.traverse((o) => {
     if (!o.isMesh) return;
     const base = colorOf(o);
-    const vc = colorBy === 'deviation';
+    const vc = colorBy === 'deviation' || colorBy === 'cad';
+    const attr = colorBy === 'cad' ? o.userData.cad : o.userData.heat;
+    if (vc && attr && o.geometry.getAttribute('color') !== attr) o.geometry.setAttribute('color', attr);
     if (o.material.vertexColors !== vc) { o.material.vertexColors = vc; o.material.needsUpdate = true; }
     o.material.color.copy(base);
     o.material.emissive.setHex(hi.has(o.userData.group) ? 0x553311 : 0x000000);
@@ -646,7 +800,7 @@ function paint() {
   for (const li of list.children) {
     if (li.dataset.group === undefined) continue;
     const o = byGroup.get(Number(li.dataset.group));
-    const c = o && colorBy !== 'deviation' ? colorOf(o) : o?.userData.groupColor;
+    const c = o && colorBy !== 'deviation' && colorBy !== 'cad' ? colorOf(o) : o?.userData.groupColor;
     li.querySelector('.sw').style.background = '#' + (c ? c.getHexString(THREE.SRGBColorSpace) : '888');
   }
 }
@@ -675,6 +829,22 @@ function drawLegend() {
     legend.innerHTML = `Distance of each corner from its group's surface, × the diagonal (${fmt(report.diagonal)})` +
       `<div class="ramp" style="background:linear-gradient(90deg, ${stops})"></div><div class="ticks">${ticks}</div>` +
       `<div style="margin-top:6px">Worst <span class="v">${d.worstRel.toExponential(1)}</span> · RMS <span class="v">${d.rmsRel === null ? '–' : d.rmsRel.toExponential(1)}</span> × diagonal · grey: no surface</div>`;
+  } else if (colorBy === 'cad') {
+    const share = (k) => { let n = 0, all = 0; for (const s of Object.values(reference.status)) for (const c of s) { all++; if (c === k) n++; } return all ? n / all : 0; };
+    const row = (k) => `<span class="sw" style="background:${CAD[k][0]}"></span><span>${CAD[k][1]}</span><span class="num">${pct(share(k))}</span>`;
+    const faces = reference.faces, missing = faces.filter((f) => !f.whole), mistyped = faces.filter((f) => f.whole && !f.typed);
+    const name = (g) => (g < 0 ? 'unpainted' : groupById.get(g)?.name ?? `group ${g}`);
+    const covers = (f) => f.groups.map(([g, c]) => `${name(g)} ${pct(c)}`).join(', ');
+    legend.innerHTML = `Against the original CAD's ${faces.length} faces: ${faces.length - missing.length} found whole (one group covers 90%+), ` +
+      `${report.groups.length} groups. Share of the facets` +
+      `<div class="key">${['m', 'x', 't', 's', 'e', 'n'].map(row).join('')}</div>` +
+      `<div style="margin-top:8px"><b>Missing faces</b> (${missing.length})${missing.length ? '' : ': none'}</div>` +
+      missing.map((f) => `<div>face ${f.id}, ${f.type}, ${pct(f.area)} of the area: ${esc(covers(f))}</div>`).join('') +
+      (mistyped.length ? `<div style="margin-top:8px"><b>Wrong type</b> (${mistyped.length})</div>` +
+        mistyped.map((f) => `<div class="pick" data-group="${f.groups[0][0]}">face ${f.id}, a ${f.type}: ${esc(name(f.groups[0][0]))}, a ${esc(groupById.get(f.groups[0][0]).type ?? 'freeform')}</div>`).join('') : '') +
+      `<div style="margin-top:8px"><b>Extra groups</b> (${reference.extra.length})${reference.extra.length ? '' : ': none'}</div>` +
+      reference.extra.map((g) => `<div class="pick" data-group="${g}">${esc(name(g))}: ${groupById.get(g).triangles} facets, ${esc(groupById.get(g).type ?? 'freeform')}</div>`).join('');
+    for (const d of legend.querySelectorAll('.pick')) d.addEventListener('click', () => select(Number(d.dataset.group)));
   } else if (colorBy === 'fit') {
     const row = (k) => `<span class="sw" style="background:${VERDICTS[k][0]}"></span><span>${VERDICTS[k][1]}</span><span class="num">${pct(d[k])}</span>`;
     legend.innerHTML = `Each group by its farthest corner: on its surface up to ${d.onBar.toExponential(0)} × the diagonal, likely wrong past ${d.offBar.toExponential(0)}; share of the area` +
@@ -682,6 +852,7 @@ function drawLegend() {
   }
 }
 
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(2) : Number(v.toPrecision(4)).toString());
 const describe = (g) => {
   const v = (a) => '(' + a.map(fmt).join(', ') + ')';
@@ -800,7 +971,7 @@ function resize() {
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
 }
-// open in a mode by URL: viewer.html#deviation, #fit, #type, #super
+// open in a mode by URL: viewer.html#deviation, #fit, #type, #super, #cad
 document.querySelector(`.seg button[data-by="${location.hash.slice(1)}"]`)?.click();
 new ResizeObserver(resize).observe(view);
 resize();
