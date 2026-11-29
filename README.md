@@ -73,7 +73,10 @@ distance from its group's surface is divided by the part's diagonal, so parts of
   outranks deviation under a micrometre. `smooth.rs` measures both: the *perimeter* (the length of the boundary
   between groups, each edge once) and the *turns* (its total turning, in turns: a circular edge is 1; corners where
   three groups meet don't count). The report has them as `outline`, the CLI prints them, and every baseline has
-  them as `perimeter` and `turns` (lower is better), with the true faces' `*_truth` as the target.
+  them as `perimeter` and `turns` (lower is better), with the true faces' `*_truth` as the target. A last pass
+  smooths the outlines: a boundary facet moves to the neighbouring group across one of its edges when that
+  group's surface holds it and the outline there gets shorter or smoother and neither longer nor rougher; on the
+  watch stand it takes the outline from 69.6 to 62.2 turns, and its perimeter from 3291 to 3228.
 - **Boundaries and simplest types.** Before joining, a group without an exact surface gives back the boundary
   facets (up to two deep) that a neighbour's surface holds as closely as its own, when what is left then fits one
   surface exactly; and every group takes the simplest type that holds it exactly (1e-5 of the diagonal), so the

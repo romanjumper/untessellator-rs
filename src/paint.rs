@@ -672,8 +672,19 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     // neighbours on one surface are one face: joined; then the groups still apart on one surface, supergroups
     let (out_groups, joined) = join_neighbours(mesh, out_groups, &mut owner);
     let mut out_groups = out_groups;
-    let supergroups = find_supergroups(mesh, &out_groups);
+    let mut supergroups = find_supergroups(mesh, &out_groups);
     adopt_shared(mesh, &mut out_groups, &supergroups);
+    // outlines as smooth as the surfaces allow (smooth.rs)
+    if crate::smooth::smooth_outlines(mesh, &mut out_groups, &mut owner) > 0 {
+        // a supergroup's members may have taken facets: its deviation is its members' worst on its surface
+        for sg in supergroups.iter_mut() {
+            sg.max_deviation = sg
+                .members
+                .iter()
+                .map(|&m| out_groups[m].max_deviation)
+                .fold(0.0, f64::max);
+        }
+    }
     // what still has no analytic surface: its freeform form (an extrusion, ...) and B-spline surface
     crate::freeform::describe_freeform(mesh, &mut out_groups);
     let unpainted = owner.iter().filter(|o| **o < 0).count();
