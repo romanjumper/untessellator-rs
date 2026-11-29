@@ -452,7 +452,9 @@ const WHOLE: f64 = 0.9;
 /// most of it and how much, whole or missing), the groups that are no face's best ("extra"), and each facet's status
 /// per group, in the GLB's facet order, one letter each: `m` its face's best group (the face found whole), `x` its
 /// face not found whole (missing), `t` its face found whole by a group of another type, `s` its face found whole by
-/// another group (strayed), `e` in an extra group, `n` on no CAD face.
+/// another group (strayed), `e` in an extra group, `n` on no CAD face and off its group's surface (on it within the
+/// part's tolerance, `m`: part of its group's face).
+/// The facets on no CAD face are also listed in pieces sharing edges (`loose`), to step through and zoom to.
 pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
     let faces = r.kinds.len();
     let mut area = vec![0.0; faces];
@@ -484,13 +486,28 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
         .filter(|g| !is_best.contains(&(g.id as i64)))
         .map(|g| g.id)
         .collect();
+    // a facet on no CAD face is only worth a look when it is off its own group's surface too: one the CAD's face
+    // misses by a hair but its group's surface holds within the part's tolerance (00005511_003: seam facets 0.46 um
+    // off its cylinder, painted at tol=0.0005) is part of that face
+    let tol = mesh.exact();
+    let loose_facet = |t: usize| {
+        r.label[t] == usize::MAX
+            && !(painted.owner[t] >= 0
+                && painted.groups[painted.owner[t] as usize]
+                    .fit
+                    .is_some_and(|f| {
+                        (0..3).all(|k| f.surface.distance(mesh.corner(t, k)).abs() <= tol)
+                    }))
+    };
     let status = |t: usize| -> char {
         let f = r.label[t];
         let g = painted.owner[t];
         if g >= 0 && !is_best.contains(&g) {
             'e'
-        } else if f == usize::MAX {
+        } else if f == usize::MAX && loose_facet(t) {
             'n'
+        } else if f == usize::MAX {
+            'm'
         } else if !whole(f) {
             'x'
         } else if best[f].0 == g && painted.groups[g as usize].kind != Some(r.kinds[f]) {
@@ -564,12 +581,53 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
             .collect::<Vec<_>>()
             .join(",")
     };
+    // the facets on no CAD face, in pieces sharing edges: each piece's size, groups and box
+    let mut seen = vec![false; mesh.count];
+    let mut loose = Vec::new();
+    for s in 0..mesh.count {
+        if !loose_facet(s) || seen[s] {
+            continue;
+        }
+        seen[s] = true;
+        let (mut stack, mut piece) = (vec![s], Vec::new());
+        while let Some(t) = stack.pop() {
+            piece.push(t);
+            for e in &mesh.adjacency[t] {
+                let u = e.neighbor;
+                if loose_facet(u) && !seen[u] {
+                    seen[u] = true;
+                    stack.push(u);
+                }
+            }
+        }
+        let mut b = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        let mut owners: Vec<i64> = Vec::new();
+        for &t in &piece {
+            grow(&mut b, t);
+            owners.push(painted.owner[t]);
+        }
+        owners.sort_unstable();
+        owners.dedup();
+        let area: f64 = piece.iter().map(|&t| mesh.areas[t]).sum();
+        loose.push(format!(
+            "{{\"facets\":{},\"area\":{},\"groups\":[{}],\"box\":[{},{}]}}",
+            piece.len(),
+            num(area / total),
+            owners
+                .iter()
+                .map(|g| g.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            v3(b[0]),
+            v3(b[1])
+        ));
+    }
     let unlabelled: f64 = (0..mesh.count)
         .filter(|&t| r.label[t] == usize::MAX)
         .map(|t| mesh.areas[t])
         .sum();
     format!(
-        "{{\"faces\":[{}],\"faceBox\":[{}],\"groupBox\":[{}],\"extra\":[{}],\"unlabelled\":{},\"status\":{{{}}}}}",
+        "{{\"faces\":[{}],\"faceBox\":[{}],\"groupBox\":[{}],\"extra\":[{}],\"loose\":[{}],\"unlabelled\":{},\"status\":{{{}}}}}",
         face_rows.join(","),
         boxes(&face_box),
         boxes(&group_box),
@@ -578,6 +636,7 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
             .map(|g| g.to_string())
             .collect::<Vec<_>>()
             .join(","),
+        loose.join(","),
         num(unlabelled / total),
         groups.join(",")
     )
@@ -714,7 +773,7 @@ const reference = JSON.parse(document.getElementById('reference').textContent);
 if (reference) document.querySelector('.seg button[data-by="cad"]').hidden = false;
 const CAD = { m: ['#c9c3d1', 'Face found whole, in its group'], x: ['#ff6a1a', 'Face not found whole (missing)'],
   t: ['#3b8bd6', 'Face found whole, its group of another type'], s: ['#f2d43a', 'Face found whole, this bit in another group'], e: ['#d23bd6', 'Extra group: no face\'s best'],
-  n: ['#4a4a4a', 'On no CAD face'] };
+  n: ['#19d3e0', 'On no CAD face'] };
 const CAD_RGB = Object.fromEntries(Object.entries(CAD).map(([k, v]) => [k, new THREE.Color(v[0])]));
 const TYPE_COLORS = __TYPECOLORS__;
 const glb = Uint8Array.from(atob('__GLB__'), (c) => c.charCodeAt(0)).buffer;
@@ -853,8 +912,10 @@ const buildCadItems = () => { cadItems = !reference ? [] : [
     label: `face ${f.id}, a ${f.type}: ${cadName(f.groups[0][0])}, a ${groupById.get(f.groups[0][0]).type ?? 'freeform'}` })),
   ...reference.extra.map((g) => ({ kind: 'extra', box: reference.groupBox[g], groups: [g],
     label: `${cadName(g)}: ${groupById.get(g).triangles} facets, ${groupById.get(g).type ?? 'freeform'}` })),
+  ...(reference.loose ?? []).map((l) => ({ kind: 'loose', box: l.box, groups: l.groups.filter((g) => g >= 0),
+    label: `${l.facets} facet${l.facets === 1 ? '' : 's'}, ${pct(l.area)} of the area, in ${l.groups.map(cadName).join(', ')}` })),
 ]; };
-const CAD_KIND = { missing: 'Missing face', type: 'Wrong type', extra: 'Extra group' };
+const CAD_KIND = { missing: 'Missing face', type: 'Wrong type', extra: 'Extra group', loose: 'On no CAD face' };
 let cadIndex = -1, cadHi = null;
 function cadMark() {
   const pos = document.getElementById('cadPos'), now = document.getElementById('cadNow');
@@ -932,7 +993,8 @@ function drawLegend() {
       `<div class="nav"><button id="cadPrev" title="Previous (←)">◀ Prev</button><span id="cadPos" class="num"></span>` +
       `<button id="cadNext" title="Next (→)">Next ▶</button><button id="cadZoom" title="Zoom to it (Z)">Zoom to</button><button id="cadAll" title="The whole part (Esc)">Whole part</button></div>` +
       `<div id="cadNow" class="now"></div>` +
-      section('Missing faces', 'missing') + (mistyped.length ? section('Wrong type', 'type') : '') + section('Extra groups', 'extra');
+      section('Missing faces', 'missing') + (mistyped.length ? section('Wrong type', 'type') : '') + section('Extra groups', 'extra') +
+      (cadItems.some((x) => x.kind === 'loose') ? section('On no CAD face', 'loose') : '');
     for (const d of legend.querySelectorAll('.pick')) d.addEventListener('click', () => cadGo(Number(d.dataset.item)));
     document.getElementById('cadPrev').addEventListener('click', () => cadStep(-1));
     document.getElementById('cadNext').addEventListener('click', () => cadStep(1));
@@ -948,21 +1010,26 @@ function drawLegend() {
 
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(2) : Number(v.toPrecision(4)).toString());
+// a surface's parameters as shown: lengths to 0.001 mm, angles to 0.001 degree, directions to 1e-6 (no trailing
+// zeros, no -0); the report keeps them in full
+const round = (x, step) => { const r = Math.round(x / step) * step; return Object.is(r, -0) || Math.abs(r) < step / 2 ? '0' : Number(r.toFixed(Math.max(0, -Math.floor(Math.log10(step))))).toString(); };
+const mm = (x) => round(x, 0.001);
 const describe = (g) => {
-  const v = (a) => '(' + a.map(fmt).join(', ') + ')';
+  const v = (a) => '(' + a.map(mm).join(', ') + ')';
+  const dir = (a) => '(' + a.map((x) => round(x, 1e-6)).join(', ') + ')';
   if (!g.surface) {
     const f = g.freeform, d = g.deviation;
     if (!f || !f.surface) return `${f ? f.kind : 'freeform'}: no B-spline fitted yet (a stub)`;
     const e = f.surface;
-    return `B-spline extrusion: a profile of ${e.controlPoints.length} control points (degree ${e.degree})\nswept along ${v(e.direction)} over ${fmt(e.length)}` +
+    return `B-spline extrusion: a profile of ${e.controlPoints.length} control points (degree ${e.degree})\nswept along ${dir(e.direction)} over ${mm(e.length)}` +
       (d && d.verdict !== 'none' ? `\n${VERDICTS[d.verdict][1]}: worst ${d.max.toExponential(1)} (${d.maxRel.toExponential(1)} × diagonal)\nRMS ${d.rms.toExponential(1)} · typed by ${g.typedBy}` : '');
   }
   const s = g.surface;
-  const lines = { plane: () => `normal ${v(s.normal)}\norigin ${v(s.origin)}`,
-    cylinder: () => `radius ${fmt(s.radius)}\naxis ${v(s.axis)} through ${v(s.point)}`,
-    cone: () => `half-angle ${fmt(s.halfAngleDeg)}°\napex ${v(s.apex)}, axis ${v(s.axis)}`,
-    sphere: () => `radius ${fmt(s.radius)}\ncentre ${v(s.center)}`,
-    torus: () => `radii ${fmt(s.majorRadius)} / ${fmt(s.minorRadius)}\ncentre ${v(s.center)}, axis ${v(s.axis)}` };
+  const lines = { plane: () => `normal ${dir(s.normal)}\norigin ${v(s.origin)}`,
+    cylinder: () => `radius ${mm(s.radius)}\naxis ${dir(s.axis)} through ${v(s.point)}`,
+    cone: () => `half-angle ${round(s.halfAngleDeg, 0.001)}°\napex ${v(s.apex)}, axis ${dir(s.axis)}`,
+    sphere: () => `radius ${mm(s.radius)}\ncentre ${v(s.center)}`,
+    torus: () => `radii ${mm(s.majorRadius)} / ${mm(s.minorRadius)}\ncentre ${v(s.center)}, axis ${dir(s.axis)}` };
   const d = g.deviation;
   if (!d) return lines[g.type]();
   const sg = superOf.get(g.id);
