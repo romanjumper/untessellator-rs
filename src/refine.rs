@@ -197,6 +197,76 @@ pub fn give_back(
     (groups, refined)
 }
 
+/// A sliver (at most validate::SLIVER facets) whose every vertex lies on a larger neighbour's exact analytic
+/// surface joins that neighbour, when its facets face along that surface within twice growth's angle tolerance. A
+/// coarse mesh's chord facet at a cylinder's end (00009988_002: a 30 degree chord, its corners on the cylinder, its
+/// normal 15.0 degrees off it) misses the usual facing check by a hair and stays a one-facet plane; a flat cap facet
+/// with its corners on the rim faces 90 degrees off and stays out. Returns the groups (renumbered) and how many
+/// slivers joined a neighbour. `owner` follows.
+pub fn adopt_slivers(
+    mesh: &Mesh,
+    mut groups: Vec<Group>,
+    owner: &mut [i64],
+) -> (Vec<Group>, usize) {
+    use crate::supergroup::worst_distance;
+    let tol = mesh.exact();
+    let cos = (2.0 * crate::grow::tolerances(mesh).1.acos()).cos();
+    let mut adopted = 0;
+    for gi in 0..groups.len() {
+        let n = groups[gi].tris.len();
+        if n == 0 || n > crate::validate::SLIVER {
+            continue;
+        }
+        let mut near: Vec<usize> = groups[gi]
+            .tris
+            .iter()
+            .flat_map(|&t| mesh.adjacency[t].iter().map(|e| owner[e.neighbor]))
+            .filter(|&o| o >= 0 && o as usize != gi)
+            .map(|o| o as usize)
+            .collect();
+        near.sort_unstable();
+        near.dedup();
+        let tris = &groups[gi].tris;
+        let best = near
+            .into_iter()
+            .filter_map(|h| {
+                let hg = &groups[h];
+                let fit = hg.fit?;
+                if hg.tris.len() <= n || !(hg.max_deviation <= tol) {
+                    return None;
+                }
+                let d = worst_distance(tris, mesh, &fit.surface, tol);
+                let facing = tris.iter().all(|&t| {
+                    mesh.degenerate[t]
+                        || dot(mesh.normals[t], fit.surface.normal(mesh.centroids[t])).abs() >= cos
+                });
+                (d <= tol && facing).then_some((d, h))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let Some((_, h)) = best else { continue };
+        let moved = std::mem::take(&mut groups[gi].tris);
+        let surface = groups[h].fit.unwrap().surface;
+        let hg = &mut groups[h];
+        hg.tris.extend(&moved);
+        hg.tris.sort_unstable();
+        let (fit, max_deviation) = fit_on(&hg.tris, mesh, &surface);
+        hg.fit = Some(fit);
+        hg.max_deviation = max_deviation;
+        for &t in &moved {
+            owner[t] = h as i64;
+        }
+        adopted += 1;
+    }
+    groups.retain(|g| !g.tris.is_empty());
+    for (id, g) in groups.iter_mut().enumerate() {
+        g.id = id;
+        for &t in &g.tris {
+            owner[t] = id as i64;
+        }
+    }
+    (groups, adopted)
+}
+
 /// Every group takes the simplest type holding it exactly (every vertex within the tolerance (Mesh::exact), every
 /// facet facing along it), when that is simpler than its own: a piece of a cylinder painted on its own can fit a
 /// torus closely too, and then never joins the rest of its cylinder. Returns how many groups changed type.

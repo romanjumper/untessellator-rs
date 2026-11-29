@@ -111,6 +111,9 @@ distance from its group's surface is divided by the part's diagonal, so parts of
   facets (up to two deep) that a neighbour's surface holds as closely as its own, when what is left then fits one
   surface exactly; and every group takes the simplest type that holds it exactly (1e-5 of the diagonal), so the
   pieces of one surface agree and can join. On gear40mm this paints all 40 teeth alike.
+  Then a sliver (at most 8 facets) whose every vertex lies on a larger neighbour's exact surface joins it when its
+  facets face within twice growth's angle tolerance: a coarse mesh's chord facet at a cylinder's end, its normal
+  15.0° off the cylinder (00009988_002), is no longer a one-facet plane; a flat cap facet, 90° off, stays out.
   Once the freeform forms are fitted, a group that is one exact surface but for a few facets past the end of a
   neighbouring extrusion's profile gives them to it, when the extrusion refitted with them still holds every
   vertex exactly (gear50mm: a flank that took a strip of its root face).
