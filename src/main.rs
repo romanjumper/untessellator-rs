@@ -6,7 +6,7 @@ use std::time::Instant;
 use untessellator::{deviation, export, mesh::Mesh, paint, stl};
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--no-html] [-q]
+Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--freeform <kinds>] [--no-html] [-q]
 
 Auto-paints the mesh into face groups (planes, cylinders, cones, spheres, tori; the rest freeform) and writes:
   <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
@@ -19,6 +19,11 @@ Options:
                     1e-5 x the part's diagonal. Raise it for a part whose mesh is known to be that coarse: groups
                     within it join, and are counted on their surface. At most 1e-2 x the diagonal; past 1e-3
                     (a scan, a very coarse mesh) a group is likely wrong only past twice the tolerance.
+  --freeform <kinds>
+                    the freeform forms a face no primitive holds may take, comma-separated: extrusion (a profile
+                    swept along a direction), revolution, ruled (lines between two curves), patch (a B-spline
+                    surface), or all. Default none: every face is a primitive or has no surface, so freeform
+                    surfaces never stand in for primitives on a part that has none.
   --no-html         skip the HTML viewer
   -q, --quiet       no progress or summary on stderr
 ";
@@ -28,6 +33,7 @@ fn main() -> ExitCode {
     let (mut input, mut out_dir, mut html, mut quiet) =
         (None::<PathBuf>, None::<PathBuf>, true, false);
     let mut tol: Option<f64> = None;
+    let mut freeform = untessellator::freeform::FreeformKinds::NONE;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -53,6 +59,20 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            "--freeform" => {
+                i += 1;
+                match args
+                    .get(i)
+                    .ok_or_else(|| "--freeform needs a list of kinds".to_string())
+                    .and_then(|v| untessellator::freeform::FreeformKinds::parse(v))
+                {
+                    Ok(k) => freeform = k,
+                    Err(e) => {
+                        eprint!("{e}\n\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             "--no-html" => html = false,
             "-q" | "--quiet" => quiet = true,
             a if a.starts_with('-') => {
@@ -73,7 +93,7 @@ fn main() -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     };
-    match run(&input, out_dir.as_deref(), tol, html, quiet) {
+    match run(&input, out_dir.as_deref(), tol, freeform, html, quiet) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
@@ -86,6 +106,7 @@ fn run(
     input: &Path,
     out_dir: Option<&Path>,
     tol: Option<f64>,
+    freeform: untessellator::freeform::FreeformKinds,
     html: bool,
     quiet: bool,
 ) -> Result<(), String> {
@@ -98,13 +119,15 @@ fn run(
     if let Some(t) = tol {
         mesh.set_tolerance(t)?;
     }
+    mesh.freeform = freeform;
     if !quiet {
         eprintln!(
-            "{}: {} triangles, tolerance {:.3e} ({:.1e} x the diagonal)",
+            "{}: {} triangles, tolerance {:.3e} ({:.1e} x the diagonal), freeform {}",
             input.display(),
             mesh.count,
             mesh.exact(),
-            mesh.on_rel
+            mesh.on_rel,
+            mesh.freeform
         );
     }
     let mut last = Instant::now();

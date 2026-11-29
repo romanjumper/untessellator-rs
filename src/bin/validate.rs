@@ -6,7 +6,7 @@ use untessellator::validate::{counts, validate, Severity};
 use untessellator::{deviation, mesh::Mesh, paint, stl};
 
 const USAGE: &str = "\
-Usage: untessellator-validate [-q] [--tol <mm>] <input.stl>...
+Usage: untessellator-validate [-q] [--tol <mm>] [--freeform <kinds>] <input.stl>...
 
 Auto-paints each part and lists what is wrong besides deviation: bugs (the painting contradicts itself, such as two
 groups of one supergroup sharing an edge) and warnings (slivers, groups in pieces, likely-wrong groups, ...).
@@ -14,6 +14,8 @@ Exits 1 when any part has a bug.
 
   -q, --quiet   one line per part: its bug and warning counts
   --tol <mm>    the painting tolerance, as untessellator --tol (default 1e-5 x each part's diagonal)
+  --freeform <kinds>
+                the freeform forms allowed, as untessellator --freeform (default none)
 ";
 
 fn main() -> ExitCode {
@@ -36,11 +38,25 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let freeform_at = args.iter().position(|a| a == "--freeform");
+    let freeform = match freeform_at.map(|i| {
+        args.get(i + 1)
+            .ok_or_else(|| "--freeform needs a list of kinds".to_string())
+            .and_then(|v| untessellator::freeform::FreeformKinds::parse(v))
+    }) {
+        None => untessellator::freeform::FreeformKinds::NONE,
+        Some(Ok(k)) => k,
+        Some(Err(e)) => {
+            eprint!("{e}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
     let mut any_bug = false;
+    let value_of = |i: usize| [tol_at, freeform_at].iter().flatten().any(|&o| i == o + 1);
     let files = args
         .iter()
         .enumerate()
-        .filter(|&(i, a)| !a.starts_with('-') && tol_at.is_none_or(|t| i != t + 1))
+        .filter(|&(i, a)| !a.starts_with('-') && !value_of(i))
         .map(|(_, a)| a);
     for a in files {
         let positions = match stl::load(Path::new(a)) {
@@ -61,6 +77,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+        mesh.freeform = freeform;
         let painted = paint::auto_paint(&mesh, &mut |_, _| {});
         let dev = deviation::measure(&mesh, &painted);
         let issues = validate(&mesh, &painted, &dev);

@@ -89,6 +89,64 @@ impl FreeformKind {
     }
 }
 
+/// The freeform forms a run may fit (Mesh::freeform): none by default, so every face is an analytic primitive or
+/// has no surface; `untessellator --freeform <kinds>` (a hint in ci/hints.tsv) allows some for a part that has
+/// them. A form not allowed is not tried: a group it would have held stays a patch with no surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FreeformKinds(u8);
+
+impl FreeformKinds {
+    pub const NONE: FreeformKinds = FreeformKinds(0);
+    pub const ALL: FreeformKinds = FreeformKinds(0b1111);
+
+    pub fn allows(self, k: FreeformKind) -> bool {
+        self.0 & (1 << k.rank()) != 0
+    }
+
+    pub fn with(self, k: FreeformKind) -> FreeformKinds {
+        FreeformKinds(self.0 | (1 << k.rank()))
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// From a comma-separated list of kinds (extrusion, revolution, ruled, patch), `all` or `none`.
+    pub fn parse(text: &str) -> Result<FreeformKinds, String> {
+        let mut out = FreeformKinds::NONE;
+        for w in text.split(',').map(str::trim) {
+            out = match w {
+                "all" => FreeformKinds::ALL,
+                "none" => out,
+                w => match FreeformKind::ALL.iter().find(|k| k.name() == w) {
+                    Some(&k) => out.with(k),
+                    None => {
+                        return Err(format!(
+                            "unknown freeform kind {w:?} (extrusion, revolution, ruled, patch, all, none)"
+                        ))
+                    }
+                },
+            };
+        }
+        Ok(out)
+    }
+}
+
+impl std::fmt::Display for FreeformKinds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = FreeformKind::ALL
+            .iter()
+            .filter(|&&k| self.allows(k))
+            .map(|k| k.name())
+            .collect();
+        if names.is_empty() {
+            write!(f, "none")
+        } else {
+            write!(f, "{}", names.join(","))
+        }
+    }
+}
+
 /// A clamped B-spline curve in a plane.
 #[derive(Clone, Debug)]
 pub struct BSpline2 {
@@ -1254,6 +1312,9 @@ fn fit_patch(tris: &[usize], mesh: &Mesh) -> Option<(Patch, f64)> {
 /// The group as an extrusion only, with its largest vertex distance (refine.rs: does a neighbour take facets and
 /// stay one).
 pub fn extrusion(tris: &[usize], mesh: &Mesh) -> Option<(Freeform, f64)> {
+    if !mesh.freeform.allows(FreeformKind::Extrusion) {
+        return None;
+    }
     fit_extrusion(tris, mesh).map(|(e, worst)| {
         let f = Freeform {
             kind: FreeformKind::Extrusion,
@@ -1263,13 +1324,11 @@ pub fn extrusion(tris: &[usize], mesh: &Mesh) -> Option<(Freeform, f64)> {
     })
 }
 
-/// A freeform group's form and surface, with its largest vertex distance (NaN: no surface).
+/// A freeform group's form and surface, with its largest vertex distance (NaN: no surface). Only the forms the
+/// mesh allows (Mesh::freeform) are tried.
 pub fn describe(tris: &[usize], mesh: &Mesh) -> (Freeform, f64) {
-    if let Some((e, worst)) = fit_extrusion(tris, mesh) {
-        let f = Freeform {
-            kind: FreeformKind::Extrusion,
-            surface: Some(FreeformSurface::Extrusion(e)),
-        };
+    let allowed = mesh.freeform;
+    if let Some((f, worst)) = extrusion(tris, mesh) {
         return (f, worst);
     }
     for (kind, fit) in [
@@ -1279,6 +1338,9 @@ pub fn describe(tris: &[usize], mesh: &Mesh) -> (Freeform, f64) {
         ),
         (FreeformKind::Ruled, fit_ruled),
     ] {
+        if !allowed.allows(kind) {
+            continue;
+        }
         if let Some((s, worst)) = fit(tris, mesh) {
             let f = Freeform {
                 kind,
@@ -1288,7 +1350,11 @@ pub fn describe(tris: &[usize], mesh: &Mesh) -> (Freeform, f64) {
         }
     }
     // a general patch: a B-spline surface over the group's plane when one holds it, else no surface yet
-    if let Some((p, worst)) = fit_patch(tris, mesh) {
+    if let Some((p, worst)) = allowed
+        .allows(FreeformKind::Patch)
+        .then(|| fit_patch(tris, mesh))
+        .flatten()
+    {
         let f = Freeform {
             kind: FreeformKind::Patch,
             surface: Some(FreeformSurface::Patch(p)),

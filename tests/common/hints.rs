@@ -1,17 +1,21 @@
 //! Per-part hints for the test sets (ci/hints.tsv): `skip` leaves a part out of its set, `tol=<mm>` paints it with
-//! that tolerance (Mesh::set_tolerance, as `untessellator --tol`). Parts are named as in their baseline: a test part
-//! by its file stem, a gear as `gears/<stem>`, a gallery part by its id.
+//! that tolerance (Mesh::set_tolerance, as `untessellator --tol`), `freeform=<kinds>` lets it fit those freeform
+//! forms (Mesh::freeform, as `untessellator --freeform`; none without one). A part may have several, separated by
+//! spaces. Parts are named as in their baseline: a test part by its file stem, a gear as `gears/<stem>`, a gallery
+//! part by its id.
 
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use untessellator::freeform::FreeformKinds;
 use untessellator::mesh::Mesh;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Hint {
-    Skip,
-    Tol(f64),
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hint {
+    pub skip: bool,
+    pub tol: Option<f64>,
+    pub freeform: Option<FreeformKinds>,
 }
 
 /// The hints by part; a malformed line panics, naming it.
@@ -19,36 +23,55 @@ pub fn read(path: &Path) -> BTreeMap<String, Hint> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return BTreeMap::new();
     };
-    text.lines()
+    let mut out: BTreeMap<String, Hint> = BTreeMap::new();
+    for l in text
+        .lines()
         .map(|l| l.split('#').next().unwrap().trim())
         .filter(|l| !l.is_empty() && !l.starts_with("part\t"))
-        .map(|l| {
-            let (name, hint) = l
-                .split_once(char::is_whitespace)
-                .unwrap_or_else(|| panic!("{}: no hint in {l:?}", path.display()));
-            let hint = match hint.trim() {
-                "skip" => Hint::Skip,
-                h => match h.strip_prefix("tol=").and_then(|v| v.parse::<f64>().ok()) {
-                    Some(v) if v > 0.0 => Hint::Tol(v),
-                    _ => panic!(
-                        "{}: unknown hint {h:?} for {name} (skip, tol=<mm>)",
-                        path.display()
-                    ),
-                },
-            };
-            (name.to_string(), hint)
-        })
-        .collect()
+    {
+        let mut words = l.split_whitespace();
+        let name = words.next().unwrap();
+        let hint = out.entry(name.to_string()).or_default();
+        let mut any = false;
+        for w in words {
+            any = true;
+            if w == "skip" {
+                hint.skip = true;
+            } else if let Some(v) = w.strip_prefix("tol=") {
+                match v.parse::<f64>() {
+                    Ok(v) if v > 0.0 => hint.tol = Some(v),
+                    _ => panic!("{}: bad tolerance {w:?} for {name}", path.display()),
+                }
+            } else if let Some(v) = w.strip_prefix("freeform=") {
+                let k = FreeformKinds::parse(v)
+                    .unwrap_or_else(|e| panic!("{}, {name}: {e}", path.display()));
+                hint.freeform = Some(k);
+            } else {
+                panic!(
+                    "{}: unknown hint {w:?} for {name} (skip, tol=<mm>, freeform=<kinds>)",
+                    path.display()
+                );
+            }
+        }
+        if !any {
+            panic!("{}: no hint in {l:?}", path.display());
+        }
+    }
+    out
 }
 
 pub fn skipped(hints: &BTreeMap<String, Hint>, name: &str) -> bool {
-    hints.get(name) == Some(&Hint::Skip)
+    hints.get(name).is_some_and(|h| h.skip)
 }
 
-/// Applies a part's tolerance hint to its mesh, before painting.
+/// Applies a part's tolerance and freeform hints to its mesh, before painting.
 pub fn apply(hints: &BTreeMap<String, Hint>, name: &str, mesh: &mut Mesh) {
-    if let Some(Hint::Tol(t)) = hints.get(name) {
-        mesh.set_tolerance(*t)
+    let Some(h) = hints.get(name) else { return };
+    if let Some(t) = h.tol {
+        mesh.set_tolerance(t)
             .unwrap_or_else(|e| panic!("ci/hints.tsv, {name}: {e}"));
+    }
+    if let Some(k) = h.freeform {
+        mesh.freeform = k;
     }
 }

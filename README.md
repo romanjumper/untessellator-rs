@@ -21,7 +21,7 @@ This writes three files to `out/`:
 | `SampleBracket.json` | Every group's type, triangle count, area, surface parameters and deviation, plus the part's deviation summary. |
 | `SampleBracket.html` | A self-contained viewer embedding both. Orbit the part, colour it by group, type, fit verdict or deviation heat map (open with `#fit` or `#deviation` to start there), and click a face or a list row to see the group's surface. It loads three.js from jsDelivr. |
 
-Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--no-html`, `-q`.
+Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--freeform <kinds>`, `--no-html`, `-q`.
 
 `--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
 the part's diagonal, at most 1e-2 ×. Raise it for a part whose mesh you know is that coarse: groups within it join
@@ -29,9 +29,14 @@ and count as on their surface (gallery part 00006241_002 at `--tol 0.01`: its 20
 leaves 16 slivers a mesher added at the fillets' seams, 7.6 µm off them). Past 1e-3 × the diagonal, for a scan or a
 very coarse mesh, a group is likely wrong only past twice the tolerance, so a doubtful band stays above it.
 
+`--freeform <kinds>` lets a face no primitive holds take those freeform forms, comma-separated: `extrusion`,
+`revolution`, `ruled`, `patch`, or `all`. By default none is fitted: every face is a primitive or has no surface,
+so a freeform surface never stands in for a primitive on a part that has none. Gears need them: their involute
+flanks are extrusions, a bevel gear's flanks ruled, a helical gear's patches.
+
 ## Validator
 
-`untessellator-validate [-q] [--tol <mm>] <input.stl>...` paints each part and lists what is wrong besides deviation
+`untessellator-validate [-q] [--tol <mm>] [--freeform <kinds>] <input.stl>...` paints each part and lists what is wrong besides deviation
 (`validate.rs`); it exits 1 when any part has a bug.
 
 - **Bugs**, where the painting contradicts itself: a facet's owner and its group disagree; two groups of one
@@ -121,8 +126,8 @@ distance from its group's surface is divided by the part's diagonal, so parts of
   Once the freeform forms are fitted, a group that is one exact surface but for a few facets past the end of a
   neighbouring extrusion's profile gives them to it, when the extrusion refitted with them still holds every
   vertex exactly (gear50mm: a flank that took a strip of its root face).
-- **Freeform forms.** A group no analytic surface fits takes the simplest of the forms STEP writes a freeform face
-  as. An *extrusion* (`SURFACE_OF_LINEAR_EXTRUSION`) is fitted: every facet normal square to one direction, the
+- **Freeform forms.** With `--freeform`, a group no analytic surface fits takes the simplest of the allowed forms
+  STEP writes a freeform face as (`FreeformKinds` on the mesh; none by default). An *extrusion* (`SURFACE_OF_LINEAR_EXTRUSION`) is fitted: every facet normal square to one direction, the
   vertices projected across it falling on one open profile, and a clamped cubic B-spline with as few control points
   as hold every vertex within 1e-5 of the diagonal. *Revolution* is a stub that never matches yet. A *ruled*
   surface (written as `B_SPLINE_SURFACE_WITH_KNOTS` of degree 1 across, form `RULED_SURF`) is a strip of facets
@@ -161,8 +166,11 @@ checks what it writes. `.github/workflows/ci.yml` runs the same script.
 
 ## Per-part hints
 
-`ci/hints.tsv` gives a test part, gear or gallery part a hint: `skip`, or `tol=<mm>` to paint it with that tolerance,
-as `--tol` does (`tests/common/hints.rs`). Four gallery parts carry one, each at 1e-4 to 3e-4 of its diagonal, and
+`ci/hints.tsv` gives a test part, gear or gallery part hints: `skip`, `tol=<mm>` to paint it with that tolerance,
+as `--tol` does, `freeform=<kinds>` to let it fit those freeform forms, as `--freeform` does (`tests/common/hints.rs`).
+No gallery part fits a freeform surface; the watch stand and 11 gears carry the kinds they use (extrusions on
+every involute gear, ruled surfaces on pinion and bevelgear, patches on gear90, worm, wormgear, pinion and the
+watch stand). Four gallery parts carry one, each at 1e-4 to 3e-4 of its diagonal, and
 are then painted face for face: 00002138_008 (its fillets' slivers), 00004883_129 (a face 1.1 µm off its surface,
 clean 78% at the default), 00006241_002 (the mesher's slivers at its fillets' seams), p-00002618_000. A fifth,
 00005511_003, at 1.6e-5: 30 facets on no face of its STEP, 0.46 µm off its r = 0.5 cylinder, left it doubtful.

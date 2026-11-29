@@ -101,12 +101,15 @@ deterministic, so a changed count always means changed behaviour. The one count 
 
 ## Per-part hints
 
-`ci/hints.tsv` gives a part of any test set a hint: `skip` leaves it out, `tol=<mm>` paints it with that tolerance
-(as `untessellator --tol`), for a part whose mesh is known to be that coarse. Every hint says why on its line.
+`ci/hints.tsv` gives a part of any test set hints: `skip` leaves it out, `tol=<mm>` paints it with that tolerance
+(as `untessellator --tol`), for a part whose mesh is known to be that coarse, `freeform=<kinds>` lets it fit those
+freeform forms (as `untessellator --freeform`; none without one), for a part with faces no primitive holds (gear
+flanks). Every hint says why on its line.
 
 - A hint moves a part's numbers like a code change: regenerate the baselines with it and say so in the commit.
 - Adding, changing or removing a hint needs the user's approval, like a trade-off. Never add one to hide a
-  regression: a `skip` or a raised `tol` that makes a failing part pass is weakening the gate.
+  regression: a `skip` or a raised `tol` that makes a failing part pass is weakening the gate, and so is a
+  `freeform` hint that lets a freeform surface stand in for a primitive the part should have.
 
 ## Deep CI: the gallery and the extended set
 
