@@ -29,6 +29,27 @@ fn holding(tris: &[usize], mesh: &Mesh, tol: f64) -> Option<Surface> {
     })
 }
 
+/// A group's surface holds facet t: every vertex within `near`, the facet facing along it. The surface is its
+/// analytic fit or, without one, its fitted freeform surface (an extrusion); a group with neither holds nothing.
+fn holds_facet(g: &Group, t: usize, mesh: &Mesh, near: f64) -> bool {
+    if let Some(fit) = g.fit {
+        return worst_distance(&[t], mesh, &fit.surface, near) <= near
+            && faces_along(&[t], mesh, &fit.surface);
+    }
+    let Some(s) = g.freeform.as_ref().and_then(|f| f.surface.as_ref()) else {
+        return false;
+    };
+    let cos = crate::grow::tolerances(mesh).1;
+    let sin = (1.0 - cos * cos).max(0.0).sqrt();
+    (mesh.degenerate[t] || s.faces_along(mesh.normals[t], sin))
+        && (0..3).all(|k| s.distance(mesh.corner(t, k)) <= near)
+}
+
+/// A group has a surface: an analytic fit, or a fitted freeform surface.
+fn has_surface(g: &Group) -> bool {
+    g.fit.is_some() || g.freeform.as_ref().is_some_and(|f| f.surface.is_some())
+}
+
 /// The facets of group `gi` its neighbours' surfaces spread over from its boundary, up to `layers` deep, each with
 /// the neighbour taking it: a facet on a neighbour's surface (every vertex within that neighbour's own deviation, or
 /// the exact bar; facing along it), next to that neighbour or to a facet already going to it. With `exact_only`,
@@ -62,15 +83,12 @@ fn spread(
                     continue;
                 };
                 let hg = &groups[h];
-                let Some(fit) = hg.fit else { continue };
-                if exact_only && !(hg.max_deviation <= tol) {
+                if !has_surface(hg) || (exact_only && !(hg.max_deviation <= tol)) {
                     continue;
                 }
                 // as close as the neighbour's own facets (at least the exact bar)
                 let near = tol.max(hg.max_deviation);
-                if worst_distance(&[t], mesh, &fit.surface, near) <= near
-                    && faces_along(&[t], mesh, &fit.surface)
-                {
+                if holds_facet(hg, t, mesh, near) {
                     next.push((t, h));
                     break;
                 }
@@ -97,27 +115,46 @@ fn hand_over(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64], give: &BTreeM
     for h in touched {
         let hg = &mut groups[h];
         hg.tris.sort_unstable();
-        let s = hg.fit.expect("a fitted neighbour").surface;
-        let (fit, max_deviation) = fit_on(&hg.tris, mesh, &s);
-        hg.fit = Some(fit);
-        hg.max_deviation = max_deviation;
+        if let Some(f) = hg.fit {
+            let (fit, max_deviation) = fit_on(&hg.tris, mesh, &f.surface);
+            hg.fit = Some(fit);
+            hg.max_deviation = max_deviation;
+        } else if let Some(s) = hg.freeform.as_ref().and_then(|f| f.surface.as_ref()) {
+            hg.max_deviation = hg
+                .tris
+                .iter()
+                .flat_map(|&t| (0..3).map(move |k| (t, k)))
+                .map(|(t, k)| s.distance(mesh.corner(t, k)))
+                .fold(0.0, f64::max);
+        }
     }
 }
 
 /// Gives facets of groups without an exact surface back to the neighbours they lie on: all of a group when its
 /// exact neighbours' surfaces spread over the whole of it (a piece of a cylinder and its fillet's edge, painted as
-/// a sphere), or its boundary facets up to LAYERS deep when what is left then fits one surface exactly. Returns the
-/// groups (a group given away entirely gone, the rest renumbered) and how many groups were refined. `owner` follows.
-pub fn give_back(mesh: &Mesh, mut groups: Vec<Group>, owner: &mut [i64]) -> (Vec<Group>, usize) {
+/// a sphere), or its boundary facets up to LAYERS deep when what is left then fits one surface exactly. A
+/// neighbour's surface is its analytic fit or its fitted freeform surface (run again once the freeform forms are
+/// fitted, an extrusion takes back what a flank took of it). Without `dissolve`, no group is given away entirely,
+/// and groups in a supergroup keep their facets: ids stay as they are. Returns the groups (a group given away
+/// entirely gone, the rest renumbered) and how many groups were refined. `owner` follows.
+pub fn give_back(
+    mesh: &Mesh,
+    mut groups: Vec<Group>,
+    owner: &mut [i64],
+    dissolve: bool,
+) -> (Vec<Group>, usize) {
     let tol = EXACT_GROUP * mesh.diagonal;
-    let exact = |g: &Group| g.fit.is_some() && g.max_deviation <= tol;
+    let exact = |g: &Group| has_surface(g) && g.max_deviation <= tol;
     let mut refined = 0;
     for gi in 0..groups.len() {
-        if exact(&groups[gi]) || groups[gi].tris.is_empty() {
+        if exact(&groups[gi])
+            || groups[gi].tris.is_empty()
+            || (!dissolve && groups[gi].supergroup.is_some())
+        {
             continue;
         }
         let all = spread(mesh, &groups, owner, gi, usize::MAX, true);
-        if all.len() == groups[gi].tris.len() {
+        if dissolve && all.len() == groups[gi].tris.len() {
             hand_over(mesh, &mut groups, owner, &all);
             groups[gi].tris.clear();
             refined += 1;
@@ -145,6 +182,7 @@ pub fn give_back(mesh: &Mesh, mut groups: Vec<Group>, owner: &mut [i64]) -> (Vec
         g.kind = Some(surface.kind());
         g.fit = Some(fit);
         g.max_deviation = max_deviation;
+        g.freeform = None;
         g.typed_by = "refined: boundary facets given to the neighbours they lie on";
         hand_over(mesh, &mut groups, owner, &give);
         refined += 1;
@@ -187,4 +225,95 @@ pub fn simplest_types(mesh: &Mesh, groups: &mut [Group]) -> usize {
         changed += 1;
     }
     changed
+}
+
+/// The simplest analytic surface holding all of `tris` but a few facets exactly (fitted to all, then again without
+/// the facets that stick out), and those facets: at most AT_MOST of them, and at least one.
+fn all_but_a_few(tris: &[usize], mesh: &Mesh, tol: f64) -> Option<(Surface, Vec<usize>)> {
+    let off = |s: &Surface| -> Vec<usize> {
+        tris.iter()
+            .copied()
+            .filter(|&t| worst_distance(&[t], mesh, s, tol) > tol || !faces_along(&[t], mesh, s))
+            .collect()
+    };
+    let most = (AT_MOST * tris.len() as f64) as usize;
+    Kind::ALL.into_iter().find_map(|k| {
+        let first = fit_region_as(k, tris, mesh)?.surface;
+        let out = off(&first);
+        if out.is_empty() || out.len() > most {
+            return None;
+        }
+        let rest: Vec<usize> = tris.iter().copied().filter(|t| !out.contains(t)).collect();
+        let s = fit_region_as(k, &rest, mesh)?.surface;
+        let out = off(&s);
+        (!out.is_empty() && out.len() <= most).then_some((s, out))
+    })
+}
+
+/// A group without an exact surface that is one exact surface but for a few facets, which belong to a neighbouring
+/// extrusion (gear50mm: a flank that took a strip of the root face past the end of the root's profile), gives them
+/// to it: the neighbour, refitted with them, is still an extrusion holding every vertex exactly, and the group takes
+/// its surface. Groups in a supergroup are left alone; ids do not change. Returns how many groups were refined.
+pub fn give_to_extrusions(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> usize {
+    use crate::freeform::{describe, FreeformKind};
+    let tol = EXACT_GROUP * mesh.diagonal;
+    let mut refined = 0;
+    for gi in 0..groups.len() {
+        let g = &groups[gi];
+        if (has_surface(g) && g.max_deviation <= tol) || g.supergroup.is_some() || g.tris.len() < 4
+        {
+            continue;
+        }
+        let Some((surface, out)) = all_but_a_few(&g.tris, mesh, tol) else {
+            continue;
+        };
+        // neighbouring extrusions next to those facets
+        let mut near: Vec<usize> = out
+            .iter()
+            .flat_map(|&t| mesh.adjacency[t].iter().map(|e| owner[e.neighbor]))
+            .filter(|&o| o >= 0 && o as usize != gi)
+            .map(|o| o as usize)
+            .filter(|&h| {
+                groups[h]
+                    .freeform
+                    .as_ref()
+                    .is_some_and(|f| f.kind == FreeformKind::Extrusion)
+            })
+            .collect();
+        near.sort_unstable();
+        near.dedup();
+        for h in near {
+            let mut tris = groups[h].tris.clone();
+            tris.extend(&out);
+            tris.sort_unstable();
+            let (f, worst) = describe(&tris, mesh);
+            if f.kind != FreeformKind::Extrusion || !(worst <= tol) {
+                continue;
+            }
+            let rest: Vec<usize> = groups[gi]
+                .tris
+                .iter()
+                .copied()
+                .filter(|t| !out.contains(t))
+                .collect();
+            let (fit, max_deviation) = fit_on(&rest, mesh, &surface);
+            let g = &mut groups[gi];
+            g.tris = rest;
+            g.kind = Some(surface.kind());
+            g.fit = Some(fit);
+            g.max_deviation = max_deviation;
+            g.freeform = None;
+            g.typed_by = "refined: facets given to the extrusion they belong to";
+            for &t in &out {
+                owner[t] = h as i64;
+            }
+            let hg = &mut groups[h];
+            hg.tris = tris;
+            hg.freeform = Some(f);
+            hg.max_deviation = worst;
+            refined += 1;
+            break;
+        }
+    }
+    refined
 }

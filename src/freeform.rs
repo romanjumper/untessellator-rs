@@ -206,6 +206,14 @@ impl FreeformSurface {
         }
     }
 
+    /// A facet with normal n faces along the surface (within the angle whose sine is `sin_tol`): square to an
+    /// extrusion's direction.
+    pub fn faces_along(&self, n: V3, sin_tol: f64) -> bool {
+        match self {
+            FreeformSurface::Extrusion(e) => dot(n, e.direction).abs() <= sin_tol,
+        }
+    }
+
     pub fn control_points(&self) -> usize {
         match self {
             FreeformSurface::Extrusion(e) => e.profile.points.len(),

@@ -81,6 +81,9 @@ distance from its group's surface is divided by the part's diagonal, so parts of
   facets (up to two deep) that a neighbour's surface holds as closely as its own, when what is left then fits one
   surface exactly; and every group takes the simplest type that holds it exactly (1e-5 of the diagonal), so the
   pieces of one surface agree and can join. On gear40mm this paints all 40 teeth alike.
+  Once the freeform forms are fitted, a group that is one exact surface but for a few facets past the end of a
+  neighbouring extrusion's profile gives them to it, when the extrusion refitted with them still holds every
+  vertex exactly (gear50mm: a flank that took a strip of its root face).
 - **Freeform forms.** A group no analytic surface fits takes the simplest of the forms STEP writes a freeform face
   as. An *extrusion* (`SURFACE_OF_LINEAR_EXTRUSION`) is fitted: every facet normal square to one direction, the
   vertices projected across it falling on one open profile, and a clamped cubic B-spline with as few control points

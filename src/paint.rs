@@ -666,7 +666,7 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     }
     mark_freeform(mesh, &mut out_groups);
     // a group painted a strip too far gives it back to the neighbour it lies on
-    let (mut out_groups, _) = crate::refine::give_back(mesh, out_groups, &mut owner);
+    let (mut out_groups, _) = crate::refine::give_back(mesh, out_groups, &mut owner, true);
     // the simplest type that holds each group exactly, so the pieces of one surface agree
     crate::refine::simplest_types(mesh, &mut out_groups);
     // neighbours on one surface are one face: joined; then the groups still apart on one surface, supergroups
@@ -687,6 +687,17 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     }
     // what still has no analytic surface: its freeform form (an extrusion, ...) and B-spline surface
     crate::freeform::describe_freeform(mesh, &mut out_groups);
+    // with the freeform surfaces fitted, an extrusion takes back what a neighbour took of it (ids unchanged)
+    let refined = crate::refine::give_to_extrusions(mesh, &mut out_groups, &mut owner);
+    if refined > 0 {
+        for sg in supergroups.iter_mut() {
+            sg.max_deviation = sg
+                .members
+                .iter()
+                .map(|&m| out_groups[m].max_deviation)
+                .fold(0.0, f64::max);
+        }
+    }
     let unpainted = owner.iter().filter(|o| **o < 0).count();
     Painted {
         groups: out_groups,
