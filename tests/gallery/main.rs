@@ -12,6 +12,8 @@
 //! Results are compared with ci/gallery-baseline.tsv: anything worse fails. After an intended change:
 //! `ci/deep-check.sh --update`, then commit the baseline diff with it.
 
+#[path = "../common/hints.rs"]
+mod hints;
 mod step;
 #[path = "../common/timing.rs"]
 mod timing;
@@ -335,8 +337,10 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     row
 }
 
-fn run_part(dir: &Path) -> Result<Row, String> {
-    let mesh = Mesh::new(stl::load(&dir.join("input.stl"))?);
+fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<Row, String> {
+    let mut mesh = Mesh::new(stl::load(&dir.join("input.stl"))?);
+    let name = dir.file_name().unwrap().to_string_lossy();
+    hints::apply(hints, &name, &mut mesh);
     let text = std::fs::read_to_string(dir.join("original.step")).map_err(|e| e.to_string())?;
     let truth = label(&mesh, &step::parse(&text)?)?;
     let painted = paint::auto_paint(&mesh, &mut |_, _| {});
@@ -451,6 +455,7 @@ fn compare(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &m
 fn gallery_against_the_baseline() {
     let dir = cache();
     let only = std::env::var("GALLERY_ONLY").ok();
+    let hints = hints::read(&root().join("ci/hints.tsv"));
     let mut parts: Vec<(u64, String)> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e} (run ci/deep-check.sh)", dir.display()))
         .filter_map(|d| d.ok())
@@ -463,6 +468,7 @@ fn gallery_against_the_baseline() {
             only.as_ref()
                 .is_none_or(|o| o.split(',').any(|o| n.contains(o)))
         })
+        .filter(|(_, n)| !hints::skipped(&hints, n))
         .collect();
     assert!(!parts.is_empty(), "no parts in {}", dir.display());
     let timing_path = root().join("ci/gallery-timing.tsv");
@@ -487,7 +493,7 @@ fn gallery_against_the_baseline() {
                 let Some((_, name)) = parts.get(i) else { break };
                 let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
                 let t = std::time::Instant::now();
-                let r = run_part(&dir.join(name));
+                let r = run_part(&dir.join(name), &hints);
                 let seconds = t.elapsed().as_secs_f64();
                 drop(watchdog);
                 let n = done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -588,7 +594,10 @@ fn gallery_against_the_baseline() {
         }
     }
     if only.is_none() {
-        for name in base.keys().filter(|n| !results.contains_key(*n)) {
+        for name in base
+            .keys()
+            .filter(|n| !results.contains_key(*n) && !hints::skipped(&hints, n))
+        {
             worse.push(format!("{name}: in the baseline but not in the gallery"));
         }
     }

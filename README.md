@@ -137,6 +137,13 @@ quarter slower, fails, and a watchdog stops a part that hangs. The script then r
 checks what it writes. `.github/workflows/ci.yml` runs the same script.
 `AGENTS.md` has the rules, including when the baseline may be regenerated.
 
+## Per-part hints
+
+`ci/hints.tsv` gives a test part, gear or gallery part a hint: `skip`, or `tol=<mm>` to paint it with that tolerance,
+as `--tol` does (`tests/common/hints.rs`). Four gallery parts carry one, each at 1e-4 to 3e-4 of its diagonal, and
+are then painted face for face: 00002138_008 (its fillets' slivers), 00004883_129 (a face 1.1 µm off its surface,
+clean 78% at the default), 00006241_002 (the mesher's slivers at its fillets' seams), p-00002618_000.
+
 ## Deep CI: the gallery and the extended set
 
 `gallery/` is the [Untessellator Gallery](https://github.com/h0witzer/Untessellator-Gallery) as a git submodule:

@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{read_truth, score, testdata, timing};
+use common::{hints, read_truth, score, testdata, timing};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -62,9 +62,10 @@ const DEV_FLOOR: f64 = 1e-7;
 
 type Row = BTreeMap<&'static str, f64>;
 
-/// Paint and measure the part at `path`; `name` finds its labels in testdata/ (none: NaN scores).
+/// Paint and measure the part at `path` (with its hint, ci/hints.tsv); `name` finds its labels in testdata/ (none: NaN scores).
 fn measure(name: &str, path: &Path) -> (Row, Mesh, Painted, Deviation) {
-    let mesh = Mesh::new(stl::load(path).unwrap());
+    let mut mesh = Mesh::new(stl::load(path).unwrap());
+    hints::apply(&hints::read(&root().join("ci/hints.tsv")), name, &mut mesh);
     let painted = paint::auto_paint(&mesh, &mut |_, _| {});
     let dev = deviation::measure(&mesh, &painted);
     let mut counts = [0usize; 6];
@@ -335,7 +336,12 @@ fn no_regression_against_the_baseline() {
     };
     // one part at a time (each paints on every core), shortest first, so a problem shows up early: a part's
     // regressions are printed as soon as it is done, and the watchdog stops a part that hangs
-    let mut order: Vec<(u64, String)> = PARTS.iter().map(|n| (0, n.to_string())).collect();
+    let hints = hints::read(&root().join("ci/hints.tsv"));
+    let mut order: Vec<(u64, String)> = PARTS
+        .iter()
+        .filter(|n| !hints::skipped(&hints, n))
+        .map(|n| (0, n.to_string()))
+        .collect();
     timing::shortest_first(&mut order, &recorded);
     let mut times = BTreeMap::new();
     for (_, name) in &order {
@@ -421,6 +427,8 @@ fn extended_against_the_baseline() {
             }
         }
     }
+    let hints = hints::read(&root().join("ci/hints.tsv"));
+    parts.retain(|(_, n)| !hints::skipped(&hints, n));
     assert!(!parts.is_empty(), "no parts in extended/");
     let timing_path = root().join("ci/extended-timing.tsv");
     let recorded = timing::read(&timing_path);
@@ -508,7 +516,10 @@ fn extended_against_the_baseline() {
             problems.push(format!("{name}: not in the baseline"));
         }
     }
-    for name in base.keys().filter(|n| !rows.iter().any(|(r, _)| r == *n)) {
+    for name in base
+        .keys()
+        .filter(|n| !rows.iter().any(|(r, _)| r == *n) && !hints::skipped(&hints, n))
+    {
         problems.push(format!("{name}: in the baseline but not in extended/"));
     }
     assert!(

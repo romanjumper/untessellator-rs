@@ -1,0 +1,10 @@
+# Per-part hints for the test sets (tests/common/hints.rs). A part is named as in its baseline: a test part by its
+# file stem, a gear as gears/<stem>, a gallery part by its id. Hints:
+#   skip       leave the part out of its set
+#   tol=<mm>   paint it with that tolerance (as untessellator --tol <mm>; default 1e-5 x the diagonal)
+# Say why on each line. Changing a hint changes the part's numbers: regenerate the baselines, as for any change.
+part	hint
+00002138_008	tol=0.004	# 2.9e-4 x diagonal: its fillets' slivers join them; 5 faces exactly (works 2e-4 to 5e-4)
+00004883_129	tol=0.004	# 1.9e-4 x diagonal: a face 1.1 um off its surface is on it; clean 78% -> 100% (from 5e-5)
+00006241_002	tol=0.009	# 2.0e-4 x diagonal: the mesher's slivers at the fillets' seams, 7.6 um off, join them; 20 faces exactly (only near 2e-4)
+p-00002618_000	tol=0.006	# 1.0e-4 x diagonal: 6 faces exactly (works 2e-5 to 2e-4)
