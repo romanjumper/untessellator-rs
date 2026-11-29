@@ -690,7 +690,7 @@ const VIEWER: &str = r##"<!doctype html>
 </head>
 <body>
 <div class="app">
-  <div id="view"><div class="hint">Drag: orbit · Right-drag: pan · Wheel: zoom · Click a face: select its group (its supergroup in that view)</div></div>
+  <div id="view"><div class="hint">Drag: orbit about the point under the cursor · Right-drag: pan · Wheel: zoom · Click a face: select its group (its supergroup in that view)</div></div>
   <aside>
     <header>
       <h1>__TITLE__</h1>
@@ -1048,6 +1048,52 @@ for (const b of document.querySelectorAll('.seg button')) {
 const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
 let down = null;
 renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+
+// Orbit about the point of the part under the cursor (the nearest one the ray meets; a ghosted group only when
+// nothing solid is there), or about the view's centre over empty space. OrbitControls keeps pan and zoom; its own
+// rotation, always about its target, is off. Camera and target turn together about the pivot, so the target stays
+// in front of the camera and the view does not jump.
+controls.enableRotate = false;
+const pivotMark = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12),
+  new THREE.MeshBasicMaterial({ color: 0xffc685, depthTest: false, transparent: true, opacity: 0.85 }));
+pivotMark.renderOrder = 999;
+pivotMark.visible = false;
+scene.add(pivotMark);
+const UP = new THREE.Vector3(0, 0, 1);
+let orbit = null;
+function pickPoint(e) {
+  const r = renderer.domElement.getBoundingClientRect();
+  ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  const hits = ray.intersectObject(root, true).filter((h) => h.object.isMesh);
+  return (hits.find((h) => !h.object.material.transparent) ?? hits[0])?.point;
+}
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const pivot = pickPoint(e) ?? controls.target.clone();
+  orbit = { x: e.clientX, y: e.clientY, pivot };
+  pivotMark.position.copy(pivot);
+  pivotMark.scale.setScalar(camera.position.distanceTo(pivot) * 0.006);
+  renderer.domElement.setPointerCapture(e.pointerId);
+});
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!orbit) return;
+  const h = renderer.domElement.clientHeight || 1;
+  const yaw = -2 * Math.PI * (e.clientX - orbit.x) / h, pitch = -2 * Math.PI * (e.clientY - orbit.y) / h;
+  orbit.x = e.clientX; orbit.y = e.clientY;
+  if (Math.abs(e.clientX - down[0]) + Math.abs(e.clientY - down[1]) > 4) pivotMark.visible = true;
+  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  const q = new THREE.Quaternion().setFromAxisAngle(UP, yaw);
+  // no pitch past straight up or down: lookAt would flip the view there
+  const pitched = new THREE.Quaternion().setFromAxisAngle(right, pitch);
+  const fwd = controls.target.clone().sub(camera.position).applyQuaternion(pitched).normalize();
+  if (Math.abs(fwd.dot(UP)) < 0.995) q.multiply(pitched);
+  for (const p of [camera.position, controls.target]) p.sub(orbit.pivot).applyQuaternion(q).add(orbit.pivot);
+  camera.lookAt(controls.target);
+});
+const endOrbit = () => { orbit = null; pivotMark.visible = false; };
+renderer.domElement.addEventListener('pointerup', endOrbit);
+renderer.domElement.addEventListener('pointercancel', endOrbit);
 renderer.domElement.addEventListener('pointerup', (e) => {
   if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
   const r = renderer.domElement.getBoundingClientRect();
