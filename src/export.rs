@@ -538,13 +538,41 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
             )
         })
         .collect();
+    // where each face and each group is, to zoom to: their facets' bounding boxes
+    let mut face_box = vec![[[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]]; faces];
+    let mut group_box = vec![[[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]]; painted.groups.len()];
+    let grow = |b: &mut [[f64; 3]; 2], t: usize| {
+        for k in 0..3 {
+            let p = mesh.corner(t, k);
+            for a in 0..3 {
+                b[0][a] = b[0][a].min(p[a]);
+                b[1][a] = b[1][a].max(p[a]);
+            }
+        }
+    };
+    for t in 0..mesh.count {
+        if r.label[t] != usize::MAX {
+            grow(&mut face_box[r.label[t]], t);
+        }
+        if painted.owner[t] >= 0 {
+            grow(&mut group_box[painted.owner[t] as usize], t);
+        }
+    }
+    let boxes = |b: &[[[f64; 3]; 2]]| -> String {
+        b.iter()
+            .map(|b| format!("[{},{}]", v3(b[0]), v3(b[1])))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
     let unlabelled: f64 = (0..mesh.count)
         .filter(|&t| r.label[t] == usize::MAX)
         .map(|t| mesh.areas[t])
         .sum();
     format!(
-        "{{\"faces\":[{}],\"extra\":[{}],\"unlabelled\":{},\"status\":{{{}}}}}",
+        "{{\"faces\":[{}],\"faceBox\":[{}],\"groupBox\":[{}],\"extra\":[{}],\"unlabelled\":{},\"status\":{{{}}}}}",
         face_rows.join(","),
+        boxes(&face_box),
+        boxes(&group_box),
         extra
             .iter()
             .map(|g| g.to_string())
@@ -648,7 +676,13 @@ const VIEWER: &str = r##"<!doctype html>
   .ticks { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
   .key { display: grid; grid-template-columns: 12px 1fr auto; gap: 6px 8px; align-items: center; margin-top: 4px; }
   .v { font-weight: 600; }
-  .pick { cursor: pointer; text-decoration: underline dotted; }
+  .pick { cursor: pointer; text-decoration: underline dotted; padding: 1px 0; }
+  .pick.cur { color: var(--hi); font-weight: 600; text-decoration: none; }
+  .nav { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
+  .nav button { background: var(--line); color: var(--text); border: 0; border-radius: 5px; padding: 4px 8px; cursor: pointer; font: inherit; }
+  .nav button:disabled { opacity: 0.4; cursor: default; }
+  .now { margin-top: 6px; color: var(--text); min-height: 1em; }
+  .legend { max-height: 45vh; overflow: auto; }
   .hint { position: absolute; left: 12px; bottom: 10px; color: var(--dim); font-size: 12px; }
   @media (max-width: 760px) { .app { grid-template-columns: 1fr; grid-template-rows: 60vh auto; } aside { border-left: 0; border-top: 1px solid var(--line); } }
 </style>
@@ -723,7 +757,7 @@ const byGroup = new Map();
 // the selection: a group, or a supergroup ({ super: id }) in the supergroup view
 let selected = null, colorBy = 'group';
 const isSuperSel = () => selected !== null && typeof selected === 'object';
-const highlighted = () => selected === null ? new Set()
+const highlighted = () => colorBy === 'cad' && cadHi ? cadHi : selected === null ? new Set()
   : isSuperSel() ? new Set(supers[selected.super].members) : new Set([selected]);
 const gltf = await new GLTFLoader().parseAsync(glb, '');
 const root = gltf.scene;
@@ -790,7 +824,7 @@ function paint() {
     o.material.color.copy(base);
     o.material.emissive.setHex(hi.has(o.userData.group) ? 0x553311 : 0x000000);
     // a selected supergroup shows through the rest of the part, which fades to a ghost
-    const ghost = colorBy === 'super' && isSuperSel() && !hi.has(o.userData.group);
+    const ghost = ((colorBy === 'super' && isSuperSel()) || (colorBy === 'cad' && cadHi !== null)) && !hi.has(o.userData.group);
     if (o.material.transparent !== ghost) { o.material.transparent = ghost; o.material.needsUpdate = true; }
     o.material.opacity = ghost ? 0.12 : 1;
     o.material.depthWrite = !ghost;
@@ -806,6 +840,60 @@ function paint() {
 }
 
 const legend = document.getElementById('legend');
+// the CAD view's objects to look at, in order: missing faces, faces of the wrong type, extra groups; each with the
+// groups to highlight and the box to zoom to
+const cadName = (g) => (g < 0 ? 'unpainted' : groupById.get(g)?.name ?? `group ${g}`);
+let cadItems = [];
+const buildCadItems = () => { cadItems = !reference ? [] : [
+  ...reference.faces.filter((f) => !f.whole).map((f) => ({ kind: 'missing', box: reference.faceBox[f.id],
+    groups: f.groups.map(([g]) => g).filter((g) => g >= 0),
+    label: `face ${f.id}, ${f.type}, ${pct(f.area)} of the area: ` + f.groups.map(([g, c]) => `${cadName(g)} ${pct(c)}`).join(', ') })),
+  ...reference.faces.filter((f) => f.whole && !f.typed).map((f) => ({ kind: 'type', box: reference.faceBox[f.id],
+    groups: [f.groups[0][0]],
+    label: `face ${f.id}, a ${f.type}: ${cadName(f.groups[0][0])}, a ${groupById.get(f.groups[0][0]).type ?? 'freeform'}` })),
+  ...reference.extra.map((g) => ({ kind: 'extra', box: reference.groupBox[g], groups: [g],
+    label: `${cadName(g)}: ${groupById.get(g).triangles} facets, ${groupById.get(g).type ?? 'freeform'}` })),
+]; };
+const CAD_KIND = { missing: 'Missing face', type: 'Wrong type', extra: 'Extra group' };
+let cadIndex = -1, cadHi = null;
+function cadMark() {
+  const pos = document.getElementById('cadPos'), now = document.getElementById('cadNow');
+  if (!pos) return;
+  pos.textContent = cadItems.length ? `${cadIndex >= 0 ? cadIndex + 1 : '–'} / ${cadItems.length}` : 'nothing to look at';
+  now.textContent = cadIndex >= 0 ? `${CAD_KIND[cadItems[cadIndex].kind]}: ${cadItems[cadIndex].label}` : '';
+  for (const d of legend.querySelectorAll('.pick')) d.classList.toggle('cur', Number(d.dataset.item) === cadIndex);
+  for (const id of ['cadPrev', 'cadNext', 'cadZoom']) document.getElementById(id).disabled = !cadItems.length || (id === 'cadZoom' && cadIndex < 0);
+}
+// go to an object: highlight its groups (the rest of the part a ghost) and zoom to it
+function cadGo(i) {
+  select(null);
+  cadIndex = i;
+  cadHi = new Set(cadItems[i].groups);
+  zoomTo(cadItems[i].box);
+  cadMark();
+  paint();
+}
+const cadStep = (d) => cadItems.length && cadGo(cadIndex < 0 ? (d > 0 ? 0 : cadItems.length - 1) : (cadIndex + d + cadItems.length) % cadItems.length);
+// frame a box ([min, max]; null: the whole part), looking from where the camera is now
+function zoomTo(b) {
+  const lo = b ? new THREE.Vector3(...b[0]) : box.min, hi = b ? new THREE.Vector3(...b[1]) : box.max;
+  const c = lo.clone().add(hi).multiplyScalar(0.5);
+  const r = Math.max(lo.distanceTo(hi), size * 0.02) / 2;
+  const dir = camera.position.clone().sub(controls.target).normalize();
+  const dist = (b ? 1.6 : 1.2) * r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2));
+  controls.target.copy(c);
+  camera.position.copy(c).addScaledVector(dir, dist);
+  controls.update();
+}
+addEventListener('keydown', (e) => {
+  if (colorBy !== 'cad' || e.target.closest?.('input, textarea')) return;
+  if (e.key === 'ArrowRight' || e.key === 'n') cadStep(1);
+  else if (e.key === 'ArrowLeft' || e.key === 'p') cadStep(-1);
+  else if ((e.key === 'z' || e.key === 'Z') && cadIndex >= 0) zoomTo(cadItems[cadIndex].box);
+  else if (e.key === 'Escape') document.getElementById('cadAll')?.click();
+  else return;
+  e.preventDefault();
+});
 const pct = (x) => (x > 0 && x < 0.001 ? '<0.1' : (100 * x).toFixed(1)) + '%';
 function drawLegend() {
   const d = report.deviation;
@@ -833,18 +921,24 @@ function drawLegend() {
     const share = (k) => { let n = 0, all = 0; for (const s of Object.values(reference.status)) for (const c of s) { all++; if (c === k) n++; } return all ? n / all : 0; };
     const row = (k) => `<span class="sw" style="background:${CAD[k][0]}"></span><span>${CAD[k][1]}</span><span class="num">${pct(share(k))}</span>`;
     const faces = reference.faces, missing = faces.filter((f) => !f.whole), mistyped = faces.filter((f) => f.whole && !f.typed);
-    const name = (g) => (g < 0 ? 'unpainted' : groupById.get(g)?.name ?? `group ${g}`);
-    const covers = (f) => f.groups.map(([g, c]) => `${name(g)} ${pct(c)}`).join(', ');
+    const item = (i) => `<div class="pick" data-item="${i}">${esc(cadItems[i].label)}</div>`;
+    const section = (title, kind) => {
+      const ids = cadItems.map((_, i) => i).filter((i) => cadItems[i].kind === kind);
+      return `<div style="margin-top:8px"><b>${title}</b> (${ids.length})${ids.length ? '' : ': none'}</div>` + ids.map(item).join('');
+    };
     legend.innerHTML = `Against the original CAD's ${faces.length} faces: ${faces.length - missing.length} found whole (one group covers 90%+), ` +
       `${report.groups.length} groups. Share of the facets` +
       `<div class="key">${['m', 'x', 't', 's', 'e', 'n'].map(row).join('')}</div>` +
-      `<div style="margin-top:8px"><b>Missing faces</b> (${missing.length})${missing.length ? '' : ': none'}</div>` +
-      missing.map((f) => `<div>face ${f.id}, ${f.type}, ${pct(f.area)} of the area: ${esc(covers(f))}</div>`).join('') +
-      (mistyped.length ? `<div style="margin-top:8px"><b>Wrong type</b> (${mistyped.length})</div>` +
-        mistyped.map((f) => `<div class="pick" data-group="${f.groups[0][0]}">face ${f.id}, a ${f.type}: ${esc(name(f.groups[0][0]))}, a ${esc(groupById.get(f.groups[0][0]).type ?? 'freeform')}</div>`).join('') : '') +
-      `<div style="margin-top:8px"><b>Extra groups</b> (${reference.extra.length})${reference.extra.length ? '' : ': none'}</div>` +
-      reference.extra.map((g) => `<div class="pick" data-group="${g}">${esc(name(g))}: ${groupById.get(g).triangles} facets, ${esc(groupById.get(g).type ?? 'freeform')}</div>`).join('');
-    for (const d of legend.querySelectorAll('.pick')) d.addEventListener('click', () => select(Number(d.dataset.group)));
+      `<div class="nav"><button id="cadPrev" title="Previous (←)">◀ Prev</button><span id="cadPos" class="num"></span>` +
+      `<button id="cadNext" title="Next (→)">Next ▶</button><button id="cadZoom" title="Zoom to it (Z)">Zoom to</button><button id="cadAll" title="The whole part (Esc)">Whole part</button></div>` +
+      `<div id="cadNow" class="now"></div>` +
+      section('Missing faces', 'missing') + (mistyped.length ? section('Wrong type', 'type') : '') + section('Extra groups', 'extra');
+    for (const d of legend.querySelectorAll('.pick')) d.addEventListener('click', () => cadGo(Number(d.dataset.item)));
+    document.getElementById('cadPrev').addEventListener('click', () => cadStep(-1));
+    document.getElementById('cadNext').addEventListener('click', () => cadStep(1));
+    document.getElementById('cadZoom').addEventListener('click', () => cadIndex >= 0 && zoomTo(cadItems[cadIndex].box));
+    document.getElementById('cadAll').addEventListener('click', () => { cadIndex = -1; cadHi = null; zoomTo(null); cadMark(); paint(); });
+    cadMark();
   } else if (colorBy === 'fit') {
     const row = (k) => `<span class="sw" style="background:${VERDICTS[k][0]}"></span><span>${VERDICTS[k][1]}</span><span class="num">${pct(d[k])}</span>`;
     legend.innerHTML = `Each group by its farthest corner: on its surface up to ${d.onBar.toExponential(0)} × the diagonal, likely wrong past ${d.offBar.toExponential(0)}; share of the area` +
@@ -925,8 +1019,11 @@ function buildList() {
   (want === 'super' ? superRows : groupRows)();
 }
 buildList();
+buildCadItems();
 function select(id) {
   selected = id;
+  // a group picked on the part or in the list leaves the CAD object being looked at
+  if (id !== null) { cadHi = null; cadIndex = -1; cadMark(); }
   for (const li of list.children) {
     li.classList.toggle('on', isSuperSel() ? Number(li.dataset.super) === selected.super : li.dataset.group !== undefined && Number(li.dataset.group) === id);
   }
