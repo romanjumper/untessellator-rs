@@ -157,8 +157,14 @@ original STEP. `ci/deep-check.sh` fetches it if needed, extracts the parts to `t
   Faces on one surface are told apart by connectivity; any the mesh joins are scored as one (`merged`).
 - **The scores** are those of `tests/truth.rs`: the clean and typed area shares, and the faces found whole. `counts`
   is 1 when the groups are the original's faces exactly, by number and type: the gallery's own second criterion.
+- **Deviation** is in the baseline too, as for the test parts: worst and RMS (x the diagonal; worse past twice
+  the baseline's, above 1e-7) and the area shares on the surface, doubtful, likely wrong and with no surface. Any
+  doubtful, likely-wrong or surfaceless area where the baseline had none fails.
 - **The gate** compares every part with `ci/gallery-baseline.tsv` and fails on anything worse. Each run's table is
   written to `target/gallery-report.tsv`.
+- **To review**: each run ends with the parts worth looking at, worst first: those not painted face for face, or
+  with any area doubtful, likely wrong or with no surface. A part painted face for face and on its surfaces is
+  never listed, however coarse its mesh and however near the tolerance its vertices.
 - **Order and time**: the extended set runs first, then the gallery; parts run shortest first and each part's
   regressions are printed when it is done. Times are checked against `ci/extended-timing.tsv` and
   `ci/gallery-timing.tsv` like the test parts'.

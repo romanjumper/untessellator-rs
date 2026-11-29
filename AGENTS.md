@@ -107,7 +107,8 @@ deterministic, so a changed count always means changed behaviour. The one count 
 ## Deep CI: the gallery and the extended set
 
 `ci/deep-check.sh` paints every part of the Untessellator Gallery (the `gallery` git submodule, 185 CAD parts) and
-scores each face by face against its original STEP, against `ci/gallery-baseline.tsv`. Then it measures the
+scores each face by face against its original STEP, and its deviation, against `ci/gallery-baseline.tsv`; it ends
+with the parts to review (not face for face, or with area off its surfaces). Then it measures the
 extended set (`extended/`, meshes without CAD) like SampleBracket, against `ci/extended-baseline.tsv`. It takes
 about 7 minutes, so it is not part of `ci/check.sh`.
 

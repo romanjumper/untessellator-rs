@@ -34,7 +34,12 @@ const ON_FACE: f64 = 1e-5;
 /// Slack for float noise in shares.
 const SHARE_SLACK: f64 = 1e-3;
 
-const COLUMNS: [&str; 15] = [
+/// Deviation may grow this many times (and up to a floor near STL precision) before it is worse, as in
+/// tests/regression.rs; a doubtful or likely-wrong share where there was none is worse at once.
+const DEV_FACTOR: f64 = 2.0;
+const DEV_FLOOR: f64 = 1e-7;
+
+const COLUMNS: [&str; 21] = [
     "triangles",
     "step_faces",
     "faces",
@@ -50,6 +55,12 @@ const COLUMNS: [&str; 15] = [
     "turns_truth",
     "perimeter",
     "perimeter_truth",
+    "worst_rel",
+    "rms_rel",
+    "on",
+    "maybe",
+    "off",
+    "none",
 ];
 
 type Row = BTreeMap<&'static str, f64>;
@@ -354,10 +365,21 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<Row, St
     if !bugs.is_empty() {
         return Err(bugs.join("; "));
     }
-    Ok(score(&mesh, &painted, &truth))
+    let mut row = score(&mesh, &painted, &truth);
+    // deviation (deviation.rs): the farthest corner and RMS x the diagonal, and the area shares by verdict
+    row.insert("worst_rel", dev.worst_rel);
+    row.insert("rms_rel", dev.rms_rel);
+    for (i, k) in ["on", "maybe", "off", "none"].into_iter().enumerate() {
+        row.insert(k, dev.share[i]);
+    }
+    Ok(row)
 }
 
 fn read_baseline() -> BTreeMap<String, Row> {
+    // regenerating: the old baseline is not compared with (it may have other columns)
+    if std::env::var_os("UPDATE_BASELINE").is_some() {
+        return BTreeMap::new();
+    }
     let Ok(text) = std::fs::read_to_string(baseline_path()) else {
         return BTreeMap::new();
     };
@@ -439,6 +461,20 @@ fn compare(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &m
     } else if cur["perimeter"] < base["perimeter"] * (1.0 - 1e-9) - 1e-9 {
         notes.push(line("perimeter") + " (shorter)");
     }
+    // deviation: further from the surfaces is worse; so is less area on them, or doubtful area where there was none
+    for k in ["worst_rel", "rms_rel"] {
+        if cur[k] > (base[k] * DEV_FACTOR).max(DEV_FLOOR) {
+            worse.push(line(k) + " (further from the surfaces)");
+        }
+    }
+    if cur["on"] < base["on"] - SHARE_SLACK {
+        worse.push(line("on") + " (less area on its surfaces)");
+    }
+    for k in ["maybe", "off", "none"] {
+        if cur[k] > base[k] + SHARE_SLACK || (base[k] == 0.0 && cur[k] > 0.0) {
+            worse.push(line(k) + " (more area doubtful, likely wrong or with no surface)");
+        }
+    }
     // more groups recognised as one surface is better
     if cur["supergroups"] < base["supergroups"] {
         worse.push(line("supergroups") + " (fewer supergroups)");
@@ -448,6 +484,35 @@ fn compare(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &m
     if base["groups"] != cur["groups"] {
         notes.push(line("groups"));
     }
+}
+
+/// The parts to review, worst first: not painted face for face, or with area doubtful, likely wrong or with no
+/// surface. A part painted face for face and on its surfaces is never listed, however coarse its mesh.
+fn review(results: &BTreeMap<String, Result<Row, String>>) -> Vec<String> {
+    let mut out: Vec<(f64, String)> = results
+        .iter()
+        .filter_map(|(name, r)| {
+            let r = r.as_ref().ok()?;
+            let off = r["maybe"] + r["off"] + r["none"];
+            if r["counts"] == 1.0 && off == 0.0 {
+                return None;
+            }
+            let line = format!(
+                "{name:<16} clean {:5.1}%  whole {:>3}/{:<3} groups {:>3}  doubtful {:.3}%  wrong {:.3}%  no surface {:.3}%",
+                100.0 * r["clean"],
+                r["whole"],
+                r["faces"],
+                r["groups"],
+                100.0 * r["maybe"],
+                100.0 * r["off"],
+                100.0 * r["none"]
+            );
+            // most area wrong first, then most faces not whole
+            Some((r["clean"] - off + r["whole"] / r["faces"] * 1e-3, line))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    out.into_iter().map(|x| x.1).collect()
 }
 
 #[test]
@@ -548,6 +613,11 @@ fn gallery_against_the_baseline() {
                   # number and type. Regenerate only for an intended change: ci/deep-check.sh --update\n";
     let report = root().join("target/gallery-report.tsv");
     let _ = std::fs::write(&report, table(&results, header));
+    // the parts to look at: not the original's faces, or with area doubtful, likely wrong or with no surface
+    let review = review(&results);
+    if !review.is_empty() {
+        println!("\nto review ({}):\n  {}", review.len(), review.join("\n  "));
+    }
     println!("this run: {}", report.display());
 
     let errors: Vec<String> = results
