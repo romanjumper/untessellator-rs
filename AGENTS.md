@@ -57,6 +57,10 @@ again to get a slower change through. They are rewritten with the baselines (`UP
 1. `testdata/` matches `ci/testdata.sha256`: the test meshes and their truth labels are unchanged.
 2. `cargo fmt --check`.
 3. A release build of everything with warnings as errors.
+   - The library built for WebAssembly (`wasm32-unknown-unknown`, `wasm32-wasip1`; `rustup target add` them), and
+     `examples/paint_summary.rs` run under Node's WASI (`ci/wasi-run.mjs`) with threads asked for that WASI cannot
+     start: it must print what it prints natively. Keep the library free of anything WebAssembly lacks (threads that
+     must start, files, clocks, environment) outside `par.rs`, `stl::load` and the CLI.
 4. Clippy, report only.
 5. The tests, shortest first, stopping at the first failing group:
    - unit tests, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/freeform.rs`,

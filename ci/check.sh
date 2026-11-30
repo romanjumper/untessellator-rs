@@ -4,7 +4,8 @@
 #   ci/check.sh            everything
 #   ci/check.sh --quick    skip the CLI end-to-end run
 #
-# Steps: test data checksums, formatting, build without warnings, clippy (report only), unit and integration tests
+# Steps: test data checksums, formatting, build without warnings, WebAssembly (the library built for the browser and
+# WASI, and a painting under Node's WASI the same as native), clippy (report only), unit and integration tests
 # (fitters, truth, regression against ci/baseline.tsv), and the CLI on every part with its outputs checked.
 set -euo pipefail
 export LC_ALL=C
@@ -25,6 +26,23 @@ cargo fmt --check || fail "run cargo fmt"
 
 step "build (warnings are errors)"
 RUSTFLAGS="-D warnings" cargo build --release --all-targets || fail "build"
+
+step "WebAssembly: build, and paint the same as native under WASI"
+# WebAssembly may start no threads (the browser's wasm32-unknown-unknown, WASI): par_map must still give the same
+# answers. Needs the targets (rustup target add wasm32-unknown-unknown wasm32-wasip1) and Node (node:wasi).
+for t in wasm32-unknown-unknown wasm32-wasip1; do
+  rustup target list --installed 2>/dev/null | grep -qx "$t" || fail "the $t target is missing: rustup target add $t"
+  RUSTFLAGS="-D warnings" cargo build --release --lib --target "$t" || fail "build for $t"
+done
+command -v node >/dev/null || fail "node is missing (it runs the WASI build)"
+RUSTFLAGS="-D warnings" cargo build --release --example paint_summary --target wasm32-wasip1 || fail "build the WASI example"
+native=$(timeout 120 cargo run --release -q --example paint_summary) || fail "the example, natively"
+# 4 threads asked for, which WASI cannot start
+wasi=$(timeout 300 node --no-warnings ci/wasi-run.mjs target/wasm32-wasip1/release/examples/paint_summary.wasm \
+  UNTESSELLATOR_THREADS=4) || fail "the example under WASI"
+echo "native: $native"
+echo "WASI:   $wasi"
+[[ "$native" == "$wasi" ]] || fail "WASI paints otherwise than native"
 
 step "clippy (report only)"
 cargo clippy --release --all-targets 2>&1 | grep -E "^(warning|error)" | sort | uniq -c | sort -rn | head -20 || true

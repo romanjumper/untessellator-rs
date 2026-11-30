@@ -230,11 +230,16 @@ painting: they are joined into one group carrying it. Then
   torus after them, only where it can matter), the
   six axis searches of a cylinder or cone fit, and the final typing of each group. Results are gathered in serial
   order, so the output is the same as on one thread (`UNTESSELLATOR_THREADS=1`). The fills stay in seed order.
+  The calling thread does a share of the work. Where no thread can be started (WebAssembly, in the browser or under
+  WASI, or a system out of them) it does all of it, with the same results: the library builds for
+  `wasm32-unknown-unknown` and `wasm32-wasip1`, and runs on one thread there. Parallel painting in the browser
+  (Web Workers sharing memory) is not supported yet.
 
 ## CI
 
 `ci/check.sh` is the gate to run before every push. It checks the test data checksums, formatting, a build with
-warnings as errors, and the tests, including `tests/regression.rs`. That test compares every part's group counts,
+warnings as errors, the library built for WebAssembly (`wasm32-unknown-unknown`, `wasm32-wasip1`: `rustup target add`
+them) with SampleBracket painted under Node's WASI exactly as natively (`examples/paint_summary.rs`), and the tests, including `tests/regression.rs`. That test compares every part's group counts,
 deviation and truth scores against `ci/baseline.tsv`, and fails on anything worse or any changed count. The
 tests run shortest first and the script stops at the first failing group. On your own machine every part's painting
 time is checked too (`tests/common/timing.rs`): a part more than twice as slow, or a set more than a quarter
