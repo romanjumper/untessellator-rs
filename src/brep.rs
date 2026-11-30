@@ -528,6 +528,8 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
         }
         let (mut dead, mut touched) = (vec![false; tv.len()], vec![false; tv.len()]);
         let mut split = false;
+        // edges the splits so far made: two splits must not make one edge twice
+        let mut made: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
         for (t, k) in slivers {
             let v = tv[t];
             let (a, b, c) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3]);
@@ -541,9 +543,17 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
             let w = tv[n];
             let j = (0..3).find(|&j| w[j] == b && w[(j + 1) % 3] == a).unwrap();
             let d = w[(j + 2) % 3];
-            if d == c {
-                continue; // two slivers on each other: nothing to split
+            // two slivers on each other, or a vertex already joined to d (a thin face of a real solid, not a
+            // T-junction: the split would lay two facets on the ones there): nothing to split
+            let joined = |p: u32, q: u32| {
+                by_edge.contains_key(&(p, q))
+                    || by_edge.contains_key(&(q, p))
+                    || made.contains(&(p.min(q), p.max(q)))
+            };
+            if d == c || joined(c, d) {
+                continue;
             }
+            made.insert((c.min(d), c.max(d)));
             dead[t] = true;
             touched[t] = true;
             touched[n] = true;

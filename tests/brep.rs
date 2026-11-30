@@ -202,3 +202,21 @@ fn no_area_or_no_volume_is_refused() {
     let err = solid(flat).err().unwrap();
     assert!(err.contains("no volume"), "{err}");
 }
+
+#[test]
+fn a_thin_face_of_a_real_solid_is_not_split() {
+    // a tetrahedron whose face (0,0,0),(1,0,0),(0.5,1e-7,0) is a sliver by its shape, but each of its vertices is
+    // already joined to the apex: splitting it would lay facets on the faces there (the whole of it is within 1e-7
+    // of one plane, so painting may join its faces)
+    let [a, b, c, d] = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.5, 1e-7, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
+    let tris = [[a, c, b], [a, b, d], [b, c, d], [c, a, d]];
+    let p: Vec<f64> = tris.iter().flatten().flatten().copied().collect();
+    // (split, it was refused: two facets laid on two others make the mesh not manifold)
+    let b = solid(p).expect("a closed solid, not split");
+    assert_eq!(b.bodies, 1);
+}

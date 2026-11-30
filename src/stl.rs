@@ -18,9 +18,15 @@ pub fn parse(data: &[u8]) -> Result<Vec<f64>, String> {
     if let Some(n) = count.filter(|&n| 84 + 50 * n == data.len()) {
         return binary(data, n);
     }
+    let padded = count.filter(|&n| n > 0 && 84 + 50 * n < data.len());
     match std::str::from_utf8(data) {
-        Ok(text) if text.trim_start().starts_with("solid") => ascii(text),
-        _ => match count.filter(|&n| n > 0 && 84 + 50 * n < data.len()) {
+        // text with facets; a padded binary file whose header starts "solid" and whose bytes happen to be text
+        // has none, and is read as binary
+        Ok(text) if text.trim_start().starts_with("solid") => match (ascii(text), padded) {
+            (Ok(v), Some(n)) if v.is_empty() => binary(data, n),
+            (r, _) => r,
+        },
+        _ => match padded {
             Some(n) => binary(data, n),
             None => Err("neither a binary nor an ASCII STL".into()),
         },
@@ -54,7 +60,12 @@ fn ascii(text: &str) -> Result<Vec<f64>, String> {
     for line in text.lines() {
         let mut it = line.split_whitespace();
         match it.next() {
-            Some("facet") => corners = Some(0),
+            Some("facet") => {
+                if corners.is_some() {
+                    return Err("a facet without its endfacet".into());
+                }
+                corners = Some(0);
+            }
             Some("endfacet") => {
                 if corners != Some(3) {
                     return Err("a facet without exactly 3 vertices".into());
@@ -107,6 +118,13 @@ mod tests {
         let two = facet(&["0 0 0", "1 0 0"]);
         let six = format!("solid x\n{two}{two}{two}endsolid x\n");
         assert!(parse(six.as_bytes()).unwrap_err().contains("exactly 3"));
+        // a facet left open by the next: not its vertices joined to the next one's
+        let open = "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nendloop\n";
+        let s = format!(
+            "solid x\n{open}{}endsolid x\n",
+            facet(&["0 0 0", "1 0 0", "0 1 0"])
+        );
+        assert!(parse(s.as_bytes()).unwrap_err().contains("endfacet"));
         for bad in ["nan 0 0", "inf 0 0"] {
             let s = format!("solid x\n{}endsolid x\n", facet(&[bad, "1 0 0", "0 1 0"]));
             assert!(
@@ -134,6 +152,17 @@ mod tests {
         assert_eq!(parse(&d).unwrap().len(), 9);
         d.extend([0u8; 2]);
         assert_eq!(parse(&d).unwrap().len(), 9, "trailing bytes");
+        // its header starting "solid", every byte text (coordinates 0 and 0.5): still binary
+        let mut d = binary(&[[0., 0., 0., 0.5, 0., 0., 0., 0.5, 0.]]);
+        d[..6].copy_from_slice(b"solid ");
+        d[6..80].fill(b' ');
+        d.extend([b' '; 2]);
+        assert!(std::str::from_utf8(&d).is_ok());
+        assert_eq!(
+            parse(&d).unwrap().len(),
+            9,
+            "a text-looking padded binary file"
+        );
         let mut nan = t;
         nan[4] = f32::NAN;
         assert!(parse(&binary(&[nan])).unwrap_err().contains("not finite"));
