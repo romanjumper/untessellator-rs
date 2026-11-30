@@ -2,7 +2,7 @@
 # Deep CI for untessellator-rs, against two sets:
 #   - the Untessellator Gallery (the `gallery` submodule): every part scored face by face against its original STEP,
 #     against ci/gallery-baseline.tsv (tests/gallery);
-#   - the extended set (extended/, no labels): measured like SampleBracket, against ci/extended-baseline.tsv
+#   - the extended set (stls_collection/unannotated/, a submodule; no labels): measured like SampleBracket, against ci/extended-baseline.tsv
 #     (tests/regression.rs, extended_against_the_baseline).
 # Minutes, not seconds: run it once a change to the painting or fitting is ready to commit, after ci/check.sh
 # passes (never while iterating: use GALLERY_ONLY then).
@@ -58,9 +58,16 @@ for d in glob.glob(os.path.join(out, '*')):
 print(f'{len(ids)} parts: {n} extracted, {fresh} already there')
 PY
 
+step "stls_collection submodule"
+if [[ ! -d stls_collection/unannotated ]]; then
+  git submodule update --init stls_collection || fail "could not fetch the stls_collection submodule"
+fi
+git -C stls_collection log -1 --format='stls_collection at %h: %s'
+[[ -z "$(git -C stls_collection status --porcelain)" ]] || fail "stls_collection/ has local changes"
+
 step "extended set unchanged (ci/extended.sha256)"
-sha256sum --quiet -c ci/extended.sha256 || fail "extended/ differs from ci/extended.sha256 (if intended: sha256sum extended/*/*.stl > ci/extended.sha256)"
-untracked=$(comm -13 <(awk '{print $2}' ci/extended.sha256 | sort) <(ls extended/*/*.stl | sort))
+sha256sum --quiet -c ci/extended.sha256 || fail "stls_collection/unannotated/ differs from ci/extended.sha256 (if intended: sha256sum stls_collection/unannotated/*/*.stl > ci/extended.sha256)"
+untracked=$(comm -13 <(awk '{print $2}' ci/extended.sha256 | sort) <(ls stls_collection/unannotated/*/*.stl | sort))
 [[ -z "$untracked" ]] || fail "extended files missing from ci/extended.sha256: $untracked"
 
 step "build"

@@ -121,7 +121,7 @@ flanks). Every hint says why on its line.
 `ci/deep-check.sh` paints every part of the Untessellator Gallery (the `gallery` git submodule, 185 CAD parts) and
 scores each face by face against its original STEP, and its deviation, against `ci/gallery-baseline.tsv`; it ends
 with the parts to review (not face for face, or with area off its surfaces). Then it measures the
-extended set (`extended/`, meshes without CAD) like SampleBracket, against `ci/extended-baseline.tsv`. It takes
+extended set (`stls_collection/unannotated/`, meshes without CAD) like SampleBracket, against `ci/extended-baseline.tsv`. It takes
 about 7 minutes, so it is not part of `ci/check.sh`.
 
 - Run it once a change to the painting or fitting (`src/paint.rs`, `src/grow.rs`, `src/fit.rs`, `src/surface.rs`,
@@ -137,9 +137,12 @@ about 7 minutes, so it is not part of `ci/check.sh`.
 
 ## Test data
 
-- Don't modify files in `testdata/` or `extended/`.
-- To add to the extended set: put the `.stl` files in `extended/<set>/` with their license and source in
-  `extended/README.md`, regenerate `sha256sum extended/*/*.stl > ci/extended.sha256` and the baselines
+- Don't modify files in `testdata/` or `stls_collection/`.
+- The extended set lives in its own repository, `untessellator-rs_stls_collection`, a git submodule at
+  `stls_collection/` (`git submodule update --init stls_collection`; `ci/deep-check.sh` fetches it). To add to it:
+  commit the `.stl` files to that repository's `unannotated/<set>/` with their license and source in its
+  `unannotated/README.md`, move the submodule here to that commit, regenerate
+  `sha256sum stls_collection/unannotated/*/*.stl > ci/extended.sha256` and the baselines
   (`ci/deep-check.sh --update`), and commit all of it together. Only add meshes whose license allows it.
 - To add a part: add the `.stl` (and a `.truth.json` if it's labelled), add it to `PARTS` in
   `tests/regression.rs`, regenerate the checksums with `sha256sum testdata/* > ci/testdata.sha256` and the

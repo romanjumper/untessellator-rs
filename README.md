@@ -81,7 +81,7 @@ solidcraft: 2 bodies, closed, 12 faces (2 cone, 2 cylinder, 8 plane), volume 594
 ```
 
 On the gallery, all 185 parts become closed solids with as many bodies as the original, 184 of them with its faces
-exactly. Of the 17 gears in `extended/` (with their hints), 15 become closed solids, their freeform flanks as
+exactly. Of the 17 gears in the extended set (with their hints), 15 become closed solids, their freeform flanks as
 facets; gear90 and wormgear, with patches over most of their teeth, do not yet. *Closed* is
 SolidCraft's: SMLib, its kernel, may still find fault with a solid (on cone-sweep, with the B-spline curves
 SolidCraft makes for its seams).
@@ -168,7 +168,7 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 painting: they are joined into one group carrying it. Then
   the groups still apart on one surface are a supergroup, whose surface an export can write once (in STEP, several
   faces referencing one surface entity); its members take that surface, and its type, as their own. On the bevel
-  gear in `extended/` (with its hint), 46 groups are joined into a neighbour, and four cones each hold one piece per
+  gear of the extended set (with its hint), 46 groups are joined into a neighbour, and four cones each hold one piece per
   tooth, 30 apiece, to 7e-6 of the diagonal or better. In the baselines, more supergroups is better.
 - **Short, smooth outlines.** Groups should have outlines as short and smooth as their tolerance allows, and that
   outranks deviation under a micrometre. `smooth.rs` measures both: the *perimeter* (the length of the boundary
@@ -285,8 +285,9 @@ original STEP. `ci/deep-check.sh` fetches it if needed, extracts the parts to `t
 - **Order and time**: the extended set runs first, then the gallery; parts run shortest first and each part's
   regressions are printed when it is done. Times are checked against this machine's
   `ci/extended-timing.tsv` and `ci/gallery-timing.tsv` like the test parts'.
-- **The extended set** (`extended/`, see its README for sources and licenses) is meshes with no CAD to compare
-  with: 17 gears from Thingiverse, up to 151k triangles, many with involute (freeform) flanks. The ignored test
+- **The extended set** (`stls_collection/unannotated/`, see its README for sources and licenses) is meshes with no
+  CAD to compare with, in the [untessellator-rs_stls_collection](https://github.com/romanjumper/untessellator-rs_stls_collection)
+  repository, a git submodule that `ci/deep-check.sh` fetches like the gallery: 17 gears from Thingiverse, up to 151k triangles, many with involute (freeform) flanks. The ignored test
   `extended_against_the_baseline` in `tests/regression.rs` measures them like SampleBracket (counts, deviation,
   area on the surfaces) against `ci/extended-baseline.tsv`, with the regression test's rules.
 
@@ -344,7 +345,9 @@ Deviation is × the diagonal; *on* is the area share whose group is on its surfa
 - `testdata/`: SampleBracket comes from the Untessellator studio's samples; ball-seat, cone-sweep, countersunk-plate,
   tangent-fillet (with their truth labels) and the Galaxy watch stand from its test fixtures, under its MIT license.
   strip-fillet-A and strip-fillet-C are synthetic open strips.
-- `extended/`: gears from Thingiverse, each set with its license and source in `extended/README.md`.
+- `stls_collection/` (submodule, [untessellator-rs_stls_collection](https://github.com/romanjumper/untessellator-rs_stls_collection)):
+  `unannotated/` holds gears from Thingiverse under CC BY-SA, each set with its license and source in
+  `unannotated/README.md`.
 - `gallery/`: the [Untessellator Gallery](https://github.com/h0witzer/Untessellator-Gallery), a submodule with its own
   terms (ABC dataset parts).
 

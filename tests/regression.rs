@@ -407,14 +407,17 @@ fn no_regression_against_the_baseline() {
     );
 }
 
-/// The extended set (extended/**/*.stl): parts with no labels, measured like SampleBracket. Slow, so ignored by a
+/// The extended set (stls_collection/unannotated/**/*.stl, a submodule): parts with no labels, measured like SampleBracket. Slow, so ignored by a
 /// plain `cargo test`; ci/deep-check.sh runs it. Baseline: ci/extended-baseline.tsv, same rules as ci/baseline.tsv.
 #[test]
 #[ignore = "deep CI: run ci/deep-check.sh"]
 fn extended_against_the_baseline() {
-    let dir = root().join("extended");
+    let dir = root().join("stls_collection/unannotated");
     let mut parts: Vec<(u64, String)> = Vec::new();
-    for set in std::fs::read_dir(&dir).expect("extended/").flatten() {
+    for set in std::fs::read_dir(&dir)
+        .expect("stls_collection/unannotated/ (git submodule update --init stls_collection)")
+        .flatten()
+    {
         let Ok(files) = std::fs::read_dir(set.path()) else {
             continue;
         };
@@ -429,7 +432,10 @@ fn extended_against_the_baseline() {
     }
     let hints = hints::read(&root().join("ci/hints.tsv"));
     parts.retain(|(_, n)| !hints::skipped(&hints, n));
-    assert!(!parts.is_empty(), "no parts in extended/");
+    assert!(
+        !parts.is_empty(),
+        "no parts in stls_collection/unannotated/"
+    );
     let timing_path = root().join("ci/extended-timing.tsv");
     let recorded = timing::read(&timing_path);
     let path = root().join("ci/extended-baseline.tsv");
@@ -504,7 +510,7 @@ fn extended_against_the_baseline() {
         );
         write_baseline(
             &path,
-            "# Extended baseline for tests/regression.rs (extended/, no labels): shares are of the part's area,\n\
+            "# Extended baseline for tests/regression.rs (stls_collection/unannotated/, no labels): shares are of the part's area,\n\
              # deviations x its diagonal. Regenerate only for an intended change: ci/deep-check.sh --update\n",
             &rows,
         );
@@ -520,7 +526,9 @@ fn extended_against_the_baseline() {
         .keys()
         .filter(|n| !rows.iter().any(|(r, _)| r == *n) && !hints::skipped(&hints, n))
     {
-        problems.push(format!("{name}: in the baseline but not in extended/"));
+        problems.push(format!(
+            "{name}: in the baseline but not in stls_collection/unannotated/"
+        ));
     }
     assert!(
         problems.is_empty(),
