@@ -137,13 +137,19 @@ about 7 minutes, so it is not part of `ci/check.sh`.
 
 ## Test data
 
-- Don't modify files in `testdata/` or `stls_collection/`.
+- Don't modify files in `testdata/`, `stls_collection/` or `stls_collection_private/`.
 - The extended set lives in its own repository, `untessellator-rs_stls_collection`, a git submodule at
   `stls_collection/` (`git submodule update --init stls_collection`; `ci/deep-check.sh` fetches it). To add to it:
   commit the `.stl` files to that repository's `unannotated/<set>/` with their license and source in its
   `unannotated/README.md`, move the submodule here to that commit, regenerate
   `sha256sum stls_collection/unannotated/*/*.stl > ci/extended.sha256` and the baselines
   (`ci/deep-check.sh --update`), and commit all of it together. Only add meshes whose license allows it.
+- A mesh with no license to publish it goes to the private repository, `stls_collection_private`, an optional
+  submodule at `stls_collection_private/` (`update = none`, so a clone without access skips it; fetch it with
+  `git -c submodule.stls_collection_private.update=checkout submodule update --init stls_collection_private`), the
+  same way, with `ci/extended-private.sha256`. Never copy its meshes into a public repository. Without it, the
+  extended set skips its parts (`private/...` in `ci/extended-baseline.tsv`) and a baseline update keeps their
+  rows.
 - To add a part: add the `.stl` (and a `.truth.json` if it's labelled), add it to `PARTS` in
   `tests/regression.rs`, regenerate the checksums with `sha256sum testdata/* > ci/testdata.sha256` and the
   baseline, and commit all of it together.

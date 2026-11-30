@@ -1,5 +1,6 @@
-# Extended baseline for tests/regression.rs (extended/, no labels): shares are of the part's area,
-# deviations x its diagonal. Regenerate only for an intended change: ci/deep-check.sh --update
+# Extended baseline for tests/regression.rs (stls_collection/unannotated/, and as private/... the optional
+# stls_collection_private/unannotated/; no labels): shares are of the part's area, deviations x its diagonal.
+# Regenerate only for an intended change: ci/deep-check.sh --update
 part	triangles	groups	plane	cylinder	cone	sphere	torus	freeform	unpainted	supergroups	worst_rel	rms_rel	on	maybe	off	none	clean	typed	whole	turns	turns_truth	perimeter	perimeter_truth
 gears/stlhardwareparts_bevelgear	2.7128e4	3.51e2	2.9e1	6.4e1	1.9e2	0e0	0e0	6.8e1	0e0	7e0	9.926030288035246e-6	1.0463295979654053e-6	1.000000000000001e0	0e0	0e0	0e0	NaN	NaN	NaN	6.2272266817768035e1	NaN	3.1842566263337394e3	NaN
 gears/stlhardwareparts_gear15mm	6.02e3	8.6e1	6e0	6.5e1	0e0	0e0	0e0	1.5e1	0e0	4e0	9.935633576869089e-6	9.063973812451069e-7	9.999999999999947e-1	0e0	0e0	0e0	NaN	NaN	NaN	2.7298301556377016e1	NaN	8.861733669254237e2	NaN
@@ -18,3 +19,4 @@ gears/stlhardwareparts_ratchetinggear	8.4e2	9.3e1	6.2e1	3.1e1	0e0	0e0	0e0	0e0	0e
 gears/stlhardwareparts_ringgear	1.4632e4	3.25e2	3e0	2.42e2	0e0	0e0	0e0	8e1	0e0	1e0	8.093814639134013e-6	4.42346244438509e-7	1.0000000000000062e0	0e0	0e0	0e0	NaN	NaN	NaN	6.677727801935184e1	NaN	2.625558901691133e3	NaN
 gears/stlhardwareparts_worm	5.4292e4	1.82e2	4.1e1	4.7e1	1.8e1	0e0	5e0	7.1e1	0e0	1.5e1	5.259288943641938e-3	1.5111608926107175e-4	8.757570352527828e-1	1.0569624115801876e-1	1.8546723589188976e-2	0e0	NaN	NaN	NaN	9.661848940429624e1	NaN	2.8660784741124344e3	NaN
 gears/stlhardwareparts_wormgear	1.51084e5	9.1e2	2.55e2	9.9e1	2.9e1	2.1e1	3.97e2	1.09e2	0e0	4.4e1	1.7393699286717655e-3	1.1846022004164994e-4	5.727637018820888e-1	3.4757211866064036e-1	7.966417945727863e-2	0e0	NaN	NaN	NaN	4.851352351419098e2	NaN	4.06353308301428e3	NaN
+private/studio_bug_reports/Untessellator-report-2026-11-11T17-22-03	4.5052e4	3.1e1	1.1e1	1e1	3e0	5e0	2e0	0e0	0e0	0e0	8.264531730003235e-6	7.024567521683729e-8	1.0000000000000082e0	0e0	0e0	0e0	NaN	NaN	NaN	1.6650762803040625e1	NaN	1.236732587136933e3	NaN

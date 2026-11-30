@@ -4,3 +4,7 @@
 [submodule "stls_collection"]
 	path = stls_collection
 	url = https://github.com/romanjumper/untessellator-rs_stls_collection.git
+[submodule "stls_collection_private"]
+	path = stls_collection_private
+	url = https://github.com/romanjumper/stls_collection_private.git
+	update = none

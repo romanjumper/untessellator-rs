@@ -2,7 +2,8 @@
 # Deep CI for untessellator-rs, against two sets:
 #   - the Untessellator Gallery (the `gallery` submodule): every part scored face by face against its original STEP,
 #     against ci/gallery-baseline.tsv (tests/gallery);
-#   - the extended set (stls_collection/unannotated/, a submodule; no labels): measured like SampleBracket, against ci/extended-baseline.tsv
+#   - the extended set (stls_collection/unannotated/, a submodule, and the optional private
+#     stls_collection_private/; no labels): measured like SampleBracket, against ci/extended-baseline.tsv
 #     (tests/regression.rs, extended_against_the_baseline).
 # Minutes, not seconds: run it once a change to the painting or fitting is ready to commit, after ci/check.sh
 # passes (never while iterating: use GALLERY_ONLY then).
@@ -64,6 +65,24 @@ if [[ ! -d stls_collection/unannotated ]]; then
 fi
 git -C stls_collection log -1 --format='stls_collection at %h: %s'
 [[ -z "$(git -C stls_collection status --porcelain)" ]] || fail "stls_collection/ has local changes"
+
+step "stls_collection_private submodule (optional)"
+# private meshes (no license to publish them): fetched when this checkout may clone it, else their parts are skipped
+if [[ ! -d stls_collection_private/unannotated ]]; then
+  GIT_TERMINAL_PROMPT=0 git -c submodule.stls_collection_private.update=checkout \
+    submodule update --init stls_collection_private 2>/dev/null \
+    || { git submodule deinit -q -f stls_collection_private 2>/dev/null || true; }
+fi
+if [[ -d stls_collection_private/unannotated ]]; then
+  git -C stls_collection_private log -1 --format='stls_collection_private at %h: %s'
+  [[ -z "$(git -C stls_collection_private status --porcelain)" ]] || fail "stls_collection_private/ has local changes"
+  sha256sum --quiet -c ci/extended-private.sha256 \
+    || fail "stls_collection_private/unannotated/ differs from ci/extended-private.sha256 (if intended: sha256sum stls_collection_private/unannotated/*/*.stl > ci/extended-private.sha256)"
+  untracked=$(comm -13 <(awk '{print $2}' ci/extended-private.sha256 | sort) <(ls stls_collection_private/unannotated/*/*.stl | sort))
+  [[ -z "$untracked" ]] || fail "private files missing from ci/extended-private.sha256: $untracked"
+else
+  echo "not available (no access, or no network): its parts are skipped"
+fi
 
 step "extended set unchanged (ci/extended.sha256)"
 sha256sum --quiet -c ci/extended.sha256 || fail "stls_collection/unannotated/ differs from ci/extended.sha256 (if intended: sha256sum stls_collection/unannotated/*/*.stl > ci/extended.sha256)"

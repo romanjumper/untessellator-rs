@@ -407,26 +407,42 @@ fn no_regression_against_the_baseline() {
     );
 }
 
-/// The extended set (stls_collection/unannotated/**/*.stl, a submodule): parts with no labels, measured like SampleBracket. Slow, so ignored by a
-/// plain `cargo test`; ci/deep-check.sh runs it. Baseline: ci/extended-baseline.tsv, same rules as ci/baseline.tsv.
+/// The extended set: parts with no labels, measured like SampleBracket, from stls_collection/unannotated/ (a
+/// submodule) and, where it is checked out, stls_collection_private/unannotated/ (an optional private one, its parts
+/// named private/<set>/<stem>; without it they are neither checked nor dropped from the baseline). Slow, so ignored
+/// by a plain `cargo test`; ci/deep-check.sh runs it. Baseline: ci/extended-baseline.tsv, same rules as
+/// ci/baseline.tsv.
 #[test]
 #[ignore = "deep CI: run ci/deep-check.sh"]
 fn extended_against_the_baseline() {
     let dir = root().join("stls_collection/unannotated");
+    let private_dir = root().join("stls_collection_private/unannotated");
+    let private = private_dir.is_dir();
+    if !private {
+        println!("  note: stls_collection_private/ is not checked out: its parts are skipped");
+    }
     let mut parts: Vec<(u64, String)> = Vec::new();
-    for set in std::fs::read_dir(&dir)
-        .expect("stls_collection/unannotated/ (git submodule update --init stls_collection)")
-        .flatten()
-    {
-        let Ok(files) = std::fs::read_dir(set.path()) else {
-            continue;
-        };
-        for f in files.flatten() {
-            let p = f.path();
-            if p.extension().is_some_and(|e| e == "stl") {
-                let rel = p.strip_prefix(&dir).unwrap().with_extension("");
-                let size = f.metadata().map_or(0, |m| m.len());
-                parts.push((size, rel.to_string_lossy().into_owned()));
+    // each part's file
+    let mut files_of: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
+    let roots: Vec<(&Path, &str)> = std::iter::once((dir.as_path(), ""))
+        .chain(private.then_some((private_dir.as_path(), "private/")))
+        .collect();
+    std::fs::read_dir(&dir)
+        .expect("stls_collection/unannotated/ (git submodule update --init stls_collection)");
+    for (top, prefix) in roots {
+        for set in std::fs::read_dir(top).into_iter().flatten().flatten() {
+            let Ok(files) = std::fs::read_dir(set.path()) else {
+                continue;
+            };
+            for f in files.flatten() {
+                let p = f.path();
+                if p.extension().is_some_and(|e| e == "stl") {
+                    let rel = p.strip_prefix(top).unwrap().with_extension("");
+                    let name = format!("{prefix}{}", rel.to_string_lossy());
+                    let size = f.metadata().map_or(0, |m| m.len());
+                    parts.push((size, name.clone()));
+                    files_of.insert(name, p);
+                }
             }
         }
     }
@@ -458,8 +474,7 @@ fn extended_against_the_baseline() {
                 let Some((_, name)) = parts.get(i) else { break };
                 let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
                 let started = std::time::Instant::now();
-                let path = dir.join(format!("{name}.stl"));
-                let (row, mesh, painted, dev) = measure(name, &path);
+                let (row, mesh, painted, dev) = measure(name, &files_of[name]);
                 let seconds = started.elapsed().as_secs_f64();
                 drop(watchdog);
                 let mut bad = check_outputs(name, &mesh, &painted, &dev);
@@ -508,10 +523,21 @@ fn extended_against_the_baseline() {
             "outputs are malformed, not writing a baseline:\n{}",
             problems.join("\n")
         );
+        // without the private parts, their rows stay as they were
+        let mut rows = rows;
+        if !private {
+            rows.extend(
+                read_baseline(&path)
+                    .into_iter()
+                    .filter(|(n, _)| n.starts_with("private/")),
+            );
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+        }
         write_baseline(
             &path,
-            "# Extended baseline for tests/regression.rs (stls_collection/unannotated/, no labels): shares are of the part's area,\n\
-             # deviations x its diagonal. Regenerate only for an intended change: ci/deep-check.sh --update\n",
+            "# Extended baseline for tests/regression.rs (stls_collection/unannotated/, and as private/... the optional\n\
+             # stls_collection_private/unannotated/; no labels): shares are of the part's area, deviations x its diagonal.\n\
+             # Regenerate only for an intended change: ci/deep-check.sh --update\n",
             &rows,
         );
         println!("wrote {}", path.display());
@@ -522,12 +548,13 @@ fn extended_against_the_baseline() {
             problems.push(format!("{name}: not in the baseline"));
         }
     }
-    for name in base
-        .keys()
-        .filter(|n| !rows.iter().any(|(r, _)| r == *n) && !hints::skipped(&hints, n))
-    {
+    for name in base.keys().filter(|n| {
+        !rows.iter().any(|(r, _)| r == *n)
+            && !hints::skipped(&hints, n)
+            && (private || !n.starts_with("private/"))
+    }) {
         problems.push(format!(
-            "{name}: in the baseline but not in stls_collection/unannotated/"
+            "{name}: in the baseline but not in the extended set's files"
         ));
     }
     assert!(

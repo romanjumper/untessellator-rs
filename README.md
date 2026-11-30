@@ -287,7 +287,10 @@ original STEP. `ci/deep-check.sh` fetches it if needed, extracts the parts to `t
   `ci/extended-timing.tsv` and `ci/gallery-timing.tsv` like the test parts'.
 - **The extended set** (`stls_collection/unannotated/`, see its README for sources and licenses) is meshes with no
   CAD to compare with, in the [untessellator-rs_stls_collection](https://github.com/romanjumper/untessellator-rs_stls_collection)
-  repository, a git submodule that `ci/deep-check.sh` fetches like the gallery: 17 gears from Thingiverse, up to 151k triangles, many with involute (freeform) flanks. The ignored test
+  repository, a git submodule that `ci/deep-check.sh` fetches like the gallery, and the optional private
+  `stls_collection_private/` (meshes shared without a license to publish them, named `private/<set>/<stem>` in the
+  baseline). `ci/deep-check.sh` fetches the private one when it can and otherwise skips its parts, as does a
+  clone without access to it (`git clone --recursive` leaves it out: `update = none`): 17 gears from Thingiverse, up to 151k triangles, many with involute (freeform) flanks. The ignored test
   `extended_against_the_baseline` in `tests/regression.rs` measures them like SampleBracket (counts, deviation,
   area on the surfaces) against `ci/extended-baseline.tsv`, with the regression test's rules.
 
@@ -348,6 +351,8 @@ Deviation is × the diagonal; *on* is the area share whose group is on its surfa
 - `stls_collection/` (submodule, [untessellator-rs_stls_collection](https://github.com/romanjumper/untessellator-rs_stls_collection)):
   `unannotated/` holds gears from Thingiverse under CC BY-SA, each set with its license and source in
   `unannotated/README.md`.
+- `stls_collection_private/` (optional private submodule): meshes whose license to publish is unknown, such as the
+  one from a studio conversion report (Untessellator issue #4). They stay private until their authors agree.
 - `gallery/`: the [Untessellator Gallery](https://github.com/h0witzer/Untessellator-Gallery), a submodule with its own
   terms (ABC dataset parts).
 
