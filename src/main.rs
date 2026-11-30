@@ -186,9 +186,9 @@ fn run(
     let mut built = None;
     let mut failed = None;
     if solid {
-        match untessellator::brep::build(&mesh, &painted, stem) {
+        match untessellator::brep::build(&mesh, &painted) {
             Ok(b) => {
-                let step = write("step", b.step.as_bytes())?;
+                let step = write("step", untessellator::step::write(&b, stem).as_bytes())?;
                 let sc = dir.join(format!("{stem}.sc"));
                 built = Some((b, solidcraft::build(&step, &sc).map(|s| (sc, s))));
                 written.push(step);
@@ -243,20 +243,21 @@ fn run(
             o.turns, o.length
         );
         if let Some((b, sc)) = built {
+            let curves = b.curve_counts();
             eprintln!(
                 "solid: {}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines)",
                 bodies(b.bodies),
-                b.surface_faces,
-                b.facet_faces,
+                b.surface_faces(),
+                b.facet_faces(),
                 if b.demoted > 0 {
                     format!(" ({} faces as facets: their neighbours' surfaces miss their corners or edges)", b.demoted)
                 } else {
                     String::new()
                 },
-                b.edges,
-                b.curves[0],
-                b.curves[1],
-                b.curves[2]
+                b.edges.len(),
+                curves[0],
+                curves[1],
+                curves[2]
             );
             match sc {
                 Ok((p, summary)) => {

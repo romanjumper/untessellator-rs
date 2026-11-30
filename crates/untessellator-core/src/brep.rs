@@ -1,9 +1,9 @@
-//! A boundary representation of the painted part, written as STEP (AP214): every group on an analytic surface becomes
-//! one face on that surface, its corners where its surfaces meet and its edges along their intersections (a line or
-//! a circle where the edge is one, else a cubic B-spline through points on both surfaces: the boundary's vertices
-//! moved onto them, and more between where a chord strays from either). Facets with no trusted surface (freeform,
-//! unpainted, likely wrong) stay one planar face each, and so does a face whose corners or edges its neighbours'
-//! surfaces do not meet near the mesh: the shell is closed whenever the mesh is.
+//! A boundary representation of the painted part: every group on an analytic surface becomes one face on that
+//! surface, its corners where its surfaces meet and its edges along their intersections (a line or a circle where
+//! the edge is one, else a cubic B-spline through points on both surfaces: the boundary's vertices moved onto them,
+//! and more between where a chord strays from either). Facets with no trusted surface (freeform, unpainted, likely
+//! wrong) stay one planar face each, and so does a face whose corners or edges its neighbours' surfaces do not meet
+//! near the mesh: the shell is closed whenever the mesh is. Math only: untessellator-export writes it as STEP.
 
 use crate::deviation::Verdict;
 use crate::geom::*;
@@ -11,20 +11,119 @@ use crate::mesh::Mesh;
 use crate::paint::Painted;
 use crate::surface::Surface;
 use std::collections::HashMap;
-use std::fmt::Write;
 
-/// What was built, and the STEP text.
+/// The solid: its bodies' faces, their edges and those edges' end vertices, every curve and surface with its
+/// placement (as STEP gives them: a frame's reference direction square to its axis).
 pub struct Brep {
-    pub step: String,
+    /// The distance within which its vertices, edges and faces meet.
+    pub tolerance: f64,
     pub bodies: usize,
-    /// Faces on an analytic surface, and planar facets.
-    pub surface_faces: usize,
-    pub facet_faces: usize,
+    pub vertices: Vec<V3>,
+    pub edges: Vec<Edge>,
+    pub faces: Vec<Face>,
     /// Faces on a surface left as facets because their neighbours' surfaces do not meet them near the mesh.
     pub demoted: usize,
-    pub edges: usize,
+}
+
+/// An edge from one vertex to another (they are the same on a closed one) along its curve.
+pub struct Edge {
+    pub start: usize,
+    pub end: usize,
+    pub curve: EdgeCurve,
+}
+
+/// An edge's curve, run from its start to its end.
+pub enum EdgeCurve {
+    /// From `origin` along the unit `dir`, `length` long.
+    Line { origin: V3, dir: V3, length: f64 },
+    /// Round `frame.axis` from `frame.ref_dir`.
+    Circle { frame: Frame, radius: f64 },
+    /// Clamped, non-rational; `knots` in full (each repeated as many times as it counts).
+    BSpline {
+        degree: usize,
+        control: Vec<V3>,
+        knots: Vec<f64>,
+    },
+}
+
+/// A face: its surface, whether its normal points out of the body (`same_sense`) or in, its boundary loops of
+/// (edge, run forward), and its body.
+pub struct Face {
+    pub surface: FaceSurface,
+    pub same_sense: bool,
+    pub loops: Vec<Vec<(usize, bool)>>,
+    pub body: usize,
+    /// The fitted surface it lies on; None: a planar facet of the mesh.
+    pub fit: Option<Surface>,
+}
+
+/// A face's surface placed by its frame (axis: a plane's normal, a cylinder's, cone's or torus's axis).
+pub enum FaceSurface {
+    Plane {
+        frame: Frame,
+    },
+    Cylinder {
+        frame: Frame,
+        radius: f64,
+    },
+    /// Its radius where the frame's origin is, and its half angle.
+    Cone {
+        frame: Frame,
+        radius: f64,
+        half_angle: f64,
+    },
+    Sphere {
+        frame: Frame,
+        radius: f64,
+    },
+    Torus {
+        frame: Frame,
+        major: f64,
+        minor: f64,
+    },
+}
+
+/// A right-handed placement: its origin, unit axis, and unit reference direction square to the axis.
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub origin: V3,
+    pub axis: V3,
+    pub ref_dir: V3,
+}
+
+impl Frame {
+    /// At `origin` round `axis`, the reference direction `toward` made square to it.
+    pub fn new(origin: V3, axis: V3, toward: V3) -> Frame {
+        let ref_dir = normalize(sub(toward, scale(axis, dot(toward, axis))));
+        Frame {
+            origin,
+            axis,
+            ref_dir,
+        }
+    }
+}
+
+impl Brep {
+    /// Faces on an analytic surface.
+    pub fn surface_faces(&self) -> usize {
+        self.faces.iter().filter(|f| f.fit.is_some()).count()
+    }
+    /// Faces left as planar facets of the mesh.
+    pub fn facet_faces(&self) -> usize {
+        self.faces.len() - self.surface_faces()
+    }
     /// Edges as lines, circles and B-splines.
-    pub curves: [usize; 3],
+    pub fn curve_counts(&self) -> [usize; 3] {
+        let mut c = [0; 3];
+        for e in &self.edges {
+            c[match e.curve {
+                EdgeCurve::Line { .. } => 0,
+                EdgeCurve::Circle { .. } => 1,
+                EdgeCurve::BSpline { .. } => 2,
+            }] += 1;
+        }
+        c
+    }
 }
 
 const NONE: usize = usize::MAX;
@@ -55,7 +154,7 @@ struct Layout {
 }
 
 /// The B-rep of a closed, consistently oriented mesh; an error names what is wrong with one that is not.
-pub fn build(mesh: &Mesh, painted: &Painted, name: &str) -> Result<Brep, String> {
+pub fn build(mesh: &Mesh, painted: &Painted) -> Result<Brep, String> {
     let (verts, mut tv, src) = weld(mesh);
     if tv.is_empty() {
         return Err("the mesh has no facets with area".into());
@@ -141,8 +240,7 @@ pub fn build(mesh: &Mesh, painted: &Painted, name: &str) -> Result<Brep, String>
             }
         }
     };
-    Ok(write_step(
-        name,
+    Ok(assemble(
         tol,
         &tv,
         &body,
@@ -355,8 +453,9 @@ fn lay_out(
     }))
 }
 
-fn write_step(
-    name: &str,
+/// The solid from its layout: each edge's curve and each face's surface placed, the vertices numbered as the edges
+/// first reach them.
+fn assemble(
     tol: f64,
     tv: &[[u32; 3]],
     body: &[usize],
@@ -364,25 +463,22 @@ fn write_step(
     l: Layout,
     demoted: usize,
 ) -> Brep {
-    let mut w = Step::default();
-    let ctx = w.header(name, tol);
-    let mut vertex_ent = HashMap::new();
-    let mut curves = [0; 3];
-    let mut edge_ent = Vec::with_capacity(l.edges.len());
+    let mut vertex_of = HashMap::new();
+    let mut vertices = Vec::new();
+    let mut edges = Vec::with_capacity(l.edges.len());
     for (((p, &(va, vb)), k), on) in l.edges.iter().zip(&l.ends).zip(&l.known).zip(&l.on) {
-        let mut vx = |w: &mut Step, v: usize| {
-            *vertex_ent.entry(v).or_insert_with(|| {
-                let c = w.point(l.pos[v]);
-                w.add(format!("VERTEX_POINT('',#{c})"))
+        let mut vx = |v: usize| {
+            *vertex_of.entry(v).or_insert_with(|| {
+                vertices.push(l.pos[v]);
+                vertices.len() - 1
             })
         };
-        let (a, b) = (vx(&mut w, va), vx(&mut w, vb));
-        let (curve, kind) = match k {
-            Some(k) => w.known(k, p),
-            None => w.curve(p, on.as_ref(), tol),
+        let (start, end) = (vx(va), vx(vb));
+        let curve = match k {
+            Some(k) => known_curve(k, p),
+            None => curve_through(p, on.as_ref(), tol),
         };
-        curves[kind] += 1;
-        edge_ent.push(w.add(format!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)")));
+        edges.push(Edge { start, end, curve });
     }
     let nf = l.surfaces.len();
     let mut tris_of: Vec<Vec<usize>> = vec![Vec::new(); nf];
@@ -390,10 +486,9 @@ fn write_step(
         tris_of[f].push(t);
     }
     let corners = |t: usize| tv[t].map(|i| l.pos[i as usize]);
-    let mut shells: Vec<Vec<usize>> = vec![Vec::new(); bodies];
-    let mut facet_faces = 0;
+    let mut faces = Vec::with_capacity(nf);
     for f in 0..nf {
-        let (surf, sense) = match l.surfaces[f] {
+        let (surface, same_sense) = match l.surfaces[f] {
             Some(s) => {
                 let along: f64 = tris_of[f]
                     .iter()
@@ -406,61 +501,29 @@ fn write_step(
                     })
                     .sum();
                 let pts: Vec<V3> = tris_of[f].iter().flat_map(|&t| corners(t)).collect();
-                (w.surface(&s, &pts), along >= 0.0)
+                (placed(&s, &pts), along >= 0.0)
             }
             None => {
-                facet_faces += 1;
                 let [a, b, c] = corners(tris_of[f][0]);
-                let pl = w.placement(a, normalize(cross(sub(b, a), sub(c, a))), sub(b, a));
-                (w.add(format!("PLANE('',#{pl})")), true)
+                let frame = Frame::new(a, normalize(cross(sub(b, a), sub(c, a))), sub(b, a));
+                (FaceSurface::Plane { frame }, true)
             }
         };
-        let mut bounds = Vec::new();
-        for lp in &l.loops[f] {
-            let oes: Vec<String> = lp
-                .iter()
-                .map(|&(e, fw)| {
-                    format!(
-                        "#{}",
-                        w.add(format!("ORIENTED_EDGE('',*,*,#{},{})", edge_ent[e], b(fw)))
-                    )
-                })
-                .collect();
-            let lp = w.add(format!("EDGE_LOOP('',({}))", oes.join(",")));
-            bounds.push(format!("#{}", w.add(format!("FACE_BOUND('',#{lp},.T.)"))));
-        }
-        let af = w.add(format!(
-            "ADVANCED_FACE('',({}),#{surf},{})",
-            bounds.join(","),
-            b(sense)
-        ));
-        shells[body[tris_of[f][0]]].push(af);
+        faces.push(Face {
+            surface,
+            same_sense,
+            loops: l.loops[f].clone(),
+            body: body[tris_of[f][0]],
+            fit: l.surfaces[f],
+        });
     }
-    let solids: Vec<String> = shells
-        .iter()
-        .map(|s| {
-            let list: Vec<String> = s.iter().map(|f| format!("#{f}")).collect();
-            let sh = w.add(format!("CLOSED_SHELL('',({}))", list.join(",")));
-            format!("#{}", w.add(format!("MANIFOLD_SOLID_BREP('',#{sh})")))
-        })
-        .collect();
-    w.footer(ctx, &solids);
     Brep {
-        step: w.text,
+        tolerance: tol,
         bodies,
-        surface_faces: nf - facet_faces,
-        facet_faces,
+        vertices,
+        edges,
+        faces,
         demoted,
-        edges: l.edges.len(),
-        curves,
-    }
-}
-
-fn b(v: bool) -> &'static str {
-    if v {
-        ".T."
-    } else {
-        ".F."
     }
 }
 
@@ -828,288 +891,185 @@ fn refine(p: &[V3], on: &[Surface; 2], tol: f64) -> Option<Vec<V3>> {
     Some(out)
 }
 
-#[derive(Default)]
-struct Step {
-    text: String,
-    n: usize,
-    /// The product's shape, which the representation is linked to.
-    pds: usize,
+/// A fitted surface placed: a cone at the face's mean height above its apex (`pts`: the face's points), where its
+/// radius is.
+fn placed(s: &Surface, pts: &[V3]) -> FaceSurface {
+    match *s {
+        Surface::Plane { origin, normal } => FaceSurface::Plane {
+            frame: Frame::new(origin, normal, perp(normal)),
+        },
+        Surface::Cylinder {
+            axis,
+            point,
+            radius,
+        } => FaceSurface::Cylinder {
+            frame: Frame::new(point, axis, perp(axis)),
+            radius,
+        },
+        Surface::Cone {
+            axis,
+            apex,
+            half_angle,
+        } => {
+            let h =
+                pts.iter().map(|&p| dot(sub(p, apex), axis)).sum::<f64>() / pts.len().max(1) as f64;
+            FaceSurface::Cone {
+                frame: Frame::new(add(apex, scale(axis, h)), axis, perp(axis)),
+                radius: h * half_angle.tan(),
+                half_angle,
+            }
+        }
+        Surface::Sphere { center, radius } => FaceSurface::Sphere {
+            frame: Frame::new(center, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            radius,
+        },
+        Surface::Torus {
+            axis,
+            center,
+            major,
+            minor,
+        } => FaceSurface::Torus {
+            frame: Frame::new(center, axis, perp(axis)),
+            major,
+            minor,
+        },
+    }
 }
 
-impl Step {
-    fn add(&mut self, e: String) -> usize {
-        self.n += 1;
-        let _ = writeln!(self.text, "#{}={};", self.n, e);
-        self.n
-    }
-    fn point(&mut self, p: V3) -> usize {
-        self.add(format!(
-            "CARTESIAN_POINT('',({},{},{}))",
-            r(p[0]),
-            r(p[1]),
-            r(p[2])
-        ))
-    }
-    fn dir(&mut self, d: V3) -> usize {
-        self.add(format!(
-            "DIRECTION('',({},{},{}))",
-            r(d[0]),
-            r(d[1]),
-            r(d[2])
-        ))
-    }
-    fn placement(&mut self, at: V3, axis: V3, refd: V3) -> usize {
-        let refd = normalize(sub(refd, scale(axis, dot(refd, axis))));
-        let (p, a, x) = (self.point(at), self.dir(axis), self.dir(refd));
-        self.add(format!("AXIS2_PLACEMENT_3D('',#{p},#{a},#{x})"))
-    }
-
-    /// The header and the product and context entities; returns the representation context.
-    fn header(&mut self, name: &str, tol: f64) -> usize {
-        let name: String = name
-            .chars()
-            .filter(|c| c.is_ascii_graphic() && *c != '\'' && *c != '\\')
-            .collect();
-        let _ = write!(
-            self.text,
-            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('untessellator B-rep'),'2;1');\n\
-             FILE_NAME('{name}.step','',(''),(''),'untessellator','untessellator','');\n\
-             FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n"
-        );
-        let app = self.add("APPLICATION_CONTEXT('automotive design')".into());
-        self.add(format!(
-            "APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"
-        ));
-        let pc = self.add(format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
-        let pdc = self.add(format!(
-            "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
-        ));
-        let prod = self.add(format!("PRODUCT('{name}','{name}','',(#{pc}))"));
-        let pdf = self.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{prod})"));
-        let pd = self.add(format!("PRODUCT_DEFINITION('design','',#{pdf},#{pdc})"));
-        let pds = self.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{pd})"));
-        let len = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into());
-        let ang = self.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))".into());
-        let sol = self.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())".into());
-        let unc = self.add(format!(
-            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{len},'distance_accuracy_value','confusion accuracy')",
-            r(tol)
-        ));
-        let ctx = self.add(format!(
-            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc}))\
-             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{len},#{ang},#{sol}))REPRESENTATION_CONTEXT('3D','3D'))"
-        ));
-        // the product's shape is linked in footer, once the solids are known
-        self.pds = pds;
-        ctx
-    }
-
-    fn footer(&mut self, ctx: usize, solids: &[String]) {
-        let origin = self.placement([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-        let rep = self.add(format!(
-            "ADVANCED_BREP_SHAPE_REPRESENTATION('',({},#{origin}),#{ctx})",
-            solids.join(",")
-        ));
-        let pds = self.pds;
-        self.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
-        self.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
-    }
-
-    fn surface(&mut self, s: &Surface, pts: &[V3]) -> usize {
-        match *s {
-            Surface::Plane { origin, normal } => {
-                let pl = self.placement(origin, normal, perp(normal));
-                self.add(format!("PLANE('',#{pl})"))
-            }
-            Surface::Cylinder {
-                axis,
-                point,
-                radius,
-            } => {
-                let pl = self.placement(point, axis, perp(axis));
-                self.add(format!("CYLINDRICAL_SURFACE('',#{pl},{})", r(radius)))
-            }
-            Surface::Cone {
-                axis,
-                apex,
-                half_angle,
-            } => {
-                // placed at the face's mean height above the apex, where its radius is
-                let h = pts.iter().map(|&p| dot(sub(p, apex), axis)).sum::<f64>()
-                    / pts.len().max(1) as f64;
-                let pl = self.placement(add(apex, scale(axis, h)), axis, perp(axis));
-                self.add(format!(
-                    "CONICAL_SURFACE('',#{pl},{},{})",
-                    r(h * half_angle.tan()),
-                    r(half_angle)
-                ))
-            }
-            Surface::Sphere { center, radius } => {
-                let pl = self.placement(center, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-                self.add(format!("SPHERICAL_SURFACE('',#{pl},{})", r(radius)))
-            }
-            Surface::Torus {
-                axis,
-                center,
-                major,
-                minor,
-            } => {
-                let pl = self.placement(center, axis, perp(axis));
-                self.add(format!(
-                    "TOROIDAL_SURFACE('',#{pl},{},{})",
-                    r(major),
-                    r(minor)
-                ))
-            }
-        }
-    }
-
-    /// A known line or circle, run the way `p` goes along it, through both its end vertices exactly (they are on
-    /// it to the tolerance; a reader checks a vertex's gap to its edge against its own, smaller one).
-    fn known(&mut self, k: &Curve, p: &[V3]) -> (usize, usize) {
-        let (a, z) = (p[0], p[p.len() - 1]);
-        match *k {
-            Curve::Line { dir, .. } => {
-                let len = norm(sub(z, a));
-                let d = if len > 0.0 {
-                    scale(sub(z, a), 1.0 / len)
-                } else {
-                    dir
-                };
-                let (pa, dir) = (self.point(a), self.dir(d));
-                let v = self.add(format!(
-                    "VECTOR('',#{dir},{})",
-                    r(norm(sub(z, a)).max(1e-12))
-                ));
-                (self.add(format!("LINE('',#{pa},#{v})")), 0)
-            }
-            Curve::Circle {
-                centre,
-                axis,
-                radius,
-            } => {
-                // an arc: the circle through its ends and its middle, on the known one
-                let mid = if p.len() >= 3 {
-                    p[p.len() / 2]
-                } else {
-                    k.project(scale(add(a, z), 0.5))
-                };
-                let (centre, axis, radius) = match circle(a, mid, z) {
-                    Some((c, n, r)) if a != z && dot(n, axis).abs() > 0.5 => {
-                        (c, if dot(n, axis) >= 0.0 { n } else { neg(n) }, r)
-                    }
-                    _ => (centre, axis, radius),
-                };
-                let turn: f64 = p
-                    .windows(2)
-                    .map(|w| dot(cross(sub(w[0], centre), sub(w[1], centre)), axis))
-                    .sum();
-                let ax = if turn >= 0.0 { axis } else { neg(axis) };
-                let pl = self.placement(centre, ax, sub(p[0], centre));
-                (self.add(format!("CIRCLE('',#{pl},{})", r(radius))), 1)
-            }
-        }
-    }
-
-    /// The curve through `p` in order: a line or a circle when every point is within `tol` of one, else a cubic
-    /// B-spline through them. Returns it and its kind (0 line, 1 circle, 2 B-spline).
-    fn curve(&mut self, p: &[V3], on: Option<&[Surface; 2]>, tol: f64) -> (usize, usize) {
-        let (a, z) = (p[0], p[p.len() - 1]);
-        let d = sub(z, a);
-        let len = norm(d);
-        if len > tol && p.iter().all(|&q| norm(cross(sub(q, a), d)) / len <= tol) {
-            let (pa, dir) = (self.point(a), self.dir(scale(d, 1.0 / len)));
-            let v = self.add(format!("VECTOR('',#{dir},{})", r(len)));
-            return (self.add(format!("LINE('',#{pa},#{v})")), 0);
-        }
-        if p.len() >= 3 {
-            let n = p.len() - 1;
-            let closed = len <= tol;
-            let (i, j) = if closed {
-                (n / 3, 2 * n / 3)
+/// A known line or circle, run the way `p` goes along it, through both its end vertices exactly (they are on it to
+/// the tolerance; a reader checks a vertex's gap to its edge against its own, smaller one).
+fn known_curve(k: &Curve, p: &[V3]) -> EdgeCurve {
+    let (a, z) = (p[0], p[p.len() - 1]);
+    match *k {
+        Curve::Line { dir, .. } => {
+            let len = norm(sub(z, a));
+            let d = if len > 0.0 {
+                scale(sub(z, a), 1.0 / len)
             } else {
-                (n / 2, n)
+                dir
             };
-            if let Some((c, ax, rad)) = circle(p[0], p[i], p[j]) {
-                let fits = p.iter().all(|&q| {
-                    dot(sub(q, c), ax).abs() <= tol && (norm(sub(q, c)) - rad).abs() <= tol
-                });
-                // and turns one way: every step goes round the axis the same way
-                let one_way = p
-                    .windows(2)
-                    .all(|w| dot(cross(sub(w[0], c), sub(w[1], c)), ax) > 0.0);
-                if fits && one_way && i > 0 && j > i {
-                    let pl = self.placement(c, ax, sub(p[0], c));
-                    return (self.add(format!("CIRCLE('',#{pl},{})", r(rad))), 1);
-                }
+            EdgeCurve::Line {
+                origin: a,
+                dir: d,
+                length: len.max(1e-12),
             }
         }
-        (self.bspline(p, on, tol), 2)
+        Curve::Circle {
+            centre,
+            axis,
+            radius,
+        } => {
+            // an arc: the circle through its ends and its middle, on the known one
+            let mid = if p.len() >= 3 {
+                p[p.len() / 2]
+            } else {
+                k.project(scale(add(a, z), 0.5))
+            };
+            let (centre, axis, radius) = match circle(a, mid, z) {
+                Some((c, n, r)) if a != z && dot(n, axis).abs() > 0.5 => {
+                    (c, if dot(n, axis) >= 0.0 { n } else { neg(n) }, r)
+                }
+                _ => (centre, axis, radius),
+            };
+            let turn: f64 = p
+                .windows(2)
+                .map(|w| dot(cross(sub(w[0], centre), sub(w[1], centre)), axis))
+                .sum();
+            let ax = if turn >= 0.0 { axis } else { neg(axis) };
+            EdgeCurve::Circle {
+                frame: Frame::new(centre, ax, sub(p[0], centre)),
+                radius,
+            }
+        }
     }
+}
 
-    /// The cubic (or lower) B-spline through every point, at chord-length parameters with knots by averaging (The
-    /// NURBS Book 9.8).
-    fn bspline(&mut self, p: &[V3], on: Option<&[Surface; 2]>, tol: f64) -> usize {
-        let n = p.len();
-        let deg = 3.min(n - 1);
-        let mut t = vec![0.0; n];
-        for k in 1..n {
-            t[k] = t[k - 1] + norm(sub(p[k], p[k - 1])).max(1e-300);
-        }
-        let total = t[n - 1];
-        t.iter_mut().for_each(|v| *v /= total);
-        let mut knots = vec![0.0; deg + 1];
-        for j in 1..n - deg {
-            knots.push(t[j..j + deg].iter().sum::<f64>() / deg as f64);
-        }
-        knots.extend(std::iter::repeat_n(1.0, deg + 1));
-        // the cubic where it stays on both surfaces between its points (it can swing out where they bunch up)
-        let ctrl = if deg <= 1 {
-            Some(p.to_vec())
+/// The curve through `p` in order: a line or a circle when every point is within `tol` of one, else a cubic
+/// B-spline through them.
+fn curve_through(p: &[V3], on: Option<&[Surface; 2]>, tol: f64) -> EdgeCurve {
+    let (a, z) = (p[0], p[p.len() - 1]);
+    let d = sub(z, a);
+    let len = norm(d);
+    if len > tol && p.iter().all(|&q| norm(cross(sub(q, a), d)) / len <= tol) {
+        return EdgeCurve::Line {
+            origin: a,
+            dir: scale(d, 1.0 / len),
+            length: len,
+        };
+    }
+    if p.len() >= 3 {
+        let n = p.len() - 1;
+        let closed = len <= tol;
+        let (i, j) = if closed {
+            (n / 3, 2 * n / 3)
         } else {
-            interpolate(&knots, deg, &t, p).filter(|c| {
-                on.is_none_or(|on| {
-                    t.windows(2).all(|w| {
-                        let q = eval(&knots, deg, c, 0.5 * (w[0] + w[1]));
-                        on.iter().all(|f| f.distance(q).abs() <= tol)
-                    })
+            (n / 2, n)
+        };
+        if let Some((c, ax, rad)) = circle(p[0], p[i], p[j]) {
+            let fits = p
+                .iter()
+                .all(|&q| dot(sub(q, c), ax).abs() <= tol && (norm(sub(q, c)) - rad).abs() <= tol);
+            // and turns one way: every step goes round the axis the same way
+            let one_way = p
+                .windows(2)
+                .all(|w| dot(cross(sub(w[0], c), sub(w[1], c)), ax) > 0.0);
+            if fits && one_way && i > 0 && j > i {
+                return EdgeCurve::Circle {
+                    frame: Frame::new(c, ax, sub(p[0], c)),
+                    radius: rad,
+                };
+            }
+        }
+    }
+    bspline(p, on, tol)
+}
+
+/// The cubic (or lower) B-spline through every point, at chord-length parameters with knots by averaging (The NURBS
+/// Book 9.8).
+fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64) -> EdgeCurve {
+    let n = p.len();
+    let deg = 3.min(n - 1);
+    let mut t = vec![0.0; n];
+    for k in 1..n {
+        t[k] = t[k - 1] + norm(sub(p[k], p[k - 1])).max(1e-300);
+    }
+    let total = t[n - 1];
+    t.iter_mut().for_each(|v| *v /= total);
+    let mut knots = vec![0.0; deg + 1];
+    for j in 1..n - deg {
+        knots.push(t[j..j + deg].iter().sum::<f64>() / deg as f64);
+    }
+    knots.extend(std::iter::repeat_n(1.0, deg + 1));
+    // the cubic where it stays on both surfaces between its points (it can swing out where they bunch up)
+    let ctrl = if deg <= 1 {
+        Some(p.to_vec())
+    } else {
+        interpolate(&knots, deg, &t, p).filter(|c| {
+            on.is_none_or(|on| {
+                t.windows(2).all(|w| {
+                    let q = eval(&knots, deg, c, 0.5 * (w[0] + w[1]));
+                    on.iter().all(|f| f.distance(q).abs() <= tol)
                 })
             })
-        };
-        match ctrl {
-            Some(c) => self.bspline_entity(deg, &c, &knots),
-            // a singular system, or a cubic that strays: the polyline through them, as close as the points are
-            None => {
-                let mut knots = vec![0.0];
-                knots.extend(t.iter().copied());
-                knots.push(1.0);
-                self.bspline_entity(1, p, &knots)
+        })
+    };
+    match ctrl {
+        Some(control) => EdgeCurve::BSpline {
+            degree: deg,
+            control,
+            knots,
+        },
+        // a singular system, or a cubic that strays: the polyline through them, as close as the points are
+        None => {
+            let mut knots = vec![0.0];
+            knots.extend(t.iter().copied());
+            knots.push(1.0);
+            EdgeCurve::BSpline {
+                degree: 1,
+                control: p.to_vec(),
+                knots,
             }
         }
-    }
-
-    fn bspline_entity(&mut self, deg: usize, ctrl: &[V3], knots: &[f64]) -> usize {
-        let pts: Vec<String> = ctrl
-            .iter()
-            .map(|&c| format!("#{}", self.point(c)))
-            .collect();
-        let (mut mult, mut uniq): (Vec<usize>, Vec<f64>) = (vec![], vec![]);
-        for &k in knots {
-            if uniq.last() == Some(&k) {
-                *mult.last_mut().unwrap() += 1;
-            } else {
-                uniq.push(k);
-                mult.push(1);
-            }
-        }
-        let mult: Vec<String> = mult.iter().map(|m| m.to_string()).collect();
-        let uniq: Vec<String> = uniq.iter().map(|&k| r(k)).collect();
-        self.add(format!(
-            "B_SPLINE_CURVE_WITH_KNOTS('',{deg},({}),.UNSPECIFIED.,.F.,.F.,({}),({}),.UNSPECIFIED.)",
-            pts.join(","),
-            mult.join(","),
-            uniq.join(",")
-        ))
     }
 }
 
@@ -1211,15 +1171,6 @@ fn circle(a: V3, b: V3, c: V3) -> Option<(V3, V3, f64)> {
     );
     let centre = add(a, off);
     Some((centre, scale(n, 1.0 / nn.sqrt()), norm(off)))
-}
-
-/// A STEP real: always with a decimal point.
-fn r(x: f64) -> String {
-    if x == 0.0 {
-        "0.".into()
-    } else {
-        format!("{x:.15E}")
-    }
 }
 
 /// A line or a circle where two surfaces meet.

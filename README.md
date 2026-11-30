@@ -7,6 +7,25 @@ labelled freeform.
 It is a port of the geometry in the [Untessellator studio](https://github.com/h0witzer/Untessellator)'s JavaScript,
 without its learned models, and adds a STEP solid output. No dependencies beyond the Rust standard library.
 
+## Crates
+
+A Cargo workspace of four crates:
+
+| Crate | What it holds |
+|---|---|
+| `untessellator-core` (`crates/untessellator-core`) | The math only, no files or processes: painting, fitting, supergroups, freeform forms, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). Builds for WebAssembly. |
+| `untessellator-export` (`crates/untessellator-export`) | The file formats: STL in (`stl`); out the JSON report, GLB and HTML viewer (`report`) and the solid as STEP AP214 (`step`). Builds for WebAssembly. |
+| `untessellator-solidcraft` (`crates/untessellator-solidcraft`) | `solidcraft-cli`: builds a STEP solid in SolidCraft and reads back its measure. |
+| `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate`, and a library re-exporting the other three (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
+
+A program that only paints and fits depends on `untessellator-core` alone:
+
+```rust
+let mesh = untessellator_core::mesh::Mesh::new(positions); // 9 numbers per triangle
+let painted = untessellator_core::paint::auto_paint(&mesh, &mut |_, _| {});
+let solid = untessellator_core::brep::build(&mesh, &painted)?; // and untessellator_export::step::write(&solid, name)
+```
+
 ## Use
 
 ```sh
@@ -44,7 +63,8 @@ see [Solid output](#solid-output).
 ## Solid output
 
 `untessellator --solid part.stl` writes `part.step` (AP214) beside the report: the painted part as a B-rep solid
-(`brep.rs`), its uncertainty the painting's tolerance.
+(`untessellator-core`'s `brep.rs` builds the model, `untessellator-export`'s `step.rs` writes it), its uncertainty
+the painting's tolerance.
 
 - **Faces.** Every group on an analytic surface (plane, cylinder, cone, sphere, torus), doubtful or exact, becomes
   one face on that surface per connected piece; members of a supergroup stay separate faces. Facets with no trusted
@@ -127,9 +147,11 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 
 ## What is ported
 
+In `crates/untessellator-core/src/` unless said:
+
 | Rust | From (Untessellator `js/`) |
 |---|---|
-| `stl.rs`: binary and ASCII STL loading | |
+| `stl.rs` (untessellator-export): binary and ASCII STL loading | |
 | `geom.rs`: vectors, small linear solves, a direction square to another | `meshCore.js`, `gaussMap.js` |
 | `mesh.rs`: welding, edge pairing, dihedral adjacency, facet curvature, the tolerance | `meshCore.js`, `bodies.js` (`pairEdges`), `curvature.js` |
 | `surface.rs`: the analytic surfaces: distance, normal, type | `regionGrow.js` (`surfaceEval`) |
@@ -141,11 +163,13 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 | `freeform.rs`: freeform groups as B-spline forms: extrusion, ruled and patch fitted; revolution a stub | (not in the studio) |
 | `refine.rs`: boundary facets (or a whole group) given back to the neighbours they lie on; the simplest exact type; freeform regions regrown; slivers adopted; doubtful and surfaceless groups split into exact pieces; facets given to an extrusion | (not in the studio) |
 | `smooth.rs`: the outline's length and turning, and the pass that smooths it | (not in the studio) |
-| `export.rs`: the GLB, the JSON report and the viewer | `studio/` (the viewer) |
+| `report.rs` (untessellator-export): the GLB, the JSON report and the viewer | `studio/` (the viewer) |
 | `par.rs`: work spread over the cores, gathered in order | (not in the studio) |
 | `validate.rs`: bugs and warnings besides deviation (`untessellator-validate`) | (not in the studio) |
-| `brep.rs`: the painted part as a STEP solid (`--solid`) | (not in the studio) |
-| `main.rs`, `bin/validate.rs`: the two command-line tools | |
+| `brep.rs`: the painted part as a B-rep solid (`--solid`) | (not in the studio) |
+| `step.rs` (untessellator-export): the solid as STEP AP214 | (not in the studio) |
+| `lib.rs` (untessellator-solidcraft): `solidcraft-cli` run and read | (not in the studio) |
+| `src/main.rs`, `src/bin/validate.rs` (untessellator, the root): the two command-line tools | |
 
 ## Differences from the studio
 

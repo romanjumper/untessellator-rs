@@ -5,7 +5,7 @@ Instructions for coding agents (and people) changing this repository.
 ## The rule: run CI before every push
 
 **Before any `git push`, run `ci/check.sh` on the exact commit being pushed, and push only if it ends with
-`CI passed`.** No exceptions for "small" or "docs-only" changes that touch `src/`, `tests/`, `ci/` or `testdata/`.
+`CI passed`.** No exceptions for "small" or "docs-only" changes that touch `src/`, `crates/`, `tests/`, `ci/` or `testdata/`.
 
 ```sh
 ci/check.sh            # full gate, about a minute
@@ -17,6 +17,21 @@ ci/check.sh --quick    # skips the CLI end-to-end step; fine while iterating, ne
 - If it fails, fix the cause. Do not push and do not weaken the gate to get it through.
 - When reporting a push, say that `ci/check.sh` passed and paste its last lines; if you could not run it, say so
   and do not push.
+
+## The crates
+
+A workspace (see README, Crates); keep each to its part:
+- `crates/untessellator-core`: math only. No files, processes, clocks or output; the one environment variable it
+  reads is `UNTESSELLATOR_THREADS` (`par.rs`). It depends on nothing. The solid is a model here (`brep::Brep`), never
+  text.
+- `crates/untessellator-export`: the file formats, on top of the core: STL in, report JSON, GLB, viewer HTML and
+  STEP out. It reads and writes no file but through `stl::load`; it runs no process.
+- `crates/untessellator-solidcraft`: running `solidcraft-cli` and reading what it prints. It depends on neither.
+- the root `untessellator`: the command-line tools (argument parsing, files, progress, summaries) and the re-exporting
+  library; the tests, the example and the CI scripts live here.
+
+A refactor across them changes no output: run every part through the CLI before and after (with `--solid`) and
+compare the files; only the report's `seconds` may differ.
 
 ## Test tiers: shortest first
 
@@ -56,11 +71,11 @@ again to get a slower change through. They are rewritten with the baselines (`UP
 
 1. `testdata/` matches `ci/testdata.sha256`: the test meshes and their truth labels are unchanged.
 2. `cargo fmt --check`.
-3. A release build of everything with warnings as errors.
-   - The library built for WebAssembly (`wasm32-unknown-unknown`, `wasm32-wasip1`; `rustup target add` them), and
+3. A release build of the whole workspace with warnings as errors.
+   - `untessellator-core` and `untessellator-export` built for WebAssembly (`wasm32-unknown-unknown`, `wasm32-wasip1`; `rustup target add` them), and
      `examples/paint_summary.rs` run under Node's WASI (`ci/wasi-run.mjs`) with threads asked for that WASI cannot
-     start: it must print what it prints natively. Keep the library free of anything WebAssembly lacks (threads that
-     must start, files, clocks, environment) outside `par.rs`, `stl::load` and the CLI.
+     start: it must print what it prints natively. Keep those two crates free of anything WebAssembly lacks (threads
+     that must start, files, clocks, environment) outside `par.rs` and `stl::load`.
 4. Clippy, report only.
 5. The tests, shortest first, stopping at the first failing group:
    - unit tests, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/freeform.rs`,
@@ -78,7 +93,7 @@ surface tolerance. The outline outranks precision: a shorter or smoother outline
 micrometre less deviation, because a long or jagged outline is a worse face for an export. When a change trades
 the two, prefer the outline.
 
-`smooth::outline` (`src/smooth.rs`) measures it, and every baseline has both numbers (lower is better; a rise
+`smooth::outline` (`crates/untessellator-core/src/smooth.rs`) measures it, and every baseline has both numbers (lower is better; a rise
 fails), with the true faces' as the target for labelled parts (`*_truth`):
 - `perimeter`: the length of the boundary between groups (each edge between two groups once: half the sum of the
   groups' perimeters).
@@ -128,8 +143,8 @@ with the parts to review (not face for face, or with area off its surfaces). The
 extended set (`stls_collection/unannotated/`, meshes without CAD) like SampleBracket, against `ci/extended-baseline.tsv`. It takes
 about 7 minutes, so it is not part of `ci/check.sh`.
 
-- Run it once a change to the painting or fitting (`src/paint.rs`, `src/grow.rs`, `src/fit.rs`, `src/surface.rs`,
-  `src/mesh.rs`, and the passes they call) is ready to commit, after `ci/check.sh` passes; not while iterating. It
+- Run it once a change to the painting or fitting (`paint.rs`, `grow.rs`, `fit.rs`, `surface.rs`, `mesh.rs` in
+  `crates/untessellator-core/src/`, and the passes they call) is ready to commit, after `ci/check.sh` passes; not while iterating. It
   must end with `Deep CI passed`. It runs the extended set first, then the gallery.
 - Both baselines follow the same rules as `ci/baseline.tsv`: never edit it by hand, regenerate it
   (`ci/deep-check.sh --update`) only for an intended change, commit it with that change, and get the user's
