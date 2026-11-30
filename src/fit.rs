@@ -61,6 +61,8 @@ pub struct Gather {
     pub vwsum: f64,
     /// Median |k1| over the region: the torus fitter's tube-radius hint.
     pub kmajor: Option<f64>,
+    /// What a cone fit needs whatever the axis: found once.
+    cone: std::sync::OnceLock<ConeBase>,
 }
 
 pub fn gather(tris: &[usize], mesh: &Mesh) -> Gather {
@@ -114,6 +116,7 @@ pub fn gather(tris: &[usize], mesh: &Mesh) -> Gather {
         vw,
         vwsum,
         kmajor,
+        cone: Default::default(),
     }
 }
 
@@ -159,19 +162,6 @@ fn fit_plane(g: &Gather) -> Fit {
         e += w * d * d;
     }
     Fit::new(Surface::Plane { origin, normal }, (e / pos.wsum).sqrt())
-}
-
-/// Axial coordinate and distance from the axis of each point.
-fn axial_frame(p: &[V3], axis: V3, origin: V3) -> (Vec<f64>, Vec<f64>) {
-    let mut z = Vec::with_capacity(p.len());
-    let mut r = Vec::with_capacity(p.len());
-    for q in p {
-        let d = sub(*q, origin);
-        let zz = dot(d, axis);
-        z.push(zz);
-        r.push(norm(sub(d, scale(axis, zz))));
-    }
-    (z, r)
 }
 
 fn fit_cylinder(g: &Gather, axis: V3) -> Option<Fit> {
@@ -246,11 +236,9 @@ const MAX_HALF: f64 = 1.5533; // 89 degrees
 /// furthest from its mean on 8 facets or more. It depends on the axis alone, so the axis search ranks a candidate
 /// by it before fitting the cone (refine_axis).
 fn axis_spread(g: &Gather, ax: V3) -> f64 {
-    let mut na = Vec::with_capacity(g.n);
     let (mut sd, mut sdd) = (0.0, 0.0);
     for i in 0..g.n {
         let a = dot(g.nn[i], ax);
-        na.push(a);
         sd += g.w[i] * a;
         sdd += g.w[i] * a * a;
     }
@@ -258,20 +246,26 @@ fn axis_spread(g: &Gather, ax: V3) -> f64 {
     if g.n < 8 {
         return var_na;
     }
+    // the `keep` nearest the mean (ties in index order), summed in index order
     let mean = sd / g.wsum;
-    let mut order: Vec<usize> = (0..g.n).collect();
-    order.sort_by(|&i, &j| {
-        (na[i] - mean)
-            .abs()
-            .partial_cmp(&(na[j] - mean).abs())
-            .unwrap()
-    });
     let keep = 4usize.max((g.n as f64 * (1.0 - TRIM_FRACTION)).floor() as usize);
+    let off = |i: usize| (dot(g.nn[i], ax) - mean).abs();
+    let mut offs: Vec<f64> = (0..g.n).map(off).collect();
+    let last = *offs.select_nth_unstable_by(keep - 1, f64::total_cmp).1;
+    let mut ties = keep - offs[..keep].iter().filter(|&&o| o < last).count();
     let (mut tw, mut ts, mut tss) = (0.0, 0.0, 0.0);
-    for &i in order.iter().take(keep) {
+    for i in 0..g.n {
+        let o = off(i);
+        if o > last || (o == last && ties == 0) {
+            continue;
+        }
+        if o == last {
+            ties -= 1;
+        }
+        let a = dot(g.nn[i], ax);
         tw += g.w[i];
-        ts += g.w[i] * na[i];
-        tss += g.w[i] * na[i] * na[i];
+        ts += g.w[i] * a;
+        tss += g.w[i] * a * a;
     }
     if tw > 0.0 {
         (tss / tw - (ts / tw).powi(2)).max(0.0)
@@ -280,50 +274,83 @@ fn axis_spread(g: &Gather, ax: V3) -> f64 {
     }
 }
 
-fn fit_cone(g: &Gather, axis: V3) -> Option<Fit> {
+/// What a cone fit needs of a region whatever the axis (Gather::cone): its centre, the point its facets' tangent
+/// planes pass through and how nearly they do (x the extent), and its spread round the centre.
+#[derive(Clone, Copy)]
+struct ConeBase {
+    origin: V3,
+    plane_apex: Option<V3>,
+    concur: f64,
+    scl: f64,
+}
+
+fn cone_base(g: &Gather) -> ConeBase {
     let pos = positional(g);
     let origin = wmean(pos.p, pos.w, pos.wsum);
-    let mut s_abs = 0.0;
-    for i in 0..g.n {
-        s_abs += g.w[i] * dot(g.nn[i], axis).abs();
-    }
-    let mut angles = vec![(s_abs / g.wsum).clamp(0.0, 1.0).asin()];
     let plane_apex = cone_apex_from_planes(g);
     let mut concur = f64::INFINITY;
     if let Some(pa) = plane_apex {
-        let (mut acc, mut accw) = (0.0, 0.0);
+        let (mut acc, mut accw, mut ext) = (0.0, 0.0, 0.0f64);
         for i in 0..g.n {
             acc += g.w[i] * dot(g.nn[i], sub(pa, g.p[i])).abs();
             accw += g.w[i];
-        }
-        let mut ext = 0.0f64;
-        for i in 0..g.n {
             ext = ext.max(norm(sub(g.p[i], origin)));
         }
         if accw > 0.0 && ext > 0.0 {
             concur = (acc / accw) / ext;
         }
     }
-    if let Some(pa) = plane_apex {
-        if pos.n() >= 3 && concur < 1e-4 {
-            for sgn in [1.0, -1.0] {
-                let (mut acc, mut accw) = (0.0, 0.0);
-                for i in 0..pos.n() {
-                    let d = sub(pos.p[i], pa);
-                    let l = norm(d);
-                    if !(l > 1e-14) {
-                        continue;
-                    }
-                    let c = sgn * dot(d, axis) / l;
-                    acc += pos.w[i] * c.clamp(-1.0, 1.0).acos();
-                    accw += pos.w[i];
+    let s2: f64 = (0..pos.n())
+        .map(|i| pos.w[i] * dot(sub(pos.p[i], origin), sub(pos.p[i], origin)))
+        .fold(0.0, |a, b| a + b);
+    let s = (s2 / pos.wsum).sqrt();
+    ConeBase {
+        origin,
+        plane_apex,
+        concur,
+        scl: if s > 0.0 { s } else { 1.0 },
+    }
+}
+
+/// Axial coordinate and distance from the axis of `q`.
+fn axial(q: V3, axis: V3, origin: V3) -> (f64, f64) {
+    let d = sub(q, origin);
+    let z = dot(d, axis);
+    (z, norm(sub(d, scale(axis, z))))
+}
+
+/// `spread`: axis_spread(g, axis), when the caller has it.
+fn fit_cone(g: &Gather, axis: V3, spread: Option<f64>) -> Option<Fit> {
+    let pos = positional(g);
+    let ConeBase {
+        origin,
+        plane_apex,
+        concur,
+        scl,
+    } = *g.cone.get_or_init(|| cone_base(g));
+    let mut s_abs = 0.0;
+    for i in 0..g.n {
+        s_abs += g.w[i] * dot(g.nn[i], axis).abs();
+    }
+    let mut angles = vec![(s_abs / g.wsum).clamp(0.0, 1.0).asin()];
+    if let Some(pa) = plane_apex.filter(|_| pos.n() >= 3 && concur < 1e-4) {
+        for sgn in [1.0, -1.0] {
+            let (mut acc, mut accw) = (0.0, 0.0);
+            for i in 0..pos.n() {
+                let d = sub(pos.p[i], pa);
+                let l = norm(d);
+                if !(l > 1e-14) {
+                    continue;
                 }
-                if accw > 0.0 {
-                    let a = acc / accw;
-                    if a > 1e-4 && a < MAX_HALF {
-                        angles.push(a);
-                        break;
-                    }
+                let c = sgn * dot(d, axis) / l;
+                acc += pos.w[i] * c.clamp(-1.0, 1.0).acos();
+                accw += pos.w[i];
+            }
+            if accw > 0.0 {
+                let a = acc / accw;
+                if a > 1e-4 && a < MAX_HALF {
+                    angles.push(a);
+                    break;
                 }
             }
         }
@@ -335,25 +362,21 @@ fn fit_cone(g: &Gather, axis: V3) -> Option<Fit> {
             continue;
         }
         let tan_a = cand.tan();
+        let (ca, sa) = (cand.cos(), cand.sin());
         for sg in [1.0, -1.0] {
             let cnd = scale(axis, sg);
-            let (fz, fr) = axial_frame(pos.p, cnd, origin);
             let mut z0 = 0.0;
             for i in 0..pos.n() {
-                z0 += pos.w[i] * (fz[i] - fr[i] / tan_a);
+                let (z, r) = axial(pos.p[i], cnd, origin);
+                z0 += pos.w[i] * (z - r / tan_a);
             }
             z0 /= pos.wsum;
             let axial_apex = add(origin, scale(cnd, z0));
-            let apexes: Vec<V3> = match plane_apex {
-                Some(pa) => vec![pa, axial_apex],
-                None => vec![axial_apex],
-            };
-            for ap in apexes {
-                let (ca, sa) = (cand.cos(), cand.sin());
-                let (z2, r2) = axial_frame(pos.p, cnd, ap);
+            for ap in plane_apex.into_iter().chain([axial_apex]) {
                 let mut e = 0.0;
                 for i in 0..pos.n() {
-                    let d = r2[i] * ca - z2[i] * sa;
+                    let (z, r) = axial(pos.p[i], cnd, ap);
+                    let d = r * ca - z * sa;
                     e += pos.w[i] * d * d;
                 }
                 if e < best_cost {
@@ -368,25 +391,7 @@ fn fit_cone(g: &Gather, axis: V3) -> Option<Fit> {
         return None;
     }
     let (ca, sa) = (half.cos(), half.sin());
-    let (fz, fr) = axial_frame(pos.p, ax, apex);
-    let mut s2 = 0.0;
-    for i in 0..pos.n() {
-        let d = sub(pos.p[i], origin);
-        s2 += pos.w[i] * dot(d, d);
-    }
-    let scl = {
-        let s = (s2 / pos.wsum).sqrt();
-        if s > 0.0 {
-            s
-        } else {
-            1.0
-        }
-    };
-    let mut e = 0.0;
-    for i in 0..pos.n() {
-        let d = fr[i] * ca - fz[i] * sa;
-        e += pos.w[i] * d * d;
-    }
+    let e = best_cost;
     let mut en = 0.0;
     for i in 0..g.n {
         let pp = sub(g.p[i], apex);
@@ -400,7 +405,8 @@ fn fit_cone(g: &Gather, axis: V3) -> Option<Fit> {
         let c = dot(g.nn[i], nrm);
         en += g.w[i] * (1.0 - c * c).max(0.0);
     }
-    let var_na = axis_spread(g, ax);
+    // the same for -axis
+    let var_na = spread.unwrap_or_else(|| axis_spread(g, ax));
     let mut fit = Fit::new(
         Surface::Cone {
             axis: ax,
@@ -754,9 +760,11 @@ fn levenberg_marquardt(
     max_iter: usize,
 ) -> Option<(Vec<f64>, f64)> {
     let k = x0.len();
-    let mut x = x0.to_vec();
+    assert!(k <= MAX_PARAMS);
+    let mut x = [0.0; MAX_PARAMS];
+    x[..k].copy_from_slice(x0);
     let mut f = vec![0.0; m];
-    resid(&x, &mut f);
+    resid(&x[..k], &mut f);
     let sum_sq = |v: &[f64]| v.iter().map(|a| a * a).sum::<f64>();
     let mut cost = sum_sq(&f);
     if !cost.is_finite() {
@@ -770,15 +778,15 @@ fn levenberg_marquardt(
     while it < max_iter && cost > 0.0 {
         it += 1;
         for j in 0..k {
-            let mut xp = x.clone();
+            let mut xp = x;
             xp[j] += steps[j];
-            resid(&xp, &mut fp);
+            resid(&xp[..k], &mut fp);
             for i in 0..m {
                 jac[i * k + j] = (fp[i] - f[i]) / steps[j];
             }
         }
-        let mut a = vec![vec![0.0; k]; k];
-        let mut g = vec![0.0; k];
+        let mut a = [[0.0; MAX_PARAMS]; MAX_PARAMS];
+        let mut g = [0.0; MAX_PARAMS];
         for i in 0..m {
             let o = i * k;
             for p in 0..k {
@@ -804,23 +812,18 @@ fn levenberg_marquardt(
         }
         let mut accepted = 0; // 0 no, 1 yes, 2 converged
         while lam < 1e10 {
-            let mm: Vec<Vec<f64>> = (0..k)
-                .map(|p| {
-                    (0..k)
-                        .map(|q| {
-                            if p == q {
-                                a[p][q] + lam * a[p][q].max(1e-12 * dmax)
-                            } else {
-                                a[p][q]
-                            }
-                        })
-                        .collect()
-                })
-                .collect();
-            let ng: Vec<f64> = g.iter().map(|v| -v).collect();
-            if let Some(dx) = solve_n(&mm, &ng) {
-                let xn: Vec<f64> = x.iter().zip(&dx).map(|(a, b)| a + b).collect();
-                resid(&xn, &mut fnew);
+            let mut mm = [[0.0; MAX_PARAMS + 1]; MAX_PARAMS];
+            for p in 0..k {
+                mm[p][..k].copy_from_slice(&a[p][..k]);
+                mm[p][p] += lam * a[p][p].max(1e-12 * dmax);
+                mm[p][k] = -g[p];
+            }
+            if let Some(dx) = solve_small(mm, k) {
+                let mut xn = x;
+                for p in 0..k {
+                    xn[p] += dx[p];
+                }
+                resid(&xn[..k], &mut fnew);
                 let cn = sum_sq(&fnew);
                 if cn < cost {
                     let gain = cost - cn;
@@ -838,7 +841,39 @@ fn levenberg_marquardt(
             break;
         }
     }
-    Some((x, cost))
+    Some((x[..k].to_vec(), cost))
+}
+
+/// Most parameters a surface has (a torus: 7).
+const MAX_PARAMS: usize = 7;
+
+/// geom::solve_n on the stack: `m` is the k x k system with the right-hand side in column k.
+fn solve_small(mut m: [[f64; MAX_PARAMS + 1]; MAX_PARAMS], k: usize) -> Option<[f64; MAX_PARAMS]> {
+    for c in 0..k {
+        let p = (c..k).fold(c, |p, r| if m[r][c].abs() > m[p][c].abs() { r } else { p });
+        if !(m[p][c].abs() > 1e-300) {
+            return None;
+        }
+        m.swap(c, p);
+        for r in (c + 1)..k {
+            let f = m[r][c] / m[c][c];
+            if f == 0.0 {
+                continue;
+            }
+            for j in c..=k {
+                m[r][j] -= f * m[c][j];
+            }
+        }
+    }
+    let mut x = [0.0; MAX_PARAMS];
+    for i in (0..k).rev() {
+        let mut s = m[i][k];
+        for j in (i + 1)..k {
+            s -= m[i][j] * x[j];
+        }
+        x[i] = s / m[i][i];
+    }
+    x.iter().all(|v| v.is_finite()).then_some(x)
 }
 
 fn tangent_frame(axis: V3) -> (V3, V3) {
@@ -1314,17 +1349,16 @@ fn axis_cost(f: Option<&Fit>) -> f64 {
     }
 }
 
-/// Pattern search over the axis direction: steps on the tangent plane, halved when nothing improves.
-/// `pre`, when given, is the fit's axis cost computed alone (a cone's axis_spread): a candidate is fitted only when
+/// Pattern search over the axis direction of a cylinder or a cone: steps on the tangent plane, halved when nothing
+/// improves. A cone's axis cost is its axis_spread, which depends on the axis alone: a candidate is fitted only when
 /// that beats the best, as the fit would not be taken otherwise.
-fn refine_axis(
-    g: &Gather,
-    axis0: V3,
-    fit_fn: fn(&Gather, V3) -> Option<Fit>,
-    pre: Option<fn(&Gather, V3) -> f64>,
-) -> Option<Fit> {
+fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
+    let fit = |axis: V3, spread: Option<f64>| match kind {
+        Kind::Cone => fit_cone(g, axis, spread),
+        _ => fit_cylinder(g, axis),
+    };
     let mut axis = normalize(axis0);
-    let mut best = fit_fn(g, axis);
+    let mut best = fit(axis, None);
     let mut step = 0.2;
     let mut it = 0;
     while it < 80 && step > 1e-7 {
@@ -1343,13 +1377,11 @@ fn refine_axis(
             (-1.0, -1.0),
         ] {
             let cand = normalize(add(axis, scale(add(scale(t1, du), scale(t2, dv)), step)));
-            if let Some(pre) = pre {
-                let c = pre(g, cand);
-                if c.is_finite() && !(c < axis_cost(best.as_ref())) {
-                    continue;
-                }
+            let spread = (kind == Kind::Cone).then(|| axis_spread(g, cand));
+            if spread.is_some_and(|c| c.is_finite() && !(c < axis_cost(best.as_ref()))) {
+                continue;
             }
-            if let Some(f) = fit_fn(g, cand) {
+            if let Some(f) = fit(cand, spread.filter(|c| c.is_finite())) {
                 if f.residual.is_finite() && axis_cost(Some(&f)) < axis_cost(best.as_ref()) {
                     best = Some(f);
                     axis = cand;
@@ -1397,18 +1429,11 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
             .map(|base| refine_best(&g, &pos, vec![base], kind, false).unwrap_or(base)),
         Kind::Torus => fit_torus(&g),
         Kind::Cylinder | Kind::Cone => {
-            let fit_fn: fn(&Gather, V3) -> Option<Fit> = if kind == Kind::Cylinder {
-                fit_cylinder
-            } else {
-                fit_cone
-            };
             let mut best: Option<Fit> = None;
             let mut found: Vec<Fit> = Vec::new();
             // the axis searches are independent: in parallel, taken in seed order
             let seeds = axis_seeds(&g);
-            let pre: Option<fn(&Gather, V3) -> f64> =
-                (kind == Kind::Cone).then_some(axis_spread as _);
-            let searched = par_map(seeds.len(), |i| refine_axis(&g, seeds[i], fit_fn, pre));
+            let searched = par_map(seeds.len(), |i| refine_axis(&g, seeds[i], kind));
             for r in searched {
                 let Some(r) = r else {
                     continue;
@@ -1487,7 +1512,10 @@ fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Classified {
             refine_best(&g, &pos, cyls, Kind::Cylinder, true)
         }
         2 => {
-            let cones = axes.iter().filter_map(|&ax| fit_cone(&g, ax)).collect();
+            let cones = axes
+                .iter()
+                .filter_map(|&ax| fit_cone(&g, ax, None))
+                .collect();
             refine_best(&g, &pos, cones, Kind::Cone, true)
         }
         _ => {

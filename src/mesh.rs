@@ -126,6 +126,31 @@ impl Mesh {
         Ok(())
     }
 
+    /// The connected parts of a set of facets, each sorted.
+    pub fn parts(&self, tris: &[usize]) -> Vec<Vec<usize>> {
+        let set: std::collections::HashSet<usize> = tris.iter().copied().collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut parts = Vec::new();
+        for &s in tris {
+            if !seen.insert(s) {
+                continue;
+            }
+            let mut part = vec![s];
+            let mut i = 0;
+            while i < part.len() {
+                for e in &self.adjacency[part[i]] {
+                    if set.contains(&e.neighbor) && seen.insert(e.neighbor) {
+                        part.push(e.neighbor);
+                    }
+                }
+                i += 1;
+            }
+            part.sort_unstable();
+            parts.push(part);
+        }
+        parts
+    }
+
     /// `f` of each distinct vertex of `tris`, in order of first appearance.
     pub fn vertex_values(&self, tris: &[usize], f: impl Fn(V3) -> f64) -> Vec<f64> {
         let mut seen = std::collections::HashSet::new();

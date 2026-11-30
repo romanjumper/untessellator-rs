@@ -20,7 +20,7 @@ use crate::deviation::{Deviation, Verdict};
 use crate::mesh::Mesh;
 use crate::paint::Painted;
 use crate::supergroup::holds;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Groups of at most this many facets are slivers.
 pub const SLIVER: usize = 8;
@@ -145,7 +145,7 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
                 format!("group {} has {} facets", g.id, g.tris.len()),
             );
         }
-        let pieces = pieces(mesh, &g.tris);
+        let pieces = mesh.parts(&g.tris).len();
         if pieces > 1 {
             issue(
                 Severity::Warning,
@@ -172,25 +172,6 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
     }
     out.sort_by(|x, y| (x.severity, x.check, &x.groups).cmp(&(y.severity, y.check, &y.groups)));
     out
-}
-
-/// How many pieces sharing no edge `tris` is in.
-fn pieces(mesh: &Mesh, tris: &[usize]) -> usize {
-    let mut left: BTreeSet<usize> = tris.iter().copied().collect();
-    let mut n = 0;
-    while let Some(&s) = left.iter().next() {
-        n += 1;
-        left.remove(&s);
-        let mut stack = vec![s];
-        while let Some(t) = stack.pop() {
-            for e in &mesh.adjacency[t] {
-                if left.remove(&e.neighbor) {
-                    stack.push(e.neighbor);
-                }
-            }
-        }
-    }
-    n
 }
 
 /// Issue counts per severity: (bugs, warnings).

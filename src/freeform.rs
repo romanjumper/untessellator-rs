@@ -156,43 +156,9 @@ pub struct BSpline2 {
 }
 
 impl BSpline2 {
-    /// The knot span holding t (clamped to the curve's ends).
-    fn span(&self, t: f64) -> usize {
-        let n = self.points.len();
-        if t >= self.knots[n] {
-            return n - 1;
-        }
-        if t <= self.knots[self.degree] {
-            return self.degree;
-        }
-        // the last span whose start is at or before t
-        self.knots[..n].partition_point(|&k| k <= t) - 1
-    }
-
-    /// The nonzero basis functions at t, for control points span - degree ..= span (The NURBS Book, A2.2).
-    fn basis(&self, span: usize, t: f64) -> Vec<f64> {
-        let p = self.degree;
-        let mut n = vec![0.0; p + 1];
-        let (mut left, mut right) = (vec![0.0; p + 1], vec![0.0; p + 1]);
-        n[0] = 1.0;
-        for j in 1..=p {
-            left[j] = t - self.knots[span + 1 - j];
-            right[j] = self.knots[span + j] - t;
-            let mut saved = 0.0;
-            for r in 0..j {
-                let den = right[r + 1] + left[j - r];
-                let tmp = if den != 0.0 { n[r] / den } else { 0.0 };
-                n[r] = saved + right[r + 1] * tmp;
-                saved = left[j - r] * tmp;
-            }
-            n[j] = saved;
-        }
-        n
-    }
-
     pub fn eval(&self, t: f64) -> [f64; 2] {
-        let s = self.span(t);
-        let b = self.basis(s, t);
+        let s = knot_span(&self.knots, self.points.len(), self.degree, t);
+        let b = basis_at(&self.knots, self.degree, s, t);
         let mut out = [0.0; 2];
         for (j, w) in b.iter().enumerate() {
             let q = self.points[s - self.degree + j];
@@ -293,9 +259,9 @@ fn knot_span(knots: &[f64], n: usize, p: usize, t: f64) -> usize {
 }
 
 /// The nonzero basis functions at t for control points span - p ..= span (The NURBS Book, A2.2).
-fn basis_at(knots: &[f64], p: usize, span: usize, t: f64) -> Vec<f64> {
-    let mut n = vec![0.0; p + 1];
-    let (mut left, mut right) = (vec![0.0; p + 1], vec![0.0; p + 1]);
+fn basis_at(knots: &[f64], p: usize, span: usize, t: f64) -> Basis {
+    let mut n = [0.0; DEGREE + 1];
+    let (mut left, mut right) = ([0.0; DEGREE + 1], [0.0; DEGREE + 1]);
     n[0] = 1.0;
     for j in 1..=p {
         left[j] = t - knots[span + 1 - j];
@@ -309,7 +275,20 @@ fn basis_at(knots: &[f64], p: usize, span: usize, t: f64) -> Vec<f64> {
         }
         n[j] = saved;
     }
-    n
+    Basis { w: n, len: p + 1 }
+}
+
+/// The p + 1 weights basis_at gives, on the stack (degree DEGREE at most).
+struct Basis {
+    w: [f64; DEGREE + 1],
+    len: usize,
+}
+
+impl std::ops::Deref for Basis {
+    type Target = [f64];
+    fn deref(&self) -> &[f64] {
+        &self.w[..self.len]
+    }
 }
 
 /// A B-spline surface as a height field: the point at plane coordinates (a, b) is origin + a u + b v + f(a, b) w,
@@ -334,7 +313,7 @@ pub struct Patch {
 
 impl Patch {
     /// The basis weights at (s, t) on 0 ..= 1: (first u index, u weights, first v index, v weights).
-    fn weights(&self, s: f64, t: f64) -> (usize, Vec<f64>, usize, Vec<f64>) {
+    fn weights(&self, s: f64, t: f64) -> (usize, Basis, usize, Basis) {
         let p = self.degree;
         let su = knot_span(&self.knots_u, self.nu, p, s);
         let sv = knot_span(&self.knots_v, self.nv, p, t);
@@ -501,18 +480,7 @@ impl FreeformSurface {
         match self {
             FreeformSurface::Extrusion(e) => dot(n, e.direction).abs() <= sin_tol,
             // a ruled surface or a patch takes no facets from its neighbours (refine.rs): its own fit is all it holds
-            FreeformSurface::Ruled(_) | FreeformSurface::Patch(_) => {
-                let _ = (n, sin_tol);
-                false
-            }
-        }
-    }
-
-    pub fn control_points(&self) -> usize {
-        match self {
-            FreeformSurface::Extrusion(e) => e.profile.points.len(),
-            FreeformSurface::Ruled(r) => 2 * r.first.points.len(),
-            FreeformSurface::Patch(p) => p.nu * p.nv,
+            FreeformSurface::Ruled(_) | FreeformSurface::Patch(_) => false,
         }
     }
 }
@@ -554,8 +522,8 @@ fn least_squares(pts: &[[f64; 2]], t: &[f64], n: usize) -> Option<BSpline2> {
     let mut a = vec![vec![0.0; k]; k];
     let mut b = [vec![0.0; k], vec![0.0; k]];
     for r in 1..m {
-        let s = curve.span(t[r]);
-        let w = curve.basis(s, t[r]);
+        let s = knot_span(&curve.knots, n, p, t[r]);
+        let w = basis_at(&curve.knots, p, s, t[r]);
         let mut row = vec![0.0; n];
         for (j, x) in w.iter().enumerate() {
             row[s - p + j] = *x;
@@ -600,13 +568,14 @@ fn fit_profile(pts: &[[f64; 2]], tol: f64, search: bool) -> Option<BSpline2> {
     for x in t.iter_mut() {
         *x /= len;
     }
-    let worst = |c: &BSpline2| pts.iter().map(|&q| c.nearest(q).1).fold(0.0, f64::max);
+    // every point within tol (stops at the first that is not)
+    let held = |c: &BSpline2| pts.iter().all(|&q| !(c.nearest(q).1 > tol));
     let fit = |n: usize| -> Option<BSpline2> {
         let mut tt = t.clone();
         let mut c = least_squares(pts, &tt, n)?;
         for _ in 0..CORRECTIONS {
-            if worst(&c) <= tol {
-                break;
+            if held(&c) {
+                return Some(c);
             }
             for (i, q) in pts.iter().enumerate().take(m).skip(1) {
                 tt[i] = c.nearest(*q).0;
@@ -620,7 +589,7 @@ fn fit_profile(pts: &[[f64; 2]], tol: f64, search: bool) -> Option<BSpline2> {
                 None => break,
             }
         }
-        (worst(&c) <= tol).then_some(c)
+        held(&c).then_some(c)
     };
     let most = if search {
         MAIN_ORDER_CONTROL.min(m + 1)

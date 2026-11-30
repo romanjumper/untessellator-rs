@@ -217,15 +217,7 @@ pub fn adopt_slivers(
         if n == 0 || n > crate::validate::SLIVER {
             continue;
         }
-        let mut near: Vec<usize> = groups[gi]
-            .tris
-            .iter()
-            .flat_map(|&t| mesh.adjacency[t].iter().map(|e| owner[e.neighbor]))
-            .filter(|&o| o >= 0 && o as usize != gi)
-            .map(|o| o as usize)
-            .collect();
-        near.sort_unstable();
-        near.dedup();
+        let near = next_to(mesh, owner, &groups[gi].tris, gi);
         let tris = &groups[gi].tris;
         let best = near
             .into_iter()
@@ -350,20 +342,12 @@ pub fn give_to_extrusions(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) 
             continue;
         };
         // neighbouring extrusions next to those facets
-        let mut near: Vec<usize> = out
-            .iter()
-            .flat_map(|&t| mesh.adjacency[t].iter().map(|e| owner[e.neighbor]))
-            .filter(|&o| o >= 0 && o as usize != gi)
-            .map(|o| o as usize)
-            .filter(|&h| {
-                groups[h]
-                    .freeform
-                    .as_ref()
-                    .is_some_and(|f| f.kind == FreeformKind::Extrusion)
-            })
-            .collect();
-        near.sort_unstable();
-        near.dedup();
+        let near = next_to(mesh, owner, &out, gi).into_iter().filter(|&h| {
+            groups[h]
+                .freeform
+                .as_ref()
+                .is_some_and(|f| f.kind == FreeformKind::Extrusion)
+        });
         for h in near {
             let mut tris = groups[h].tris.clone();
             tris.extend(&out);
@@ -618,31 +602,6 @@ fn split_exact(
     Some((pieces, left))
 }
 
-/// The connected parts of a set of facets, each sorted.
-fn connected_parts(mesh: &Mesh, tris: &[usize]) -> Vec<Vec<usize>> {
-    let set: std::collections::HashSet<usize> = tris.iter().copied().collect();
-    let mut seen = std::collections::HashSet::new();
-    let mut parts = Vec::new();
-    for &s in tris {
-        if !seen.insert(s) {
-            continue;
-        }
-        let mut part = vec![s];
-        let mut i = 0;
-        while i < part.len() {
-            for e in &mesh.adjacency[part[i]] {
-                if set.contains(&e.neighbor) && seen.insert(e.neighbor) {
-                    part.push(e.neighbor);
-                }
-            }
-            i += 1;
-        }
-        part.sort_unstable();
-        parts.push(part);
-    }
-    parts
-}
-
 /// The groups with an exact analytic surface next to `tris` (of group `gi`).
 fn exact_near(
     mesh: &Mesh,
@@ -652,12 +611,18 @@ fn exact_near(
     gi: usize,
 ) -> Vec<usize> {
     let tol = mesh.exact();
+    let mut near = next_to(mesh, owner, tris, gi);
+    near.retain(|&h| groups[h].fit.is_some() && groups[h].max_deviation <= tol);
+    near
+}
+
+/// The groups owning a facet next to `tris`, but `gi`, in order.
+fn next_to(mesh: &Mesh, owner: &[i64], tris: &[usize], gi: usize) -> Vec<usize> {
     let mut near: Vec<usize> = tris
         .iter()
         .flat_map(|&t| mesh.adjacency[t].iter().map(|e| owner[e.neighbor]))
         .filter(|&o| o >= 0 && o as usize != gi)
         .map(|o| o as usize)
-        .filter(|&h| groups[h].fit.is_some() && groups[h].max_deviation <= tol)
         .collect();
     near.sort_unstable();
     near.dedup();
@@ -695,16 +660,29 @@ pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) ->
             (patch || doubtful) && g.supergroup.is_none() && g.tris.len() >= 2 * PIECE_MIN
         })
         .collect();
-    let mut split = 0;
-    for gi in patches {
-        let g = &groups[gi];
-        let near = exact_near(mesh, groups, owner, &g.tris, gi);
-        let around: Vec<Surface> = near
+    // each group's split, from its facets and its exact neighbours' surfaces: found in parallel, found again for a
+    // group whose neighbours an earlier split changed
+    let inputs = |groups: &[Group], owner: &[i64], gi: usize| {
+        let around: Vec<Surface> = exact_near(mesh, groups, owner, &groups[gi].tris, gi)
             .iter()
             .filter_map(|&h| groups[h].fit.map(|f| f.surface))
             .collect();
-        let Some((mut pieces, rest)) = split_exact(mesh, &g.tris, &around, tol, 0.0, SPLIT_MISSES)
-        else {
+        (groups[gi].tris.clone(), around)
+    };
+    let mut found = par_map(patches.len(), |i| {
+        let (tris, around) = inputs(groups, owner, patches[i]);
+        let f = split_exact(mesh, &tris, &around, tol, 0.0, SPLIT_MISSES);
+        (tris, around, f)
+    });
+    let mut split = 0;
+    for (i, &gi) in patches.iter().enumerate() {
+        let (tris, around) = inputs(groups, owner, gi);
+        let f = if (&tris, &around) == (&found[i].0, &found[i].1) {
+            found[i].2.take()
+        } else {
+            split_exact(mesh, &tris, &around, tol, 0.0, SPLIT_MISSES)
+        };
+        let Some((mut pieces, rest)) = f else {
             continue;
         };
         if pieces.is_empty() {
@@ -715,7 +693,7 @@ pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) ->
         let mut own: Vec<(Vec<usize>, Freeform, f64)> = Vec::new();
         let mut ok = true;
         let mut give: BTreeMap<usize, usize> = BTreeMap::new();
-        for part in connected_parts(mesh, &rest) {
+        for part in mesh.parts(&rest) {
             // an exact analytic neighbour's surface holding it
             let on = exact_near(mesh, groups, owner, &part, gi)
                 .into_iter()
@@ -728,21 +706,14 @@ pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) ->
                 give.extend(part.iter().map(|&t| (t, h)));
                 continue;
             }
-            let mut next: Vec<usize> = part
-                .iter()
-                .flat_map(|&t| mesh.adjacency[t].iter().map(|e| owner[e.neighbor]))
-                .filter(|&o| o >= 0 && o as usize != gi)
-                .map(|o| o as usize)
-                .filter(|&h| {
-                    groups[h].supergroup.is_none()
-                        && groups[h]
-                            .freeform
-                            .as_ref()
-                            .is_some_and(|f| simple(f, groups[h].max_deviation))
-                })
-                .collect();
-            next.sort_unstable();
-            next.dedup();
+            let mut next = next_to(mesh, owner, &part, gi);
+            next.retain(|&h| {
+                groups[h].supergroup.is_none()
+                    && groups[h]
+                        .freeform
+                        .as_ref()
+                        .is_some_and(|f| simple(f, groups[h].max_deviation))
+            });
             let joined = next.iter().find_map(|&h| {
                 let mut tris = joins
                     .get(&h)
@@ -911,41 +882,15 @@ pub fn regrow_freeform(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
     let no_fit: Vec<bool> = groups.iter().map(|g| g.fit.is_none()).collect();
     let free_tri = |t: usize| owner[t] >= 0 && no_fit[owner[t] as usize];
     // connected regions of facets without a surface
-    let mut seen = vec![false; mesh.count];
-    let mut regions: Vec<Vec<usize>> = Vec::new();
-    for t in 0..mesh.count {
-        if seen[t] || !free_tri(t) {
-            continue;
-        }
-        let mut r = vec![t];
-        seen[t] = true;
-        let mut i = 0;
-        while i < r.len() {
-            for e in &mesh.adjacency[r[i]] {
-                if !seen[e.neighbor] && free_tri(e.neighbor) {
-                    seen[e.neighbor] = true;
-                    r.push(e.neighbor);
-                }
-            }
-            i += 1;
-        }
-        regions.push(r);
-    }
+    let free: Vec<usize> = (0..mesh.count).filter(|&t| free_tri(t)).collect();
+    let regions = mesh.parts(&free);
     let found = par_map(regions.len(), |i| {
         let region = &regions[i];
         // the exact surfaces of the groups round it
-        let mut near: Vec<usize> = region
-            .iter()
-            .flat_map(|&t| mesh.adjacency[t].iter().map(|e| owner[e.neighbor]))
-            .filter(|&o| o >= 0 && !no_fit[o as usize])
-            .map(|o| o as usize)
-            .collect();
-        near.sort_unstable();
-        near.dedup();
-        let around: Vec<Surface> = near
-            .iter()
-            .filter(|&&h| groups[h].max_deviation <= tol)
-            .filter_map(|&h| groups[h].fit.map(|f| f.surface))
+        let around: Vec<Surface> = next_to(mesh, owner, region, usize::MAX)
+            .into_iter()
+            .filter(|&h| !no_fit[h] && groups[h].max_deviation <= tol)
+            .filter_map(|h| groups[h].fit.map(|f| f.surface))
             .collect();
         split_exact(mesh, region, &around, tol, REGROWN, MISSES)
     });

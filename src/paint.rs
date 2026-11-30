@@ -5,8 +5,7 @@
 use crate::fit::{classify, fit_region_as, Fit};
 use crate::geom::*;
 use crate::grow::{
-    connected_piece, crease_component, crease_for, crease_ring, paint_from, sorted, tolerances,
-    Region,
+    connected_piece, crease_component, crease_for, crease_ring, paint_from, sorted, Region,
 };
 use crate::mesh::Mesh;
 use crate::par::par_map;
@@ -779,9 +778,4 @@ pub fn type_final_group(
         return (Some(c.kind()), "exact rule");
     }
     keep
-}
-
-/// Coverage by tolerance for reports: how far the region's own fit is from its vertices.
-pub fn tolerance_of(mesh: &Mesh) -> f64 {
-    tolerances(mesh).0
 }
