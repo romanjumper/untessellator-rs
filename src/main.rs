@@ -6,7 +6,7 @@ use std::time::Instant;
 use untessellator::{deviation, export, mesh::Mesh, paint, stl};
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--freeform <kinds>] [--no-html] [-q]
+Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--freeform <kinds>] [--solid] [--no-html] [-q]
 
 Auto-paints the mesh into face groups (planes, cylinders, cones, spheres, tori; the rest freeform) and writes:
   <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
@@ -24,14 +24,18 @@ Options:
                     swept along a direction), revolution, ruled (lines between two curves), patch (a B-spline
                     surface), or all. Default none: every face is a primitive or has no surface, so freeform
                     surfaces never stand in for primitives on a part that has none.
+  --solid           also write <dir>/<name>.step, the part as a solid: each group on its surface a face, its edges
+                    where the surfaces meet (facets with no trusted surface stay planar facets), and, when
+                    solidcraft-cli is found (on the PATH, or $SOLIDCRAFT_CLI), build it there into <dir>/<name>.sc
+                    and report the solid
   --no-html         skip the HTML viewer
   -q, --quiet       no progress or summary on stderr
 ";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (mut input, mut out_dir, mut html, mut quiet) =
-        (None::<PathBuf>, None::<PathBuf>, true, false);
+    let (mut input, mut out_dir, mut html, mut quiet, mut solid) =
+        (None::<PathBuf>, None::<PathBuf>, true, false, false);
     let mut tol: Option<f64> = None;
     let mut freeform = untessellator::freeform::FreeformKinds::NONE;
     let mut i = 0;
@@ -74,6 +78,7 @@ fn main() -> ExitCode {
                 }
             }
             "--no-html" => html = false,
+            "--solid" => solid = true,
             "-q" | "--quiet" => quiet = true,
             a if a.starts_with('-') => {
                 eprint!("unknown option {a}\n\n{USAGE}");
@@ -93,7 +98,15 @@ fn main() -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     };
-    match run(&input, out_dir.as_deref(), tol, freeform, html, quiet) {
+    match run(
+        &input,
+        out_dir.as_deref(),
+        tol,
+        freeform,
+        html,
+        solid,
+        quiet,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
@@ -108,6 +121,7 @@ fn run(
     tol: Option<f64>,
     freeform: untessellator::freeform::FreeformKinds,
     html: bool,
+    solid: bool,
     quiet: bool,
 ) -> Result<(), String> {
     let started = Instant::now();
@@ -167,6 +181,13 @@ fn run(
             export::viewer_html(name, &glb, &report, &painted).as_bytes(),
         )?);
     }
+    let mut built = None;
+    if solid {
+        let b = untessellator::brep::build(&mesh, &painted, stem)?;
+        let step = write("step", b.step.as_bytes())?;
+        built = Some((b, solidcraft(&step, &dir.join(format!("{stem}.sc")))));
+        written.push(step);
+    }
 
     if !quiet {
         let mut counts = [0usize; 6];
@@ -213,9 +234,111 @@ fn run(
             "outline: {:.2} turns, perimeter {:.1} (lower is better)",
             o.turns, o.length
         );
+        if let Some((b, sc)) = built {
+            eprintln!(
+                "solid: {} bodies, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines)",
+                b.bodies,
+                b.surface_faces,
+                b.facet_faces,
+                if b.demoted > 0 {
+                    format!(" ({} faces as facets: their neighbours' surfaces miss their corners or edges)", b.demoted)
+                } else {
+                    String::new()
+                },
+                b.edges,
+                b.curves[0],
+                b.curves[1],
+                b.curves[2]
+            );
+            match sc {
+                Ok((p, summary)) => {
+                    eprintln!("solidcraft: {summary}");
+                    written.push(p);
+                }
+                Err(e) => eprintln!("solidcraft: {e}"),
+            }
+        }
         for p in written {
             eprintln!("wrote {}", p.display());
         }
     }
     Ok(())
+}
+
+/// Builds the STEP solid in SolidCraft (solidcraft-cli, or $SOLIDCRAFT_CLI) and saves it as a design: the design's
+/// path and SolidCraft's measure of it (bodies, closed, faces by type, volume).
+fn solidcraft(step: &Path, sc: &Path) -> Result<(PathBuf, String), String> {
+    use std::process::Command;
+    let cli = std::env::var("SOLIDCRAFT_CLI").unwrap_or_else(|_| "solidcraft-cli".into());
+    let out = Command::new(&cli)
+        .arg("run")
+        .arg(step)
+        .arg("--save")
+        .arg(sc)
+        .arg("--quiet")
+        .output()
+        .map_err(|e| format!("{cli} not run ({e}); the STEP is written"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{cli} could not build it: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let out = Command::new(&cli)
+        .arg("eval")
+        .arg(sc)
+        .output()
+        .map_err(|e| format!("{cli} eval: {e}"))?;
+    let json = String::from_utf8_lossy(&out.stdout);
+    // the few numbers worth a line, read without a JSON parser: every body's values of a key (before the totals)
+    let json = json.split("\"total\":").next().unwrap_or_default();
+    let values = |key: &str| -> Vec<&str> {
+        json.match_indices(&format!("\"{key}\":"))
+            .map(|(i, m)| {
+                let rest = json[i + m.len()..].trim_start();
+                let end = if rest.starts_with('{') {
+                    rest.find('}').map_or(rest.len(), |e| e + 1)
+                } else {
+                    rest.find([',', '}', '\n']).unwrap_or(rest.len())
+                };
+                rest[..end].trim()
+            })
+            .collect()
+    };
+    let closed = values("closed");
+    let volumes = values("volume_mm3");
+    let volume = match volumes
+        .iter()
+        .map(|v| v.parse::<f64>())
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(v) if !v.is_empty() => format!("{:.3}", v.iter().sum::<f64>()),
+        _ => "?".into(),
+    };
+    // faces by type, over every body
+    let mut types: std::collections::BTreeMap<String, u64> = Default::default();
+    for obj in values("face_types") {
+        for pair in obj.trim_matches(['{', '}']).split(',') {
+            if let Some((k, v)) = pair.split_once(':') {
+                *types
+                    .entry(k.trim().trim_matches('"').to_string())
+                    .or_default() += v.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    let faces: u64 = types.values().sum();
+    let types: Vec<String> = types.iter().map(|(k, v)| format!("{v} {k}")).collect();
+    Ok((
+        sc.to_path_buf(),
+        format!(
+            "{} bodies, {}, {faces} faces ({}), volume {volume} mm3",
+            closed.len(),
+            if !closed.is_empty() && closed.iter().all(|c| *c == "true") {
+                "closed"
+            } else {
+                "NOT closed"
+            },
+            types.join(", ")
+        ),
+    ))
 }

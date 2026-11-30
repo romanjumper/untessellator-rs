@@ -56,7 +56,8 @@ to the code).
 4. Clippy, report only.
 5. The tests, shortest first, stopping at the first failing group:
    - unit tests, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/freeform.rs`,
-     `tests/supergroups.rs`, `tests/validate.rs`.
+     `tests/supergroups.rs`, `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, checked in SolidCraft
+     where it is installed).
    - `tests/truth.rs`: every labelled face is found whole with the right type.
    - `tests/regression.rs`: every part's numbers against `ci/baseline.tsv` and its time against `ci/timing.tsv`,
      and the report, GLB and viewer well formed, and no validator bug on any part.

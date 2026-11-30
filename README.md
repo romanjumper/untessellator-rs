@@ -21,7 +21,7 @@ This writes three files to `out/`:
 | `SampleBracket.json` | Every group's type, triangle count, area, surface parameters and deviation, plus the part's deviation summary. |
 | `SampleBracket.html` | A self-contained viewer embedding both. Orbit the part, colour it by group, type, fit verdict or deviation heat map (open with `#fit` or `#deviation` to start there), and click a face or a list row to see the group's surface. It loads three.js from jsDelivr. |
 
-Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--freeform <kinds>`, `--no-html`, `-q`.
+Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--freeform <kinds>`, `--solid`, `--no-html`, `-q`.
 
 `--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
 the part's diagonal, at most 1e-2 ×. Raise it for a part whose mesh you know is that coarse: groups within it join
@@ -33,6 +33,23 @@ very coarse mesh, a group is likely wrong only past twice the tolerance, so a do
 `revolution`, `ruled`, `patch`, or `all`. By default none is fitted: every face is a primitive or has no surface,
 so a freeform surface never stands in for a primitive on a part that has none. Gears need them: their involute
 flanks are extrusions, a bevel gear's flanks ruled, a helical gear's patches.
+
+`--solid` also writes `<name>.step`, the part as a solid (`brep.rs`): every group on an analytic surface one face on
+that surface, its corners where its surfaces meet and its edges along their intersections. Coaxial surfaces of
+revolution meet in circles and surfaces along one direction in lines, both solved in closed form, so a fillet's
+tangent edge is its exact circle; other edges are cubic B-splines through points on both surfaces. A face whose
+neighbours' surfaces do not meet it near the mesh, and every facet with no trusted surface (freeform, unpainted,
+likely wrong), stays planar facets, so the solid is closed whenever the mesh is (an open mesh is refused; bodies
+that touch along an edge or a face come apart, each its own solid). When SolidCraft's `solidcraft-cli` is on the PATH (or `$SOLIDCRAFT_CLI`), it
+builds the STEP into a design, `<name>.sc`, and reports the solid: bodies, closed, faces by type, volume.
+
+On the gallery, all 185 parts become closed solids with as many bodies as the original, 184 of them with its faces
+exactly. The gears are closed solids too, their freeform flanks as facets.
+
+`ci/compare-solids.py [id...]` checks the solids against the gallery's original STEP in SolidCraft (`inspect.compare`
+on each pair of bodies): each surface's distance from the other both ways, material only in one, the volume
+difference; it writes `out/solid-compare.tsv`. 183 of 185 parts are within 1e-4 x the diagonal (median 2.4e-5); the
+other two are a part not painted face for face and a 0.001 mm2 spike.
 
 ## Validator
 
@@ -72,6 +89,7 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 | `refine.rs`: boundary facets given back to the neighbour they lie on; the simplest exact type | (not in the studio) |
 | `smooth.rs`: the outline's smoothness (total boundary turning) | (not in the studio) |
 | `validate.rs`: bugs and warnings besides deviation (`untessellator-validate`) | (not in the studio) |
+| `brep.rs`: the painted part as a STEP solid (`--solid`) | (not in the studio) |
 
 ## Differences from the studio
 

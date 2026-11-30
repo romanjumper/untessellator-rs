@@ -1,0 +1,1323 @@
+//! A boundary representation of the painted part, written as STEP (AP214): every group on an analytic surface becomes
+//! one face on that surface, its corners where its surfaces meet and its edges along their intersections (a line or
+//! a circle where the edge is one, else a cubic B-spline through points on both surfaces: the boundary's vertices
+//! moved onto them, and more between where a chord strays from either). Facets with no trusted surface (freeform,
+//! unpainted, likely wrong) stay one planar face each, and so does a face whose corners or edges its neighbours'
+//! surfaces do not meet near the mesh: the shell is closed whenever the mesh is.
+
+use crate::deviation::Verdict;
+use crate::geom::*;
+use crate::mesh::Mesh;
+use crate::paint::Painted;
+use crate::surface::Surface;
+use std::collections::HashMap;
+use std::fmt::Write;
+
+/// What was built, and the STEP text.
+pub struct Brep {
+    pub step: String,
+    pub bodies: usize,
+    /// Faces on an analytic surface, and planar facets.
+    pub surface_faces: usize,
+    pub facet_faces: usize,
+    /// Faces on a surface left as facets because their neighbours' surfaces do not meet them near the mesh.
+    pub demoted: usize,
+    pub edges: usize,
+    /// Edges as lines, circles and B-splines.
+    pub curves: [usize; 3],
+}
+
+const NONE: usize = usize::MAX;
+
+/// A face on a surface it may keep: its surface, whether its fit is only doubtful, and its facets.
+struct Candidate {
+    surface: Surface,
+    doubtful: bool,
+    tris: Vec<usize>,
+}
+
+/// The topology and geometry of one choice of faces.
+struct Layout {
+    /// Each face's surface (None: a facet).
+    surfaces: Vec<Option<Surface>>,
+    tri_face: Vec<usize>,
+    pos: Vec<V3>,
+    /// Each edge's points, start to end, on both its faces' surfaces.
+    edges: Vec<Vec<V3>>,
+    /// Each edge's curve where its surfaces' intersection is a known line or circle.
+    known: Vec<Option<Curve>>,
+    /// Each edge's two surfaces, where both faces have one.
+    on: Vec<Option<[Surface; 2]>>,
+    /// Each edge's end vertices.
+    ends: Vec<(usize, usize)>,
+    /// Each face's loops of (edge, forward).
+    loops: Vec<Vec<Vec<(usize, bool)>>>,
+}
+
+/// The B-rep of a closed, consistently oriented mesh; an error names what is wrong with one that is not.
+pub fn build(mesh: &Mesh, painted: &Painted, name: &str) -> Result<Brep, String> {
+    let (verts, tris) = weld(mesh);
+    let mut at = vec![NONE; mesh.count];
+    let mut tv = Vec::with_capacity(tris.len());
+    for (v, src) in &tris {
+        if let Some(t) = *src {
+            at[t] = tv.len();
+            tv.push(*v);
+        }
+    }
+    let body = orient(&verts, &mut tv)?;
+    let bodies = body.iter().max().map_or(0, |b| b + 1);
+    let twin = twins(&verts, &tv)?;
+    let tol = mesh.exact().max(1e-9 * mesh.diagonal);
+
+    // the faces that may keep a surface: each group on one it holds, one per connected part
+    let mut cands = Vec::new();
+    for g in &painted.groups {
+        let Some(fit) = g.fit.filter(|_| g.kind.is_some()) else {
+            continue;
+        };
+        let verdict = Verdict::of(g.max_deviation / mesh.diagonal, mesh.on_rel);
+        if verdict == Verdict::Off {
+            continue;
+        }
+        for part in mesh.parts(&g.tris) {
+            let tris: Vec<usize> = part.iter().map(|&t| at[t]).filter(|&t| t != NONE).collect();
+            if !tris.is_empty() {
+                cands.push(Candidate {
+                    surface: fit.surface,
+                    doubtful: verdict == Verdict::Maybe,
+                    tris,
+                });
+            }
+        }
+    }
+    // a face its neighbours' surfaces do not meet near the mesh becomes facets, the weaker of two first
+    let mut keep = vec![true; cands.len()];
+    let layout = loop {
+        let mut tri_face = vec![NONE; tv.len()];
+        let mut surfaces = Vec::new();
+        let mut cand_of = Vec::new();
+        for (c, cand) in cands.iter().enumerate().filter(|(c, _)| keep[*c]) {
+            for &t in &cand.tris {
+                tri_face[t] = surfaces.len();
+            }
+            surfaces.push(Some(cand.surface));
+            cand_of.push(c);
+        }
+        for f in tri_face.iter_mut().filter(|f| **f == NONE) {
+            *f = surfaces.len();
+            surfaces.push(None);
+            cand_of.push(NONE);
+        }
+        match lay_out(&verts, &tv, &twin, &body, tri_face, surfaces, tol)? {
+            Ok(l) => break l,
+            Err(faces) => {
+                let weakest = |&c: &usize| (!cands[c].doubtful, cands[c].tris.len());
+                let mut out: Vec<usize> = faces
+                    .iter()
+                    .map(|&f| cand_of[f])
+                    .filter(|&c| c != NONE)
+                    .collect();
+                out.sort_by_key(weakest);
+                match out.first() {
+                    Some(&c) => keep[c] = false,
+                    None => return Err("a facet's corner is off its own plane".into()),
+                }
+            }
+        }
+    };
+    Ok(write_step(
+        name,
+        tol,
+        &tv,
+        &body,
+        bodies,
+        layout,
+        keep.iter().filter(|k| !**k).count(),
+    ))
+}
+
+/// The faces' topology and geometry; Ok(Err(faces)) when some corner or edge cannot lie on all its faces'
+/// surfaces near the mesh (the faces concerned, one of which should become facets).
+#[allow(clippy::type_complexity)]
+fn lay_out(
+    verts: &[V3],
+    tv: &[[u32; 3]],
+    twin: &[usize],
+    body: &[usize],
+    tri_face: Vec<usize>,
+    surfaces: Vec<Option<Surface>>,
+    tol: f64,
+) -> Result<Result<Layout, Vec<usize>>, String> {
+    let he_from = |h: usize| tv[h / 3][h % 3] as usize;
+    let he_to = |h: usize| tv[h / 3][(h % 3 + 1) % 3] as usize;
+    let face = |h: usize| tri_face[h / 3];
+    let boundary = |h: usize| face(h) != face(twin[h]);
+
+    // corners: where three faces of a body meet, every facet's vertices, and where a body's boundary forks (bodies
+    // that touch at a vertex share it, each with its own corners)
+    let nv = verts.len();
+    let mut faces_at: Vec<Vec<usize>> = vec![Vec::new(); nv];
+    for (t, v) in tv.iter().enumerate() {
+        for &i in v {
+            let f = &mut faces_at[i as usize];
+            if !f.contains(&tri_face[t]) {
+                f.push(tri_face[t]);
+            }
+        }
+    }
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); nv];
+    for h in (0..tv.len() * 3).filter(|&h| boundary(h)) {
+        out[he_from(h)].push(h);
+    }
+    let mut face_body = vec![NONE; surfaces.len()];
+    for (t, &f) in tri_face.iter().enumerate() {
+        face_body[f] = body[t];
+    }
+    let mut corner: Vec<bool> = (0..nv)
+        .map(|v| {
+            let mut bodies: Vec<usize> = faces_at[v].iter().map(|&f| face_body[f]).collect();
+            bodies.sort_unstable();
+            bodies.dedup();
+            faces_at[v].iter().any(|&f| surfaces[f].is_none())
+                || bodies.iter().any(|&b| {
+                    let faces = faces_at[v].iter().filter(|&&f| face_body[f] == b).count();
+                    let leaving = out[v].iter().filter(|&&h| face_body[face(h)] == b).count();
+                    faces >= 3 || !(leaving == 0 || leaving == 2)
+                })
+        })
+        .collect();
+
+    // vertices moved onto every surface they lie on
+    let mut pos = verts.to_vec();
+    for v in (0..nv).filter(|&v| !out[v].is_empty()) {
+        let on: Vec<Surface> = faces_at[v].iter().filter_map(|&f| surfaces[f]).collect();
+        match snap(verts[v], &on, tol, 100.0 * tol) {
+            Some(p) => pos[v] = p,
+            None => return Ok(Err(faces_at[v].clone())),
+        }
+    }
+
+    // edges: chains of boundary half-edges between corners, each with its twin chain
+    let mut he_edge = vec![NONE; tv.len() * 3];
+    let mut chains: Vec<Vec<usize>> = Vec::new(); // vertices, forward
+    let mut sides: Vec<(usize, usize)> = Vec::new(); // the faces left of the chain forward, and backward
+    let mut chain_from =
+        |h0: usize, corner: &[bool], he_edge: &mut Vec<usize>| -> Result<(), String> {
+            let f = face(h0);
+            let mut pts = vec![he_from(h0), he_to(h0)];
+            let mut h = h0;
+            loop {
+                he_edge[h] = chains.len();
+                he_edge[twin[h]] = chains.len();
+                let v = he_to(h);
+                if corner[v] {
+                    break;
+                }
+                h = *out[v]
+                    .iter()
+                    .find(|&&n| face(n) == f)
+                    .ok_or("a boundary that does not continue")?;
+                pts.push(he_to(h));
+            }
+            chains.push(pts);
+            sides.push((f, face(twin[h0])));
+            Ok(())
+        };
+    for h in 0..tv.len() * 3 {
+        if boundary(h) && corner[he_from(h)] && he_edge[h] == NONE {
+            chain_from(h, &corner, &mut he_edge)?;
+        }
+    }
+    for h in 0..tv.len() * 3 {
+        if boundary(h) && he_edge[h] == NONE {
+            corner[he_from(h)] = true; // a loop without corners: one of its vertices starts it
+            chain_from(h, &corner, &mut he_edge)?;
+        }
+    }
+
+    // the edges whose surfaces meet in a known line or circle (a tangent one too: a fillet's) through both its ends:
+    // corners stay where their surfaces put them, and a tangent curve, which is only known to the band where the two
+    // surfaces are within the tolerance of each other, is moved through them; a loop's own vertex moves onto it
+    let mut known: Vec<Option<Curve>> = Vec::with_capacity(chains.len());
+    for (c, &(fa, fb)) in chains.iter().zip(&sides) {
+        let (va, vb) = (c[0], c[c.len() - 1]);
+        let p: Vec<V3> = c.iter().map(|&v| pos[v]).collect();
+        let Some(k) = surfaces[fa]
+            .zip(surfaces[fb])
+            .and_then(|(a, b)| Curve::meeting(&a, &b, &p, tol))
+        else {
+            known.push(None);
+            continue;
+        };
+        if va == vb && out[va].len() == 2 {
+            pos[va] = k.project(pos[va]);
+        }
+        known.push(k.through(pos[va], pos[vb], tol));
+    }
+
+    // each edge's points on both its surfaces
+    let mut edges = Vec::with_capacity(chains.len());
+    for ((c, &(fa, fb)), k) in chains.iter().zip(&sides).zip(&known) {
+        let mut p: Vec<V3> = c.iter().map(|&v| pos[v]).collect();
+        let last = p.len() - 1;
+        match (surfaces[fa], surfaces[fb], k) {
+            (_, _, Some(k)) => {
+                for q in &mut p[1..last] {
+                    *q = k.project(*q);
+                }
+                edges.push(p)
+            }
+            (Some(a), Some(b), None) => match refine(&p, &[a, b], tol) {
+                Some(q) => edges.push(q),
+                None => return Ok(Err(vec![fa, fb])),
+            },
+            _ => edges.push(p),
+        }
+    }
+
+    // loops: each face's chains, end to start (a chain runs forward on its first side, backward on its second)
+    let nf = surfaces.len();
+    let mut by_face: Vec<Vec<(usize, bool)>> = vec![Vec::new(); nf];
+    for (e, &(fa, fb)) in sides.iter().enumerate() {
+        by_face[fa].push((e, true));
+        by_face[fb].push((e, false));
+    }
+    let ends: Vec<(usize, usize)> = chains.iter().map(|c| (c[0], c[c.len() - 1])).collect();
+    let start = |(e, fw): (usize, bool)| if fw { ends[e].0 } else { ends[e].1 };
+    let end = |(e, fw): (usize, bool)| if fw { ends[e].1 } else { ends[e].0 };
+    let mut loops: Vec<Vec<Vec<(usize, bool)>>> = vec![Vec::new(); nf];
+    for f in 0..nf {
+        let mine = &by_face[f];
+        let mut used = vec![false; mine.len()];
+        for s in 0..mine.len() {
+            if used[s] {
+                continue;
+            }
+            used[s] = true;
+            let mut lp = vec![mine[s]];
+            let mut at = end(mine[s]);
+            while at != start(mine[s]) {
+                let n = (0..mine.len())
+                    .find(|&i| !used[i] && start(mine[i]) == at)
+                    .ok_or_else(|| format!("face {f}: a loop that does not close"))?;
+                used[n] = true;
+                lp.push(mine[n]);
+                at = end(mine[n]);
+            }
+            loops[f].push(lp);
+        }
+    }
+    let on = sides
+        .iter()
+        .map(|&(fa, fb)| Some([surfaces[fa]?, surfaces[fb]?]))
+        .collect();
+    Ok(Ok(Layout {
+        surfaces,
+        tri_face,
+        pos,
+        edges,
+        known,
+        on,
+        ends,
+        loops,
+    }))
+}
+
+fn write_step(
+    name: &str,
+    tol: f64,
+    tv: &[[u32; 3]],
+    body: &[usize],
+    bodies: usize,
+    l: Layout,
+    demoted: usize,
+) -> Brep {
+    let mut w = Step::default();
+    let ctx = w.header(name, tol);
+    let mut vertex_ent = HashMap::new();
+    let mut curves = [0; 3];
+    let mut edge_ent = Vec::with_capacity(l.edges.len());
+    for (((p, &(va, vb)), k), on) in l.edges.iter().zip(&l.ends).zip(&l.known).zip(&l.on) {
+        let mut vx = |w: &mut Step, v: usize| {
+            *vertex_ent.entry(v).or_insert_with(|| {
+                let c = w.point(l.pos[v]);
+                w.add(format!("VERTEX_POINT('',#{c})"))
+            })
+        };
+        let (a, b) = (vx(&mut w, va), vx(&mut w, vb));
+        let (curve, kind) = match k {
+            Some(k) => w.known(k, p),
+            None => w.curve(p, on.as_ref(), tol),
+        };
+        curves[kind] += 1;
+        edge_ent.push(w.add(format!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)")));
+    }
+    let nf = l.surfaces.len();
+    let mut tris_of: Vec<Vec<usize>> = vec![Vec::new(); nf];
+    for (t, &f) in l.tri_face.iter().enumerate() {
+        tris_of[f].push(t);
+    }
+    let corners = |t: usize| tv[t].map(|i| l.pos[i as usize]);
+    let mut shells: Vec<Vec<usize>> = vec![Vec::new(); bodies];
+    let mut facet_faces = 0;
+    for f in 0..nf {
+        let (surf, sense) = match l.surfaces[f] {
+            Some(s) => {
+                let along: f64 = tris_of[f]
+                    .iter()
+                    .map(|&t| {
+                        let [a, b, c] = corners(t);
+                        dot(
+                            cross(sub(b, a), sub(c, a)),
+                            s.normal(scale(add(add(a, b), c), 1.0 / 3.0)),
+                        )
+                    })
+                    .sum();
+                let pts: Vec<V3> = tris_of[f].iter().flat_map(|&t| corners(t)).collect();
+                (w.surface(&s, &pts), along >= 0.0)
+            }
+            None => {
+                facet_faces += 1;
+                let [a, b, c] = corners(tris_of[f][0]);
+                let pl = w.placement(a, normalize(cross(sub(b, a), sub(c, a))), sub(b, a));
+                (w.add(format!("PLANE('',#{pl})")), true)
+            }
+        };
+        let mut bounds = Vec::new();
+        for lp in &l.loops[f] {
+            let oes: Vec<String> = lp
+                .iter()
+                .map(|&(e, fw)| {
+                    format!(
+                        "#{}",
+                        w.add(format!("ORIENTED_EDGE('',*,*,#{},{})", edge_ent[e], b(fw)))
+                    )
+                })
+                .collect();
+            let lp = w.add(format!("EDGE_LOOP('',({}))", oes.join(",")));
+            bounds.push(format!("#{}", w.add(format!("FACE_BOUND('',#{lp},.T.)"))));
+        }
+        let af = w.add(format!(
+            "ADVANCED_FACE('',({}),#{surf},{})",
+            bounds.join(","),
+            b(sense)
+        ));
+        shells[body[tris_of[f][0]]].push(af);
+    }
+    let solids: Vec<String> = shells
+        .iter()
+        .map(|s| {
+            let list: Vec<String> = s.iter().map(|f| format!("#{f}")).collect();
+            let sh = w.add(format!("CLOSED_SHELL('',({}))", list.join(",")));
+            format!("#{}", w.add(format!("MANIFOLD_SOLID_BREP('',#{sh})")))
+        })
+        .collect();
+    w.footer(ctx, &solids);
+    Brep {
+        step: w.text,
+        bodies,
+        surface_faces: nf - facet_faces,
+        facet_faces,
+        demoted,
+        edges: l.edges.len(),
+        curves,
+    }
+}
+
+fn b(v: bool) -> &'static str {
+    if v {
+        ".T."
+    } else {
+        ".F."
+    }
+}
+
+/// A facet's distinct vertices, and the facet it came from (None: degenerate).
+type Welded = ([u32; 3], Option<usize>);
+
+/// Distinct vertices (as the mesh pairs them) and each facet's, with the facet it came from (None: degenerate).
+fn weld(mesh: &Mesh) -> (Vec<V3>, Vec<Welded>) {
+    let quant = 1e6 / mesh.diagonal.max(1e-300);
+    let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
+    let mut verts = Vec::new();
+    let tris = (0..mesh.count)
+        .map(|t| {
+            let v = [0, 1, 2].map(|k| {
+                let p = mesh.corner(t, k);
+                let key = p.map(|c| (c * quant + 0.5).floor() as i64);
+                *ids.entry(key).or_insert_with(|| {
+                    verts.push(p);
+                    (verts.len() - 1) as u32
+                })
+            });
+            let ok = v[0] != v[1] && v[1] != v[2] && v[0] != v[2];
+            (v, ok.then_some(t))
+        })
+        .collect();
+    (verts, tris)
+}
+
+/// Each half-edge's twin (half-edge t * 3 + k runs from corner k to k + 1), for a closed mesh. Where more than two
+/// facets share an edge (bodies that touch along it), each pairs with the next facet the other way round the edge,
+/// turning through its own material (behind its outward normal), so touching bodies come apart.
+fn twins(verts: &[V3], tv: &[[u32; 3]]) -> Result<Vec<usize>, String> {
+    let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(tv.len() * 3 / 2);
+    for (t, v) in tv.iter().enumerate() {
+        for k in 0..3 {
+            let (a, b) = (v[k], v[(k + 1) % 3]);
+            by_edge
+                .entry((a.min(b), a.max(b)))
+                .or_default()
+                .push(t * 3 + k);
+        }
+    }
+    let from = |h: usize| tv[h / 3][h % 3];
+    let mut twin = vec![NONE; tv.len() * 3];
+    let mut open = 0;
+    for (&(a, b), hs) in &by_edge {
+        let (fwd, back): (Vec<usize>, Vec<usize>) = hs.iter().partition(|&&h| from(h) == a);
+        if fwd.len() != back.len() {
+            if fwd.len() + back.len() == 1 {
+                open += 1;
+                continue;
+            }
+            return Err(
+                "the mesh is not manifold or not consistently oriented (an edge is used twice the same way)".into(),
+            );
+        }
+        if fwd.len() == 1 {
+            twin[fwd[0]] = back[0];
+            twin[back[0]] = fwd[0];
+            continue;
+        }
+        // round the edge: each facet's angle, and which way its material lies
+        let (pa, pb) = (verts[a as usize], verts[b as usize]);
+        let e = normalize(sub(pb, pa));
+        let (x, y) = (perp(e), cross(e, perp(e)));
+        let fan: Vec<(usize, f64, V3, V3)> = hs
+            .iter()
+            .map(|&h| {
+                let c = verts[tv[h / 3][(h % 3 + 2) % 3] as usize];
+                let w = sub(c, pa);
+                let w = normalize(sub(w, scale(e, dot(w, e))));
+                let n = normal_of(tv[h / 3].map(|i| verts[i as usize]));
+                (h, dot(w, y).atan2(dot(w, x)), cross(e, w), n)
+            })
+            .collect();
+        for &(h, ang, turn, n) in &fan {
+            // turning from this facet towards -n, through its material: the way `sense` says about e
+            let sense = -dot(n, turn).signum();
+            // a facet at this one's own angle (a body lying on it) is a whole turn away, not none
+            let into = |g: &(usize, f64, V3, V3)| match ((g.1 - ang) * sense)
+                .rem_euclid(std::f64::consts::TAU)
+            {
+                t if t <= 1e-12 => std::f64::consts::TAU,
+                t => t,
+            };
+            // the facet that ends the material faces on along the turn (a facet lying on another, of a body
+            // touching this one face to face, faces back)
+            let next = fan
+                .iter()
+                .filter(|g| {
+                    g.0 != h && (from(g.0) == a) != (from(h) == a) && dot(g.3, g.2) * sense > 0.0
+                })
+                .min_by(|p, q| into(p).total_cmp(&into(q)))
+                .map(|g| g.0);
+            match next {
+                Some(g) => twin[h] = g,
+                None => {
+                    return Err("the mesh is not manifold (an edge's facets do not pair)".into())
+                }
+            }
+        }
+        if fan.iter().any(|&(h, ..)| twin[twin[h]] != h) {
+            return Err("the mesh is not manifold (facets touching along an edge overlap)".into());
+        }
+    }
+    match open {
+        0 => Ok(twin),
+        open => Err(format!(
+            "the mesh is not closed: {open} edges have one facet (holes, or T-junctions where facets meet mid-edge)"
+        )),
+    }
+}
+
+fn normal_of([a, b, c]: [V3; 3]) -> V3 {
+    normalize(cross(sub(b, a), sub(c, a)))
+}
+
+/// Each facet's body (connected part), every body turned outward (positive volume).
+fn orient(verts: &[V3], tv: &mut [[u32; 3]]) -> Result<Vec<usize>, String> {
+    let twin = twins(verts, tv)?;
+    let mut body = vec![NONE; tv.len()];
+    let mut bodies = 0;
+    for s in 0..tv.len() {
+        if body[s] != NONE {
+            continue;
+        }
+        let (mut stack, mut members) = (vec![s], vec![]);
+        body[s] = bodies;
+        while let Some(t) = stack.pop() {
+            members.push(t);
+            for k in 0..3 {
+                let n = twin[t * 3 + k] / 3;
+                if body[n] == NONE {
+                    body[n] = bodies;
+                    stack.push(n);
+                }
+            }
+        }
+        let vol: f64 = members
+            .iter()
+            .map(|&t| {
+                let [a, b, c] = tv[t].map(|i| verts[i as usize]);
+                dot(a, cross(b, c))
+            })
+            .sum();
+        if vol < 0.0 {
+            for &t in &members {
+                tv[t].swap(1, 2);
+            }
+        }
+        bodies += 1;
+    }
+    Ok(body)
+}
+
+/// The point nearest `x0` on every surface (Gauss-Newton, the least-norm step, halved while it does not bring the
+/// point closer; least squares past three surfaces), or None when they do not meet within `reach` of it, to `tol`.
+/// Where a step cannot be solved, the point so far is judged.
+/// Steps stop short of the surfaces only where they are tangent and the point is on both already.
+fn snap(x0: V3, on: &[Surface], tol: f64, reach: f64) -> Option<V3> {
+    let worst = |x: V3| on.iter().map(|f| f.distance(x).abs()).fold(0.0, f64::max);
+    let mut x = x0;
+    let mut now = worst(x);
+    for _ in 0..50 {
+        if !(now > 1e-6 * tol) {
+            break;
+        }
+        let s: Vec<f64> = on.iter().map(|f| f.distance(x)).collect();
+        let n: Vec<V3> = on.iter().map(|f| f.normal(x)).collect();
+        let mut dx = if on.len() <= 3 {
+            let g: Vec<Vec<f64>> = (0..n.len())
+                .map(|i| {
+                    (0..n.len())
+                        .map(|j| dot(n[i], n[j]) + if i == j { 1e-12 } else { 0.0 })
+                        .collect()
+                })
+                .collect();
+            let Some(y) = solve_n(&g, &s) else { break };
+            (0..n.len()).fold([0.0; 3], |d, i| sub(d, scale(n[i], y[i])))
+        } else {
+            // damped: surfaces whose normals agree (a plane tangent to a cylinder) leave a direction free
+            let mut a = [[1e-12, 0.0, 0.0], [0.0, 1e-12, 0.0], [0.0, 0.0, 1e-12]];
+            let mut r = [0.0; 3];
+            for (ni, si) in n.iter().zip(&s) {
+                for i in 0..3 {
+                    r[i] -= ni[i] * si;
+                    for j in 0..3 {
+                        a[i][j] += ni[i] * ni[j];
+                    }
+                }
+            }
+            let Some(d) = solve3(a, r) else { break };
+            d
+        };
+        let mut halvings = 0;
+        while !(worst(add(x, dx)) < now) {
+            halvings += 1;
+            if halvings > 40 {
+                break;
+            }
+            dx = scale(dx, 0.5);
+        }
+        if halvings > 40 {
+            break;
+        }
+        x = add(x, dx);
+        now = worst(x);
+    }
+    (finite3(x) && now <= tol && norm(sub(x, x0)) <= reach).then_some(x)
+}
+
+/// Points along an edge on both surfaces: between each two, while the chord's middle strays from either by more
+/// than `tol`, the middle moved onto both (at most a quarter of the chord away: a curve farther off is not this
+/// boundary). None when that fails.
+fn refine(p: &[V3], on: &[Surface; 2], tol: f64) -> Option<Vec<V3>> {
+    fn split(
+        a: V3,
+        b: V3,
+        on: &[Surface; 2],
+        tol: f64,
+        depth: u32,
+        out: &mut Vec<V3>,
+    ) -> Option<()> {
+        let m = scale(add(a, b), 0.5);
+        if on.iter().all(|f| f.distance(m).abs() <= tol) {
+            out.push(b);
+            return Some(());
+        }
+        let reach = (0.25 * norm(sub(b, a))).max(100.0 * tol);
+        let m = if depth > 0 {
+            snap(m, on, tol, reach)?
+        } else {
+            return None;
+        };
+        split(a, m, on, tol, depth - 1, out)?;
+        split(m, b, on, tol, depth - 1, out)
+    }
+    let mut out = vec![p[0]];
+    for w in p.windows(2) {
+        split(w[0], w[1], on, tol, 12, &mut out)?;
+    }
+    Some(out)
+}
+
+#[derive(Default)]
+struct Step {
+    text: String,
+    n: usize,
+    /// The product's shape, which the representation is linked to.
+    pds: usize,
+}
+
+impl Step {
+    fn add(&mut self, e: String) -> usize {
+        self.n += 1;
+        let _ = writeln!(self.text, "#{}={};", self.n, e);
+        self.n
+    }
+    fn point(&mut self, p: V3) -> usize {
+        self.add(format!(
+            "CARTESIAN_POINT('',({},{},{}))",
+            r(p[0]),
+            r(p[1]),
+            r(p[2])
+        ))
+    }
+    fn dir(&mut self, d: V3) -> usize {
+        self.add(format!(
+            "DIRECTION('',({},{},{}))",
+            r(d[0]),
+            r(d[1]),
+            r(d[2])
+        ))
+    }
+    fn placement(&mut self, at: V3, axis: V3, refd: V3) -> usize {
+        let refd = normalize(sub(refd, scale(axis, dot(refd, axis))));
+        let (p, a, x) = (self.point(at), self.dir(axis), self.dir(refd));
+        self.add(format!("AXIS2_PLACEMENT_3D('',#{p},#{a},#{x})"))
+    }
+
+    /// The header and the product and context entities; returns the representation context.
+    fn header(&mut self, name: &str, tol: f64) -> usize {
+        let name: String = name
+            .chars()
+            .filter(|c| c.is_ascii_graphic() && *c != '\'' && *c != '\\')
+            .collect();
+        let _ = write!(
+            self.text,
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('untessellator B-rep'),'2;1');\n\
+             FILE_NAME('{name}.step','',(''),(''),'untessellator','untessellator','');\n\
+             FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n"
+        );
+        let app = self.add("APPLICATION_CONTEXT('automotive design')".into());
+        self.add(format!(
+            "APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"
+        ));
+        let pc = self.add(format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
+        let pdc = self.add(format!(
+            "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
+        ));
+        let prod = self.add(format!("PRODUCT('{name}','{name}','',(#{pc}))"));
+        let pdf = self.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{prod})"));
+        let pd = self.add(format!("PRODUCT_DEFINITION('design','',#{pdf},#{pdc})"));
+        let pds = self.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{pd})"));
+        let len = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into());
+        let ang = self.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))".into());
+        let sol = self.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())".into());
+        let unc = self.add(format!(
+            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{len},'distance_accuracy_value','confusion accuracy')",
+            r(tol)
+        ));
+        let ctx = self.add(format!(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc}))\
+             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{len},#{ang},#{sol}))REPRESENTATION_CONTEXT('3D','3D'))"
+        ));
+        // the product's shape is linked in footer, once the solids are known
+        self.pds = pds;
+        ctx
+    }
+
+    fn footer(&mut self, ctx: usize, solids: &[String]) {
+        let origin = self.placement([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let rep = self.add(format!(
+            "ADVANCED_BREP_SHAPE_REPRESENTATION('',({},#{origin}),#{ctx})",
+            solids.join(",")
+        ));
+        let pds = self.pds;
+        self.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
+        self.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+    }
+
+    fn surface(&mut self, s: &Surface, pts: &[V3]) -> usize {
+        match *s {
+            Surface::Plane { origin, normal } => {
+                let pl = self.placement(origin, normal, perp(normal));
+                self.add(format!("PLANE('',#{pl})"))
+            }
+            Surface::Cylinder {
+                axis,
+                point,
+                radius,
+            } => {
+                let pl = self.placement(point, axis, perp(axis));
+                self.add(format!("CYLINDRICAL_SURFACE('',#{pl},{})", r(radius)))
+            }
+            Surface::Cone {
+                axis,
+                apex,
+                half_angle,
+            } => {
+                // placed at the face's mean height above the apex, where its radius is
+                let h = pts.iter().map(|&p| dot(sub(p, apex), axis)).sum::<f64>()
+                    / pts.len().max(1) as f64;
+                let pl = self.placement(add(apex, scale(axis, h)), axis, perp(axis));
+                self.add(format!(
+                    "CONICAL_SURFACE('',#{pl},{},{})",
+                    r(h * half_angle.tan()),
+                    r(half_angle)
+                ))
+            }
+            Surface::Sphere { center, radius } => {
+                let pl = self.placement(center, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+                self.add(format!("SPHERICAL_SURFACE('',#{pl},{})", r(radius)))
+            }
+            Surface::Torus {
+                axis,
+                center,
+                major,
+                minor,
+            } => {
+                let pl = self.placement(center, axis, perp(axis));
+                self.add(format!(
+                    "TOROIDAL_SURFACE('',#{pl},{},{})",
+                    r(major),
+                    r(minor)
+                ))
+            }
+        }
+    }
+
+    /// A known line or circle, run the way `p` goes along it.
+    fn known(&mut self, k: &Curve, p: &[V3]) -> (usize, usize) {
+        match *k {
+            Curve::Line { dir, .. } => {
+                let (a, z) = (p[0], p[p.len() - 1]);
+                let d = if dot(sub(z, a), dir) >= 0.0 {
+                    dir
+                } else {
+                    neg(dir)
+                };
+                let (pa, dir) = (self.point(a), self.dir(d));
+                let v = self.add(format!(
+                    "VECTOR('',#{dir},{})",
+                    r(norm(sub(z, a)).max(1e-12))
+                ));
+                (self.add(format!("LINE('',#{pa},#{v})")), 0)
+            }
+            Curve::Circle {
+                centre,
+                axis,
+                radius,
+            } => {
+                let turn: f64 = p
+                    .windows(2)
+                    .map(|w| dot(cross(sub(w[0], centre), sub(w[1], centre)), axis))
+                    .sum();
+                let ax = if turn >= 0.0 { axis } else { neg(axis) };
+                let pl = self.placement(centre, ax, sub(p[0], centre));
+                (self.add(format!("CIRCLE('',#{pl},{})", r(radius))), 1)
+            }
+        }
+    }
+
+    /// The curve through `p` in order: a line or a circle when every point is within `tol` of one, else a cubic
+    /// B-spline through them. Returns it and its kind (0 line, 1 circle, 2 B-spline).
+    fn curve(&mut self, p: &[V3], on: Option<&[Surface; 2]>, tol: f64) -> (usize, usize) {
+        let (a, z) = (p[0], p[p.len() - 1]);
+        let d = sub(z, a);
+        let len = norm(d);
+        if len > tol && p.iter().all(|&q| norm(cross(sub(q, a), d)) / len <= tol) {
+            let (pa, dir) = (self.point(a), self.dir(scale(d, 1.0 / len)));
+            let v = self.add(format!("VECTOR('',#{dir},{})", r(len)));
+            return (self.add(format!("LINE('',#{pa},#{v})")), 0);
+        }
+        if p.len() >= 3 {
+            let n = p.len() - 1;
+            let closed = len <= tol;
+            let (i, j) = if closed {
+                (n / 3, 2 * n / 3)
+            } else {
+                (n / 2, n)
+            };
+            if let Some((c, ax, rad)) = circle(p[0], p[i], p[j]) {
+                let fits = p.iter().all(|&q| {
+                    dot(sub(q, c), ax).abs() <= tol && (norm(sub(q, c)) - rad).abs() <= tol
+                });
+                // and turns one way: every step goes round the axis the same way
+                let one_way = p
+                    .windows(2)
+                    .all(|w| dot(cross(sub(w[0], c), sub(w[1], c)), ax) > 0.0);
+                if fits && one_way && i > 0 && j > i {
+                    let pl = self.placement(c, ax, sub(p[0], c));
+                    return (self.add(format!("CIRCLE('',#{pl},{})", r(rad))), 1);
+                }
+            }
+        }
+        (self.bspline(p, on, tol), 2)
+    }
+
+    /// The cubic (or lower) B-spline through every point, at chord-length parameters with knots by averaging (The
+    /// NURBS Book 9.8).
+    fn bspline(&mut self, p: &[V3], on: Option<&[Surface; 2]>, tol: f64) -> usize {
+        let n = p.len();
+        let deg = 3.min(n - 1);
+        let mut t = vec![0.0; n];
+        for k in 1..n {
+            t[k] = t[k - 1] + norm(sub(p[k], p[k - 1])).max(1e-300);
+        }
+        let total = t[n - 1];
+        t.iter_mut().for_each(|v| *v /= total);
+        let mut knots = vec![0.0; deg + 1];
+        for j in 1..n - deg {
+            knots.push(t[j..j + deg].iter().sum::<f64>() / deg as f64);
+        }
+        knots.extend(std::iter::repeat_n(1.0, deg + 1));
+        // the cubic where it stays on both surfaces between its points (it can swing out where they bunch up)
+        let ctrl = if deg <= 1 {
+            Some(p.to_vec())
+        } else {
+            interpolate(&knots, deg, &t, p).filter(|c| {
+                on.is_none_or(|on| {
+                    t.windows(2).all(|w| {
+                        let q = eval(&knots, deg, c, 0.5 * (w[0] + w[1]));
+                        on.iter().all(|f| f.distance(q).abs() <= tol)
+                    })
+                })
+            })
+        };
+        match ctrl {
+            Some(c) => self.bspline_entity(deg, &c, &knots),
+            // a singular system, or a cubic that strays: the polyline through them, as close as the points are
+            None => {
+                let mut knots = vec![0.0];
+                knots.extend(t.iter().copied());
+                knots.push(1.0);
+                self.bspline_entity(1, p, &knots)
+            }
+        }
+    }
+
+    fn bspline_entity(&mut self, deg: usize, ctrl: &[V3], knots: &[f64]) -> usize {
+        let pts: Vec<String> = ctrl
+            .iter()
+            .map(|&c| format!("#{}", self.point(c)))
+            .collect();
+        let (mut mult, mut uniq): (Vec<usize>, Vec<f64>) = (vec![], vec![]);
+        for &k in knots {
+            if uniq.last() == Some(&k) {
+                *mult.last_mut().unwrap() += 1;
+            } else {
+                uniq.push(k);
+                mult.push(1);
+            }
+        }
+        let mult: Vec<String> = mult.iter().map(|m| m.to_string()).collect();
+        let uniq: Vec<String> = uniq.iter().map(|&k| r(k)).collect();
+        self.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',{deg},({}),.UNSPECIFIED.,.F.,.F.,({}),({}),.UNSPECIFIED.)",
+            pts.join(","),
+            mult.join(","),
+            uniq.join(",")
+        ))
+    }
+}
+
+/// The control points of the B-spline through `p` at parameters `t`: the collocation system is banded (a row's
+/// nonzeros are one span's deg + 1 basis functions), solved by elimination within the band without pivoting, which
+/// it needs none of (The NURBS Book 9.2.1).
+fn interpolate(knots: &[f64], deg: usize, t: &[f64], p: &[V3]) -> Option<Vec<V3>> {
+    let n = p.len();
+    let rows: Vec<(usize, Vec<f64>)> = t.iter().map(|&u| basis(knots, deg, n, u)).collect();
+    let bw = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (s, _))| {
+            (i as isize - *s as isize)
+                .unsigned_abs()
+                .max((*s + deg).abs_diff(i))
+        })
+        .max()
+        .unwrap_or(0);
+    let width = 2 * bw + 1;
+    let mut a = vec![0.0; n * width];
+    let at = |i: usize, k: usize| i * width + k + bw - i;
+    for (i, (s, nb)) in rows.iter().enumerate() {
+        for (j, &v) in nb.iter().enumerate() {
+            a[at(i, s + j)] = v;
+        }
+    }
+    let mut x = p.to_vec();
+    for j in 0..n {
+        let piv = a[at(j, j)];
+        if !(piv.abs() > 1e-14) {
+            return None;
+        }
+        for i in j + 1..n.min(j + bw + 1) {
+            let f = a[at(i, j)] / piv;
+            if f == 0.0 {
+                continue;
+            }
+            for k in j..n.min(j + bw + 1) {
+                a[at(i, k)] -= f * a[at(j, k)];
+            }
+            x[i] = sub(x[i], scale(x[j], f));
+        }
+    }
+    for j in (0..n).rev() {
+        let mut v = x[j];
+        for k in j + 1..n.min(j + bw + 1) {
+            v = sub(v, scale(x[k], a[at(j, k)]));
+        }
+        x[j] = scale(v, 1.0 / a[at(j, j)]);
+    }
+    x.iter().all(|&q| finite3(q)).then_some(x)
+}
+
+/// The B-spline's point at u.
+fn eval(knots: &[f64], deg: usize, ctrl: &[V3], u: f64) -> V3 {
+    let (first, nb) = basis(knots, deg, ctrl.len(), u);
+    nb.iter()
+        .enumerate()
+        .fold([0.0; 3], |s, (j, &w)| add(s, scale(ctrl[first + j], w)))
+}
+
+/// The deg + 1 basis functions not zero at u, and the first one's control point (Cox-de Boor; u = 1 is the last
+/// span's end).
+fn basis(knots: &[f64], deg: usize, n: usize, u: f64) -> (usize, Vec<f64>) {
+    let mut span = deg;
+    while span < n - 1 && knots[span + 1] <= u {
+        span += 1;
+    }
+    let mut nb = vec![0.0; deg + 1];
+    nb[0] = 1.0;
+    let (mut left, mut right) = (vec![0.0; deg + 1], vec![0.0; deg + 1]);
+    for j in 1..=deg {
+        left[j] = u - knots[span + 1 - j];
+        right[j] = knots[span + j] - u;
+        let mut saved = 0.0;
+        for k in 0..j {
+            let den = right[k + 1] + left[j - k];
+            let tmp = if den != 0.0 { nb[k] / den } else { 0.0 };
+            nb[k] = saved + right[k + 1] * tmp;
+            saved = left[j - k] * tmp;
+        }
+        nb[j] = saved;
+    }
+    (span - deg, nb)
+}
+
+/// The circle through three points: its centre, unit normal (turning a to b to c) and radius.
+fn circle(a: V3, b: V3, c: V3) -> Option<(V3, V3, f64)> {
+    let (u, v) = (sub(b, a), sub(c, a));
+    let n = cross(u, v);
+    let nn = dot(n, n);
+    if !(nn > 1e-24 * dot(u, u) * dot(v, v)) {
+        return None;
+    }
+    let off = scale(
+        add(scale(cross(n, u), dot(v, v)), scale(cross(v, n), dot(u, u))),
+        0.5 / nn,
+    );
+    let centre = add(a, off);
+    Some((centre, scale(n, 1.0 / nn.sqrt()), norm(off)))
+}
+
+/// A STEP real: always with a decimal point.
+fn r(x: f64) -> String {
+    if x == 0.0 {
+        "0.".into()
+    } else {
+        format!("{x:.15E}")
+    }
+}
+
+/// A line or a circle where two surfaces meet.
+#[derive(Clone, Copy, Debug)]
+enum Curve {
+    Line { at: V3, dir: V3 },
+    Circle { centre: V3, axis: V3, radius: f64 },
+}
+
+/// A surface's section in a plane of 2D coordinates: a line (a point and a unit direction) or a circle.
+#[derive(Clone, Copy)]
+enum Section {
+    Line([f64; 2], [f64; 2]),
+    Circle([f64; 2], f64),
+}
+
+impl Curve {
+    /// The curve through both points, within `tol`: as it is, or moved to them along its own direction (a line) or
+    /// axis (a circle, to their height and radius).
+    fn through(&self, a: V3, b: V3, tol: f64) -> Option<Curve> {
+        let on = |k: &Curve| [a, b].iter().all(|&q| norm(sub(k.project(q), q)) <= tol);
+        if on(self) {
+            return Some(*self);
+        }
+        let moved = match *self {
+            Curve::Line { dir, .. } => Curve::Line { at: a, dir },
+            Curve::Circle { centre, axis, .. } => {
+                let (ha, hb) = (dot(sub(a, centre), axis), dot(sub(b, centre), axis));
+                let centre = add(centre, scale(axis, 0.5 * (ha + hb)));
+                let radial =
+                    |q: V3| norm(sub(sub(q, centre), scale(axis, dot(sub(q, centre), axis))));
+                Curve::Circle {
+                    centre,
+                    axis,
+                    radius: 0.5 * (radial(a) + radial(b)),
+                }
+            }
+        };
+        on(&moved).then_some(moved)
+    }
+
+    fn project(&self, q: V3) -> V3 {
+        match *self {
+            Curve::Line { at, dir } => add(at, scale(dir, dot(sub(q, at), dir))),
+            Curve::Circle {
+                centre,
+                axis,
+                radius,
+            } => {
+                let d = sub(q, centre);
+                let rad = sub(d, scale(axis, dot(d, axis)));
+                let u = if norm(rad) > 1e-300 {
+                    normalize(rad)
+                } else {
+                    perp(axis)
+                };
+                add(centre, scale(u, radius))
+            }
+        }
+    }
+
+    /// Where two surfaces meet along points `p`, when that is a line or a circle: coaxial surfaces of revolution (a
+    /// plane square to the axis among them) meet in circles, where their profiles in (height, radius) meet; surfaces
+    /// along one direction (planes, cylinders) in lines, where their sections square to it meet. Tangent ones too:
+    /// the profiles' meeting is solved in closed form, so a fillet's edge is its tangent circle or line, not points
+    /// scattered across the band where the two surfaces are within the tolerance of each other.
+    fn meeting(a: &Surface, b: &Surface, p: &[V3], tol: f64) -> Option<Curve> {
+        let mean = scale(
+            p.iter().fold([0.0; 3], |s, &q| add(s, q)),
+            1.0 / p.len() as f64,
+        );
+        let extent = p
+            .iter()
+            .map(|&q| norm(sub(q, mean)))
+            .fold(1000.0 * tol, f64::max);
+        let parallel = |u: V3, v: V3| norm(cross(u, v)) * extent <= tol;
+        let square = |u: V3, v: V3| dot(u, v).abs() * extent <= tol;
+        let curve = Self::revolved(a, b, mean, tol, &parallel)
+            .or_else(|| Self::extruded(a, b, mean, tol, &parallel, &square))?;
+        // it must be this edge: through its points
+        p.iter()
+            .all(|&q| norm(sub(curve.project(q), q)) <= 100.0 * tol)
+            .then_some(curve)
+    }
+
+    /// Coaxial surfaces of revolution: a circle about the axis, where their profiles (height, radius) meet.
+    fn revolved(
+        a: &Surface,
+        b: &Surface,
+        mean: V3,
+        tol: f64,
+        parallel: &dyn Fn(V3, V3) -> bool,
+    ) -> Option<Curve> {
+        use Surface::*;
+        // the axis: a cylinder's, cone's or torus's, else a plane's normal through a sphere's centre, or two spheres'
+        let axis_of = |s: &Surface| match *s {
+            Cylinder { axis, point, .. } => Some((point, axis)),
+            Cone { axis, apex, .. } => Some((apex, axis)),
+            Torus { axis, center, .. } => Some((center, axis)),
+            _ => None,
+        };
+        let (o, ax) = match (axis_of(a).or(axis_of(b)), a, b) {
+            (Some(x), _, _) => x,
+            (None, Plane { normal, .. }, Sphere { center, .. })
+            | (None, Sphere { center, .. }, Plane { normal, .. }) => (*center, *normal),
+            (None, Sphere { center: c1, .. }, Sphere { center: c2, .. }) => {
+                (*c1, normalize(sub(*c2, *c1)))
+            }
+            _ => return None,
+        };
+        if !finite3(ax) {
+            return None;
+        }
+        let on_axis = |q: V3| {
+            let d = sub(q, o);
+            norm(sub(d, scale(ax, dot(d, ax)))) <= tol
+        };
+        let height = |q: V3| dot(sub(q, o), ax);
+        let profile = |s: &Surface| -> Option<Section> {
+            match *s {
+                Plane { origin, normal } if parallel(normal, ax) => {
+                    Some(Section::Line([height(origin), 0.0], [0.0, 1.0]))
+                }
+                Cylinder {
+                    axis,
+                    point,
+                    radius,
+                } if parallel(axis, ax) && on_axis(point) => {
+                    Some(Section::Line([0.0, radius], [1.0, 0.0]))
+                }
+                Cone {
+                    axis,
+                    apex,
+                    half_angle,
+                } if parallel(axis, ax) && on_axis(apex) => {
+                    let s = dot(axis, ax).signum();
+                    Some(Section::Line(
+                        [height(apex), 0.0],
+                        [s * half_angle.cos(), half_angle.sin()],
+                    ))
+                }
+                Sphere { center, radius } if on_axis(center) => {
+                    Some(Section::Circle([height(center), 0.0], radius))
+                }
+                Torus {
+                    axis,
+                    center,
+                    major,
+                    minor,
+                } if parallel(axis, ax) && on_axis(center) => {
+                    Some(Section::Circle([height(center), major], minor))
+                }
+                _ => None,
+            }
+        };
+        let (pa, pb) = (profile(a)?, profile(b)?);
+        let z = height(mean);
+        let near = [z, norm(sub(sub(mean, o), scale(ax, z)))];
+        let [z, r] = meet(pa, pb, near, tol)?;
+        (r > tol).then(|| Curve::Circle {
+            centre: add(o, scale(ax, z)),
+            axis: ax,
+            radius: r,
+        })
+    }
+
+    /// Surfaces along one direction (planes along it, cylinders about it): a line along it, where their sections
+    /// square to it meet.
+    fn extruded(
+        a: &Surface,
+        b: &Surface,
+        mean: V3,
+        tol: f64,
+        parallel: &dyn Fn(V3, V3) -> bool,
+        square: &dyn Fn(V3, V3) -> bool,
+    ) -> Option<Curve> {
+        use Surface::*;
+        let dir = match (a, b) {
+            (Cylinder { axis, .. }, _) | (_, Cylinder { axis, .. }) => *axis,
+            (Plane { normal: n1, .. }, Plane { normal: n2, .. }) => normalize(cross(*n1, *n2)),
+            _ => return None,
+        };
+        if !finite3(dir) {
+            return None;
+        }
+        let (e1, e2) = (perp(dir), cross(dir, perp(dir)));
+        let flat = |q: V3| [dot(sub(q, mean), e1), dot(sub(q, mean), e2)];
+        let section = |s: &Surface| -> Option<Section> {
+            match *s {
+                // a plane along the direction: its normal square to it
+                Plane { origin, normal } if square(normal, dir) => {
+                    let along = normalize(cross(normal, dir));
+                    Some(Section::Line(
+                        flat(origin),
+                        [dot(along, e1), dot(along, e2)],
+                    ))
+                }
+                Cylinder {
+                    axis,
+                    point,
+                    radius,
+                } if parallel(axis, dir) => Some(Section::Circle(flat(point), radius)),
+                _ => None,
+            }
+        };
+        let [u, v] = meet(section(a)?, section(b)?, [0.0, 0.0], tol)?;
+        Some(Curve::Line {
+            at: add(mean, add(scale(e1, u), scale(e2, v))),
+            dir,
+        })
+    }
+}
+
+/// Where two sections meet nearest `near`; where they touch, or cross within `tol` of touching (fits of tangent
+/// surfaces), the touching point.
+fn meet(a: Section, b: Section, near: [f64; 2], tol: f64) -> Option<[f64; 2]> {
+    let dist = |p: [f64; 2]| (p[0] - near[0]).hypot(p[1] - near[1]);
+    let nearer = |p: [f64; 2], q: [f64; 2]| if dist(p) <= dist(q) { p } else { q };
+    match (a, b) {
+        (Section::Line(p, d), Section::Line(q, e)) => {
+            let den = d[0] * e[1] - d[1] * e[0];
+            if den.abs() < 1e-12 {
+                return None;
+            }
+            let t = ((q[0] - p[0]) * e[1] - (q[1] - p[1]) * e[0]) / den;
+            Some([p[0] + t * d[0], p[1] + t * d[1]])
+        }
+        (Section::Line(p, d), Section::Circle(c, r))
+        | (Section::Circle(c, r), Section::Line(p, d)) => {
+            let t = (c[0] - p[0]) * d[0] + (c[1] - p[1]) * d[1];
+            let foot = [p[0] + t * d[0], p[1] + t * d[1]];
+            let h = (c[0] - foot[0]).hypot(c[1] - foot[1]);
+            if h > r + tol {
+                return None;
+            }
+            let s = if r - h <= tol {
+                0.0
+            } else {
+                (r * r - h * h).sqrt()
+            };
+            Some(nearer(
+                [foot[0] + s * d[0], foot[1] + s * d[1]],
+                [foot[0] - s * d[0], foot[1] - s * d[1]],
+            ))
+        }
+        (Section::Circle(c1, r1), Section::Circle(c2, r2)) => {
+            let (dx, dy) = (c2[0] - c1[0], c2[1] - c1[1]);
+            let d = dx.hypot(dy);
+            if d < 1e-12 {
+                return None;
+            }
+            let a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+            let touching = (d - (r1 + r2)).abs() <= tol || (d - (r1 - r2).abs()).abs() <= tol;
+            if !touching && (d > r1 + r2 || d < (r1 - r2).abs()) {
+                return None;
+            }
+            let h = if touching {
+                0.0
+            } else {
+                (r1 * r1 - a * a).max(0.0).sqrt()
+            };
+            let m = [c1[0] + a * dx / d, c1[1] + a * dy / d];
+            Some(nearer(
+                [m[0] - h * dy / d, m[1] + h * dx / d],
+                [m[0] + h * dy / d, m[1] - h * dx / d],
+            ))
+        }
+    }
+}
