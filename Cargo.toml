@@ -2,8 +2,12 @@
 name = "untessellator"
 version = "0.1.0"
 edition = "2021"
-description = "Untessellator's geometry in Rust: load an STL, auto-paint it into face groups and fit planes, cylinders, cones, spheres and tori."
-license = "MIT"
+description = "Untessellator's geometry in Rust: load an STL, auto-paint it into face groups, fit planes, cylinders, cones, spheres and tori, and write the part as a STEP solid."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/romanjumper/untessellator-rs"
+readme = "README.md"
+keywords = ["stl", "mesh", "cad", "step", "reverse-engineering"]
+categories = ["command-line-utilities", "graphics", "science"]
 default-run = "untessellator"
 
 [[bin]]

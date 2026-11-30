@@ -56,18 +56,33 @@ struct Layout {
 
 /// The B-rep of a closed, consistently oriented mesh; an error names what is wrong with one that is not.
 pub fn build(mesh: &Mesh, painted: &Painted, name: &str) -> Result<Brep, String> {
-    let (verts, tris) = weld(mesh);
-    let mut at = vec![NONE; mesh.count];
-    let mut tv = Vec::with_capacity(tris.len());
-    for (v, src) in &tris {
-        if let Some(t) = *src {
-            at[t] = tv.len();
-            tv.push(*v);
+    let (verts, mut tv, src) = weld(mesh);
+    if tv.is_empty() {
+        return Err("the mesh has no facets with area".into());
+    }
+    // each mesh facet's facets here (a facet a sliver was split into is two)
+    let mut at: Vec<Vec<usize>> = vec![Vec::new(); mesh.count];
+    for (t, &m) in src.iter().enumerate() {
+        at[m].push(t);
+    }
+    let (body, twin) = orient(&verts, &mut tv)?;
+    let bodies = body.iter().max().map_or(0, |b| b + 1);
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); bodies];
+    for (t, &b) in body.iter().enumerate() {
+        members[b].push(t);
+    }
+    for m in &members {
+        let area: f64 = m
+            .iter()
+            .map(|&t| {
+                let [a, b, c] = tv[t].map(|i| verts[i as usize]);
+                0.5 * norm(cross(sub(b, a), sub(c, a)))
+            })
+            .sum();
+        if !(volume(&verts, &tv, m) / 6.0 > 1e-9 * area.powf(1.5)) {
+            return Err("a body encloses no volume (its facets lie flat on each other)".into());
         }
     }
-    let body = orient(&verts, &mut tv)?;
-    let bodies = body.iter().max().map_or(0, |b| b + 1);
-    let twin = twins(&verts, &tv)?;
     let tol = mesh.exact().max(1e-9 * mesh.diagonal);
 
     // the faces that may keep a surface: each group on one it holds, one per connected part
@@ -81,7 +96,7 @@ pub fn build(mesh: &Mesh, painted: &Painted, name: &str) -> Result<Brep, String>
             continue;
         }
         for part in mesh.parts(&g.tris) {
-            let tris: Vec<usize> = part.iter().map(|&t| at[t]).filter(|&t| t != NONE).collect();
+            let tris: Vec<usize> = part.iter().flat_map(|&t| at[t].iter().copied()).collect();
             if !tris.is_empty() {
                 cands.push(Candidate {
                     surface: fit.surface,
@@ -198,6 +213,22 @@ fn lay_out(
         }
     }
 
+    // each face's surface for its edges: a facet's own plane through its corners where they now are, so an edge
+    // between a facet and a curved face follows where they meet, not the chord between its ends
+    let mut geo = surfaces.clone();
+    for (t, &f) in tri_face.iter().enumerate() {
+        if surfaces[f].is_none() {
+            let [a, b, c] = tv[t].map(|i| pos[i as usize]);
+            let n = cross(sub(b, a), sub(c, a));
+            if norm(n) > 0.0 {
+                geo[f] = Some(Surface::Plane {
+                    origin: a,
+                    normal: normalize(n),
+                });
+            }
+        }
+    }
+
     // edges: chains of boundary half-edges between corners, each with its twin chain
     let mut he_edge = vec![NONE; tv.len() * 3];
     let mut chains: Vec<Vec<usize>> = Vec::new(); // vertices, forward
@@ -243,8 +274,8 @@ fn lay_out(
     for (c, &(fa, fb)) in chains.iter().zip(&sides) {
         let (va, vb) = (c[0], c[c.len() - 1]);
         let p: Vec<V3> = c.iter().map(|&v| pos[v]).collect();
-        let Some(k) = surfaces[fa]
-            .zip(surfaces[fb])
+        let Some(k) = geo[fa]
+            .zip(geo[fb])
             .and_then(|(a, b)| Curve::meeting(&a, &b, &p, tol))
         else {
             known.push(None);
@@ -261,7 +292,7 @@ fn lay_out(
     for ((c, &(fa, fb)), k) in chains.iter().zip(&sides).zip(&known) {
         let mut p: Vec<V3> = c.iter().map(|&v| pos[v]).collect();
         let last = p.len() - 1;
-        match (surfaces[fa], surfaces[fb], k) {
+        match (geo[fa], geo[fb], k) {
             (_, _, Some(k)) => {
                 for q in &mut p[1..last] {
                     *q = k.project(*q);
@@ -310,7 +341,7 @@ fn lay_out(
     }
     let on = sides
         .iter()
-        .map(|&(fa, fb)| Some([surfaces[fa]?, surfaces[fb]?]))
+        .map(|&(fa, fb)| Some([geo[fa]?, geo[fb]?]))
         .collect();
     Ok(Ok(Layout {
         surfaces,
@@ -433,29 +464,106 @@ fn b(v: bool) -> &'static str {
     }
 }
 
-/// A facet's distinct vertices, and the facet it came from (None: degenerate).
-type Welded = ([u32; 3], Option<usize>);
-
-/// Distinct vertices (as the mesh pairs them) and each facet's, with the facet it came from (None: degenerate).
-fn weld(mesh: &Mesh) -> (Vec<V3>, Vec<Welded>) {
-    let quant = 1e6 / mesh.diagonal.max(1e-300);
+/// Distinct vertices (as the mesh pairs them, to 1e-6 of the diagonal), each facet with three of them, and the mesh
+/// facet each came from. A sliver, a facet whose middle vertex lies on its long edge (an STL's way of filling a
+/// T-junction), is dropped and the facet across that edge split at the vertex instead: the same surface, closed.
+fn weld(mesh: &Mesh) -> (Vec<V3>, Vec<[u32; 3]>, Vec<usize>) {
+    let grid = 1e-6 * mesh.diagonal.max(1e-300);
     let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
     let mut verts = Vec::new();
-    let tris = (0..mesh.count)
-        .map(|t| {
-            let v = [0, 1, 2].map(|k| {
-                let p = mesh.corner(t, k);
-                let key = p.map(|c| (c * quant + 0.5).floor() as i64);
-                *ids.entry(key).or_insert_with(|| {
-                    verts.push(p);
-                    (verts.len() - 1) as u32
+    let (mut tv, mut src) = (Vec::new(), Vec::new());
+    for t in 0..mesh.count {
+        let v = [0, 1, 2].map(|k| {
+            let p = mesh.corner(t, k);
+            let key = p.map(|c| (c / grid + 0.5).floor() as i64);
+            *ids.entry(key).or_insert_with(|| {
+                verts.push(p);
+                (verts.len() - 1) as u32
+            })
+        });
+        if v[0] != v[1] && v[1] != v[2] && v[0] != v[2] {
+            tv.push(v);
+            src.push(t);
+        }
+    }
+    if split_slivers(&verts, &mut tv, &mut src, grid) {
+        tv.clear();
+        src.clear();
+    }
+    (verts, tv, src)
+}
+
+/// Each sliver (a vertex within `flat` of the opposite, longest edge) removed, the facet across that edge split in
+/// two at the vertex; repeated while any is left that can be. One that cannot (no single facet across, or a sliver
+/// lying on another) stays. Returns whether every facet is a sliver.
+fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, flat: f64) -> bool {
+    let p = |i: u32| verts[i as usize];
+    for _ in 0..100 {
+        // the sliver's long edge as (k: from corner k to k + 1), where it is one
+        let sliver = |t: &[u32; 3]| -> Option<usize> {
+            let k = (0..3)
+                .max_by(|&i, &j| {
+                    let l = |k: usize| norm(sub(p(t[(k + 1) % 3]), p(t[k])));
+                    l(i).total_cmp(&l(j))
                 })
-            });
-            let ok = v[0] != v[1] && v[1] != v[2] && v[0] != v[2];
-            (v, ok.then_some(t))
-        })
-        .collect();
-    (verts, tris)
+                .unwrap();
+            let (a, b, c) = (p(t[k]), p(t[(k + 1) % 3]), p(t[(k + 2) % 3]));
+            let e = sub(b, a);
+            (norm(cross(sub(c, a), e)) <= flat * norm(e)).then_some(k)
+        };
+        let slivers: Vec<(usize, usize)> = (0..tv.len())
+            .filter_map(|t| sliver(&tv[t]).map(|k| (t, k)))
+            .collect();
+        if slivers.is_empty() {
+            return false;
+        }
+        if slivers.len() == tv.len() {
+            return true;
+        }
+        let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+        for (t, v) in tv.iter().enumerate() {
+            for k in 0..3 {
+                by_edge.entry((v[k], v[(k + 1) % 3])).or_default().push(t);
+            }
+        }
+        let (mut dead, mut touched) = (vec![false; tv.len()], vec![false; tv.len()]);
+        let mut split = false;
+        for (t, k) in slivers {
+            let v = tv[t];
+            let (a, b, c) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3]);
+            let across = by_edge.get(&(b, a)).map_or(&[][..], |n| &n[..]);
+            let [n] = across else { continue };
+            let n = *n;
+            if touched[t] || touched[n] || dead[n] {
+                continue;
+            }
+            // n runs b to a, then d: it becomes (b, c, d) and (c, a, d)
+            let w = tv[n];
+            let j = (0..3).find(|&j| w[j] == b && w[(j + 1) % 3] == a).unwrap();
+            let d = w[(j + 2) % 3];
+            if d == c {
+                continue; // two slivers on each other: nothing to split
+            }
+            dead[t] = true;
+            touched[t] = true;
+            touched[n] = true;
+            tv[n] = [b, c, d];
+            tv.push([c, a, d]);
+            src.push(src[n]);
+            dead.push(false);
+            touched.push(true);
+            split = true;
+        }
+        let keep: Vec<bool> = dead.iter().map(|d| !d).collect();
+        let mut i = 0;
+        tv.retain(|_| (keep[i], i += 1).0);
+        let mut i = 0;
+        src.retain(|_| (keep[i], i += 1).0);
+        if !split {
+            return false;
+        }
+    }
+    false
 }
 
 /// Each half-edge's twin (half-edge t * 3 + k runs from corner k to k + 1), for a closed mesh. Where more than two
@@ -547,11 +655,42 @@ fn normal_of([a, b, c]: [V3; 3]) -> V3 {
     normalize(cross(sub(b, a), sub(c, a)))
 }
 
-/// Each facet's body (connected part), every body turned outward (positive volume).
-fn orient(verts: &[V3], tv: &mut [[u32; 3]]) -> Result<Vec<usize>, String> {
-    let twin = twins(verts, tv)?;
+/// Each facet's body and each half-edge's twin, every body turned outward (positive volume). Pairing facets round
+/// an edge that bodies share needs the bodies outward first, so they are first found and turned by the edges with
+/// two facets alone, then paired and turned again until none turns.
+fn orient(verts: &[V3], tv: &mut [[u32; 3]]) -> Result<(Vec<usize>, Vec<usize>), String> {
+    let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(tv.len() * 3 / 2);
+    for (t, v) in tv.iter().enumerate() {
+        for k in 0..3 {
+            let (a, b) = (v[k], v[(k + 1) % 3]);
+            by_edge
+                .entry((a.min(b), a.max(b)))
+                .or_default()
+                .push(t * 3 + k);
+        }
+    }
+    let mut plain = vec![NONE; tv.len() * 3];
+    for hs in by_edge.values() {
+        if let [h, g] = hs[..] {
+            plain[h] = g;
+            plain[g] = h;
+        }
+    }
+    turn_outward(verts, tv, &plain);
+    for _ in 0..4 {
+        let twin = twins(verts, tv)?;
+        let (body, turned) = turn_outward(verts, tv, &twin);
+        if !turned {
+            return Ok((body, twin));
+        }
+    }
+    Err("the mesh's bodies cannot be turned outward (facets touching along an edge overlap)".into())
+}
+
+/// Each facet's connected part over `twin` (NONE: no neighbour there), each turned outward; whether any turned.
+fn turn_outward(verts: &[V3], tv: &mut [[u32; 3]], twin: &[usize]) -> (Vec<usize>, bool) {
     let mut body = vec![NONE; tv.len()];
-    let mut bodies = 0;
+    let (mut bodies, mut turned) = (0, false);
     for s in 0..tv.len() {
         if body[s] != NONE {
             continue;
@@ -561,28 +700,33 @@ fn orient(verts: &[V3], tv: &mut [[u32; 3]]) -> Result<Vec<usize>, String> {
         while let Some(t) = stack.pop() {
             members.push(t);
             for k in 0..3 {
-                let n = twin[t * 3 + k] / 3;
-                if body[n] == NONE {
-                    body[n] = bodies;
-                    stack.push(n);
+                let h = twin[t * 3 + k];
+                if h != NONE && body[h / 3] == NONE {
+                    body[h / 3] = bodies;
+                    stack.push(h / 3);
                 }
             }
         }
-        let vol: f64 = members
-            .iter()
-            .map(|&t| {
-                let [a, b, c] = tv[t].map(|i| verts[i as usize]);
-                dot(a, cross(b, c))
-            })
-            .sum();
-        if vol < 0.0 {
+        if volume(verts, tv, &members) < 0.0 {
             for &t in &members {
                 tv[t].swap(1, 2);
             }
+            turned = true;
         }
         bodies += 1;
     }
-    Ok(body)
+    (body, turned)
+}
+
+/// Six times the volume the facets enclose (about their first vertex, for precision).
+fn volume(verts: &[V3], tv: &[[u32; 3]], tris: &[usize]) -> f64 {
+    let o = verts[tv[tris[0]][0] as usize];
+    tris.iter()
+        .map(|&t| {
+            let [a, b, c] = tv[t].map(|i| sub(verts[i as usize], o));
+            dot(a, cross(b, c))
+        })
+        .sum()
 }
 
 /// The point nearest `x0` on every surface (Gauss-Newton, the least-norm step, halved while it does not bring the
@@ -810,15 +954,17 @@ impl Step {
         }
     }
 
-    /// A known line or circle, run the way `p` goes along it.
+    /// A known line or circle, run the way `p` goes along it, through both its end vertices exactly (they are on
+    /// it to the tolerance; a reader checks a vertex's gap to its edge against its own, smaller one).
     fn known(&mut self, k: &Curve, p: &[V3]) -> (usize, usize) {
+        let (a, z) = (p[0], p[p.len() - 1]);
         match *k {
             Curve::Line { dir, .. } => {
-                let (a, z) = (p[0], p[p.len() - 1]);
-                let d = if dot(sub(z, a), dir) >= 0.0 {
-                    dir
+                let len = norm(sub(z, a));
+                let d = if len > 0.0 {
+                    scale(sub(z, a), 1.0 / len)
                 } else {
-                    neg(dir)
+                    dir
                 };
                 let (pa, dir) = (self.point(a), self.dir(d));
                 let v = self.add(format!(
@@ -832,6 +978,18 @@ impl Step {
                 axis,
                 radius,
             } => {
+                // an arc: the circle through its ends and its middle, on the known one
+                let mid = if p.len() >= 3 {
+                    p[p.len() / 2]
+                } else {
+                    k.project(scale(add(a, z), 0.5))
+                };
+                let (centre, axis, radius) = match circle(a, mid, z) {
+                    Some((c, n, r)) if a != z && dot(n, axis).abs() > 0.5 => {
+                        (c, if dot(n, axis) >= 0.0 { n } else { neg(n) }, r)
+                    }
+                    _ => (centre, axis, radius),
+                };
                 let turn: f64 = p
                     .windows(2)
                     .map(|w| dot(cross(sub(w[0], centre), sub(w[1], centre)), axis))

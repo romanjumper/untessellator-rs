@@ -1,2 +1,6 @@
 target/
 out/
+# painting times are each machine's own (tests/common/timing.rs)
+ci/timing.tsv
+ci/extended-timing.tsv
+ci/gallery-timing.tsv

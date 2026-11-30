@@ -181,12 +181,18 @@ fn run(
             export::viewer_html(name, &glb, &report, &painted).as_bytes(),
         )?);
     }
+    // the solid: an error (an open mesh) is reported after the rest is written, and fails the run
     let mut built = None;
+    let mut failed = None;
     if solid {
-        let b = untessellator::brep::build(&mesh, &painted, stem)?;
-        let step = write("step", b.step.as_bytes())?;
-        built = Some((b, solidcraft(&step, &dir.join(format!("{stem}.sc")))));
-        written.push(step);
+        match untessellator::brep::build(&mesh, &painted, stem) {
+            Ok(b) => {
+                let step = write("step", b.step.as_bytes())?;
+                built = Some((b, solidcraft(&step, &dir.join(format!("{stem}.sc")))));
+                written.push(step);
+            }
+            Err(e) => failed = Some(format!("no solid: {e}")),
+        }
     }
 
     if !quiet {
@@ -236,8 +242,8 @@ fn run(
         );
         if let Some((b, sc)) = built {
             eprintln!(
-                "solid: {} bodies, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines)",
-                b.bodies,
+                "solid: {}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines)",
+                bodies(b.bodies),
                 b.surface_faces,
                 b.facet_faces,
                 if b.demoted > 0 {
@@ -262,7 +268,11 @@ fn run(
             eprintln!("wrote {}", p.display());
         }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
+}
+
+fn bodies(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "body" } else { "bodies" })
 }
 
 /// Builds the STEP solid in SolidCraft (solidcraft-cli, or $SOLIDCRAFT_CLI) and saves it as a design: the design's
@@ -289,6 +299,13 @@ fn solidcraft(step: &Path, sc: &Path) -> Result<(PathBuf, String), String> {
         .arg(sc)
         .output()
         .map_err(|e| format!("{cli} eval: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{cli} could not measure {}: {}",
+            sc.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
     let json = String::from_utf8_lossy(&out.stdout);
     // the few numbers worth a line, read without a JSON parser: every body's values of a key (before the totals)
     let json = json.split("\"total\":").next().unwrap_or_default();
@@ -298,6 +315,17 @@ fn solidcraft(step: &Path, sc: &Path) -> Result<(PathBuf, String), String> {
                 let rest = json[i + m.len()..].trim_start();
                 let end = if rest.starts_with('{') {
                     rest.find('}').map_or(rest.len(), |e| e + 1)
+                } else if rest.starts_with('"') {
+                    // a string: to its closing quote, past escaped ones
+                    let mut esc = false;
+                    rest.char_indices()
+                        .skip(1)
+                        .find(|&(_, c)| {
+                            let close = c == '"' && !esc;
+                            esc = c == '\\' && !esc;
+                            close
+                        })
+                        .map_or(rest.len(), |(e, _)| e + 1)
                 } else {
                     rest.find([',', '}', '\n']).unwrap_or(rest.len())
                 };
@@ -306,6 +334,12 @@ fn solidcraft(step: &Path, sc: &Path) -> Result<(PathBuf, String), String> {
             .collect()
     };
     let closed = values("closed");
+    // what SolidCraft says of the solid it read (seams it added, edges off their faces, a kernel check it fails)
+    let warnings: Vec<String> = values("warning")
+        .iter()
+        .filter(|w| w.starts_with('"'))
+        .map(|w| w.trim_matches('"').replace("\\\"", "\""))
+        .collect();
     let volumes = values("volume_mm3");
     let volume = match volumes
         .iter()
@@ -331,14 +365,19 @@ fn solidcraft(step: &Path, sc: &Path) -> Result<(PathBuf, String), String> {
     Ok((
         sc.to_path_buf(),
         format!(
-            "{} bodies, {}, {faces} faces ({}), volume {volume} mm3",
-            closed.len(),
+            "{}, {}, {faces} faces ({}), volume {volume} mm3{}",
+            bodies(closed.len()),
             if !closed.is_empty() && closed.iter().all(|c| *c == "true") {
                 "closed"
             } else {
                 "NOT closed"
             },
-            types.join(", ")
+            types.join(", "),
+            if warnings.is_empty() {
+                String::new()
+            } else {
+                format!("\n  SolidCraft: {}", warnings.join("; "))
+            }
         ),
     ))
 }

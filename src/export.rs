@@ -993,7 +993,7 @@ function drawLegend() {
     const row = (k) => `<span class="sw" style="background:#${typeColor(k).getHexString(THREE.SRGBColorSpace)}"></span><span>${k}</span><span class="num">${report.types[k] ?? fk[k]}</span>`;
     legend.innerHTML = `Each group in its type's colour; number of groups` +
       `<div class="key">${['plane', 'cylinder', 'cone', 'sphere', 'torus'].map(row).join('')}</div>` +
-      `<div style="margin-top:6px">Freeform, as B-spline surfaces (revolution, ruled and patch not fitted yet)</div>` +
+      `<div style="margin-top:6px">Freeform, as B-spline surfaces (revolution not fitted yet)</div>` +
       `<div class="key">${['extrusion', 'revolution', 'ruled', 'patch'].map(row).join('')}</div>`;
   } else if (colorBy === 'super') {
     const members = supers.reduce((n, s) => n + s.members.length, 0);

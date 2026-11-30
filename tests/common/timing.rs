@@ -8,8 +8,10 @@
 //!   time + HANG_SLACK, or UNKNOWN seconds for a part with no recorded time.
 //! - Parts run shortest first (by recorded time, else by file size), so a problem shows up early.
 //!
-//! The times are this machine's. They are rewritten with the baselines (UPDATE_BASELINE=1, ci/deep-check.sh
-//! --update) or on their own with UPDATE_TIMING=1, for example on a new machine.
+//! The times are this machine's and stay on it (the files are not in git): record them with UPDATE_TIMING=1 before
+//! testing on a machine, and they are rewritten with the baselines (UPDATE_BASELINE=1, ci/deep-check.sh --update).
+//! With none recorded, nothing is failed for time. A CI runner (CI set) or UNTESSELLATOR_TIMING=off checks no time:
+//! only the watchdog's UNKNOWN limit stops a part that hangs.
 
 #![allow(dead_code)]
 
@@ -46,6 +48,12 @@ pub fn read(path: &Path) -> BTreeMap<String, f64> {
         .collect()
 }
 
+/// Whether times are checked: not on a CI runner (CI set) nor with UNTESSELLATOR_TIMING=off.
+pub fn checked() -> bool {
+    std::env::var_os("CI").is_none()
+        && std::env::var("UNTESSELLATOR_TIMING").map_or(true, |v| v != "off")
+}
+
 /// Whether to rewrite the times: UPDATE_BASELINE or UPDATE_TIMING set.
 pub fn updating() -> bool {
     std::env::var_os("UPDATE_BASELINE").is_some() || std::env::var_os("UPDATE_TIMING").is_some()
@@ -53,7 +61,7 @@ pub fn updating() -> bool {
 
 pub fn write(path: &Path, times: &BTreeMap<String, f64>) {
     let mut s = String::from(
-        "# Painting time per part in seconds on the machine that wrote it (see tests/common/timing.rs). Rewritten\n\
+        "# Painting time per part in seconds on this machine, not in git (see tests/common/timing.rs). Rewritten\n\
          # with the baseline, or alone with UPDATE_TIMING=1.\npart\tseconds\n",
     );
     for (name, t) in times {
@@ -84,7 +92,9 @@ pub struct Watchdog {
 
 impl Watchdog {
     pub fn start(name: &str, recorded: Option<f64>) -> Watchdog {
-        let limit = recorded.map_or(UNKNOWN, |t| HANG * t + HANG_SLACK);
+        let limit = recorded
+            .filter(|_| checked())
+            .map_or(UNKNOWN, |t| HANG * t + HANG_SLACK);
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
         let name = name.to_string();
@@ -130,6 +140,18 @@ pub fn compare(
     times: &BTreeMap<String, f64>,
 ) -> (Vec<String>, Vec<String>) {
     let (mut worse, mut notes) = (Vec::new(), Vec::new());
+    if !checked() {
+        notes.push(format!(
+            "{set}: times not checked (CI, or UNTESSELLATOR_TIMING=off)"
+        ));
+        return (worse, notes);
+    }
+    if recorded.is_empty() {
+        notes.push(format!(
+            "{set}: no times recorded on this machine, none checked: record them with UPDATE_TIMING=1 (see AGENTS.md)"
+        ));
+        return (worse, notes);
+    }
     let (mut base_total, mut total) = (0.0, 0.0);
     for (name, &t) in times {
         let Some(&b) = recorded.get(name) else {

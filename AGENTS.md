@@ -40,13 +40,17 @@ Every part's painting time is checked against the time recorded for it on this m
 `ci/extended-timing.tsv`, `ci/gallery-timing.tsv`; `tests/common/timing.rs`):
 - a part fails when it takes more than 2x its recorded time + 2 s, and a set when its total takes more than 1.25x
   its recorded total + 5 s;
-- a watchdog stops the whole run (a `TIMEOUT:` line, exit code 124) when a part runs past 5x its time + 30 s, and
-  the CI scripts put a `timeout` on every step.
+- a watchdog stops the whole run (a `TIMEOUT:` line, exit code 124) when a part runs past 5x its time + 30 s (30
+  minutes with no time), and the CI scripts put a `timeout` on every test step and the CLI step.
 
-A change that makes processing significantly slower needs another solution, not new times: don't rewrite the
-timing files to get a slower change through. They are rewritten with the baselines (`UPDATE_BASELINE=1`,
-`ci/deep-check.sh --update`) when a change is accepted, or alone with `UPDATE_TIMING=1` on a new machine (no change
-to the code).
+The times are each machine's own, so they are not in git (`.gitignore`). Before testing on a machine, record them
+from the code as committed, with nothing else running: `UPDATE_TIMING=1 cargo test --release --test regression`
+and `UPDATE_TIMING=1 ci/deep-check.sh`. With none recorded nothing is failed for time. CI runners check no time
+(`CI` set, or `UNTESSELLATOR_TIMING=off`, as `.github/workflows/ci.yml` sets).
+
+A change that makes processing significantly slower needs another solution, not new times: don't record the times
+again to get a slower change through. They are rewritten with the baselines (`UPDATE_BASELINE=1`,
+`ci/deep-check.sh --update`) when a change is accepted.
 
 ## What the gate checks
 
@@ -143,6 +147,7 @@ about 7 minutes, so it is not part of `ci/check.sh`.
 
 ## Context
 
-This is a Rust port of the Untessellator studio's geometry (`../Untessellator/js/`); `README.md` maps each module
+This is a Rust port of the [Untessellator studio](https://github.com/h0witzer/Untessellator)'s geometry (`js/`,
+checked out beside this repository as `../Untessellator/js/`); `README.md` maps each module
 to its source and lists where the port differs. The studio is the reference: when porting more of it, check the
 same parts in both and compare results.

@@ -3,7 +3,7 @@
 
 For each part (gallery/parts/<id>/<id>.zip: input.stl and original.step) it paints the mesh with --solid (with the
 part's hint from ci/hints.tsv), then in SolidCraft (solidcraft-cli, or $SOLIDCRAFT_CLI) opens the original, inserts
-the rebuilt STEP beside it, pairs each rebuilt body with the original body nearest it (centre of mass and volume)
+the rebuilt STEP beside it, pairs each original body with the rebuilt body nearest it (centre of mass and volume)
 and compares each pair with inspect.compare: how far each surface is from the other (both ways), the material only
 in one of them, and the volume difference.
 
@@ -73,13 +73,14 @@ def compare_part(pid, hint, tol_arg, keep):
             z.extract("input.stl", work)
             z.extract("original.step", work)
         args = [UNTESS, os.path.join(work, "input.stl"), "-o", work, "--no-html", "-q", "--solid"]
-        if hint.startswith("tol="):
-            args += ["--tol", hint[4:]]
-        elif hint.startswith("freeform="):
-            args += ["--freeform", hint[9:]]
-        elif hint == "skip":
-            row["result"] = "skip"
-            return row
+        for h in hint.split():  # one or more, space-separated
+            if h.startswith("tol="):
+                args += ["--tol", h[4:]]
+            elif h.startswith("freeform="):
+                args += ["--freeform", h[9:]]
+            elif h == "skip":
+                row["result"] = "skip"
+                return row
         # the STEP only: SolidCraft is run here, on both
         p = subprocess.run(args, capture_output=True, text=True, timeout=900,
                            env={**os.environ, "SOLIDCRAFT_CLI": os.path.join(work, "none")})
@@ -114,6 +115,11 @@ def compare_part(pid, hint, tol_arg, keep):
             b = min(free, key=lambda b: key(o, b))
             free.remove(b)
             pairs.append((o["name"], b["name"]))
+
+        if not pairs:
+            row["result"] = "FAIL"
+            row["why"] = f"body count {len(built)}/{len(orig)}"
+            return row
 
         # 2: each pair compared
         script = [insert] + [{"command": "inspect.compare", "params": {"a": a, "b": b, "tolerance": tol}}
