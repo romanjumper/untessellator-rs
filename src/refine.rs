@@ -447,11 +447,15 @@ fn around_axis(mesh: &Mesh, piece: &[usize], s: &Surface) -> Option<usize> {
     let step = ANGLE_STEP.to_radians();
     let mut n = 0;
     let mut last = f64::NEG_INFINITY;
-    for a in ang {
+    for &a in &ang {
         if a - last > step {
             n += 1;
         }
         last = a;
+    }
+    // round the circle: the first and last directions one where they meet across the atan2 seam at ±180°
+    if n > 1 && ang[0] + std::f64::consts::TAU - last <= step {
+        n -= 1;
     }
     Some(n)
 }
@@ -759,17 +763,20 @@ pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) ->
         }
         // a few faces, or it stays as it was: a doubtful helicoid (wormgear) cut into many small pieces only makes
         // the outlines longer
-        let alone = pieces
+        let held: Vec<bool> = pieces
             .iter()
-            .filter(|(tris, _)| {
-                !exact_near(mesh, groups, owner, tris, gi).iter().any(|&h| {
+            .map(|(tris, _)| {
+                exact_near(mesh, groups, owner, tris, gi).iter().any(|&h| {
                     groups[h]
                         .fit
                         .is_some_and(|f| holds(tris, mesh, &f.surface, tol))
                 })
             })
-            .count();
-        if alone + own.len() > SPLIT_GROUPS {
+            .collect();
+        let alone = held.iter().filter(|h| !**h).count();
+        // with no part of its own the group keeps its first piece, held by a neighbour or not: a group too
+        let kept_held = own.is_empty() && held.first() == Some(&true);
+        if alone + own.len() + usize::from(kept_held) > SPLIT_GROUPS {
             continue;
         }
         let painted = groups[gi].painted;
@@ -949,4 +956,39 @@ pub fn regrow_freeform(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
         }
     }
     (out, regrown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Directions are counted round the circle: two 0.1° apart across ±180° are one, however the axis' frame
+    /// falls.
+    #[test]
+    fn directions_across_the_seam_are_one() {
+        let s = Surface::Cylinder {
+            axis: [0.0, 0.0, 1.0],
+            point: [0.0; 3],
+            radius: 1.0,
+        };
+        // the frame's zero direction, to place the angles in it
+        let (u, v) = (
+            perp([0.0, 0.0, 1.0]),
+            cross([0.0, 0.0, 1.0], perp([0.0, 0.0, 1.0])),
+        );
+        let at = |deg: f64, z: f64| {
+            let a = deg.to_radians();
+            add(add(scale(u, a.cos()), scale(v, a.sin())), [0.0, 0.0, z])
+        };
+        let degs = [-179.95, 179.95, -90.0, 0.0, 90.0, 135.0];
+        let mut p = Vec::new();
+        for &d in &degs {
+            for q in [at(d, 0.0), at(d + 0.01, 1.0), at(d, 1.0)] {
+                p.extend(q);
+            }
+        }
+        let mesh = Mesh::new(p);
+        let piece: Vec<usize> = (0..mesh.count).collect();
+        assert_eq!(around_axis(&mesh, &piece, &s), Some(5));
+    }
 }
