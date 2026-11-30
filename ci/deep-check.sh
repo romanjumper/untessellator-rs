@@ -101,7 +101,7 @@ run() {
   local name=$1 limit=$2; shift 2
   step "$name"
   # the parts run one per core; each paints on its own thread (same result, no oversubscription)
-  { env UNTESSELLATOR_THREADS=1 "${extra[@]}" RUSTFLAGS="-D warnings" timeout "$limit" \
+  { env RAYON_NUM_THREADS=1 "${extra[@]}" RUSTFLAGS="-D warnings" timeout "$limit" \
       cargo test --release "$@" 2>&1; echo "exit $?" >"$log.status"; } | tee "$log" \
     | grep -vE "^\s*(Compiling|Running|Finished)" || true
   grep -q "^TIMEOUT" "$log" && fail "$name: a part ran past its time limit (see the TIMEOUT line above)"

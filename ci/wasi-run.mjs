@@ -1,5 +1,5 @@
 // Runs a wasm32-wasip1 program under Node's WASI, with the environment variables given as NAME=value after it:
-//   node ci/wasi-run.mjs program.wasm UNTESSELLATOR_THREADS=4
+//   node ci/wasi-run.mjs program.wasm RAYON_NUM_THREADS=4
 import { readFile } from 'node:fs/promises';
 import { WASI } from 'node:wasi';
 const [wasm, ...vars] = process.argv.slice(2);

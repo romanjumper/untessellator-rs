@@ -5,7 +5,9 @@ each group an analytic surface: plane, cylinder, cone, sphere or torus. A group 
 labelled freeform.
 
 It is a port of the geometry in the [Untessellator studio](https://github.com/h0witzer/Untessellator)'s JavaScript,
-without its learned models, and adds a STEP solid output. No dependencies beyond the Rust standard library.
+without its learned models, and adds a STEP solid output. Its one dependency is rayon, for threads; without it
+(`untessellator-core` with `default-features = false`) the core runs on one thread and needs only the standard
+library.
 
 ## Crates
 
@@ -41,7 +43,8 @@ This writes three files to `out/`:
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`), deviation, supergroup and freeform form; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`), supergroups and allowed freeform kinds. |
 | `SampleBracket.html` | A self-contained viewer embedding both. Orbit the part, colour it by group, type, fit verdict, deviation heat map or supergroup (open with `#type`, `#fit`, `#deviation` or `#super` to start there), and click a face or a list row to see the group's surface. It loads three.js from jsDelivr. |
 
-Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--freeform <kinds>`, `--solid`, `--no-html`, `-q`.
+Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--freeform <kinds>`, `--solid`, `--threads <n>`,
+`--no-html`, `-q`.
 
 `--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
 the part's diagonal, at most 1e-2 ×; a smaller value is taken as the default (below it the fitters' own precision
@@ -250,14 +253,15 @@ painting: they are joined into one group carrying it. Then
   them (a ruled flank refitted with them), into at most 3 groups: a tooth's flank painted with the cylinder at its
   root is a cylinder and the ruled flank, as on the other teeth. Pinion and bevelgear are then 100% on their
   surfaces.
-- **Threads.** `par.rs` spreads the independent work over every core: seed scores, the classifier's four simpler fits (the
-  torus after them, only where it can matter), the
-  six axis searches of a cylinder or cone fit, and the final typing of each group. Results are gathered in serial
-  order, so the output is the same as on one thread (`UNTESSELLATOR_THREADS=1`). The fills stay in seed order.
-  The calling thread does a share of the work. Where no thread can be started (WebAssembly, in the browser or under
-  WASI, or a system out of them) it does all of it, with the same results: the library builds for
-  `wasm32-unknown-unknown` and `wasm32-wasip1`, and runs on one thread there. Parallel painting in the browser
-  (Web Workers sharing memory) is not supported yet.
+- **Threads.** `par.rs` spreads the independent work over rayon's threads: seed scores, the classifier's four
+  simpler fits (the torus after them, only where it can matter), the six axis searches of a cylinder or cone fit,
+  and the final typing of each group. Results are gathered in serial order, so the output is the same on any number
+  of threads. The fills stay in seed order. The core builds no pool and reads no setting: it runs on the pool it is
+  called in, which the application chooses (`pool.install(|| auto_paint(..))`), else rayon's global one
+  (`RAYON_NUM_THREADS`, or every core). The CLI's `--threads <n>` paints on a pool of n. A pool of one thread, or a
+  platform that can start none (WebAssembly without threads), runs it all on the calling thread; built without its
+  `parallel` feature (`default-features = false`), the core always does, and depends on nothing. In the browser, a
+  web app that sets rayon up on Web Workers (`wasm-bindgen-rayon`) paints in parallel with no change to the core.
 
 ## CI
 

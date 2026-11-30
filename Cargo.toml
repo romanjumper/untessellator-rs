@@ -19,6 +19,7 @@ name = "untessellator-validate"
 path = "src/bin/validate.rs"
 
 [dependencies]
+rayon = "1.12.0"
 untessellator-core = { path = "crates/untessellator-core", version = "0.1.0" }
 untessellator-export = { path = "crates/untessellator-export", version = "0.1.0" }
 untessellator-solidcraft = { path = "crates/untessellator-solidcraft", version = "0.1.0" }

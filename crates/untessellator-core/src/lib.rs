@@ -11,7 +11,7 @@ pub mod geom;
 pub mod grow;
 pub mod mesh;
 pub mod paint;
-pub mod par;
+mod par;
 pub mod refine;
 pub mod smooth;
 pub mod supergroup;

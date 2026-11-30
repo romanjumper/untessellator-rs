@@ -7,7 +7,8 @@ use untessellator::solidcraft::bodies;
 use untessellator::{deviation, export, mesh::Mesh, paint, solidcraft, stl};
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--freeform <kinds>] [--solid] [--no-html] [-q]
+Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--freeform <kinds>] [--solid] [--threads <n>] [--no-html]
+                     [-q]
 
 Auto-paints the mesh into face groups (planes, cylinders, cones, spheres, tori; the rest freeform) and writes:
   <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
@@ -29,6 +30,7 @@ Options:
                     where the surfaces meet (facets with no trusted surface stay planar facets), and, when
                     solidcraft-cli is found (on the PATH, or $SOLIDCRAFT_CLI), build it there into <dir>/<name>.sc
                     and report the solid
+  --threads <n>     paint on n threads (default: $RAYON_NUM_THREADS, else every core); the result is the same
   --no-html         skip the HTML viewer
   -q, --quiet       no progress or summary on stderr
 ";
@@ -38,6 +40,7 @@ fn main() -> ExitCode {
     let (mut input, mut out_dir, mut html, mut quiet, mut solid) =
         (None::<PathBuf>, None::<PathBuf>, true, false, false);
     let mut tol: Option<f64> = None;
+    let mut threads: Option<usize> = None;
     let mut freeform = untessellator::freeform::FreeformKinds::NONE;
     let mut i = 0;
     while i < args.len() {
@@ -60,6 +63,16 @@ fn main() -> ExitCode {
                     Some(v) if v > 0.0 => tol = Some(v),
                     _ => {
                         eprint!("--tol needs a positive length in model units\n\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--threads" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) if n > 0 => threads = Some(n),
+                    _ => {
+                        eprint!("--threads needs a positive whole number\n\n{USAGE}");
                         return ExitCode::from(2);
                     }
                 }
@@ -99,15 +112,26 @@ fn main() -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     };
-    match run(
-        &input,
-        out_dir.as_deref(),
-        tol,
-        freeform,
-        html,
-        solid,
-        quiet,
-    ) {
+    let work = || {
+        run(
+            &input,
+            out_dir.as_deref(),
+            tol,
+            freeform,
+            html,
+            solid,
+            quiet,
+        )
+    };
+    // the painting runs on the pool it is called in: one of --threads threads, else rayon's global pool
+    let result = match threads {
+        Some(n) => match rayon::ThreadPoolBuilder::new().num_threads(n).build() {
+            Ok(pool) => pool.install(work),
+            Err(e) => Err(format!("--threads {n}: {e}")),
+        },
+        None => work(),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");

@@ -21,14 +21,15 @@ ci/check.sh --quick    # skips the CLI end-to-end step; fine while iterating, ne
 ## The crates
 
 A workspace (see README, Crates); keep each to its part:
-- `crates/untessellator-core`: math only. No files, processes, clocks or output; the one environment variable it
-  reads is `UNTESSELLATOR_THREADS` (`par.rs`). It depends on nothing. The solid is a model here (`brep::Brep`), never
-  text.
+- `crates/untessellator-core`: math only, a library any program can embed. No files, processes, clocks, output or
+  environment variables, and no pool: it runs on the rayon pool it is called in (`par.rs`, the `parallel` feature;
+  without it, on the calling thread with no dependencies), and its results never depend on the pool or its size.
+  Settings come from the caller as arguments. The solid is a model here (`brep::Brep`), never text.
 - `crates/untessellator-export`: the file formats, on top of the core: STL in, report JSON, GLB, viewer HTML and
   STEP out. It reads and writes no file but through `stl::load`; it runs no process.
 - `crates/untessellator-solidcraft`: running `solidcraft-cli` and reading what it prints. It depends on neither.
-- the root `untessellator`: the command-line tools (argument parsing, files, progress, summaries) and the re-exporting
-  library; the tests, the example and the CI scripts live here.
+- the root `untessellator`: the command-line tools (argument parsing, files, progress, summaries, the thread pool:
+  `--threads`) and the re-exporting library; the tests, the example and the CI scripts live here.
 
 A refactor across them changes no output: run every part through the CLI before and after (with `--solid`) and
 compare the files; only the report's `seconds` may differ.
@@ -75,7 +76,7 @@ again to get a slower change through. They are rewritten with the baselines (`UP
    - `untessellator-core` and `untessellator-export` built for WebAssembly (`wasm32-unknown-unknown`, `wasm32-wasip1`; `rustup target add` them), and
      `examples/paint_summary.rs` run under Node's WASI (`ci/wasi-run.mjs`) with threads asked for that WASI cannot
      start: it must print what it prints natively. Keep those two crates free of anything WebAssembly lacks (threads
-     that must start, files, clocks, environment) outside `par.rs` and `stl::load`.
+     that must start, files, clocks, environment) outside `stl::load`.
 4. Clippy, report only.
 5. The tests, shortest first, stopping at the first failing group:
    - unit tests, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/freeform.rs`,
