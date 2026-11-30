@@ -90,7 +90,7 @@ untracked=$(comm -13 <(awk '{print $2}' ci/extended.sha256 | sort) <(ls stls_col
 [[ -z "$untracked" ]] || fail "extended files missing from ci/extended.sha256: $untracked"
 
 step "build"
-RUSTFLAGS="-D warnings" cargo build --release --tests || fail "build"
+RUSTFLAGS="-D warnings" cargo build --release --workspace --tests || fail "build"
 
 # Shortest first: the extended set (a couple of minutes), then the gallery; each part is checked against its time
 # (ci/extended-timing.tsv, ci/gallery-timing.tsv; see tests/common/timing.rs) and its regressions are printed as

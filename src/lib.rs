@@ -1,20 +1,10 @@
-//! Untessellator's geometry in Rust: load a triangle mesh, auto-paint it into face groups and fit each group an
-//! analytic surface (plane, cylinder, cone, sphere, torus). A port of the studio's JavaScript (js/meshCore.js,
-//! js/gaussMap.js, js/regionGrow.js, js/autoPaint.js, js/paintCore.js) without its learned models.
+//! untessellator: the command-line tools' crate, and one dependency for all of Untessellator in Rust. Its modules are
+//! the other crates':
+//! - untessellator-core, math only: [`mesh`], [`paint`], [`fit`], [`surface`], [`freeform`], [`brep`], ...
+//! - untessellator-export, the file formats: [`stl`] in, [`export`] out (report JSON, GLB, viewer HTML)
+//! - untessellator-solidcraft: [`solidcraft`], building a STEP solid in SolidCraft
 
-pub mod brep;
-pub mod deviation;
-pub mod export;
-pub mod fit;
-pub mod freeform;
-pub mod geom;
-pub mod grow;
-pub mod mesh;
-pub mod paint;
-pub mod par;
-pub mod refine;
-pub mod smooth;
-pub mod stl;
-pub mod supergroup;
-pub mod surface;
-pub mod validate;
+pub use untessellator_core::*;
+pub use untessellator_export::report as export;
+pub use untessellator_export::stl;
+pub use untessellator_solidcraft as solidcraft;

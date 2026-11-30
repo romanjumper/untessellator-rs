@@ -1,14 +1,14 @@
 //! Output: a glTF binary (one node per face group, coloured), a JSON report of every group's surface, and a
 //! self-contained HTML viewer embedding both (three.js from a CDN).
 
-use crate::deviation::Deviation;
-use crate::freeform::{Freeform, FreeformKind, FreeformSurface};
-use crate::geom::*;
-use crate::mesh::Mesh;
-use crate::paint::{Group, Painted};
-use crate::surface::{Kind, Surface};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use untessellator_core::deviation::Deviation;
+use untessellator_core::freeform::{Freeform, FreeformKind, FreeformSurface};
+use untessellator_core::geom::*;
+use untessellator_core::mesh::Mesh;
+use untessellator_core::paint::{Group, Painted};
+use untessellator_core::surface::{Kind, Surface};
 
 /// Colour of a group: hues spread by the golden angle, so neighbours differ.
 pub fn group_rgb(id: usize) -> [f64; 3] {
@@ -211,14 +211,14 @@ pub fn report_json(
         counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]
     );
     // how smooth the groups' outlines are: total turning, in turns, and their length (the perimeter)
-    let o = crate::smooth::outline(mesh, &painted.owner);
+    let o = untessellator_core::smooth::outline(mesh, &painted.owner);
     let _ = writeln!(
         s,
         "  \"outline\": {{\"turns\":{},\"perimeter\":{}}},",
         num(o.turns),
         num(o.length)
     );
-    let free = crate::freeform::kind_counts(&painted.groups);
+    let free = untessellator_core::freeform::kind_counts(&painted.groups);
     let _ = writeln!(
         s,
         "  \"freeformKinds\": {{\"extrusion\":{},\"revolution\":{},\"ruled\":{},\"patch\":{}}},",
@@ -235,7 +235,7 @@ pub fn report_json(
         num(dev.worst_rel),
         num(dev.rms_rel),
         mesh.on_rel,
-        crate::deviation::doubt_rel(mesh.on_rel)
+        untessellator_core::deviation::doubt_rel(mesh.on_rel)
     );
     for (i, g) in painted.groups.iter().enumerate() {
         let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
@@ -275,7 +275,7 @@ pub fn report_json(
     s
 }
 
-fn group_deviation_json(d: &crate::deviation::GroupDeviation) -> String {
+fn group_deviation_json(d: &untessellator_core::deviation::GroupDeviation) -> String {
     format!(
         "{{\"verdict\":\"{}\",\"max\":{},\"rms\":{},\"p95\":{},\"mean\":{},\"maxRel\":{}}}",
         d.verdict.name(),

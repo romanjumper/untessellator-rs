@@ -2,7 +2,7 @@
 name = "untessellator"
 version = "0.1.0"
 edition = "2021"
-description = "Untessellator's geometry in Rust: load an STL, auto-paint it into face groups, fit planes, cylinders, cones, spheres and tori, and write the part as a STEP solid."
+description = "Untessellator's command-line tools: load an STL, auto-paint it into face groups, fit planes, cylinders, cones, spheres and tori, and write the part as a STEP solid."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/romanjumper/untessellator-rs"
 readme = "README.md"
@@ -19,6 +19,12 @@ name = "untessellator-validate"
 path = "src/bin/validate.rs"
 
 [dependencies]
+untessellator-core = { path = "crates/untessellator-core", version = "0.1.0" }
+untessellator-export = { path = "crates/untessellator-export", version = "0.1.0" }
+untessellator-solidcraft = { path = "crates/untessellator-solidcraft", version = "0.1.0" }
+
+[workspace]
+members = ["crates/*"]
 
 [profile.release]
 debug = false

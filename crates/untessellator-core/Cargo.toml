@@ -1,0 +1,11 @@
+[package]
+name = "untessellator-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/romanjumper/untessellator-rs"
+description = "Untessellator's geometry, math only: auto-paint a triangle mesh into face groups, fit planes, cylinders, cones, spheres, tori and freeform surfaces, and rebuild the part as a B-rep solid."
+keywords = ["mesh", "cad", "brep", "surface-fitting", "reverse-engineering"]
+categories = ["graphics", "science", "mathematics"]
+
+[dependencies]

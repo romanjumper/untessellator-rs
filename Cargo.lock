@@ -5,3 +5,23 @@ version = 4
 [[package]]
 name = "untessellator"
 version = "0.1.0"
+dependencies = [
+ "untessellator-core",
+ "untessellator-export",
+ "untessellator-solidcraft",
+]
+
+[[package]]
+name = "untessellator-core"
+version = "0.1.0"
+
+[[package]]
+name = "untessellator-export"
+version = "0.1.0"
+dependencies = [
+ "untessellator-core",
+]
+
+[[package]]
+name = "untessellator-solidcraft"
+version = "0.1.0"

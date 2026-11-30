@@ -25,14 +25,15 @@ step "formatting"
 cargo fmt --check || fail "run cargo fmt"
 
 step "build (warnings are errors)"
-RUSTFLAGS="-D warnings" cargo build --release --all-targets || fail "build"
+RUSTFLAGS="-D warnings" cargo build --release --workspace --all-targets || fail "build"
 
 step "WebAssembly: build, and paint the same as native under WASI"
 # WebAssembly may start no threads (the browser's wasm32-unknown-unknown, WASI): par_map must still give the same
-# answers. Needs the targets (rustup target add wasm32-unknown-unknown wasm32-wasip1) and Node (node:wasi).
+# answers. The math (untessellator-core) and the formats (untessellator-export) are built for both. Needs the targets (rustup target add wasm32-unknown-unknown wasm32-wasip1) and Node (node:wasi).
 for t in wasm32-unknown-unknown wasm32-wasip1; do
   rustup target list --installed 2>/dev/null | grep -qx "$t" || fail "the $t target is missing: rustup target add $t"
-  RUSTFLAGS="-D warnings" cargo build --release --lib --target "$t" || fail "build for $t"
+  RUSTFLAGS="-D warnings" cargo build --release -p untessellator-core -p untessellator-export --target "$t" \
+    || fail "build for $t"
 done
 command -v node >/dev/null || fail "node is missing (it runs the WASI build)"
 RUSTFLAGS="-D warnings" cargo build --release --example paint_summary --target wasm32-wasip1 || fail "build the WASI example"
@@ -45,7 +46,7 @@ echo "WASI:   $wasi"
 [[ "$native" == "$wasi" ]] || fail "WASI paints otherwise than native"
 
 step "clippy (report only)"
-cargo clippy --release --all-targets 2>&1 | grep -E "^(warning|error)" | sort | uniq -c | sort -rn | head -20 || true
+cargo clippy --release --workspace --all-targets 2>&1 | grep -E "^(warning|error)" | sort | uniq -c | sort -rn | head -20 || true
 
 # The tests run shortest first and the gate stops at the first failing group, so a problem shows up in seconds.
 # Nothing else runs meanwhile: the regression test checks each part's painting time (tests/common/timing.rs), and
@@ -63,7 +64,7 @@ tests() {
   grep -q "^test result: ok" "$log" || fail "tests: $name gave no results"
   rm -f "$log"
 }
-tests "unit, fitters, freeform forms, supergroups, validator, solids" 120 --lib --test fits --test freeform --test supergroups --test validate --test brep
+tests "unit (every crate), fitters, freeform forms, supergroups, validator, solids" 120 --workspace --lib --test fits --test freeform --test supergroups --test validate --test brep
 tests "truth (labelled parts)" 180 --test truth
 tests "regression against ci/baseline.tsv, and time against ci/timing.tsv" 600 --test regression
 
