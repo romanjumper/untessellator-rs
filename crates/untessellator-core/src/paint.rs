@@ -566,6 +566,7 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     // with the freeform surfaces fitted, an extrusion takes back what a neighbour took of it (ids unchanged)
     let refined = crate::refine::give_to_extrusions(mesh, &mut out_groups, &mut owner);
     if refined + split > 0 {
+        drop_empty(&mut out_groups, &mut supergroups, &mut owner);
         refresh(&mut supergroups, &out_groups);
     }
     // members of one supergroup the passes above brought together are one face
@@ -576,6 +577,32 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     crate::refine::plausible_types(mesh, &mut out_groups);
     let unpainted = owner.iter().filter(|o| **o < 0).count();
     Painted { groups: out_groups, owner, fills, second_opinions: seconds, absorbed, unpainted, joined, supergroups }
+}
+
+/// Groups left with no facets (a patch split_patches gave to its neighbours) are dropped, the rest renumbered in order
+/// and the supergroups' members with them.
+fn drop_empty(groups: &mut Vec<Group>, supergroups: &mut [SuperGroup], owner: &mut [i64]) {
+    if groups.iter().all(|g| !g.tris.is_empty()) {
+        return;
+    }
+    let mut id = vec![usize::MAX; groups.len()];
+    let mut next = 0;
+    for (old, g) in groups.iter().enumerate() {
+        if !g.tris.is_empty() {
+            id[old] = next;
+            next += 1;
+        }
+    }
+    groups.retain(|g| !g.tris.is_empty());
+    for (i, g) in groups.iter_mut().enumerate() {
+        g.id = i;
+        for &t in &g.tris {
+            owner[t] = i as i64;
+        }
+    }
+    for sg in supergroups.iter_mut() {
+        sg.members = sg.members.iter().filter_map(|&m| id.get(m).copied().filter(|&i| i != usize::MAX)).collect();
+    }
 }
 
 /// A supergroup's deviation is its members' worst on its surface: refreshed after they take facets.

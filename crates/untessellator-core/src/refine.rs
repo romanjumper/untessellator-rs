@@ -665,7 +665,7 @@ const SPLIT_MISSES: usize = 8;
 /// extrusion: the last resort). Nothing holding a part, the group stays as it was. A piece on an exact neighbour's
 /// surface joins that neighbour; the others are new groups, after the rest (ids stay as they are), at most
 /// SPLIT_GROUPS of them with the group itself. Returns how many
-/// groups were split.
+/// groups were split. A group all of whose pieces joined neighbours is left empty, for the caller to drop.
 pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) -> usize {
     use crate::freeform::{Freeform, FreeformKind, describe};
     let tol = mesh.exact();
@@ -819,10 +819,11 @@ pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) ->
         }
         for (mut tris, s) in pieces {
             tris.sort_unstable();
-            // on an exact neighbour's surface: that neighbour's (the group itself keeps one piece, at least)
+            // on an exact neighbour's surface: that neighbour's, though it leaves the group empty (paint.rs drops it:
+            // 00004361_022's patch, all of it on its cylinder, was a cone of its own)
             let near = exact_near(mesh, groups, owner, &tris, gi);
             let on = near.iter().find(|&&h| groups[h].fit.is_some_and(|f| holds(&tris, mesh, &f.surface, tol)));
-            if let (Some(&h), false) = (on, groups[gi].tris.is_empty()) {
+            if let Some(&h) = on {
                 let give: BTreeMap<usize, usize> = tris.iter().map(|&t| (t, h)).collect();
                 hand_over(mesh, groups, owner, &give);
                 continue;
