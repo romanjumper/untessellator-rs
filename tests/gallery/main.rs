@@ -71,6 +71,10 @@ struct Truth {
     /// The true face of each triangle; usize::MAX when no face's surface holds it.
     label: Vec<usize>,
     kind: Vec<Kind>,
+    /// Each face's surface (label's index).
+    surface: Vec<Surface>,
+    /// How many of the STEP's faces are of each surface type, readably (step::Step::face_types).
+    face_types: BTreeMap<String, usize>,
     /// Faces in the STEP, and their types (None: not analytic).
     step_faces: usize,
     step_types: BTreeMap<Option<Kind>, usize>,
@@ -168,6 +172,7 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
     // a surface's faces are its triangles' connected pieces
     let mut label = vec![usize::MAX; mesh.count];
     let mut kind = Vec::new();
+    let mut surface = Vec::new();
     let mut merged = 0;
     let mut pieces = vec![0usize; surfaces.len()];
     for s in 0..mesh.count {
@@ -176,6 +181,7 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
         }
         let id = kind.len();
         kind.push(surfaces[on[s]].0.kind());
+        surface.push(surfaces[on[s]].0);
         pieces[on[s]] += 1;
         label[s] = id;
         let mut stack = vec![s];
@@ -192,7 +198,11 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
     for (i, (_, n)) in surfaces.iter().enumerate() {
         merged += n.saturating_sub(pieces[i].max(1));
     }
-    Ok(Truth { label, kind, step_faces: faces.len(), step_types, merged })
+    let mut face_types = BTreeMap::new();
+    for t in &step.face_types {
+        *face_types.entry(t.clone()).or_insert(0) += 1;
+    }
+    Ok(Truth { label, kind, surface, face_types, step_faces: faces.len(), step_types, merged })
 }
 
 /// tests/truth.rs's score over the labelled triangles, plus the gallery's count criterion.
@@ -263,9 +273,13 @@ fn write_page(
     painted: &Painted,
     dev: &untessellator::deviation::Deviation,
     truth: &Truth,
+    step_text: &str,
 ) -> Result<(), String> {
     use untessellator::export;
-    let reference = export::Reference { kinds: truth.kind.clone(), label: truth.label.clone() };
+    let mut step_types: Vec<(String, usize)> = truth.face_types.iter().map(|(n, c)| (n.clone(), *c)).collect();
+    step_types.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let reference =
+        export::Reference { surfaces: truth.surface.clone(), label: truth.label.clone(), step_types, step_text: Some(step_text.to_string()) };
     let report = export::report_json(name, mesh, painted, dev, 0.0);
     let glb = export::glb(mesh, painted, dev);
     let cad = export::reference_json(mesh, painted, &reference);
@@ -293,7 +307,7 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<Row, St
     }
     // GALLERY_PAGES=<dir>: each part's viewer, with its CAD view (the true faces against the painting)
     if let Some(pages) = std::env::var_os("GALLERY_PAGES") {
-        write_page(Path::new(&pages), &name, &mesh, &painted, &dev, &truth)?;
+        write_page(Path::new(&pages), &name, &mesh, &painted, &dev, &truth, &text)?;
     }
     let mut row = score(&mesh, &painted, &truth);
     // deviation (deviation.rs): the farthest corner and RMS x the diagonal, and the area shares by verdict

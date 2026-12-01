@@ -23,6 +23,25 @@ struct Entity {
 pub struct Step {
     /// One per ADVANCED_FACE, in file order: its surface, or None when it is not analytic (a B-spline, say).
     pub faces: Vec<Option<Surface>>,
+    /// The same faces' surface types as the file names them, readably ("plane", "B-spline surface", ...).
+    pub face_types: Vec<String>,
+}
+
+/// A surface entity's type, readably: "B_SPLINE_SURFACE_WITH_KNOTS" is a "B-spline surface", a complex entity
+/// ("BOUNDED_SURFACE+B_SPLINE_SURFACE+...+RATIONAL_B_SPLINE_SURFACE+...") a "rational B-spline surface".
+fn type_name(name: &str) -> String {
+    if name.contains("B_SPLINE_SURFACE") {
+        return if name.contains("RATIONAL_B_SPLINE_SURFACE") { "rational B-spline surface" } else { "B-spline surface" }.into();
+    }
+    match name {
+        "PLANE" => "plane".into(),
+        "CYLINDRICAL_SURFACE" => "cylinder".into(),
+        "CONICAL_SURFACE" => "cone".into(),
+        "SPHERICAL_SURFACE" => "sphere".into(),
+        "TOROIDAL_SURFACE" => "torus".into(),
+        "" => "unknown surface".into(),
+        n => n.to_lowercase().replace('_', " "),
+    }
 }
 
 /// The DATA section's entities, split at `;` outside strings.
@@ -146,10 +165,26 @@ fn entities(text: &str) -> HashMap<usize, Entity> {
             continue;
         };
         let body = rest[eq + 1..].trim();
-        // complex entities ("( A() B() )") are units and the like: skipped
         let Some(open) = body.find('(') else { continue };
         let name = body[..open].trim();
+        // a complex entity ("( A() B(..) )": units, rational B-splines): its parts' names, joined by '+', no arguments
         if name.is_empty() {
+            let mut names = Vec::new();
+            let (mut depth, mut word) = (0, String::new());
+            for c in body.chars() {
+                match c {
+                    '(' => {
+                        if depth == 1 && !word.is_empty() {
+                            names.push(std::mem::take(&mut word));
+                        }
+                        depth += 1;
+                    }
+                    ')' => depth -= 1,
+                    c if depth == 1 && (c.is_ascii_alphanumeric() || c == '_') => word.push(c),
+                    _ => word.clear(),
+                }
+            }
+            out.insert(id, Entity { name: names.join("+"), args: Vec::new() });
             continue;
         }
         let mut p = Parser { s: body.as_bytes(), i: open };
@@ -209,16 +244,22 @@ pub fn parse(text: &str) -> Result<Step, String> {
     let mut ids: Vec<&usize> = e.keys().collect();
     ids.sort_unstable();
     let mut faces = Vec::new();
+    let mut face_types = Vec::new();
     for id in ids {
         let x = &e[id];
         if x.name == "ADVANCED_FACE" {
             faces.push(x.args.get(2).and_then(surface));
+            let name = match x.args.get(2) {
+                Some(Arg::Ref(r)) => e.get(r).map_or("", |s| s.name.as_str()),
+                _ => "",
+            };
+            face_types.push(type_name(name));
         }
     }
     if faces.is_empty() {
         return Err("no ADVANCED_FACE".into());
     }
-    Ok(Step { faces })
+    Ok(Step { faces, face_types })
 }
 
 /// The surface scaled by `k` about the origin (unit conversion).

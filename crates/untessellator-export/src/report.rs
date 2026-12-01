@@ -387,10 +387,33 @@ pub fn base64(data: &[u8]) -> String {
 
 /// A page that shows the part, its groups coloured by group, type, fit, deviation or supergroup, and the group (or
 /// supergroup) list with each surface.
-/// The original CAD's faces, to compare a painting with: each face's type, and each facet's face (usize::MAX on none).
+/// The original CAD's faces, to compare a painting with: each face's surface, each facet's face (usize::MAX on
+/// none), how many faces of each surface type the original has (a B-spline's included), and the original STEP
+/// itself, for the viewer's original CAD view to draw and take apart.
 pub struct Reference {
-    pub kinds: Vec<Kind>,
+    pub surfaces: Vec<Surface>,
     pub label: Vec<usize>,
+    pub step_types: Vec<(String, usize)>,
+    pub step_text: Option<String>,
+}
+
+/// `s` as a JSON string.
+fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// A face counts as found whole when one group covers this share of it (tests/truth.rs).
@@ -403,8 +426,11 @@ const WHOLE: f64 = 0.9;
 /// another group (strayed), `e` in an extra group, `n` on no CAD face and off its group's surface (on it within the
 /// part's tolerance, `m`: part of its group's face).
 /// The facets on no CAD face are also listed in pieces sharing edges (`loose`), to step through and zoom to.
+/// For the viewer's original CAD view: each face's surface, the original's surface types (`step`) and its text
+/// (`stepText`).
 pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
-    let faces = r.kinds.len();
+    let faces = r.surfaces.len();
+    let kind = |f: usize| r.surfaces[f].kind();
     let mut area = vec![0.0; faces];
     let total: f64 = mesh.areas.iter().sum();
     let mut cover: Vec<BTreeMap<i64, f64>> = vec![BTreeMap::new(); faces];
@@ -441,7 +467,7 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
             'm'
         } else if !whole(f) {
             'x'
-        } else if best[f].0 == g && painted.groups[g as usize].kind != Some(r.kinds[f]) {
+        } else if best[f].0 == g && painted.groups[g as usize].kind != Some(kind(f)) {
             't'
         } else if best[f].0 == g {
             'm'
@@ -460,11 +486,12 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
             let mut by: Vec<(i64, f64)> = cover[f].iter().map(|(&g, &a)| (g, a / area[f])).collect();
             by.sort_by(|a, b| b.1.total_cmp(&a.1));
             format!(
-                "{{\"id\":{f},\"type\":\"{}\",\"area\":{},\"whole\":{},\"typed\":{},\"groups\":[{}]}}",
-                r.kinds[f].name(),
+                "{{\"id\":{f},\"type\":\"{}\",\"surface\":{},\"area\":{},\"whole\":{},\"typed\":{},\"groups\":[{}]}}",
+                kind(f).name(),
+                surface_json(&r.surfaces[f]),
                 num(area[f] / total),
                 whole(f),
-                best[f].0 >= 0 && painted.groups[best[f].0 as usize].kind == Some(r.kinds[f]),
+                best[f].0 >= 0 && painted.groups[best[f].0 as usize].kind == Some(kind(f)),
                 by.iter().take(4).map(|(g, c)| format!("[{g},{}]", num(*c))).collect::<Vec<_>>().join(",")
             )
         })
@@ -529,14 +556,16 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
     }
     let unlabelled: f64 = (0..mesh.count).filter(|&t| r.label[t] == usize::MAX).map(|t| mesh.areas[t]).sum();
     format!(
-        "{{\"faces\":[{}],\"faceBox\":[{}],\"groupBox\":[{}],\"extra\":[{}],\"loose\":[{}],\"unlabelled\":{},\"status\":{{{}}}}}",
+        "{{\"faces\":[{}],\"faceBox\":[{}],\"groupBox\":[{}],\"extra\":[{}],\"loose\":[{}],\"unlabelled\":{},\"status\":{{{}}},\"step\":[{}],\"stepText\":{}}}",
         face_rows.join(","),
         boxes(&face_box),
         boxes(&group_box),
         extra.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(","),
         loose.join(","),
         num(unlabelled / total),
-        groups.join(",")
+        groups.join(","),
+        r.step_types.iter().map(|(n, c)| format!("[\"{}\",{c}]", esc(n))).collect::<Vec<_>>().join(","),
+        r.step_text.as_deref().map_or("null".to_string(), json_string)
     )
 }
 
@@ -601,6 +630,8 @@ const VIEWER: &str = r##"<!doctype html>
   .v { font-weight: 600; }
   .pick { cursor: pointer; text-decoration: underline dotted; padding: 1px 0; }
   .pick.cur { color: var(--hi); font-weight: 600; text-decoration: none; }
+  .ent summary { cursor: pointer; overflow-wrap: anywhere; }
+  .ent .kids { margin-left: 12px; }
   .nav { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
   .nav button { background: var(--line); color: var(--text); border: 0; border-radius: 5px; padding: 4px 8px; cursor: pointer; font: inherit; }
   .nav button:disabled { opacity: 0.4; cursor: default; }
@@ -618,7 +649,7 @@ const VIEWER: &str = r##"<!doctype html>
     <header>
       <h1>__TITLE__</h1>
       <div class="meta" id="meta"></div>
-      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="super" aria-pressed="false">Supergroups</button><button data-by="cad" aria-pressed="false" hidden>CAD</button></div>
+      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="super" aria-pressed="false">Supergroups</button><button data-by="cad" aria-pressed="false" hidden>CAD</button><button data-by="original" aria-pressed="false" hidden>Original CAD</button></div>
       <div class="legend" id="legend" hidden></div>
     </header>
     <ul id="list"></ul>
@@ -635,6 +666,7 @@ const report = JSON.parse(document.getElementById('report').textContent);
 // the original CAD's faces, when the page was made with them (the gallery): the CAD view
 const reference = JSON.parse(document.getElementById('reference').textContent);
 if (reference) document.querySelector('.seg button[data-by="cad"]').hidden = false;
+if (reference?.stepText) document.querySelector('.seg button[data-by="original"]').hidden = false;
 const CAD = { m: ['#c9c3d1', 'Face found whole, in its group'], x: ['#ff6a1a', 'Face not found whole (missing)'],
   t: ['#3b8bd6', 'Face found whole, its group of another type'], s: ['#f2d43a', 'Face found whole, this bit in another group'], e: ['#d23bd6', 'Extra group: no face\'s best'],
   n: ['#19d3e0', 'On no CAD face'] };
@@ -737,6 +769,9 @@ function colorOf(o) {
 }
 function paint() {
   const hi = highlighted();
+  // the original CAD view shows the original STEP instead of the painting
+  root.visible = colorBy !== 'original';
+  stepRoot.visible = colorBy === 'original';
   root.traverse((o) => {
     if (!o.isMesh) return;
     const base = colorOf(o);
@@ -757,7 +792,7 @@ function paint() {
   for (const li of list.children) {
     if (li.dataset.group === undefined) continue;
     const o = byGroup.get(Number(li.dataset.group));
-    const c = o && colorBy !== 'deviation' && colorBy !== 'cad' ? colorOf(o) : o?.userData.groupColor;
+    const c = o && colorBy !== 'deviation' && colorBy !== 'cad' && colorBy !== 'original' ? colorOf(o) : o?.userData.groupColor;
     li.querySelector('.sw').style.background = '#' + (c ? c.getHexString(THREE.SRGBColorSpace) : '888');
   }
 }
@@ -811,6 +846,7 @@ function zoomTo(b) {
   controls.update();
 }
 addEventListener('keydown', (e) => {
+  if (colorBy === 'original' && e.key === 'Escape' && stepHi !== null) { stepPick(null, true); e.preventDefault(); return; }
   if (colorBy !== 'cad' || e.target.closest?.('input, textarea')) return;
   if (e.key === 'ArrowRight' || e.key === 'n') cadStep(1);
   else if (e.key === 'ArrowLeft' || e.key === 'p') cadStep(-1);
@@ -820,6 +856,283 @@ addEventListener('keydown', (e) => {
   e.preventDefault();
 });
 const pct = (x) => (x > 0 && x < 0.001 ? '<0.1' : (100 * x).toFixed(1)) + '%';
+// ── the original CAD view: the original STEP itself, drawn by OpenCascade (occt-import-js, fetched on first use),
+// each B-rep face selectable, with its entities. OpenCascade lists a solid's faces in its shells' order, which maps
+// each drawn face to its ADVANCED_FACE; the planes, cylinders and spheres are checked against their entities.
+const OCCT = 'https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/';
+const ANALYTIC = { PLANE: 'plane', CYLINDRICAL_SURFACE: 'cylinder', CONICAL_SURFACE: 'cone', SPHERICAL_SURFACE: 'sphere', TOROIDAL_SURFACE: 'torus' };
+let step = null, stepState = 'idle', stepError = '', stepHi = null, stepColorBy = 'face';
+const stepRoot = new THREE.Group();
+stepRoot.visible = false;
+scene.add(stepRoot);
+// the DATA section's records by id: '#12 = PLANE(...)' -> 12 -> 'PLANE(...)', whitespace folded
+function stepEntities(text) {
+  const ents = new Map();
+  const at = text.indexOf('DATA;');
+  let start = at < 0 ? 0 : at + 5, quoted = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (c === "'") quoted = !quoted;
+    else if (c === ';' && !quoted) {
+      const m = /^\s*#(\d+)\s*=\s*([\s\S]*)$/.exec(text.slice(start, i));
+      if (m) ents.set(Number(m[1]), m[2].replace(/\s+/g, ' ').trim());
+      start = i + 1;
+    }
+  }
+  return ents;
+}
+// an entity's type: its name, or a complex entity's parts joined by '+'
+const entType = (rec) => {
+  if (!rec) return '?';
+  if (!rec.startsWith('(')) return (/^([A-Z0-9_]+)/.exec(rec) ?? [, '?'])[1];
+  return [...rec.matchAll(/([A-Z][A-Z0-9_]*)\s*\(/g)].map((m) => m[1]).join('+');
+};
+const entRefs = (rec) => [...(rec ?? '').replace(/'[^']*'/g, '').matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
+const surfaceKind = (t) => ANALYTIC[t] ?? (t.includes('RATIONAL_B_SPLINE_SURFACE') ? 'rational B-spline surface'
+  : t.includes('B_SPLINE_SURFACE') ? 'B-spline surface' : t.toLowerCase().replaceAll('_', ' '));
+const curveKind = (t) => t.includes('B_SPLINE_CURVE') ? 'B-spline curve' : t.toLowerCase().replaceAll('_', ' ');
+const STEP_TYPE_COLOR = { plane: 'plane', cylinder: 'cylinder', cone: 'cone', sphere: 'sphere', torus: 'torus' };
+const stepFaceColor = (f) => stepColorBy === 'type'
+  ? (STEP_TYPE_COLOR[f.kind] ? typeColor(STEP_TYPE_COLOR[f.kind]) : f.kind.includes('B-spline') ? new THREE.Color('#d23bd6') : new THREE.Color('#8a8a8a'))
+  : new THREE.Color().setHSL((f.index * 0.618034 + 0.13) % 1, 0.62, 0.55, THREE.SRGBColorSpace);
+// the numbers in a record, its strings left out
+const recNums = (rec) => [...rec.replace(/'[^']*'/g, '').replace(/#\d+/g, '').matchAll(/[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g)].map((m) => Number(m[0]));
+// a point's or direction's coordinates
+const coords = (ents, id) => recNums(ents.get(id) ?? '').slice(0, 3);
+// a face's surface in plain words, and its numbers
+function surfaceSummary(ents, sid) {
+  const rec = ents.get(sid) ?? '', t = entType(rec), kind = surfaceKind(t);
+  const r = entRefs(rec), n = recNums(rec);
+  const place = () => { const a = entRefs(ents.get(r[0])); return a.length >= 2 ? { o: coords(ents, a[0]), z: coords(ents, a[1]) } : null; };
+  const v = (p) => `(${p.map((x) => fmt(x)).join(', ')})`;
+  const p = ANALYTIC[t] ? place() : null;
+  if (t === 'PLANE' && p) return `plane through ${v(p.o)}, normal ${v(p.z)}`;
+  if (t === 'CYLINDRICAL_SURFACE' && p) return `cylinder, radius ${fmt(n[0])}, axis ${v(p.z)} through ${v(p.o)}`;
+  if (t === 'CONICAL_SURFACE' && p) return `cone, radius ${fmt(n[0])} at ${v(p.o)}, half angle ${fmt(n[1])}, axis ${v(p.z)}`;
+  if (t === 'SPHERICAL_SURFACE' && p) return `sphere, radius ${fmt(n[0])}, centre ${v(p.o)}`;
+  if (t === 'TOROIDAL_SURFACE' && p) return `torus, radii ${fmt(n[0])} and ${fmt(n[1])}, centre ${v(p.o)}, axis ${v(p.z)}`;
+  const bs = /B_SPLINE_SURFACE(?:_WITH_KNOTS)?\s*\(\s*(?:'[^']*'\s*,\s*)?(\d+)\s*,\s*(\d+)\s*,\s*\(((?:\s*\([^()]*\)\s*,?)+)\)/.exec(rec);
+  if (bs) {
+    const rows = [...bs[3].matchAll(/\(([^()]*)\)/g)];
+    return `${kind}, degree ${bs[1]} × ${bs[2]}, ${rows.length} × ${entRefs(rows[0]?.[1]).length} control points` +
+      (t.includes('RATIONAL') ? ', weighted' : '') + (/\.T\.\s*,\s*\.T\./.test(rec) ? ', closed both ways' : '');
+  }
+  return kind;
+}
+// the face's loops and their edges' curve types
+function faceBounds(ents, fid) {
+  const bounds = entRefs(ents.get(fid)).filter((r) => /^FACE_(OUTER_)?BOUND/.test(entType(ents.get(r))));
+  const curves = {};
+  let edges = 0;
+  for (const b of bounds) {
+    const loop = entRefs(ents.get(b))[0];
+    for (const oe of entRefs(ents.get(loop))) {
+      if (entType(ents.get(oe)) !== 'ORIENTED_EDGE') continue;
+      edges++;
+      const ec = entRefs(ents.get(oe)).find((r) => entType(ents.get(r)) === 'EDGE_CURVE');
+      const cid = entRefs(ents.get(ec)).find((r) => entType(ents.get(r)) !== 'VERTEX_POINT');
+      const c = entType(ents.get(cid));
+      // a curve on a surface (or a seam) is its 3D curve, said so
+      const k = c === 'SURFACE_CURVE' || c === 'SEAM_CURVE'
+        ? `${curveKind(entType(ents.get(entRefs(ents.get(cid))[0])))} (${c === 'SEAM_CURVE' ? 'seam' : 'on the surface'})` : curveKind(c);
+      curves[k] = (curves[k] ?? 0) + 1;
+    }
+  }
+  return { loops: bounds.length, edges, curves };
+}
+// is every corner of the drawn face `f` on its entity's plane, cylinder or sphere (null: not one of those)?
+function onEntity(ents, f, P, I, unit) {
+  const rec = ents.get(f.surface) ?? '', t = entType(rec);
+  if (t !== 'PLANE' && t !== 'CYLINDRICAL_SURFACE' && t !== 'SPHERICAL_SURFACE') return null;
+  const a = entRefs(ents.get(entRefs(rec)[0]));
+  const o = coords(ents, a[0]), z0 = coords(ents, a[1]), r = recNums(rec)[0] ?? 0;
+  const zl = Math.hypot(...z0) || 1, z = z0.map((x) => x / zl);
+  let worst = 0;
+  for (let tri = f.first; tri <= f.last; tri++) for (let c = 0; c < 3; c++) {
+    const v = I[tri * 3 + c], q = [0, 1, 2].map((k) => P[v * 3 + k] / unit - o[k]);
+    const along = q[0] * z[0] + q[1] * z[1] + q[2] * z[2];
+    const d = t === 'PLANE' ? Math.abs(along) : t === 'SPHERICAL_SURFACE' ? Math.abs(Math.hypot(...q) - r)
+      : Math.abs(Math.hypot(q[0] - along * z[0], q[1] - along * z[1], q[2] - along * z[2]) - r);
+    worst = Math.max(worst, d);
+  }
+  return worst;
+}
+async function loadStep() {
+  if (stepState !== 'idle') return;
+  stepState = 'loading';
+  drawLegend();
+  try {
+    if (!window.occtimportjs) await new Promise((ok, fail) => {
+      const s = document.createElement('script');
+      s.src = OCCT + 'occt-import-js.js'; s.onload = ok; s.onerror = () => fail(new Error('could not fetch OpenCascade (occt-import-js) from jsdelivr'));
+      document.head.append(s);
+    });
+    const occt = await window.occtimportjs({ locateFile: (f) => OCCT + f });
+    const text = reference.stepText;
+    const r = occt.ReadStepFile(new TextEncoder().encode(text), { linearUnit: 'millimeter' });
+    if (!r.success) throw new Error('OpenCascade could not read the STEP');
+    const ents = stepEntities(text);
+    // the B-rep faces in the shells' order, as OpenCascade lists them
+    const shellFaces = [];
+    for (const [, rec] of ents) if (/^(CLOSED_SHELL|OPEN_SHELL)\s*\(/.test(rec)) shellFaces.push(...entRefs(rec));
+    const faces = [];
+    for (const m of r.meshes) {
+      const P = new Float32Array(m.attributes.position.array), I = new Uint32Array(m.index.array);
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(P, 3));
+      if (m.attributes.normal) g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(m.attributes.normal.array), 3));
+      g.setIndex(new THREE.BufferAttribute(I, 1));
+      if (!m.attributes.normal) g.computeVertexNormals();
+      g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(P.length), 3));
+      const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.75, metalness: 0.05 }));
+      mesh.userData.faces = [];
+      for (const bf of m.brep_faces) {
+        const index = faces.length, id = shellFaces[index];
+        const rec = ents.get(id) ?? '';
+        const surface = entRefs(rec).filter((x) => !/^FACE_(OUTER_)?BOUND/.test(entType(ents.get(x)))).pop();
+        const f = { index, id, surface, kind: surfaceKind(entType(ents.get(surface))), first: bf.first, last: bf.last, mesh, P, I };
+        // its box and area, in OpenCascade's millimetres
+        const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+        let area = 0;
+        for (let t = bf.first; t <= bf.last; t++) {
+          const p = [0, 1, 2].map((c) => [0, 1, 2].map((k) => P[I[t * 3 + c] * 3 + k]));
+          for (const q of p) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]); }
+          const u = p[1].map((x, k) => x - p[0][k]), w = p[2].map((x, k) => x - p[0][k]);
+          area += Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]) / 2;
+        }
+        f.box = [lo, hi]; f.area = area;
+        faces.push(f); mesh.userData.faces.push(f);
+      }
+      // the B-rep's edges: where two faces meet, and the open borders (vertices are per face: matched by position)
+      const key = (v) => `${P[v * 3].toFixed(5)},${P[v * 3 + 1].toFixed(5)},${P[v * 3 + 2].toFixed(5)}`;
+      const seen = new Map();
+      for (const f of mesh.userData.faces) for (let t = f.first; t <= f.last; t++) for (let c = 0; c < 3; c++) {
+        const a = I[t * 3 + c], b = I[t * 3 + (c + 1) % 3], ka = key(a), kb = key(b);
+        const k = ka < kb ? ka + '|' + kb : kb + '|' + ka;
+        const e = seen.get(k);
+        if (!e) seen.set(k, { a, b, faces: [f.index] }); else e.faces.push(f.index);
+      }
+      const lines = [];
+      for (const e of seen.values()) if (e.faces.length !== 2 || e.faces[0] !== e.faces[1]) for (const v of [e.a, e.b]) lines.push(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
+      const lg = new THREE.BufferGeometry();
+      lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(lines), 3));
+      mesh.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.7 })));
+      stepRoot.add(mesh);
+    }
+    // the file's unit against OpenCascade's millimetres: the one that puts the checked faces on their entities
+    const sample = faces.filter((f) => /^(PLANE|CYLINDRICAL_SURFACE|SPHERICAL_SURFACE)/.test(entType(ents.get(f.surface)))).slice(0, 40);
+    const stepBox = new THREE.Box3().setFromObject(stepRoot), stepSize = stepBox.getSize(new THREE.Vector3()).length() || 1;
+    let unit = 1, best = -1;
+    for (const u of [1, 1000, 25.4, 10, 304.8]) {
+      const n = sample.filter((f) => onEntity(ents, f, f.P, f.I, u) <= 1e-4 * stepSize / u).length;
+      if (n > best) { best = n; unit = u; }
+    }
+    let checked = 0, on = 0;
+    for (const f of faces) {
+      const d = onEntity(ents, f, f.P, f.I, unit);
+      if (d === null) continue;
+      checked++;
+      if (d <= 1e-4 * stepSize / unit) on++;
+    }
+    // the drawing in the painted mesh's units: OpenCascade's millimetres scaled to the mesh's size, by a whole unit
+    const ratio = size / stepSize;
+    const k = [1, 1000, 0.001, 25.4, 1 / 25.4, 10, 0.1].reduce((b, x) => (Math.abs(Math.log(x / ratio)) < Math.abs(Math.log(b / ratio)) ? x : b), 1);
+    stepRoot.scale.setScalar(k);
+    step = { ents, faces, checked, on, count: shellFaces.length, scale: k };
+    stepState = 'ready';
+    stepColors();
+    // opened as viewer.html#original/face=N: that face picked
+    const asked = Number((/face=(\d+)/.exec(location.hash) ?? [])[1]);
+    if (asked >= 1 && asked <= faces.length) { stepHi = asked - 1; stepColors(); zoomTo(faces[stepHi].box.map((p) => p.map((x) => x * k))); }
+  } catch (e) {
+    stepState = 'failed'; stepError = String(e.message ?? e);
+  }
+  drawLegend();
+  paint();
+}
+// every drawn face's colour; with one picked, the rest fade
+function stepColors() {
+  if (!step) return;
+  const bg = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#202024');
+  for (const mesh of stepRoot.children) {
+    const col = mesh.geometry.getAttribute('color'), I = mesh.geometry.index.array, c = new THREE.Color();
+    for (const f of mesh.userData.faces) {
+      c.copy(stepFaceColor(f));
+      if (stepHi !== null && f.index !== stepHi) c.lerp(bg, 0.82);
+      for (let t = f.first; t <= f.last; t++) for (let k = 0; k < 3; k++) col.setXYZ(I[t * 3 + k], c.r, c.g, c.b);
+    }
+    col.needsUpdate = true;
+  }
+}
+function stepPick(i, zoom) {
+  stepHi = i;
+  stepColors();
+  drawLegend();
+  if (zoom) zoomTo(i === null ? null : step.faces[i].box.map((p) => p.map((x) => x * step.scale)));
+  legend.querySelector('.spick.cur')?.scrollIntoView({ block: 'nearest' });
+}
+// an entity and what it refers to, opened one level at a time
+function entityTree(id, depth = 0) {
+  const rec = step.ents.get(id);
+  const refs = [...new Set(entRefs(rec))];
+  const text = rec === undefined ? '(not in the file)' : rec.length > 400 ? rec.slice(0, 400) + ' …' : rec;
+  return `<details class="ent" data-id="${id}"${depth === 0 ? ' open' : ''}><summary><b>#${id}</b> ${esc(text)}</summary>` +
+    (refs.length ? `<div class="kids" data-refs="${refs.join(',')}"></div>` : '') + `</details>`;
+}
+function wireTree(el) {
+  for (const d of el.querySelectorAll('details.ent')) {
+    if (d.dataset.wired) continue;
+    d.dataset.wired = '1';
+    const fill = () => {
+      const kids = d.querySelector(':scope > .kids');
+      if (!kids || kids.dataset.done) return;
+      kids.dataset.done = '1';
+      kids.innerHTML = kids.dataset.refs.split(',').map((r) => entityTree(Number(r), 1)).join('');
+      wireTree(kids);
+    };
+    if (d.open) fill();
+    d.addEventListener('toggle', () => d.open && fill());
+  }
+}
+function stepLegend() {
+  if (stepState !== 'ready') {
+    legend.innerHTML = stepState === 'failed' ? `The original STEP could not be drawn: ${esc(stepError)}`
+      : `Drawing the original STEP with OpenCascade (occt-import-js, about 8 MB from jsdelivr on first use)…`;
+    return;
+  }
+  const { faces, ents } = step;
+  const kinds = {};
+  for (const f of faces) kinds[f.kind] = (kinds[f.kind] ?? 0) + 1;
+  const total = faces.reduce((a, f) => a + f.area, 0) || 1;
+  const sw = (c) => `<span class="sw" style="background:#${c.getHexString(THREE.SRGBColorSpace)}"></span>`;
+  const mapped = step.count === faces.length && step.on === step.checked;
+  let html = `The original STEP, as OpenCascade draws it: ${faces.length} faces, ` +
+    Object.entries(kinds).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${esc(k)}`).join(', ') + '. ' +
+    (mapped ? `Each face is its ADVANCED_FACE (${step.on} of ${step.checked} planes, cylinders and spheres checked on their entities).`
+      : `<b>The faces may not be their entities:</b> ${faces.length} drawn, ${step.count} in the shells, ${step.on} of ${step.checked} checked on their entities.`) +
+    ` Click a face on the part or below.` +
+    `<div class="nav">Colour by <button id="stepByFace" aria-pressed="${stepColorBy === 'face'}">Face</button><button id="stepByType" aria-pressed="${stepColorBy === 'type'}">Type</button>` +
+    `<button id="stepAll" title="The whole part (Esc)">Whole part</button></div>`;
+  if (stepHi !== null) {
+    const f = faces[stepHi], rec = ents.get(f.id) ?? '';
+    const b = faceBounds(ents, f.id);
+    const name = (/^ADVANCED_FACE\s*\(\s*'([^']*)'/.exec(rec) ?? [])[1];
+    html += `<div class="now" style="margin-top:8px">${sw(stepFaceColor(f))}<b>Face ${f.index + 1} · #${f.id} ${esc(entType(rec))}</b>${name ? ` '${esc(name)}'` : ''}` +
+      `<div>Surface #${f.surface}: ${esc(surfaceSummary(ents, f.surface))}</div>` +
+      `<div>Same sense as its surface: ${/\.T\.\s*\)\s*$/.test(rec) ? 'yes' : /\.F\.\s*\)\s*$/.test(rec) ? 'no (reversed)' : '?'}</div>` +
+      `<div>${b.loops} loop${b.loops === 1 ? '' : 's'}, ${b.edges} edges: ${Object.entries(b.curves).map(([k, n]) => `${n} ${esc(k)}`).join(', ') || 'none'}</div>` +
+      `<div>Area ${pct(f.area / total)} of the part</div>` +
+      `<div style="margin-top:4px"><b>Its entities</b> (open one to follow it)</div>${entityTree(f.id)}</div>`;
+  }
+  html += `<div style="margin-top:8px"><b>Faces</b> (${faces.length}), in the file's order</div>` +
+    faces.map((f) => `<div class="pick spick${f.index === stepHi ? ' cur' : ''}" data-face="${f.index}">${sw(stepFaceColor(f))}` +
+      `${f.index + 1}. #${f.id} ${esc(f.kind)} <span class="num">${pct(f.area / total)}</span></div>`).join('');
+  legend.innerHTML = html;
+  for (const d of legend.querySelectorAll('.spick')) d.addEventListener('click', () => stepPick(Number(d.dataset.face) === stepHi ? null : Number(d.dataset.face), true));
+  document.getElementById('stepAll').addEventListener('click', () => stepPick(null, true));
+  for (const [id, by] of [['stepByFace', 'face'], ['stepByType', 'type']]) document.getElementById(id).addEventListener('click', () => { stepColorBy = by; stepColors(); drawLegend(); });
+  wireTree(legend);
+}
 function drawLegend() {
   const d = report.deviation;
   legend.hidden = colorBy === 'group';
@@ -842,6 +1155,9 @@ function drawLegend() {
     legend.innerHTML = `Distance of each corner from its group's surface, × the diagonal (${fmt(report.diagonal)})` +
       `<div class="ramp" style="background:linear-gradient(90deg, ${stops})"></div><div class="ticks">${ticks}</div>` +
       `<div style="margin-top:6px">Worst <span class="v">${d.worstRel.toExponential(1)}</span> · RMS <span class="v">${d.rmsRel === null ? '–' : d.rmsRel.toExponential(1)}</span> × diagonal · grey: no surface</div>`;
+  } else if (colorBy === 'original') {
+    if (stepState === 'idle') loadStep();
+    else stepLegend();
   } else if (colorBy === 'cad') {
     const share = (k) => { let n = 0, all = 0; for (const s of Object.values(reference.status)) for (const c of s) { all++; if (c === k) n++; } return all ? n / all : 0; };
     const row = (k) => `<span class="sw" style="background:${CAD[k][0]}"></span><span>${CAD[k][1]}</span><span class="num">${pct(share(k))}</span>`;
@@ -1040,6 +1356,12 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   ray.setFromCamera(ptr, camera);
   const hit = ray.intersectObject(root, true).find((h) => h.object.isMesh);
   const id = hit?.object.userData.group;
+  if (colorBy === 'original') {
+    const sh = ray.intersectObject(stepRoot, true).find((h) => h.object.isMesh);
+    const f = sh?.object.userData.faces.find((x) => sh.faceIndex >= x.first && sh.faceIndex <= x.last);
+    if (step) stepPick(!f || f.index === stepHi ? null : f.index, false);
+    return;
+  }
   if (colorBy === 'super') {
     const sg = id === undefined || id === null ? null : superOf.get(id);
     select(!sg || (isSuperSel() && selected.super === sg.id) ? null : { super: sg.id });
@@ -1053,8 +1375,8 @@ function resize() {
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
 }
-// open in a mode by URL: viewer.html#deviation, #fit, #type, #super, #cad
-document.querySelector(`.seg button[data-by="${location.hash.slice(1)}"]`)?.click();
+// open in a mode by URL: viewer.html#deviation, #fit, #type, #super, #cad, #original (#original/face=N: face N picked)
+document.querySelector(`.seg button[data-by="${location.hash.slice(1).split('/')[0]}"]`)?.click();
 new ResizeObserver(resize).observe(view);
 resize();
 paint();
