@@ -53,3 +53,4 @@ gears/stlhardwareparts_wormgear	skip freeform=extrusion,patch	# helical tooth fl
 00008046_007	tol=0.17	# its STEP is a triangle mesh (1624 triangles) faceted from curves: at 0.17 mm the facets join their true surfaces (284 groups -> 59, turns 82.7 -> 12.9; at 0.15 a 6-facet patch was 0.165 mm off its wall); the user's call
 00004361_022	tol=0.0006	# at twice its default (0.0003 mm) its faces join whole: the STEP's 24 faces exactly (37 groups -> 24, turns 33.5 -> 17.7); the user's call
 00006724_000	skip	# the mesh is ugly (55440 triangles for its 142 planes and cylinders); skipped (the user's call)
+00002800_000	tol=0.006	# the mesh is 6 µm off its surfaces where its corner tori meet (worst 6.07e-5 x the diagonal at any tolerance): at 0.006 mm its 13 faces are found whole, at the default 8 slivers split off
