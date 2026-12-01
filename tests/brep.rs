@@ -9,13 +9,7 @@ mod common;
 use common::testdata;
 use untessellator::{brep, geom::*, mesh::Mesh, paint, solidcraft, step, stl};
 
-const EXACT: [&str; 5] = [
-    "ball-seat",
-    "cone-sweep",
-    "countersunk-plate",
-    "SampleBracket",
-    "tangent-fillet",
-];
+const EXACT: [&str; 5] = ["ball-seat", "cone-sweep", "countersunk-plate", "SampleBracket", "tangent-fillet"];
 
 fn painted(name: &str) -> (Mesh, paint::Painted) {
     let mesh = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap());
@@ -24,25 +18,14 @@ fn painted(name: &str) -> (Mesh, paint::Painted) {
 }
 
 fn volume(mesh: &Mesh) -> f64 {
-    (0..mesh.count)
-        .map(|t| {
-            dot(
-                mesh.corner(t, 0),
-                cross(mesh.corner(t, 1), mesh.corner(t, 2)),
-            ) / 6.0
-        })
-        .sum::<f64>()
-        .abs()
+    (0..mesh.count).map(|t| dot(mesh.corner(t, 0), cross(mesh.corner(t, 1), mesh.corner(t, 2))) / 6.0).sum::<f64>().abs()
 }
 
 #[test]
 fn exact_parts_become_exact_solids() {
     let available = solidcraft::available();
     if !available {
-        println!(
-            "{} not found: the solids are not built in SolidCraft",
-            solidcraft::cli()
-        );
+        println!("{} not found: the solids are not built in SolidCraft", solidcraft::cli());
     }
     let dir = std::env::temp_dir().join(format!("untessellator-brep-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -55,30 +38,17 @@ fn exact_parts_become_exact_solids() {
                     let b = brep::build(&mesh, &painted).unwrap();
                     let text = step::write(&b, name);
                     assert_eq!(b.bodies, 1, "{name}");
-                    assert_eq!(
-                        b.surface_faces(),
-                        painted.groups.len(),
-                        "{name}: one face per group"
-                    );
+                    assert_eq!(b.surface_faces(), painted.groups.len(), "{name}: one face per group");
                     assert_eq!((b.facet_faces(), b.demoted), (0, 0), "{name}: no facets");
-                    assert_eq!(
-                        b.curve_counts()[2],
-                        0,
-                        "{name}: every edge a line or a circle"
-                    );
-                    assert!(
-                        text.starts_with("ISO-10303-21;") && text.ends_with("END-ISO-10303-21;\n")
-                    );
+                    assert_eq!(b.curve_counts()[2], 0, "{name}: every edge a line or a circle");
+                    assert!(text.starts_with("ISO-10303-21;") && text.ends_with("END-ISO-10303-21;\n"));
                     if !available {
                         return (name, b.surface_faces(), None);
                     }
                     let path = dir.join(format!("{name}.step"));
                     std::fs::write(&path, &text).unwrap();
                     let json = solidcraft::eval(&path).unwrap().replace([' ', '\n'], "");
-                    assert!(
-                        json.contains("\"closed\":true"),
-                        "{name}: SolidCraft finds it open: {json}"
-                    );
+                    assert!(json.contains("\"closed\":true"), "{name}: SolidCraft finds it open: {json}");
                     assert!(
                         json.contains(&format!("\"faces\":{},", b.surface_faces())),
                         "{name}: SolidCraft kept other than {} faces: {json}",
@@ -93,16 +63,10 @@ fn exact_parts_become_exact_solids() {
                     // gaps between an edge and its vertices or faces are ours (SolidCraft's own conversions it
                     // may still find fault with)
                     for ours in ["Bad Gap", "lie off their faces"] {
-                        assert!(
-                            !json.contains(ours),
-                            "{name}: SolidCraft finds {ours}: {json}"
-                        );
+                        assert!(!json.contains(ours), "{name}: SolidCraft finds {ours}: {json}");
                     }
                     let mv = volume(&mesh);
-                    assert!(
-                        (v - mv).abs() <= 5e-3 * mv,
-                        "{name}: volume {v}, the mesh's {mv}"
-                    );
+                    assert!((v - mv).abs() <= 5e-3 * mv, "{name}: volume {v}, the mesh's {mv}");
                     (name, b.surface_faces(), Some((v, mv)))
                 })
             })
@@ -173,14 +137,7 @@ fn a_sliver_filling_a_t_junction_is_absorbed() {
     // the side y = 1's first facet, (0,1,0),(0,1,1),(1,1,1), as two through (0.5,1,1), and the sliver
     let s = 9 * 6;
     let m = [0.5, 1.0, 1.0];
-    let tri = [
-        [0.0, 1.0, 0.0],
-        [0.0, 1.0, 1.0],
-        m,
-        [0.0, 1.0, 0.0],
-        m,
-        [1.0, 1.0, 1.0],
-    ];
+    let tri = [[0.0, 1.0, 0.0], [0.0, 1.0, 1.0], m, [0.0, 1.0, 0.0], m, [1.0, 1.0, 1.0]];
     p.splice(s..s + 9, tri.iter().flatten().copied());
     p.extend([0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 1.0, 1.0]);
     let b = solid(p).unwrap();
@@ -189,9 +146,7 @@ fn a_sliver_filling_a_t_junction_is_absorbed() {
 
 #[test]
 fn no_area_or_no_volume_is_refused() {
-    let none = solid(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0])
-        .err()
-        .unwrap();
+    let none = solid(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0]).err().unwrap();
     assert!(none.contains("no facets with area"), "{none}");
     let t = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
     let flat = [t, [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0]].concat();
@@ -204,12 +159,7 @@ fn a_thin_face_of_a_real_solid_is_not_split() {
     // a tetrahedron whose face (0,0,0),(1,0,0),(0.5,1e-7,0) is a sliver by its shape, but each of its vertices is
     // already joined to the apex: splitting it would lay facets on the faces there (the whole of it is within 1e-7
     // of one plane, so painting may join its faces)
-    let [a, b, c, d] = [
-        [0.0, 0.0, 0.0],
-        [1.0, 0.0, 0.0],
-        [0.5, 1e-7, 0.0],
-        [0.0, 0.0, 1.0],
-    ];
+    let [a, b, c, d] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1e-7, 0.0], [0.0, 0.0, 1.0]];
     let tris = [[a, c, b], [a, b, d], [b, c, d], [c, a, d]];
     let p: Vec<f64> = tris.iter().flatten().flatten().copied().collect();
     // (split, it was refused: two facets laid on two others make the mesh not manifold)

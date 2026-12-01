@@ -4,21 +4,12 @@
 
 fn main() {
     let data = include_bytes!("../testdata/SampleBracket.stl");
-    let mesh =
-        untessellator::mesh::Mesh::new(untessellator::stl::parse(data).expect("SampleBracket.stl"));
+    let mesh = untessellator::mesh::Mesh::new(untessellator::stl::parse(data).expect("SampleBracket.stl"));
     let painted = untessellator::paint::auto_paint(&mesh, &mut |_, _| {});
     // FNV-1a over the owners
     let hash = painted
         .owner
         .iter()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |h, &o| {
-            o.to_le_bytes()
-                .iter()
-                .fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
-        });
-    println!(
-        "groups {} unpainted {} owners {hash:016x}",
-        painted.groups.len(),
-        painted.unpainted
-    );
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, &o| o.to_le_bytes().iter().fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)));
+    println!("groups {} unpainted {} owners {hash:016x}", painted.groups.len(), painted.unpainted);
 }

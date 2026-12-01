@@ -59,12 +59,7 @@ pub enum FreeformKind {
 }
 
 impl FreeformKind {
-    pub const ALL: [FreeformKind; 4] = [
-        FreeformKind::Extrusion,
-        FreeformKind::Revolution,
-        FreeformKind::Ruled,
-        FreeformKind::Patch,
-    ];
+    pub const ALL: [FreeformKind; 4] = [FreeformKind::Extrusion, FreeformKind::Revolution, FreeformKind::Ruled, FreeformKind::Patch];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -120,11 +115,7 @@ impl FreeformKinds {
                 "none" => out,
                 w => match FreeformKind::ALL.iter().find(|k| k.name() == w) {
                     Some(&k) => out.with(k),
-                    None => {
-                        return Err(format!(
-                            "unknown freeform kind {w:?} (extrusion, revolution, ruled, patch, all, none)"
-                        ))
-                    }
+                    None => return Err(format!("unknown freeform kind {w:?} (extrusion, revolution, ruled, patch, all, none)")),
                 },
             };
         }
@@ -134,11 +125,7 @@ impl FreeformKinds {
 
 impl std::fmt::Display for FreeformKinds {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let names: Vec<&str> = FreeformKind::ALL
-            .iter()
-            .filter(|&&k| self.allows(k))
-            .map(|k| k.name())
-            .collect();
+        let names: Vec<&str> = FreeformKind::ALL.iter().filter(|&&k| self.allows(k)).map(|k| k.name()).collect();
         if names.is_empty() {
             write!(f, "none")
         } else {
@@ -204,10 +191,7 @@ impl Extrusion {
     /// A profile control point in space, on the extrusion's start plane.
     pub fn control_point(&self, i: usize) -> V3 {
         let p = self.profile.points[i];
-        add(
-            add(scale(self.u, p[0]), scale(self.v, p[1])),
-            scale(self.direction, self.from),
-        )
+        add(add(scale(self.u, p[0]), scale(self.v, p[1])), scale(self.direction, self.from))
     }
 }
 
@@ -291,12 +275,7 @@ impl Patch {
         let p = self.degree;
         let su = knot_span(&self.knots_u, self.nu, p, s);
         let sv = knot_span(&self.knots_v, self.nv, p, t);
-        (
-            su - p,
-            basis_at(&self.knots_u, p, su, s),
-            sv - p,
-            basis_at(&self.knots_v, p, sv, t),
-        )
+        (su - p, basis_at(&self.knots_u, p, su, s), sv - p, basis_at(&self.knots_v, p, sv, t))
     }
 
     fn height(&self, s: f64, t: f64) -> f64 {
@@ -313,11 +292,7 @@ impl Patch {
     /// (s, t) on 0 ..= 1 across the patch, and the height, of a point.
     fn local(&self, q: V3) -> (f64, f64, f64) {
         let d = sub(q, self.origin);
-        (
-            (dot(d, self.u) - self.a[0]) / (self.a[1] - self.a[0]),
-            (dot(d, self.v) - self.b[0]) / (self.b[1] - self.b[0]),
-            dot(d, self.w),
-        )
+        ((dot(d, self.u) - self.a[0]) / (self.a[1] - self.a[0]), (dot(d, self.v) - self.b[0]) / (self.b[1] - self.b[0]), dot(d, self.w))
     }
 
     /// A point's distance from the surface: its height off it, over the slope there (exact to first order).
@@ -326,12 +301,10 @@ impl Patch {
         let (s, t) = (s.clamp(0.0, 1.0), t.clamp(0.0, 1.0));
         let e = 1e-6;
         let f = self.height(s, t);
-        let fa = (self.height((s + e).min(1.0), t) - self.height((s - e).max(0.0), t))
-            / ((s + e).min(1.0) - (s - e).max(0.0))
-            / (self.a[1] - self.a[0]);
-        let fb = (self.height(s, (t + e).min(1.0)) - self.height(s, (t - e).max(0.0)))
-            / ((t + e).min(1.0) - (t - e).max(0.0))
-            / (self.b[1] - self.b[0]);
+        let fa =
+            (self.height((s + e).min(1.0), t) - self.height((s - e).max(0.0), t)) / ((s + e).min(1.0) - (s - e).max(0.0)) / (self.a[1] - self.a[0]);
+        let fb =
+            (self.height(s, (t + e).min(1.0)) - self.height(s, (t - e).max(0.0))) / ((t + e).min(1.0) - (t - e).max(0.0)) / (self.b[1] - self.b[0]);
         (h - f).abs() / (1.0 + fa * fa + fb * fb).sqrt()
     }
 
@@ -341,10 +314,7 @@ impl Patch {
         let greville = |k: &[f64], i: usize| k[i + 1..=i + p].iter().sum::<f64>() / p as f64;
         let a = self.a[0] + greville(&self.knots_u, i) * (self.a[1] - self.a[0]);
         let b = self.b[0] + greville(&self.knots_v, j) * (self.b[1] - self.b[0]);
-        add(
-            add(self.origin, add(scale(self.u, a), scale(self.v, b))),
-            scale(self.w, self.heights[i * self.nv + j]),
-        )
+        add(add(self.origin, add(scale(self.u, a), scale(self.v, b))), scale(self.w, self.heights[i * self.nv + j]))
     }
 }
 
@@ -415,19 +385,13 @@ impl Ruled {
         let (a, b) = (self.first.eval(s), self.second.eval(s));
         let ab = sub(b, a);
         let l2 = dot(ab, ab);
-        let t = if l2 > 0.0 {
-            (dot(sub(q, a), ab) / l2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let t = if l2 > 0.0 { (dot(sub(q, a), ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
         let c = add(a, scale(ab, t));
         dot(sub(q, c), sub(q, c))
     }
 
     pub fn distance(&self, q: V3) -> f64 {
-        minimise(|s| self.d2_at(s, q), 16 * self.first.points.len())
-            .1
-            .sqrt()
+        minimise(|s| self.d2_at(s, q), 16 * self.first.points.len()).1.sqrt()
     }
 }
 
@@ -472,11 +436,7 @@ fn least_squares(pts: &[[f64; 2]], t: &[f64], n: usize) -> Option<BSpline2> {
     let m = pts.len() - 1;
     let p = DEGREE.min(n - 1);
     let knots = averaged_knots(t, n, p);
-    let mut curve = BSpline2 {
-        degree: p,
-        knots,
-        points: vec![[0.0; 2]; n],
-    };
+    let mut curve = BSpline2 { degree: p, knots, points: vec![[0.0; 2]; n] };
     curve.points[0] = pts[0];
     curve.points[n - 1] = pts[m];
     if n <= 2 {
@@ -493,10 +453,7 @@ fn least_squares(pts: &[[f64; 2]], t: &[f64], n: usize) -> Option<BSpline2> {
         for (j, x) in w.iter().enumerate() {
             row[s - p + j] = *x;
         }
-        let rhs = [
-            pts[r][0] - row[0] * pts[0][0] - row[n - 1] * pts[m][0],
-            pts[r][1] - row[0] * pts[0][1] - row[n - 1] * pts[m][1],
-        ];
+        let rhs = [pts[r][0] - row[0] * pts[0][0] - row[n - 1] * pts[m][0], pts[r][1] - row[0] * pts[0][1] - row[n - 1] * pts[m][1]];
         for i in 0..k {
             if row[i + 1] == 0.0 {
                 continue;
@@ -556,11 +513,7 @@ fn fit_profile(pts: &[[f64; 2]], tol: f64, search: bool) -> Option<BSpline2> {
         }
         held(&c).then_some(c)
     };
-    let most = if search {
-        MAIN_ORDER_CONTROL.min(m + 1)
-    } else {
-        m + 1
-    };
+    let most = if search { MAIN_ORDER_CONTROL.min(m + 1) } else { m + 1 };
     (2..=most).find_map(fit)
 }
 
@@ -587,9 +540,7 @@ fn chain(links: &[Vec<usize>], n: usize) -> Option<Vec<usize>> {
 /// The points in order along their main direction (their spread's principal axis).
 fn along_main(points: &[[f64; 2]]) -> Vec<usize> {
     let n = points.len() as f64;
-    let c = points
-        .iter()
-        .fold([0.0, 0.0], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
+    let c = points.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
     let (mut xx, mut xy, mut yy) = (0.0, 0.0, 0.0);
     for p in points {
         let (x, y) = (p[0] - c[0], p[1] - c[1]);
@@ -622,15 +573,11 @@ fn fit_extrusion(tris: &[usize], mesh: &Mesh) -> Option<(Extrusion, f64)> {
         m[5] += a * n[2] * n[2];
     }
     let d = normalize(eigen3(m).1[0]);
-    if tris
-        .iter()
-        .any(|&t| !mesh.degenerate[t] && dot(mesh.normals[t], d).abs() > SQUARE)
-    {
+    if tris.iter().any(|&t| !mesh.degenerate[t] && dot(mesh.normals[t], d).abs() > SQUARE) {
         return None;
     }
     // the normals' direction first, as it is; then, when that gives no extrusion, refined by the edges along it
-    extrusion_along(tris, mesh, d, false)
-        .or_else(|| extrusion_along(tris, mesh, along_edges(tris, mesh, d), true))
+    extrusion_along(tris, mesh, d, false).or_else(|| extrusion_along(tris, mesh, along_edges(tris, mesh, d), true))
 }
 
 /// The direction again from the group's edges that run nearly along `d`: skinny facets (a fan to a seam of many close
@@ -720,18 +667,8 @@ fn extrusion_along(tris: &[usize], mesh: &Mesh, d: V3, fallback: bool) -> Option
     };
     let pts: Vec<[f64; 2]> = order.iter().map(|&i| points[i]).collect();
     let profile = fit_profile(&pts, tol, search)?;
-    let e = Extrusion {
-        direction: d,
-        u,
-        v,
-        from,
-        to,
-        profile,
-    };
-    let worst = mesh
-        .vertex_values(tris, |q| e.distance(q))
-        .into_iter()
-        .fold(0.0, f64::max);
+    let e = Extrusion { direction: d, u, v, from, to, profile };
+    let worst = mesh.vertex_values(tris, |q| e.distance(q)).into_iter().fold(0.0, f64::max);
     (worst <= tol).then_some((e, worst))
 }
 
@@ -763,11 +700,7 @@ fn averaged_knots(t: &[f64], n: usize, p: usize) -> Vec<f64> {
 fn fit_curve3(pts: &[V3], t: &[f64], n: usize, knots: &[f64]) -> Option<(BSpline3, f64)> {
     let m = pts.len() - 1;
     let p = DEGREE.min(n - 1);
-    let mut c = BSpline3 {
-        degree: p,
-        knots: knots.to_vec(),
-        points: vec![[0.0; 3]; n],
-    };
+    let mut c = BSpline3 { degree: p, knots: knots.to_vec(), points: vec![[0.0; 3]; n] };
     c.points[0] = pts[0];
     c.points[n - 1] = pts[m];
     // the parameter of the curve's nearest point to q, and its squared distance
@@ -780,11 +713,7 @@ fn fit_curve3(pts: &[V3], t: &[f64], n: usize, knots: &[f64]) -> Option<(BSpline
             16 * n,
         )
     };
-    let worst = |c: &BSpline3| {
-        pts.iter()
-            .map(|&q| nearest(c, q).1.sqrt())
-            .fold(0.0, f64::max)
-    };
+    let worst = |c: &BSpline3| pts.iter().map(|&q| nearest(c, q).1.sqrt()).fold(0.0, f64::max);
     let mut tt = t.to_vec();
     for round in 0..=CORRECTIONS {
         if n > 2 {
@@ -806,8 +735,7 @@ fn fit_curve3(pts: &[V3], t: &[f64], n: usize, knots: &[f64]) -> Option<(BSpline
                         a[i][j] += row[i + 1] * row[j + 1];
                     }
                     for (d, bd) in b.iter_mut().enumerate() {
-                        bd[i] +=
-                            row[i + 1] * (pts[r][d] - row[0] * pts[0][d] - row[n - 1] * pts[m][d]);
+                        bd[i] += row[i + 1] * (pts[r][d] - row[0] * pts[0][d] - row[n - 1] * pts[m][d]);
                     }
                 }
             }
@@ -848,11 +776,7 @@ fn extended_st(r: &Ruled, q: V3, lo: f64, hi: f64) -> (f64, f64) {
         let (a, b) = (r.first.eval(s), r.second.eval(s));
         let ab = sub(b, a);
         let l2 = dot(ab, ab);
-        let t = if l2 > 0.0 {
-            dot(sub(q, a), ab) / l2
-        } else {
-            0.0
-        };
+        let t = if l2 > 0.0 { dot(sub(q, a), ab) / l2 } else { 0.0 };
         let e = sub(q, add(a, scale(ab, t)));
         (t, dot(e, e))
     };
@@ -868,10 +792,7 @@ fn extended_st(r: &Ruled, q: V3, lo: f64, hi: f64) -> (f64, f64) {
 /// With the largest vertex distance; None when the equations are singular.
 fn fit_ruled_to(r: &Ruled, verts: &[V3], n: usize) -> Option<(Ruled, f64)> {
     let p = r.first.degree;
-    let mut st: Vec<(f64, f64)> = verts
-        .iter()
-        .map(|&q| extended_st(r, q, -0.5, 1.5))
-        .collect();
+    let mut st: Vec<(f64, f64)> = verts.iter().map(|&q| extended_st(r, q, -0.5, 1.5)).collect();
     let lo = st.iter().map(|x| x.0).fold(f64::INFINITY, f64::min);
     let hi = st.iter().map(|x| x.0).fold(f64::NEG_INFINITY, f64::max);
     if !(hi > lo) {
@@ -918,22 +839,11 @@ fn fit_ruled_to(r: &Ruled, verts: &[V3], n: usize) -> Option<(Ruled, f64)> {
         }
         let xs: Vec<Vec<f64>> = b.iter().map(|bd| solve_n(&a, bd)).collect::<Option<_>>()?;
         out = Ruled {
-            first: BSpline3 {
-                degree: p,
-                knots: knots.clone(),
-                points: (0..n).map(|i| [xs[0][i], xs[1][i], xs[2][i]]).collect(),
-            },
-            second: BSpline3 {
-                degree: p,
-                knots: knots.clone(),
-                points: (n..k).map(|i| [xs[0][i], xs[1][i], xs[2][i]]).collect(),
-            },
+            first: BSpline3 { degree: p, knots: knots.clone(), points: (0..n).map(|i| [xs[0][i], xs[1][i], xs[2][i]]).collect() },
+            second: BSpline3 { degree: p, knots: knots.clone(), points: (n..k).map(|i| [xs[0][i], xs[1][i], xs[2][i]]).collect() },
         };
         if round < CORRECTIONS {
-            st = verts
-                .iter()
-                .map(|&q| extended_st(&out, q, 0.0, 1.0))
-                .collect();
+            st = verts.iter().map(|&q| extended_st(&out, q, 0.0, 1.0)).collect();
         }
     }
     let worst = verts.iter().map(|&q| out.distance(q)).fold(0.0, f64::max);
@@ -1009,10 +919,7 @@ fn ruled_rows(tris: &[usize], mesh: &Mesh, trimmed: bool) -> Option<(FreeformSur
         links[a].push(b);
         links[b].push(a);
     }
-    if links
-        .iter()
-        .any(|l| l.len() > 2 || (!trimmed && l.is_empty()))
-    {
+    if links.iter().any(|l| l.len() > 2 || (!trimmed && l.is_empty())) {
         return None;
     }
     // two open chains
@@ -1041,18 +948,12 @@ fn ruled_rows(tris: &[usize], mesh: &Mesh, trimmed: bool) -> Option<(FreeformSur
     }
     // each row its longest smooth run: past a sharp turn it runs along a side of the strip (pinion: the seam with a
     // cone, split by the cone's own vertices), a ruling, which the check of every vertex below still covers
-    let rows: Vec<Vec<usize>> = if trimmed {
-        rows.iter().map(|r| smooth_run(r, &verts)).collect()
-    } else {
-        rows
-    };
+    let rows: Vec<Vec<usize>> = if trimmed { rows.iter().map(|r| smooth_run(r, &verts)).collect() } else { rows };
     // the second row running the same way as the first
     let mut rows = rows;
     let (a, b) = (&rows[0], &rows[1]);
     let d = |i: usize, j: usize| norm(sub(verts[i], verts[j]));
-    if d(a[0], b[0]) + d(a[a.len() - 1], b[b.len() - 1])
-        > d(a[0], b[b.len() - 1]) + d(a[a.len() - 1], b[0])
-    {
+    if d(a[0], b[0]) + d(a[a.len() - 1], b[b.len() - 1]) > d(a[0], b[b.len() - 1]) + d(a[a.len() - 1], b[0]) {
         rows[1].reverse();
     }
     let chord = |row: &[usize]| -> Option<Vec<f64>> {
@@ -1063,10 +964,7 @@ fn ruled_rows(tris: &[usize], mesh: &Mesh, trimmed: bool) -> Option<(FreeformSur
         let len = t[row.len() - 1];
         (len > 0.0).then(|| t.iter().map(|x| x / len).collect())
     };
-    let (p0, p1): (Vec<V3>, Vec<V3>) = (
-        rows[0].iter().map(|&i| verts[i]).collect(),
-        rows[1].iter().map(|&i| verts[i]).collect(),
-    );
+    let (p0, p1): (Vec<V3>, Vec<V3>) = (rows[0].iter().map(|&i| verts[i]).collect(), rows[1].iter().map(|&i| verts[i]).collect());
     let (t0, t1) = (chord(&rows[0])?, chord(&rows[1])?);
     let most = p0.len().min(p1.len()).min(MAIN_ORDER_CONTROL);
     // the knots from both rows' parameters together
@@ -1086,10 +984,7 @@ fn ruled_rows(tris: &[usize], mesh: &Mesh, trimmed: bool) -> Option<(FreeformSur
         if w1 > tol || c0.degree != c1.degree {
             continue;
         }
-        let r = Ruled {
-            first: c0,
-            second: c1,
-        };
+        let r = Ruled { first: c0, second: c1 };
         let worst = verts.iter().map(|&q| r.distance(q)).fold(0.0, f64::max);
         if worst <= tol {
             return Some((FreeformSurface::Ruled(r), worst));
@@ -1121,20 +1016,14 @@ fn fit_patch(tris: &[usize], mesh: &Mesh) -> Option<(Patch, f64)> {
         return None;
     }
     let w = normalize(w);
-    if tris
-        .iter()
-        .any(|&t| !mesh.degenerate[t] && dot(mesh.normals[t], w) < HEIGHT_FIELD)
-    {
+    if tris.iter().any(|&t| !mesh.degenerate[t] && dot(mesh.normals[t], w) < HEIGHT_FIELD) {
         return None;
     }
     let xs = mesh.vertex_values(tris, |q| q[0]);
     let ys = mesh.vertex_values(tris, |q| q[1]);
     let zs = mesh.vertex_values(tris, |q| q[2]);
     let n = xs.len();
-    let origin = scale(
-        [xs.iter().sum(), ys.iter().sum(), zs.iter().sum()],
-        1.0 / n as f64,
-    );
+    let origin = scale([xs.iter().sum(), ys.iter().sum(), zs.iter().sum()], 1.0 / n as f64);
     let rel: Vec<V3> = (0..n).map(|k| sub([xs[k], ys[k], zs[k]], origin)).collect();
     // u along the vertices' longer spread in the plane
     let (e1, e2) = (perp(w), normalize(cross(w, perp(w))));
@@ -1148,10 +1037,7 @@ fn fit_patch(tris: &[usize], mesh: &Mesh) -> Option<(Patch, f64)> {
     let ang = 0.5 * (2.0 * xy).atan2(xx - yy);
     let u = add(scale(e1, ang.cos()), scale(e2, ang.sin()));
     let v = normalize(cross(w, u));
-    let pts: Vec<[f64; 3]> = rel
-        .iter()
-        .map(|q| [dot(*q, u), dot(*q, v), dot(*q, w)])
-        .collect();
+    let pts: Vec<[f64; 3]> = rel.iter().map(|q| [dot(*q, u), dot(*q, v), dot(*q, w)]).collect();
     let range = |k: usize| {
         let lo = pts.iter().map(|q| q[k]).fold(f64::INFINITY, f64::min);
         let hi = pts.iter().map(|q| q[k]).fold(f64::NEG_INFINITY, f64::max);
@@ -1225,10 +1111,7 @@ fn fit_patch(tris: &[usize], mesh: &Mesh) -> Option<(Patch, f64)> {
             continue;
         };
         patch.heights = h;
-        let worst = rel
-            .iter()
-            .map(|q| patch.distance(add(*q, origin)))
-            .fold(0.0, f64::max);
+        let worst = rel.iter().map(|q| patch.distance(add(*q, origin))).fold(0.0, f64::max);
         if worst <= tol {
             return Some((patch, worst));
         }
@@ -1243,10 +1126,7 @@ pub fn extrusion(tris: &[usize], mesh: &Mesh) -> Option<(Freeform, f64)> {
         return None;
     }
     fit_extrusion(tris, mesh).map(|(e, worst)| {
-        let f = Freeform {
-            kind: FreeformKind::Extrusion,
-            surface: Some(FreeformSurface::Extrusion(e)),
-        };
+        let f = Freeform { kind: FreeformKind::Extrusion, surface: Some(FreeformSurface::Extrusion(e)) };
         (f, worst)
     })
 }
@@ -1258,40 +1138,21 @@ pub fn describe(tris: &[usize], mesh: &Mesh) -> (Freeform, f64) {
     if let Some((f, worst)) = extrusion(tris, mesh) {
         return (f, worst);
     }
-    for (kind, fit) in [
-        (
-            FreeformKind::Revolution,
-            fit_revolution as fn(&[usize], &Mesh) -> _,
-        ),
-        (FreeformKind::Ruled, fit_ruled),
-    ] {
+    for (kind, fit) in [(FreeformKind::Revolution, fit_revolution as fn(&[usize], &Mesh) -> _), (FreeformKind::Ruled, fit_ruled)] {
         if !allowed.allows(kind) {
             continue;
         }
         if let Some((s, worst)) = fit(tris, mesh) {
-            let f = Freeform {
-                kind,
-                surface: Some(s),
-            };
+            let f = Freeform { kind, surface: Some(s) };
             return (f, worst);
         }
     }
     // a general patch: a B-spline surface over the group's plane when one holds it, else no surface yet
-    if let Some((p, worst)) = allowed
-        .allows(FreeformKind::Patch)
-        .then(|| fit_patch(tris, mesh))
-        .flatten()
-    {
-        let f = Freeform {
-            kind: FreeformKind::Patch,
-            surface: Some(FreeformSurface::Patch(p)),
-        };
+    if let Some((p, worst)) = allowed.allows(FreeformKind::Patch).then(|| fit_patch(tris, mesh)).flatten() {
+        let f = Freeform { kind: FreeformKind::Patch, surface: Some(FreeformSurface::Patch(p)) };
         return (f, worst);
     }
-    let f = Freeform {
-        kind: FreeformKind::Patch,
-        surface: None,
-    };
+    let f = Freeform { kind: FreeformKind::Patch, surface: None };
     (f, f64::NAN)
 }
 
@@ -1321,13 +1182,8 @@ pub fn typed_by(kind: FreeformKind) -> &'static str {
 /// freeform surface instead, when one holds it: identical faces then get one form, however each was painted.
 pub fn describe_freeform(mesh: &Mesh, groups: &mut [Group]) -> usize {
     let bar = mesh.exact();
-    let doubtful =
-        |g: &Group| g.fit.is_some() && g.supergroup.is_none() && !(g.max_deviation <= bar);
-    let free: Vec<usize> = (0..groups.len())
-        .filter(|&g| {
-            (groups[g].fit.is_none() || doubtful(&groups[g])) && !groups[g].tris.is_empty()
-        })
-        .collect();
+    let doubtful = |g: &Group| g.fit.is_some() && g.supergroup.is_none() && !(g.max_deviation <= bar);
+    let free: Vec<usize> = (0..groups.len()).filter(|&g| (groups[g].fit.is_none() || doubtful(&groups[g])) && !groups[g].tris.is_empty()).collect();
     let found = par_map(free.len(), |i| describe(&groups[free[i]].tris, mesh));
     let mut fitted = 0;
     for (i, (f, worst)) in found.into_iter().enumerate() {

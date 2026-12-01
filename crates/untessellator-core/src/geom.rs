@@ -8,11 +8,7 @@ pub fn dot(a: V3, b: V3) -> f64 {
 }
 #[inline]
 pub fn cross(a: V3, b: V3) -> V3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 #[inline]
 pub fn sub(a: V3, b: V3) -> V3 {
@@ -85,8 +81,7 @@ pub fn eigen3(m: [f64; 6]) -> ([f64; 3], [V3; 3]) {
             break;
         }
         let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
-        let t =
-            (if theta >= 0.0 { 1.0 } else { -1.0 }) / (theta.abs() + (1.0 + theta * theta).sqrt());
+        let t = (if theta >= 0.0 { 1.0 } else { -1.0 }) / (theta.abs() + (1.0 + theta * theta).sqrt());
         let c = 1.0 / (1.0 + t * t).sqrt();
         let s = t * c;
         let apq = a[p][q];
@@ -111,16 +106,8 @@ pub fn eigen3(m: [f64; 6]) -> ([f64; 3], [V3; 3]) {
         }
     }
     let mut order = [0usize, 1, 2];
-    order.sort_by(|&i, &j| {
-        a[i][i]
-            .partial_cmp(&a[j][j])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let values = [
-        a[order[0]][order[0]],
-        a[order[1]][order[1]],
-        a[order[2]][order[2]],
-    ];
+    order.sort_by(|&i, &j| a[i][i].partial_cmp(&a[j][j]).unwrap_or(std::cmp::Ordering::Equal));
+    let values = [a[order[0]][order[0]], a[order[1]][order[1]], a[order[2]][order[2]]];
     let vectors = [
         [v[0][order[0]], v[1][order[0]], v[2][order[0]]],
         [v[0][order[1]], v[1][order[1]], v[2][order[1]]],
@@ -131,11 +118,7 @@ pub fn eigen3(m: [f64; 6]) -> ([f64; 3], [V3; 3]) {
 
 /// 3x3 solve by Gaussian elimination with partial pivoting (meshCore.solve3); None when singular.
 pub fn solve3(a: [[f64; 3]; 3], b: V3) -> Option<V3> {
-    let mut m = [
-        [a[0][0], a[0][1], a[0][2], b[0]],
-        [a[1][0], a[1][1], a[1][2], b[1]],
-        [a[2][0], a[2][1], a[2][2], b[2]],
-    ];
+    let mut m = [[a[0][0], a[0][1], a[0][2], b[0]], [a[1][0], a[1][1], a[1][2], b[1]], [a[2][0], a[2][1], a[2][2], b[2]]];
     for col in 0..3 {
         let mut piv = col;
         for r in (col + 1)..3 {

@@ -8,18 +8,8 @@ use untessellator::{mesh::Mesh, paint, stl};
 
 #[test]
 fn auto_paint_matches_the_truth() {
-    let parts = [
-        "tangent-fillet",
-        "ball-seat",
-        "cone-sweep",
-        "countersunk-plate",
-        "strip-fillet-A",
-        "strip-fillet-C",
-    ];
-    println!(
-        "{:<20} {:>6} {:>6} {:>8} {:>8} {:>10} {:>7}",
-        "part", "faces", "groups", "clean", "typed", "whole", "secs"
-    );
+    let parts = ["tangent-fillet", "ball-seat", "cone-sweep", "countersunk-plate", "strip-fillet-A", "strip-fillet-C"];
+    println!("{:<20} {:>6} {:>6} {:>8} {:>8} {:>10} {:>7}", "part", "faces", "groups", "clean", "typed", "whole", "secs");
     let mut worst = 1.0f64;
     // the parts are independent: each on its own thread, reported in order
     let painted: Vec<_> = std::thread::scope(|scope| {
@@ -27,8 +17,7 @@ fn auto_paint_matches_the_truth() {
             .map(|name| {
                 scope.spawn(move || {
                     let started = std::time::Instant::now();
-                    let mesh =
-                        Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap());
+                    let mesh = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap());
                     let painted = paint::auto_paint(&mesh, &mut |_, _| {});
                     let seconds = started.elapsed().as_secs_f64();
                     let s = score(&mesh, &painted, &read_truth(name).expect("labelled"));

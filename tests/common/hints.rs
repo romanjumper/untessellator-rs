@@ -24,11 +24,7 @@ pub fn read(path: &Path) -> BTreeMap<String, Hint> {
         return BTreeMap::new();
     };
     let mut out: BTreeMap<String, Hint> = BTreeMap::new();
-    for l in text
-        .lines()
-        .map(|l| l.split('#').next().unwrap().trim())
-        .filter(|l| !l.is_empty() && !l.starts_with("part\t"))
-    {
+    for l in text.lines().map(|l| l.split('#').next().unwrap().trim()).filter(|l| !l.is_empty() && !l.starts_with("part\t")) {
         let mut words = l.split_whitespace();
         let name = words.next().unwrap();
         let hint = out.entry(name.to_string()).or_default();
@@ -43,14 +39,10 @@ pub fn read(path: &Path) -> BTreeMap<String, Hint> {
                     _ => panic!("{}: bad tolerance {w:?} for {name}", path.display()),
                 }
             } else if let Some(v) = w.strip_prefix("freeform=") {
-                let k = FreeformKinds::parse(v)
-                    .unwrap_or_else(|e| panic!("{}, {name}: {e}", path.display()));
+                let k = FreeformKinds::parse(v).unwrap_or_else(|e| panic!("{}, {name}: {e}", path.display()));
                 hint.freeform = Some(k);
             } else {
-                panic!(
-                    "{}: unknown hint {w:?} for {name} (skip, tol=<mm>, freeform=<kinds>)",
-                    path.display()
-                );
+                panic!("{}: unknown hint {w:?} for {name} (skip, tol=<mm>, freeform=<kinds>)", path.display());
             }
         }
         if !any {
@@ -68,8 +60,7 @@ pub fn skipped(hints: &BTreeMap<String, Hint>, name: &str) -> bool {
 pub fn apply(hints: &BTreeMap<String, Hint>, name: &str, mesh: &mut Mesh) {
     let Some(h) = hints.get(name) else { return };
     if let Some(t) = h.tol {
-        mesh.set_tolerance(t)
-            .unwrap_or_else(|e| panic!("ci/hints.tsv, {name}: {e}"));
+        mesh.set_tolerance(t).unwrap_or_else(|e| panic!("ci/hints.tsv, {name}: {e}"));
     }
     if let Some(k) = h.freeform {
         mesh.freeform = k;

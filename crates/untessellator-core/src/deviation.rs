@@ -87,11 +87,7 @@ pub struct Deviation {
 }
 
 pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
-    let diag = if mesh.diagonal > 0.0 {
-        mesh.diagonal
-    } else {
-        1.0
-    };
+    let diag = if mesh.diagonal > 0.0 { mesh.diagonal } else { 1.0 };
     let mut levels = vec![NO_LEVEL as f32; mesh.count * 3];
     let mut triangle = vec![f64::NAN; mesh.count];
     let mut groups = Vec::with_capacity(painted.groups.len());
@@ -108,14 +104,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
             }
         };
         if g.fit.is_none() && freeform.is_none() {
-            groups.push(GroupDeviation {
-                max: f64::NAN,
-                rms: f64::NAN,
-                p95: f64::NAN,
-                mean: f64::NAN,
-                max_rel: f64::NAN,
-                verdict: Verdict::None,
-            });
+            groups.push(GroupDeviation { max: f64::NAN, rms: f64::NAN, p95: f64::NAN, mean: f64::NAN, max_rel: f64::NAN, verdict: Verdict::None });
             share[3] += area;
             continue;
         };
@@ -146,10 +135,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
         let gd = GroupDeviation {
             max,
             rms: (d.iter().map(|v| v * v).sum::<f64>() / n).sqrt(),
-            p95: d
-                .get(((0.95 * (d.len().max(1) - 1) as f64).round()) as usize)
-                .copied()
-                .unwrap_or(0.0),
+            p95: d.get(((0.95 * (d.len().max(1) - 1) as f64).round()) as usize).copied().unwrap_or(0.0),
             mean: d.iter().sum::<f64>() / n,
             max_rel: max / diag,
             verdict: Verdict::of(max / diag, mesh.on_rel),
@@ -174,17 +160,6 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
             *s /= total;
         }
     }
-    let rms_rel = if sq_area > 0.0 {
-        (sq / sq_area).sqrt()
-    } else {
-        f64::NAN
-    };
-    Deviation {
-        levels,
-        triangle,
-        groups,
-        share,
-        worst_rel,
-        rms_rel,
-    }
+    let rms_rel = if sq_area > 0.0 { (sq / sq_area).sqrt() } else { f64::NAN };
+    Deviation { levels, triangle, groups, share, worst_rel, rms_rel }
 }

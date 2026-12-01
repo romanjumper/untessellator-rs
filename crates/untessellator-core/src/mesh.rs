@@ -60,21 +60,13 @@ impl Mesh {
             } else {
                 normals[t] = scale(n, 1.0 / len);
             }
-            centroids[t] = [
-                (p[0] + p[3] + p[6]) / 3.0,
-                (p[1] + p[4] + p[7]) / 3.0,
-                (p[2] + p[5] + p[8]) / 3.0,
-            ];
+            centroids[t] = [(p[0] + p[3] + p[6]) / 3.0, (p[1] + p[4] + p[7]) / 3.0, (p[2] + p[5] + p[8]) / 3.0];
         }
         let (lo, hi) = bounds(&positions);
         let diagonal = hypot3(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
         let mut sizes: Vec<f64> = areas.iter().map(|a| a.max(0.0).sqrt()).collect();
         sizes.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let median_size = sizes
-            .get(count / 2)
-            .copied()
-            .filter(|v| *v > 0.0)
-            .unwrap_or(1.0);
+        let median_size = sizes.get(count / 2).copied().filter(|v| *v > 0.0).unwrap_or(1.0);
         let mut mesh = Mesh {
             count,
             positions,
@@ -83,11 +75,7 @@ impl Mesh {
             areas,
             degenerate,
             adjacency: Vec::new(),
-            curvature: Curvature {
-                k1: vec![],
-                k2: vec![],
-                valid: vec![],
-            },
+            curvature: Curvature { k1: vec![], k2: vec![], valid: vec![] },
             diagonal,
             median_size,
             step_angle: 0.0,
@@ -169,11 +157,7 @@ impl Mesh {
     #[inline]
     pub fn corner(&self, t: usize, k: usize) -> V3 {
         let o = t * 9 + k * 3;
-        [
-            self.positions[o],
-            self.positions[o + 1],
-            self.positions[o + 2],
-        ]
+        [self.positions[o], self.positions[o + 1], self.positions[o + 2]]
     }
 }
 
@@ -198,11 +182,7 @@ pub fn exact_key(p: V3) -> [u64; 3] {
 /// two facets paired by their angular order round the edge (each facet to its neighbour in the same solid).
 fn build_adjacency(mesh: &Mesh) -> Vec<Vec<Edge>> {
     let n = mesh.count;
-    let quant = if mesh.diagonal > 0.0 && mesh.diagonal.is_finite() {
-        1e6 / mesh.diagonal
-    } else {
-        1e4
-    };
+    let quant = if mesh.diagonal > 0.0 && mesh.diagonal.is_finite() { 1e6 / mesh.diagonal } else { 1e4 };
     let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
     let mut verts: Vec<V3> = Vec::new();
     let mut idx = vec![0u32; n * 3];
@@ -210,11 +190,7 @@ fn build_adjacency(mesh: &Mesh) -> Vec<Vec<Edge>> {
         for k in 0..3 {
             let p = mesh.corner(t, k);
             // Math.round: halves round up
-            let key = [
-                (p[0] * quant + 0.5).floor() as i64,
-                (p[1] * quant + 0.5).floor() as i64,
-                (p[2] * quant + 0.5).floor() as i64,
-            ];
+            let key = [(p[0] * quant + 0.5).floor() as i64, (p[1] * quant + 0.5).floor() as i64, (p[2] * quant + 0.5).floor() as i64];
             let id = *ids.entry(key).or_insert_with(|| {
                 verts.push(p);
                 (verts.len() - 1) as u32
@@ -281,11 +257,7 @@ pub fn pair_edges(idx: &[u32], v: &[V3]) -> Vec<i64> {
         // backwards with the next one running it forwards
         let (ea, eb) = (key.0 as usize, key.1 as usize);
         let e = normalize(sub(v[eb], v[ea]));
-        let reference = if e[0].abs() < 0.9 {
-            [1.0, 0.0, 0.0]
-        } else {
-            [0.0, 1.0, 0.0]
-        };
+        let reference = if e[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
         let b1 = normalize(cross(e, reference));
         let b2 = cross(e, b1);
         let mut items: Vec<(f64, i32, usize, usize)> = list
@@ -300,12 +272,7 @@ pub fn pair_edges(idx: &[u32], v: &[V3]) -> Vec<i64> {
                 (angle, forward, t, corner)
             })
             .collect();
-        items.sort_by(|x, y| {
-            x.0.partial_cmp(&y.0)
-                .unwrap()
-                .then(((x.1 != 1) as i32).cmp(&((y.1 != 1) as i32)))
-                .then(x.2.cmp(&y.2))
-        });
+        items.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap().then(((x.1 != 1) as i32).cmp(&((y.1 != 1) as i32))).then(x.2.cmp(&y.2)));
         let n = items.len();
         for i in 0..n {
             if items[i].1 != -1 {
@@ -398,11 +365,7 @@ fn facet_curvature(mesh: &Mesh) -> Curvature {
             }
         };
         let (n0, n1, n2) = (vn_of(0), vn_of(1), vn_of(2));
-        let edges = [
-            (sub(p[2], p[1]), sub(n2, n1)),
-            (sub(p[0], p[2]), sub(n0, n2)),
-            (sub(p[1], p[0]), sub(n1, n0)),
-        ];
+        let edges = [(sub(p[2], p[1]), sub(n2, n1)), (sub(p[0], p[2]), sub(n0, n2)), (sub(p[1], p[0]), sub(n1, n0))];
         let mut a = [[0.0; 3]; 3];
         let mut rhs = [0.0; 3];
         let mut addrow = |row: V3, r: f64| {

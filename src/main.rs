@@ -37,8 +37,7 @@ Options:
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (mut input, mut out_dir, mut html, mut quiet, mut solid) =
-        (None::<PathBuf>, None::<PathBuf>, true, false, false);
+    let (mut input, mut out_dir, mut html, mut quiet, mut solid) = (None::<PathBuf>, None::<PathBuf>, true, false, false);
     let mut tol: Option<f64> = None;
     let mut threads: Option<usize> = None;
     let mut freeform = untessellator::freeform::FreeformKinds::NONE;
@@ -112,17 +111,7 @@ fn main() -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     };
-    let work = || {
-        run(
-            &input,
-            out_dir.as_deref(),
-            tol,
-            freeform,
-            html,
-            solid,
-            quiet,
-        )
-    };
+    let work = || run(&input, out_dir.as_deref(), tol, freeform, html, solid, quiet);
     // the painting runs on the pool it is called in: one of --threads threads, else rayon's global pool
     let result = match threads {
         Some(n) => match rayon::ThreadPoolBuilder::new().num_threads(n).build() {
@@ -173,10 +162,7 @@ fn run(
     let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
     let painted = paint::auto_paint(&mesh, &mut |done, of| {
         if !quiet && tty && last.elapsed().as_millis() > 500 {
-            eprint!(
-                "\rauto-paint: {:>5.1}% painted",
-                100.0 * done as f64 / of.max(1) as f64
-            );
+            eprint!("\rauto-paint: {:>5.1}% painted", 100.0 * done as f64 / of.max(1) as f64);
             last = Instant::now();
         }
     });
@@ -187,9 +173,7 @@ fn run(
 
     let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("part");
     let name = input.file_name().and_then(|s| s.to_str()).unwrap_or("part");
-    let dir = out_dir
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| input.parent().map(Path::to_path_buf).unwrap_or_default());
+    let dir = out_dir.map(Path::to_path_buf).unwrap_or_else(|| input.parent().map(Path::to_path_buf).unwrap_or_default());
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dev = deviation::measure(&mesh, &painted);
     let report = export::report_json(name, &mesh, &painted, &dev, secs);
@@ -201,10 +185,7 @@ fn run(
     };
     let mut written = vec![write("glb", &glb)?, write("json", report.as_bytes())?];
     if html {
-        written.push(write(
-            "html",
-            export::viewer_html(name, &glb, &report).as_bytes(),
-        )?);
+        written.push(write("html", export::viewer_html(name, &glb, &report).as_bytes())?);
     }
     // the solid: an error (an open mesh) is reported after the rest is written, and fails the run
     let mut built = None;
@@ -242,11 +223,7 @@ fn run(
         eprintln!(
             "{} supergroups: {} groups on {} shared surfaces",
             painted.supergroups.len(),
-            painted
-                .supergroups
-                .iter()
-                .map(|s| s.members.len())
-                .sum::<usize>(),
+            painted.supergroups.iter().map(|s| s.members.len()).sum::<usize>(),
             painted.supergroups.len()
         );
         eprintln!(
@@ -259,10 +236,7 @@ fn run(
             100.0 * dev.share[3]
         );
         let o = untessellator::smooth::outline(&mesh, &painted.owner);
-        eprintln!(
-            "outline: {:.2} turns, perimeter {:.1} (lower is better)",
-            o.turns, o.length
-        );
+        eprintln!("outline: {:.2} turns, perimeter {:.1} (lower is better)", o.turns, o.length);
         if let Some((b, sc)) = built {
             let curves = b.curve_counts();
             eprintln!(

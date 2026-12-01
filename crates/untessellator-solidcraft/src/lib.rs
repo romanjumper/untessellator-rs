@@ -32,10 +32,7 @@ pub fn build(step: &Path, sc: &Path) -> Result<String, String> {
         .output()
         .map_err(|e| format!("{cli} not run ({e}); the STEP is written"))?;
     if !out.status.success() {
-        return Err(format!(
-            "{cli} could not build it: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        return Err(format!("{cli} could not build it: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     let json = eval(sc)?;
     Ok(summary(&json))
@@ -44,17 +41,9 @@ pub fn build(step: &Path, sc: &Path) -> Result<String, String> {
 /// SolidCraft's measure of a design or a STEP file (`solidcraft-cli eval`): its JSON.
 pub fn eval(path: &Path) -> Result<String, String> {
     let cli = cli();
-    let out = Command::new(&cli)
-        .arg("eval")
-        .arg(path)
-        .output()
-        .map_err(|e| format!("{cli} eval: {e}"))?;
+    let out = Command::new(&cli).arg("eval").arg(path).output().map_err(|e| format!("{cli} eval: {e}"))?;
     if !out.status.success() {
-        return Err(format!(
-            "{cli} could not measure {}: {}",
-            path.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        return Err(format!("{cli} could not measure {}: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -89,17 +78,9 @@ pub fn summary(json: &str) -> String {
     };
     let closed = values("closed");
     // what SolidCraft says of the solid it read (seams it added, edges off their faces, a kernel check it fails)
-    let warnings: Vec<String> = values("warning")
-        .iter()
-        .filter(|w| w.starts_with('"'))
-        .map(|w| w.trim_matches('"').replace("\\\"", "\""))
-        .collect();
+    let warnings: Vec<String> = values("warning").iter().filter(|w| w.starts_with('"')).map(|w| w.trim_matches('"').replace("\\\"", "\"")).collect();
     let volumes = values("volume_mm3");
-    let volume = match volumes
-        .iter()
-        .map(|v| v.parse::<f64>())
-        .collect::<Result<Vec<_>, _>>()
-    {
+    let volume = match volumes.iter().map(|v| v.parse::<f64>()).collect::<Result<Vec<_>, _>>() {
         Ok(v) if !v.is_empty() => format!("{:.3}", v.iter().sum::<f64>()),
         _ => "?".into(),
     };
@@ -108,9 +89,7 @@ pub fn summary(json: &str) -> String {
     for obj in values("face_types") {
         for pair in obj.trim_matches(['{', '}']).split(',') {
             if let Some((k, v)) = pair.split_once(':') {
-                *types
-                    .entry(k.trim().trim_matches('"').to_string())
-                    .or_default() += v.trim().parse().unwrap_or(0);
+                *types.entry(k.trim().trim_matches('"').to_string()).or_default() += v.trim().parse().unwrap_or(0);
             }
         }
     }
@@ -119,16 +98,8 @@ pub fn summary(json: &str) -> String {
     format!(
         "{}, {}, {faces} faces ({}), volume {volume} mm3{}",
         bodies(closed.len()),
-        if !closed.is_empty() && closed.iter().all(|c| *c == "true") {
-            "closed"
-        } else {
-            "NOT closed"
-        },
+        if !closed.is_empty() && closed.iter().all(|c| *c == "true") { "closed" } else { "NOT closed" },
         types.join(", "),
-        if warnings.is_empty() {
-            String::new()
-        } else {
-            format!("\n  SolidCraft: {}", warnings.join("; "))
-        }
+        if warnings.is_empty() { String::new() } else { format!("\n  SolidCraft: {}", warnings.join("; ")) }
     )
 }

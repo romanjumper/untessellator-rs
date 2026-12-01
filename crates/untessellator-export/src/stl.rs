@@ -78,11 +78,8 @@ fn ascii(text: &str) -> Result<Vec<f64>, String> {
                 };
                 *c += 1;
                 for _ in 0..3 {
-                    let v: f64 = it
-                        .next()
-                        .ok_or("a vertex with fewer than 3 numbers")?
-                        .parse()
-                        .map_err(|_| "a vertex coordinate that is not a number")?;
+                    let v: f64 =
+                        it.next().ok_or("a vertex with fewer than 3 numbers")?.parse().map_err(|_| "a vertex coordinate that is not a number")?;
                     // stored as float32, as a binary STL (and the studio) would hold it
                     out.push(finite(v as f32 as f64)?);
                 }
@@ -110,27 +107,18 @@ mod tests {
 
     #[test]
     fn ascii_facets_need_three_finite_vertices() {
-        let ok = format!(
-            "solid x\n{}endsolid x\n",
-            facet(&["0 0 0", "1 0 0", "0 1 0"])
-        );
+        let ok = format!("solid x\n{}endsolid x\n", facet(&["0 0 0", "1 0 0", "0 1 0"]));
         assert_eq!(parse(ok.as_bytes()).unwrap().len(), 9);
         let two = facet(&["0 0 0", "1 0 0"]);
         let six = format!("solid x\n{two}{two}{two}endsolid x\n");
         assert!(parse(six.as_bytes()).unwrap_err().contains("exactly 3"));
         // a facet left open by the next: not its vertices joined to the next one's
         let open = "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nendloop\n";
-        let s = format!(
-            "solid x\n{open}{}endsolid x\n",
-            facet(&["0 0 0", "1 0 0", "0 1 0"])
-        );
+        let s = format!("solid x\n{open}{}endsolid x\n", facet(&["0 0 0", "1 0 0", "0 1 0"]));
         assert!(parse(s.as_bytes()).unwrap_err().contains("endfacet"));
         for bad in ["nan 0 0", "inf 0 0"] {
             let s = format!("solid x\n{}endsolid x\n", facet(&[bad, "1 0 0", "0 1 0"]));
-            assert!(
-                parse(s.as_bytes()).unwrap_err().contains("not finite"),
-                "{bad}"
-            );
+            assert!(parse(s.as_bytes()).unwrap_err().contains("not finite"), "{bad}");
         }
     }
 
@@ -158,11 +146,7 @@ mod tests {
         d[6..80].fill(b' ');
         d.extend([b' '; 2]);
         assert!(std::str::from_utf8(&d).is_ok());
-        assert_eq!(
-            parse(&d).unwrap().len(),
-            9,
-            "a text-looking padded binary file"
-        );
+        assert_eq!(parse(&d).unwrap().len(), 9, "a text-looking padded binary file");
         let mut nan = t;
         nan[4] = f32::NAN;
         assert!(parse(&binary(&[nan])).unwrap_err().contains("not finite"));

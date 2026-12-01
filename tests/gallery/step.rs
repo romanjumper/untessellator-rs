@@ -88,10 +88,7 @@ impl Parser<'_> {
                 while self.i < self.s.len() && self.s[self.i].is_ascii_digit() {
                     self.i += 1;
                 }
-                std::str::from_utf8(&self.s[a..self.i])
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .map_or(Arg::Other, Arg::Ref)
+                std::str::from_utf8(&self.s[a..self.i]).ok().and_then(|v| v.parse().ok()).map_or(Arg::Other, Arg::Ref)
             }
             b'\'' => {
                 self.i += 1;
@@ -108,28 +105,16 @@ impl Parser<'_> {
                 self.i += 1;
                 Arg::Other
             }
-            b'-' | b'+' | b'.' | b'0'..=b'9'
-                if c != b'.' || self.s.get(self.i + 1).is_some_and(|d| d.is_ascii_digit()) =>
-            {
+            b'-' | b'+' | b'.' | b'0'..=b'9' if c != b'.' || self.s.get(self.i + 1).is_some_and(|d| d.is_ascii_digit()) => {
                 let a = self.i;
-                while self.i < self.s.len()
-                    && matches!(
-                        self.s[self.i],
-                        b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
-                    )
-                {
+                while self.i < self.s.len() && matches!(self.s[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
                     self.i += 1;
                 }
-                std::str::from_utf8(&self.s[a..self.i])
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .map_or(Arg::Other, Arg::Num)
+                std::str::from_utf8(&self.s[a..self.i]).ok().and_then(|v| v.parse().ok()).map_or(Arg::Other, Arg::Num)
             }
             b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
                 // a typed value, e.g. LENGTH_MEASURE(1.0)
-                while self.i < self.s.len()
-                    && (self.s[self.i].is_ascii_alphanumeric() || self.s[self.i] == b'_')
-                {
+                while self.i < self.s.len() && (self.s[self.i].is_ascii_alphanumeric() || self.s[self.i] == b'_') {
                     self.i += 1;
                 }
                 self.ws();
@@ -167,17 +152,8 @@ fn entities(text: &str) -> HashMap<usize, Entity> {
         if name.is_empty() {
             continue;
         }
-        let mut p = Parser {
-            s: body.as_bytes(),
-            i: open,
-        };
-        out.insert(
-            id,
-            Entity {
-                name: name.to_string(),
-                args: p.args(),
-            },
-        );
+        let mut p = Parser { s: body.as_bytes(), i: open };
+        out.insert(id, Entity { name: name.to_string(), args: p.args() });
     }
     out
 }
@@ -185,11 +161,7 @@ fn entities(text: &str) -> HashMap<usize, Entity> {
 pub fn parse(text: &str) -> Result<Step, String> {
     let e = entities(text);
     // angles are radians unless the file converts them from degrees
-    let angle = if text.contains("'DEGREE'") {
-        std::f64::consts::PI / 180.0
-    } else {
-        1.0
-    };
+    let angle = if text.contains("'DEGREE'") { std::f64::consts::PI / 180.0 } else { 1.0 };
     let get = |id: &Arg, name: &str| -> Option<&Entity> {
         match id {
             Arg::Ref(r) => e.get(r).filter(|x| x.name == name),
@@ -219,37 +191,18 @@ pub fn parse(text: &str) -> Result<Step, String> {
         let (o, z) = placement(s.args.get(1)?)?;
         let p = |i: usize| s.args.get(i).and_then(num);
         Some(match s.name.as_str() {
-            "PLANE" => Surface::Plane {
-                origin: o,
-                normal: z,
-            },
-            "CYLINDRICAL_SURFACE" => Surface::Cylinder {
-                axis: z,
-                point: o,
-                radius: p(2)?,
-            },
+            "PLANE" => Surface::Plane { origin: o, normal: z },
+            "CYLINDRICAL_SURFACE" => Surface::Cylinder { axis: z, point: o, radius: p(2)? },
             "CONICAL_SURFACE" => {
                 // radius at the placement, widening along +axis
                 let (r, a) = (p(2)?, p(3)? * angle);
                 if a.is_nan() || a <= 0.0 {
                     return None;
                 }
-                Surface::Cone {
-                    axis: z,
-                    apex: sub(o, scale(z, r / a.tan())),
-                    half_angle: a,
-                }
+                Surface::Cone { axis: z, apex: sub(o, scale(z, r / a.tan())), half_angle: a }
             }
-            "SPHERICAL_SURFACE" => Surface::Sphere {
-                center: o,
-                radius: p(2)?,
-            },
-            "TOROIDAL_SURFACE" => Surface::Torus {
-                axis: z,
-                center: o,
-                major: p(2)?,
-                minor: p(3)?,
-            },
+            "SPHERICAL_SURFACE" => Surface::Sphere { center: o, radius: p(2)? },
+            "TOROIDAL_SURFACE" => Surface::Torus { axis: z, center: o, major: p(2)?, minor: p(3)? },
             _ => return None,
         })
     };
@@ -271,42 +224,10 @@ pub fn parse(text: &str) -> Result<Step, String> {
 /// The surface scaled by `k` about the origin (unit conversion).
 pub fn scaled(s: Surface, k: f64) -> Surface {
     match s {
-        Surface::Plane { origin, normal } => Surface::Plane {
-            origin: scale(origin, k),
-            normal,
-        },
-        Surface::Cylinder {
-            axis,
-            point,
-            radius,
-        } => Surface::Cylinder {
-            axis,
-            point: scale(point, k),
-            radius: radius * k,
-        },
-        Surface::Cone {
-            axis,
-            apex,
-            half_angle,
-        } => Surface::Cone {
-            axis,
-            apex: scale(apex, k),
-            half_angle,
-        },
-        Surface::Sphere { center, radius } => Surface::Sphere {
-            center: scale(center, k),
-            radius: radius * k,
-        },
-        Surface::Torus {
-            axis,
-            center,
-            major,
-            minor,
-        } => Surface::Torus {
-            axis,
-            center: scale(center, k),
-            major: major * k,
-            minor: minor * k,
-        },
+        Surface::Plane { origin, normal } => Surface::Plane { origin: scale(origin, k), normal },
+        Surface::Cylinder { axis, point, radius } => Surface::Cylinder { axis, point: scale(point, k), radius: radius * k },
+        Surface::Cone { axis, apex, half_angle } => Surface::Cone { axis, apex: scale(apex, k), half_angle },
+        Surface::Sphere { center, radius } => Surface::Sphere { center: scale(center, k), radius: radius * k },
+        Surface::Torus { axis, center, major, minor } => Surface::Torus { axis, center: scale(center, k), major: major * k, minor: minor * k },
     }
 }

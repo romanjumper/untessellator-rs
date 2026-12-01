@@ -72,10 +72,7 @@ fn measure(name: &str, path: &Path) -> (Row, Mesh, Painted, Deviation) {
     let mut row = Row::new();
     row.insert("triangles", mesh.count as f64);
     row.insert("groups", painted.groups.len() as f64);
-    for (i, k) in ["plane", "cylinder", "cone", "sphere", "torus", "freeform"]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, k) in ["plane", "cylinder", "cone", "sphere", "torus", "freeform"].into_iter().enumerate() {
         row.insert(k, counts[i] as f64);
     }
     row.insert("unpainted", painted.unpainted as f64);
@@ -91,12 +88,7 @@ fn measure(name: &str, path: &Path) -> (Row, Mesh, Painted, Deviation) {
             let s = score(&mesh, &painted, &t);
             let owner: Vec<i64> = t.seg_of.iter().map(|&f| f as i64).collect();
             let truth = untessellator::smooth::outline(&mesh, &owner);
-            (
-                s.clean,
-                s.typed,
-                s.whole as f64,
-                [truth.turns, truth.length],
-            )
+            (s.clean, s.typed, s.whole as f64, [truth.turns, truth.length])
         }
         None => (f64::NAN, f64::NAN, f64::NAN, [f64::NAN; 2]),
     };
@@ -122,23 +114,13 @@ fn check_outputs(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation) ->
         .map(|i| format!("{name}: bug ({}): {}", i.check, i.message))
         .collect();
     let report = export::report_json(name, mesh, painted, dev, 0.0);
-    let (open, close) = (
-        report.matches(['{', '[']).count(),
-        report.matches(['}', ']']).count(),
-    );
-    if open != close
-        || !report.trim_start().starts_with('{')
-        || report.contains("NaN")
-        || report.contains("inf")
-    {
+    let (open, close) = (report.matches(['{', '[']).count(), report.matches(['}', ']']).count());
+    if open != close || !report.trim_start().starts_with('{') || report.contains("NaN") || report.contains("inf") {
         bad.push(format!("{name}: report is not well-formed JSON"));
     }
     let painted_tris: usize = painted.groups.iter().map(|g| g.tris.len()).sum();
     if painted_tris + painted.unpainted != mesh.count {
-        bad.push(format!(
-            "{name}: groups hold {painted_tris} + {} unpainted of {} triangles",
-            painted.unpainted, mesh.count
-        ));
+        bad.push(format!("{name}: groups hold {painted_tris} + {} unpainted of {} triangles", painted.unpainted, mesh.count));
     }
     let mut owned = vec![0u8; mesh.count];
     for g in &painted.groups {
@@ -156,31 +138,19 @@ fn check_outputs(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation) ->
         }
         for &m in &s.members {
             if m >= painted.groups.len() || in_super[m].replace(i).is_some() {
-                bad.push(format!(
-                    "{name}: supergroup {i} member {m} is missing or shared"
-                ));
+                bad.push(format!("{name}: supergroup {i} member {m} is missing or shared"));
                 continue;
             }
             // the shared surface holds every member's vertices
             let tol = s.max_deviation * (1.0 + 1e-9) + 1e-12 * mesh.diagonal;
             let tris = &painted.groups[m].tris;
-            if tris
-                .iter()
-                .any(|&t| (0..3).any(|k| s.surface.distance(mesh.corner(t, k)).abs() > tol))
-            {
+            if tris.iter().any(|&t| (0..3).any(|k| s.surface.distance(mesh.corner(t, k)).abs() > tol)) {
                 bad.push(format!("{name}: supergroup {i} does not hold member {m}"));
             }
         }
     }
-    if painted
-        .groups
-        .iter()
-        .zip(&in_super)
-        .any(|(g, s)| g.supergroup != *s)
-    {
-        bad.push(format!(
-            "{name}: groups' supergroups disagree with the supergroups"
-        ));
+    if painted.groups.iter().zip(&in_super).any(|(g, s)| g.supergroup != *s) {
+        bad.push(format!("{name}: groups' supergroups disagree with the supergroups"));
     }
     if dev.levels.len() != mesh.count * 3 || dev.groups.len() != painted.groups.len() {
         bad.push(format!("{name}: deviation sizes do not match the mesh"));
@@ -192,26 +162,16 @@ fn check_outputs(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation) ->
     } else {
         let json_len = u32_at(12);
         let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap_or("");
-        if &glb[16..20] != b"JSON"
-            || !json.contains("\"version\":\"2.0\"")
-            || json.matches("\"POSITION\"").count() == 0
-        {
+        if &glb[16..20] != b"JSON" || !json.contains("\"version\":\"2.0\"") || json.matches("\"POSITION\"").count() == 0 {
             bad.push(format!("{name}: GLB JSON chunk is wrong"));
         }
         let bin = 20 + json_len;
-        if glb.len() < bin + 8
-            || &glb[bin + 4..bin + 8] != b"BIN\0"
-            || bin + 8 + u32_at(bin) != glb.len()
-        {
+        if glb.len() < bin + 8 || &glb[bin + 4..bin + 8] != b"BIN\0" || bin + 8 + u32_at(bin) != glb.len() {
             bad.push(format!("{name}: GLB BIN chunk is wrong"));
         }
     }
     let html = export::viewer_html(name, &glb, &report);
-    if html.contains("__TITLE__")
-        || html.contains("__GLB__")
-        || html.contains("__REPORT__")
-        || html.contains("__TYPECOLORS__")
-    {
+    if html.contains("__TITLE__") || html.contains("__GLB__") || html.contains("__REPORT__") || html.contains("__TYPECOLORS__") {
         bad.push(format!("{name}: viewer has an unfilled placeholder"));
     }
     bad
@@ -226,13 +186,11 @@ fn baseline_path() -> PathBuf {
 }
 
 fn read_baseline(path: &Path) -> BTreeMap<String, Row> {
-    let text = std::fs::read_to_string(path)
-        .unwrap_or_else(|_| panic!("{} (create it with UPDATE_BASELINE=1)", path.display()));
+    let text = std::fs::read_to_string(path).unwrap_or_else(|_| panic!("{} (create it with UPDATE_BASELINE=1)", path.display()));
     common::shared::parse_baseline(&text, &COLUMNS, "baseline")
 }
 
-const BASELINE_HEADER: &str =
-    "# Regression baseline for tests/regression.rs: shares are of the part's area, deviations x its diagonal,\n\
+const BASELINE_HEADER: &str = "# Regression baseline for tests/regression.rs: shares are of the part's area, deviations x its diagonal,\n\
      # clean/typed/whole from testdata/*.truth.json (NaN: no labels). Regenerate only for an intended change:\n\
      # UPDATE_BASELINE=1 cargo test --release --test regression\n";
 
@@ -249,19 +207,8 @@ fn write_baseline(path: &Path, header: &str, rows: &[(String, Row)]) {
 /// Each way `cur` is worse than (or, for counts, different from) `base`.
 fn compare(name: &str, base: &Row, cur: &Row) -> Vec<String> {
     let mut out = Vec::new();
-    let mut flag =
-        |k: &str, why: &str| out.push(format!("{name}: {k} {} -> {} ({why})", base[k], cur[k]));
-    for k in [
-        "triangles",
-        "groups",
-        "plane",
-        "cylinder",
-        "cone",
-        "sphere",
-        "torus",
-        "freeform",
-        "unpainted",
-    ] {
+    let mut flag = |k: &str, why: &str| out.push(format!("{name}: {k} {} -> {} ({why})", base[k], cur[k]));
+    for k in ["triangles", "groups", "plane", "cylinder", "cone", "sphere", "torus", "freeform", "unpainted"] {
         if base[k] != cur[k] {
             flag(k, "changed");
         }
@@ -289,9 +236,7 @@ fn compare(name: &str, base: &Row, cur: &Row) -> Vec<String> {
         flag("perimeter", "outlines longer");
     }
     for k in ["turns_truth", "perimeter_truth"] {
-        if base[k].to_bits() != cur[k].to_bits()
-            && (base[k] - cur[k]).abs() > 1e-9 * (1.0 + base[k].abs())
-        {
+        if base[k].to_bits() != cur[k].to_bits() && (base[k] - cur[k]).abs() > 1e-9 * (1.0 + base[k].abs()) {
             flag(k, "the truth changed");
         }
     }
@@ -311,19 +256,11 @@ fn no_regression_against_the_baseline() {
     let mut problems = Vec::new();
     let timing_path = root().join("ci/timing.tsv");
     let recorded = timing::read(&timing_path);
-    let base = if std::env::var_os("UPDATE_BASELINE").is_some() {
-        BTreeMap::new()
-    } else {
-        read_baseline(&baseline_path())
-    };
+    let base = if std::env::var_os("UPDATE_BASELINE").is_some() { BTreeMap::new() } else { read_baseline(&baseline_path()) };
     // one part at a time (each paints on every core), shortest first, so a problem shows up early: a part's
     // regressions are printed as soon as it is done, and the watchdog stops a part that hangs
     let hints = hints::read(&root().join("ci/hints.tsv"));
-    let mut order: Vec<(u64, String)> = PARTS
-        .iter()
-        .filter(|n| !hints::skipped(&hints, n))
-        .map(|n| (0, n.to_string()))
-        .collect();
+    let mut order: Vec<(u64, String)> = PARTS.iter().filter(|n| !hints::skipped(&hints, n)).map(|n| (0, n.to_string())).collect();
     timing::shortest_first(&mut order, &recorded);
     let mut times = BTreeMap::new();
     for (_, name) in &order {
@@ -364,11 +301,7 @@ fn no_regression_against_the_baseline() {
         problems.extend(slow);
     }
     if std::env::var_os("UPDATE_BASELINE").is_some() {
-        assert!(
-            problems.is_empty(),
-            "outputs are malformed, not writing a baseline:\n{}",
-            problems.join("\n")
-        );
+        assert!(problems.is_empty(), "outputs are malformed, not writing a baseline:\n{}", problems.join("\n"));
         write_baseline(&baseline_path(), BASELINE_HEADER, &rows);
         println!("wrote {}", baseline_path().display());
         return;
@@ -404,11 +337,8 @@ fn extended_against_the_baseline() {
     let mut parts: Vec<(u64, String)> = Vec::new();
     // each part's file
     let mut files_of: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
-    let roots: Vec<(&Path, &str)> = std::iter::once((dir.as_path(), ""))
-        .chain(private.then_some((private_dir.as_path(), "private/")))
-        .collect();
-    std::fs::read_dir(&dir)
-        .expect("stls_collection/unannotated/ (git submodule update --init stls_collection)");
+    let roots: Vec<(&Path, &str)> = std::iter::once((dir.as_path(), "")).chain(private.then_some((private_dir.as_path(), "private/"))).collect();
+    std::fs::read_dir(&dir).expect("stls_collection/unannotated/ (git submodule update --init stls_collection)");
     for (top, prefix) in roots {
         for set in std::fs::read_dir(top).into_iter().flatten().flatten() {
             let Ok(files) = std::fs::read_dir(set.path()) else {
@@ -428,23 +358,14 @@ fn extended_against_the_baseline() {
     }
     let hints = hints::read(&root().join("ci/hints.tsv"));
     parts.retain(|(_, n)| !hints::skipped(&hints, n));
-    assert!(
-        !parts.is_empty(),
-        "no parts in stls_collection/unannotated/"
-    );
+    assert!(!parts.is_empty(), "no parts in stls_collection/unannotated/");
     let timing_path = root().join("ci/extended-timing.tsv");
     let recorded = timing::read(&timing_path);
     let path = root().join("ci/extended-baseline.tsv");
-    let base = if std::env::var_os("UPDATE_BASELINE").is_some() {
-        BTreeMap::new()
-    } else {
-        read_baseline(&path)
-    };
+    let base = if std::env::var_os("UPDATE_BASELINE").is_some() { BTreeMap::new() } else { read_baseline(&path) };
     // shortest first, so a problem shows up early; each part's regressions are printed when it is done
     timing::shortest_first(&mut parts, &recorded);
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(parts.len());
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(parts.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
     let measured = std::sync::Mutex::new(BTreeMap::new());
     std::thread::scope(|scope| {
@@ -453,8 +374,7 @@ fn extended_against_the_baseline() {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some((_, name)) = parts.get(i) else { break };
                 let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-                let ((row, mesh, painted, dev), seconds) =
-                    timing::on_one_thread(|| measure(name, &files_of[name]));
+                let ((row, mesh, painted, dev), seconds) = timing::on_one_thread(|| measure(name, &files_of[name]));
                 drop(watchdog);
                 let mut bad = check_outputs(name, &mesh, &painted, &dev);
                 if let Some(b) = base.get(name.as_str()) {
@@ -472,19 +392,13 @@ fn extended_against_the_baseline() {
                     100.0 * row["on"],
                     seconds
                 );
-                measured
-                    .lock()
-                    .unwrap()
-                    .insert(name.clone(), (row, bad, seconds));
+                measured.lock().unwrap().insert(name.clone(), (row, bad, seconds));
             });
         }
     });
     let measured = measured.into_inner().unwrap();
     let mut problems: Vec<String> = measured.values().flat_map(|(_, b, _)| b.clone()).collect();
-    let times: BTreeMap<String, f64> = measured
-        .iter()
-        .map(|(n, (_, _, t))| (n.clone(), *t))
-        .collect();
+    let times: BTreeMap<String, f64> = measured.iter().map(|(n, (_, _, t))| (n.clone(), *t)).collect();
     let rows: Vec<(String, Row)> = measured.into_iter().map(|(n, (r, _, _))| (n, r)).collect();
     if timing::updating() {
         timing::write(&timing_path, &times);
@@ -497,19 +411,11 @@ fn extended_against_the_baseline() {
         problems.extend(slow);
     }
     if std::env::var_os("UPDATE_BASELINE").is_some() {
-        assert!(
-            problems.is_empty(),
-            "outputs are malformed, not writing a baseline:\n{}",
-            problems.join("\n")
-        );
+        assert!(problems.is_empty(), "outputs are malformed, not writing a baseline:\n{}", problems.join("\n"));
         // without the private parts, their rows stay as they were
         let mut rows = rows;
         if !private {
-            rows.extend(
-                read_baseline(&path)
-                    .into_iter()
-                    .filter(|(n, _)| n.starts_with("private/")),
-            );
+            rows.extend(read_baseline(&path).into_iter().filter(|(n, _)| n.starts_with("private/")));
             rows.sort_by(|a, b| a.0.cmp(&b.0));
         }
         write_baseline(
@@ -527,14 +433,8 @@ fn extended_against_the_baseline() {
             problems.push(format!("{name}: not in the baseline"));
         }
     }
-    for name in base.keys().filter(|n| {
-        !rows.iter().any(|(r, _)| r == *n)
-            && !hints::skipped(&hints, n)
-            && (private || !n.starts_with("private/"))
-    }) {
-        problems.push(format!(
-            "{name}: in the baseline but not in the extended set's files"
-        ));
+    for name in base.keys().filter(|n| !rows.iter().any(|(r, _)| r == *n) && !hints::skipped(&hints, n) && (private || !n.starts_with("private/"))) {
+        problems.push(format!("{name}: in the baseline but not in the extended set's files"));
     }
     assert!(
         problems.is_empty(),

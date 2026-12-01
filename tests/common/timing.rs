@@ -40,10 +40,7 @@ pub const UNKNOWN: f64 = 1800.0;
 /// Runs `f` on a rayon pool of one thread, so all of it (the painting's par_map included: serial on one thread)
 /// runs on that thread, and returns its result with the CPU time that thread spent on it, in seconds.
 pub fn on_one_thread<T: Send>(f: impl FnOnce() -> T + Send) -> (T, f64) {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .build()
-        .expect("a pool of one thread");
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("a pool of one thread");
     pool.install(|| {
         let started = thread_cpu();
         let r = f();
@@ -92,8 +89,7 @@ pub fn read(path: &Path) -> BTreeMap<String, f64> {
 
 /// Whether times are checked: not on a CI runner (CI set) nor with UNTESSELLATOR_TIMING=off.
 pub fn checked() -> bool {
-    std::env::var_os("CI").is_none()
-        && std::env::var("UNTESSELLATOR_TIMING").map_or(true, |v| v != "off")
+    std::env::var_os("CI").is_none() && std::env::var("UNTESSELLATOR_TIMING").map_or(true, |v| v != "off")
 }
 
 /// Whether to rewrite the times: UPDATE_BASELINE or UPDATE_TIMING set.
@@ -134,9 +130,7 @@ pub struct Watchdog {
 
 impl Watchdog {
     pub fn start(name: &str, recorded: Option<f64>) -> Watchdog {
-        let limit = recorded
-            .filter(|_| checked())
-            .map_or(UNKNOWN, |t| HANG * t + HANG_SLACK);
+        let limit = recorded.filter(|_| checked()).map_or(UNKNOWN, |t| HANG * t + HANG_SLACK);
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
         let name = name.to_string();
@@ -157,10 +151,7 @@ impl Watchdog {
                 std::thread::park_timeout((deadline - elapsed).min(Duration::from_millis(200)));
             }
         });
-        Watchdog {
-            done,
-            thread: Some(thread),
-        }
+        Watchdog { done, thread: Some(thread) }
     }
 }
 
@@ -176,22 +167,14 @@ impl Drop for Watchdog {
 
 /// The time problems (failures) and notes of a run against the recorded times. Parts with no recorded time are
 /// noted, not failed.
-pub fn compare(
-    set: &str,
-    recorded: &BTreeMap<String, f64>,
-    times: &BTreeMap<String, f64>,
-) -> (Vec<String>, Vec<String>) {
+pub fn compare(set: &str, recorded: &BTreeMap<String, f64>, times: &BTreeMap<String, f64>) -> (Vec<String>, Vec<String>) {
     let (mut worse, mut notes) = (Vec::new(), Vec::new());
     if !checked() {
-        notes.push(format!(
-            "{set}: times not checked (CI, or UNTESSELLATOR_TIMING=off)"
-        ));
+        notes.push(format!("{set}: times not checked (CI, or UNTESSELLATOR_TIMING=off)"));
         return (worse, notes);
     }
     if recorded.is_empty() {
-        notes.push(format!(
-            "{set}: no times recorded on this machine, none checked: record them with UPDATE_TIMING=1 (see AGENTS.md)"
-        ));
+        notes.push(format!("{set}: no times recorded on this machine, none checked: record them with UPDATE_TIMING=1 (see AGENTS.md)"));
         return (worse, notes);
     }
     let (mut base_total, mut total) = (0.0, 0.0);
@@ -205,21 +188,13 @@ pub fn compare(
         if t > SLOWER * b + SLACK {
             worse.push(format!("{name}: {b:.1} s -> {t:.1} s (slower)"));
         } else if t > NOTE * b + SLACK {
-            notes.push(format!(
-                "{name}: {b:.1} s -> {t:.1} s (slower, within the budget)"
-            ));
+            notes.push(format!("{name}: {b:.1} s -> {t:.1} s (slower, within the budget)"));
         }
     }
     if total > TOTAL * base_total + TOTAL_SLACK {
-        worse.push(format!(
-            "{set}: total {base_total:.0} s -> {total:.0} s (slower by {:.0}%)",
-            100.0 * (total / base_total - 1.0)
-        ));
+        worse.push(format!("{set}: total {base_total:.0} s -> {total:.0} s (slower by {:.0}%)", 100.0 * (total / base_total - 1.0)));
     } else if base_total > 0.0 {
-        notes.push(format!(
-            "{set}: total {base_total:.0} s -> {total:.0} s ({:+.0}%)",
-            100.0 * (total / base_total - 1.0)
-        ));
+        notes.push(format!("{set}: total {base_total:.0} s -> {total:.0} s ({:+.0}%)", 100.0 * (total / base_total - 1.0)));
     }
     (worse, notes)
 }

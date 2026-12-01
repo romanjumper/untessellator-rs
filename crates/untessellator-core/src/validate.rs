@@ -53,46 +53,24 @@ pub struct Issue {
 /// Every issue of the painted part: bugs first, then by check and groups.
 pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
     let mut out = Vec::new();
-    let mut issue = |severity, check, groups: Vec<usize>, message: String| {
-        out.push(Issue {
-            severity,
-            check,
-            groups,
-            message,
-        })
-    };
+    let mut issue = |severity, check, groups: Vec<usize>, message: String| out.push(Issue { severity, check, groups, message });
 
     // owner and the groups' facet lists agree, every facet once
     let mut seen = vec![usize::MAX; mesh.count];
     for g in &p.groups {
         for &t in &g.tris {
             if seen[t] != usize::MAX {
-                issue(
-                    Severity::Bug,
-                    "owner",
-                    vec![seen[t], g.id],
-                    format!("facet {t} is in groups {} and {}", seen[t], g.id),
-                );
+                issue(Severity::Bug, "owner", vec![seen[t], g.id], format!("facet {t} is in groups {} and {}", seen[t], g.id));
             }
             seen[t] = g.id;
             if p.owner[t] != g.id as i64 {
-                issue(
-                    Severity::Bug,
-                    "owner",
-                    vec![g.id],
-                    format!("facet {t} is in group {} but owned by {}", g.id, p.owner[t]),
-                );
+                issue(Severity::Bug, "owner", vec![g.id], format!("facet {t} is in group {} but owned by {}", g.id, p.owner[t]));
             }
         }
     }
     let unpainted: Vec<usize> = (0..mesh.count).filter(|&t| seen[t] == usize::MAX).collect();
     if !unpainted.is_empty() {
-        issue(
-            Severity::Warning,
-            "unpainted",
-            vec![],
-            format!("{} facets in no group", unpainted.len()),
-        );
+        issue(Severity::Warning, "unpainted", vec![], format!("{} facets in no group", unpainted.len()));
     }
 
     // touching pairs of groups and the edges they share
@@ -138,35 +116,18 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
 
     for g in &p.groups {
         if g.tris.len() <= SLIVER {
-            issue(
-                Severity::Warning,
-                "sliver",
-                vec![g.id],
-                format!("group {} has {} facets", g.id, g.tris.len()),
-            );
+            issue(Severity::Warning, "sliver", vec![g.id], format!("group {} has {} facets", g.id, g.tris.len()));
         }
         let pieces = mesh.parts(&g.tris).len();
         if pieces > 1 {
-            issue(
-                Severity::Warning,
-                "split",
-                vec![g.id],
-                format!("group {} is in {pieces} pieces", g.id),
-            );
+            issue(Severity::Warning, "split", vec![g.id], format!("group {} is in {pieces} pieces", g.id));
         }
-        if dev
-            .groups
-            .get(g.id)
-            .is_some_and(|d| d.verdict == Verdict::Off)
-        {
+        if dev.groups.get(g.id).is_some_and(|d| d.verdict == Verdict::Off) {
             issue(
                 Severity::Warning,
                 "likely-wrong",
                 vec![g.id],
-                format!(
-                    "group {} is {:.2e} x the diagonal from its surface",
-                    g.id, dev.groups[g.id].max_rel
-                ),
+                format!("group {} is {:.2e} x the diagonal from its surface", g.id, dev.groups[g.id].max_rel),
             );
         }
     }
@@ -176,9 +137,6 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
 
 /// Issue counts per severity: (bugs, warnings).
 pub fn counts(issues: &[Issue]) -> (usize, usize) {
-    let bugs = issues
-        .iter()
-        .filter(|i| i.severity == Severity::Bug)
-        .count();
+    let bugs = issues.iter().filter(|i| i.severity == Severity::Bug).count();
     (bugs, issues.len() - bugs)
 }

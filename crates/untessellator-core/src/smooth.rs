@@ -33,10 +33,7 @@ fn boundary(mesh: &Mesh, owner: &[i64]) -> (Vec<V3>, Vec<Vec<usize>>) {
                 continue;
             }
             let theirs: Vec<[u64; 3]> = (0..3).map(|k| exact_key(mesh.corner(n, k))).collect();
-            let shared: Vec<V3> = (0..3)
-                .map(|k| mesh.corner(t, k))
-                .filter(|q| theirs.contains(&exact_key(*q)))
-                .collect();
+            let shared: Vec<V3> = (0..3).map(|k| mesh.corner(t, k)).filter(|q| theirs.contains(&exact_key(*q))).collect();
             if shared.len() != 2 {
                 continue;
             }
@@ -83,10 +80,7 @@ pub fn outline(mesh: &Mesh, owner: &[i64]) -> Outline {
             turning += turning_at(pos[v], pos[l[0]], pos[l[1]]);
         }
     }
-    Outline {
-        turns: turning / std::f64::consts::TAU,
-        length,
-    }
+    Outline { turns: turning / std::f64::consts::TAU, length }
 }
 
 /// What a junction (three or more boundary edges at a vertex) or a loose end costs in the smoothing pass's score, in
@@ -144,12 +138,7 @@ impl Topo {
                 }
             }
         }
-        Topo {
-            vid,
-            pos,
-            fan,
-            across,
-        }
+        Topo { vid, pos, fan, across }
     }
 
     /// The outline's score at vertex v: its turning if two boundary edges meet there, CORNER if one or three or
@@ -182,18 +171,13 @@ impl Topo {
     }
 
     fn score(&self, t: usize, owner: &[i64]) -> f64 {
-        (0..3)
-            .map(|k| self.score_at(self.vid[t * 3 + k], owner))
-            .sum()
+        (0..3).map(|k| self.score_at(self.vid[t * 3 + k], owner)).sum()
     }
 
     /// The length of t's edges that are boundary.
     fn edge_length(&self, t: usize, owner: &[i64]) -> f64 {
         (0..3)
-            .filter(|&k| {
-                self.across[t * 3 + k]
-                    .is_some_and(|n| owner[n] >= 0 && owner[t] >= 0 && owner[n] != owner[t])
-            })
+            .filter(|&k| self.across[t * 3 + k].is_some_and(|n| owner[n] >= 0 && owner[t] >= 0 && owner[n] != owner[t]))
             .map(|k| {
                 let (a, b) = (self.vid[t * 3 + k], self.vid[t * 3 + (k + 1) % 3]);
                 norm(sub(self.pos[a], self.pos[b]))
@@ -203,10 +187,7 @@ impl Topo {
 
     /// Group g's facets next to t still reach each other through g without t.
     fn stays_connected(&self, t: usize, g: i64, owner: &[i64]) -> bool {
-        let mine: Vec<usize> = (0..3)
-            .filter_map(|k| self.across[t * 3 + k])
-            .filter(|&n| owner[n] == g)
-            .collect();
+        let mine: Vec<usize> = (0..3).filter_map(|k| self.across[t * 3 + k]).filter(|&n| owner[n] == g).collect();
         if mine.len() < 2 {
             return true;
         }
@@ -239,11 +220,7 @@ impl Topo {
 /// outline gets smoother or shorter there and neither rougher nor longer (the score at its corners, the length of its
 /// boundary edges), and the group it leaves stays connected and not empty. Repeats until no
 /// move helps. The groups' deviations are refitted on their own surfaces; returns how many facets moved.
-pub fn smooth_outlines(
-    mesh: &Mesh,
-    groups: &mut [crate::paint::Group],
-    owner: &mut [i64],
-) -> usize {
+pub fn smooth_outlines(mesh: &Mesh, groups: &mut [crate::paint::Group], owner: &mut [i64]) -> usize {
     use crate::supergroup::{fit_on, holds};
     let topo = Topo::new(mesh);
     let exact = mesh.exact();
@@ -286,8 +263,7 @@ pub fn smooth_outlines(
                 owner[t] = a;
                 // better in turning or length, and worse in neither
                 let eps = 1e-9 * (1.0 + long);
-                let better = (after < before - 1e-9 && longer <= long + eps)
-                    || (longer < long - eps && after <= before + 1e-9);
+                let better = (after < before - 1e-9 && longer <= long + eps) || (longer < long - eps && after <= before + 1e-9);
                 if better && best.is_none_or(|(s, _)| after < s) {
                     best = Some((after, b));
                 }

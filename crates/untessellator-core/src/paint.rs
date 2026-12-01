@@ -4,14 +4,10 @@
 
 use crate::fit::{classify, fit_region_as, Fit};
 use crate::geom::*;
-use crate::grow::{
-    connected_piece, crease_component, crease_for, crease_ring, paint_from, sorted, Region,
-};
+use crate::grow::{connected_piece, crease_component, crease_for, crease_ring, paint_from, sorted, Region};
 use crate::mesh::Mesh;
 use crate::par::par_map;
-use crate::supergroup::{
-    adopt_shared, find_supergroups, join_neighbours, vertex_distances, worst_distance, SuperGroup,
-};
+use crate::supergroup::{adopt_shared, find_supergroups, join_neighbours, vertex_distances, worst_distance, SuperGroup};
 use crate::surface::Kind;
 use std::collections::HashMap;
 
@@ -53,25 +49,14 @@ fn quick_fits(ring: &[usize], mesh: &Mesh) -> Option<Quick> {
         sn = add(sn, mesh.normals[t]);
     }
     m = scale(m, 1.0 / n as f64);
-    let ss: f64 = ring
-        .iter()
-        .map(|&t| dot(sub(mesh.centroids[t], m), sub(mesh.centroids[t], m)))
-        .sum();
+    let ss: f64 = ring.iter().map(|&t| dot(sub(mesh.centroids[t], m), sub(mesh.centroids[t], m))).sum();
     let s = (ss / n as f64).sqrt();
     if !(s > 0.0) {
         return None;
     }
-    let p: Vec<V3> = ring
-        .iter()
-        .map(|&t| scale(sub(mesh.centroids[t], m), 1.0 / s))
-        .collect();
+    let p: Vec<V3> = ring.iter().map(|&t| scale(sub(mesh.centroids[t], m), 1.0 / s)).collect();
     let nn: Vec<V3> = ring.iter().map(|&t| mesh.normals[t]).collect();
-    let mut out = Quick {
-        plane: None,
-        sphere: None,
-        cylinder: None,
-        cone: None,
-    };
+    let mut out = Quick { plane: None, sphere: None, cylinder: None, cone: None };
     let sl = norm(sn);
     if sl > 1e-12 {
         out.plane = Some((m, scale(sn, 1.0 / sl)));
@@ -126,11 +111,7 @@ fn quick_fits(ring: &[usize], mesh: &Mesh) -> Option<Quick> {
         if let Some(x) = solve_n(&a, &b) {
             let r2 = x[2] + x[0] * x[0] + x[1] * x[1];
             if r2 > 0.0 {
-                out.cylinder = Some((
-                    axis,
-                    add(m, scale(add(scale(u, x[0]), scale(v, x[1])), s)),
-                    s * r2.sqrt(),
-                ));
+                out.cylinder = Some((axis, add(m, scale(add(scale(u, x[0]), scale(v, x[1])), s)), s * r2.sqrt()));
             }
         }
     }
@@ -160,18 +141,9 @@ fn quick_fits(ring: &[usize], mesh: &Mesh) -> Option<Quick> {
                 b[k] += nn[i][k] * np;
             }
         }
-        let a = vec![
-            vec![nm[0], nm[1], nm[2]],
-            vec![nm[1], nm[3], nm[4]],
-            vec![nm[2], nm[4], nm[5]],
-        ];
+        let a = vec![vec![nm[0], nm[1], nm[2]], vec![nm[1], nm[3], nm[4]], vec![nm[2], nm[4], nm[5]]];
         if let Some(x) = solve_n(&a, &b) {
-            out.cone = Some((
-                axis,
-                add(m, scale([x[0], x[1], x[2]], s)),
-                sin,
-                (1.0 - sin * sin).max(0.0).sqrt(),
-            ));
+            out.cone = Some((axis, add(m, scale([x[0], x[1], x[2]], s)), sin, (1.0 - sin * sin).max(0.0).sqrt()));
         }
     }
     Some(out)
@@ -206,9 +178,7 @@ fn quick_distance(q: &Quick, which: usize, c: V3, nt: V3) -> Option<(f64, f64)> 
         }
     };
     match which {
-        0 => q
-            .plane
-            .map(|(o, n)| (dot(sub(c, o), n).abs(), dot(nt, n).abs())),
+        0 => q.plane.map(|(o, n)| (dot(sub(c, o), n).abs(), dot(nt, n).abs())),
         1 => q.cylinder.map(|(axis, center, radius)| {
             let v = sub(c, center);
             round(sub(v, scale(axis, dot(v, axis))), radius)
@@ -225,9 +195,7 @@ fn quick_distance(q: &Quick, which: usize, c: V3, nt: V3) -> Option<(f64, f64)> 
             let nrm = sub(scale(w, cos / y), scale(axis, sin * sg));
             ((y * cos - al.abs() * sin).abs(), dot(nt, nrm).abs())
         }),
-        _ => q
-            .sphere
-            .map(|(center, radius)| round(sub(c, center), radius)),
+        _ => q.sphere.map(|(center, radius)| round(sub(c, center), radius)),
     }
 }
 
@@ -246,10 +214,7 @@ pub fn coherence_of(t: usize, mesh: &Mesh) -> f64 {
         m = add(m, mesh.centroids[u]);
     }
     m = scale(m, 1.0 / nf);
-    let ss: f64 = ring
-        .iter()
-        .map(|&u| dot(sub(mesh.centroids[u], m), sub(mesh.centroids[u], m)))
-        .sum();
+    let ss: f64 = ring.iter().map(|&u| dot(sub(mesh.centroids[u], m), sub(mesh.centroids[u], m))).sum();
     let radius = {
         let r = (ss / nf).sqrt();
         if r > 0.0 {
@@ -263,8 +228,7 @@ pub fn coherence_of(t: usize, mesh: &Mesh) -> f64 {
         let (mut d2, mut mis) = (0.0, 0.0);
         let mut ok = true;
         for &u in &ring {
-            let Some((d, cos)) = quick_distance(&fits, which, mesh.centroids[u], mesh.normals[u])
-            else {
+            let Some((d, cos)) = quick_distance(&fits, which, mesh.centroids[u], mesh.normals[u]) else {
                 ok = false;
                 break;
             };
@@ -284,24 +248,12 @@ pub fn coherence_of(t: usize, mesh: &Mesh) -> f64 {
 
 /// Facets best seed first: lowest coherence, larger facet on ties; degenerate facets left out.
 pub fn seed_order(mesh: &Mesh) -> Vec<usize> {
-    let scores: Vec<f64> = par_map(mesh.count, |t| {
-        if mesh.degenerate[t] {
-            f64::INFINITY
-        } else {
-            coherence_of(t, mesh)
-        }
-    });
+    let scores: Vec<f64> = par_map(mesh.count, |t| if mesh.degenerate[t] { f64::INFINITY } else { coherence_of(t, mesh) });
     let mut ids: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
     ids.sort_by(|&a, &b| {
         let (sa, sb) = (scores[a], scores[b]);
-        let by_score = if sa == sb {
-            std::cmp::Ordering::Equal
-        } else {
-            sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
-        };
-        by_score
-            .then(mesh.areas[b].partial_cmp(&mesh.areas[a]).unwrap())
-            .then(a.cmp(&b))
+        let by_score = if sa == sb { std::cmp::Ordering::Equal } else { sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal) };
+        by_score.then(mesh.areas[b].partial_cmp(&mesh.areas[a]).unwrap()).then(a.cmp(&b))
     });
     ids
 }
@@ -326,29 +278,15 @@ fn holds_click(seed: usize, region: &Region, kind: Kind, mesh: &Mesh, flat: &Reg
     if !region.contains(&seed) {
         return false;
     }
-    let core: Vec<usize> = sorted(region)
-        .into_iter()
-        .filter(|t| !flat.contains(t))
-        .collect();
-    let fit_on = if core.len() >= (if kind.curved() { 3 } else { 1 }) {
-        core
-    } else {
-        sorted(region)
-    };
+    let core: Vec<usize> = sorted(region).into_iter().filter(|t| !flat.contains(t)).collect();
+    let fit_on = if core.len() >= (if kind.curved() { 3 } else { 1 }) { core } else { sorted(region) };
     let Some(fit) = fit_region_as(kind, &fit_on, mesh) else {
         return false;
     };
     let mut rest = vertex_distances(&fit_on, mesh, &fit.surface);
     rest.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let p90 = rest
-        .get(((0.9 * (rest.len().max(1) - 1) as f64).floor()) as usize)
-        .copied()
-        .unwrap_or(0.0);
-    let mut mine: Vec<usize> = flat
-        .iter()
-        .copied()
-        .filter(|t| region.contains(t))
-        .collect();
+    let p90 = rest.get(((0.9 * (rest.len().max(1) - 1) as f64).floor()) as usize).copied().unwrap_or(0.0);
+    let mut mine: Vec<usize> = flat.iter().copied().filter(|t| region.contains(t)).collect();
     mine.push(seed);
     mine.sort_unstable();
     mine.dedup();
@@ -364,13 +302,8 @@ fn on_plane_of(seed: usize, flat: &Region, region: &Region, mesh: &Mesh) -> Regi
     };
     let spread = worst_distance(&flat_list, mesh, &fit.surface, f64::INFINITY);
     let tol = (EXACT_TYPE_BAR * mesh.diagonal).max(3.0 * spread);
-    let mut on: Region = region
-        .iter()
-        .copied()
-        .filter(|&t| {
-            flat.contains(&t) || worst_distance(&[t], mesh, &fit.surface, f64::INFINITY) <= tol
-        })
-        .collect();
+    let mut on: Region =
+        region.iter().copied().filter(|&t| flat.contains(&t) || worst_distance(&[t], mesh, &fit.surface, f64::INFINITY) <= tol).collect();
     on.insert(seed);
     crease_component(seed, &on, mesh, 181.0)
 }
@@ -395,11 +328,7 @@ pub fn fill(seed: usize, mesh: &Mesh, taken: &[bool]) -> FillOut {
     let Some(kind) = kind else {
         // no primitive: the ring's crease-bounded piece, untyped
         let region = connected_piece(seed, &ring.iter().copied().collect(), mesh, FREEFORM_CREASE);
-        return FillOut {
-            region,
-            kind: None,
-            second_opinion: false,
-        };
+        return FillOut { region, kind: None, second_opinion: false };
     };
     let mut out = grow_fill(seed, kind, mesh, &start, taken);
 
@@ -417,10 +346,7 @@ pub fn fill(seed: usize, mesh: &Mesh, taken: &[bool]) -> FillOut {
             if near.len() >= 3 {
                 if let Some(local) = classify(&near, mesh).map(|f| f.kind()) {
                     if local != kind && !tries.iter().any(|(k, _)| *k == local) {
-                        tries.push((
-                            local,
-                            around(seed, mesh, LOCAL_FACETS, crease_for(mesh, local), taken),
-                        ));
+                        tries.push((local, around(seed, mesh, LOCAL_FACETS, crease_for(mesh, local), taken)));
                     }
                 }
             }
@@ -430,10 +356,7 @@ pub fn fill(seed: usize, mesh: &Mesh, taken: &[bool]) -> FillOut {
                     alt.region = on_plane_of(seed, &flat, &alt.region, mesh);
                 }
                 if holds_click(seed, &alt.region, k, mesh, &flat) {
-                    out = FillOut {
-                        second_opinion: true,
-                        ..alt
-                    };
+                    out = FillOut { second_opinion: true, ..alt };
                     break;
                 }
             }
@@ -446,11 +369,7 @@ fn grow_fill(seed: usize, kind: Kind, mesh: &Mesh, start: &Region, taken: &[bool
     let grown = paint_from(seed, kind, mesh, Some(start), taken);
     let region = connected_piece(seed, &grown.region, mesh, crease_for(mesh, kind));
     let region = trim_to_surface(seed, region, kind, mesh);
-    FillOut {
-        region,
-        kind: Some(kind),
-        second_opinion: false,
-    }
+    FillOut { region, kind: Some(kind), second_opinion: false }
 }
 
 /// A region this exact (median vertex distance from its fit, x the diagonal) is a CAD tessellation's face.
@@ -482,11 +401,7 @@ fn trim_to_surface(seed: usize, mut region: Region, kind: Kind, mesh: &Mesh) -> 
             break;
         }
         let tol = (OFF_SURFACE * median).max(EXACT_TYPE_BAR * mesh.diagonal);
-        let on: Region = tris
-            .iter()
-            .copied()
-            .filter(|&t| (0..3).all(|k| fit.surface.distance(mesh.corner(t, k)).abs() <= tol))
-            .collect();
+        let on: Region = tris.iter().copied().filter(|&t| (0..3).all(|k| fit.surface.distance(mesh.corner(t, k)).abs() <= tol)).collect();
         if on.len() == region.len() || !on.contains(&seed) {
             break;
         }
@@ -592,11 +507,7 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
         if island.len() > ABSORB_UP_TO || votes.is_empty() {
             continue;
         }
-        let best = votes
-            .iter()
-            .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
-            .map(|(k, _)| *k)
-            .unwrap();
+        let best = votes.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| *k).unwrap();
         for &t in &island {
             taken[t] = true;
             seg_of[t] = best;
@@ -617,15 +528,11 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
         let (tris, painted) = &groups[id];
         let (kind, typed_by) = type_final_group(tris, mesh, *painted);
         let fit = kind.and_then(|k| fit_region_as(k, tris, mesh));
-        let max_deviation = fit.map_or(f64::NAN, |f| {
-            worst_distance(tris, mesh, &f.surface, f64::INFINITY)
-        });
+        let max_deviation = fit.map_or(f64::NAN, |f| worst_distance(tris, mesh, &f.surface, f64::INFINITY));
         (kind, typed_by, fit, max_deviation)
     });
     let mut out_groups = Vec::with_capacity(groups.len());
-    for (id, ((tris, painted), (kind, typed_by, fit, max_deviation))) in
-        groups.into_iter().zip(typed).enumerate()
-    {
+    for (id, ((tris, painted), (kind, typed_by, fit, max_deviation))) in groups.into_iter().zip(typed).enumerate() {
         out_groups.push(Group {
             id,
             tris,
@@ -670,33 +577,19 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
         refresh(&mut supergroups, &out_groups);
     }
     // members of one supergroup the passes above brought together are one face
-    let (out_groups, supergroups, touching) =
-        crate::supergroup::join_touching_members(mesh, out_groups, supergroups, &mut owner);
+    let (out_groups, supergroups, touching) = crate::supergroup::join_touching_members(mesh, out_groups, supergroups, &mut owner);
     let joined = joined + touching;
     // a group on a surface of no plausible size (a torus of a thousand on a small hole) takes a plausible type
     let mut out_groups = out_groups;
     crate::refine::plausible_types(mesh, &mut out_groups);
     let unpainted = owner.iter().filter(|o| **o < 0).count();
-    Painted {
-        groups: out_groups,
-        owner,
-        fills,
-        second_opinions: seconds,
-        absorbed,
-        unpainted,
-        joined,
-        supergroups,
-    }
+    Painted { groups: out_groups, owner, fills, second_opinions: seconds, absorbed, unpainted, joined, supergroups }
 }
 
 /// A supergroup's deviation is its members' worst on its surface: refreshed after they take facets.
 fn refresh(supergroups: &mut [SuperGroup], groups: &[Group]) {
     for sg in supergroups.iter_mut() {
-        sg.max_deviation = sg
-            .members
-            .iter()
-            .map(|&m| groups[m].max_deviation)
-            .fold(0.0, f64::max);
+        sg.max_deviation = sg.members.iter().map(|&m| groups[m].max_deviation).fold(0.0, f64::max);
     }
 }
 
@@ -712,11 +605,7 @@ pub const FREEFORM_DEV: f64 = 1e-4;
 fn mark_freeform(mesh: &Mesh, groups: &mut [Group]) {
     let area = |g: &Group| g.tris.iter().map(|&t| mesh.areas[t]).sum::<f64>();
     let total: f64 = groups.iter().map(area).sum();
-    let exact: f64 = groups
-        .iter()
-        .filter(|g| g.fit.is_some() && g.max_deviation <= mesh.exact())
-        .map(area)
-        .sum();
+    let exact: f64 = groups.iter().filter(|g| g.fit.is_some() && g.max_deviation <= mesh.exact()).map(area).sum();
     if !(total > 0.0) || exact < 0.5 * total {
         return;
     }
@@ -742,11 +631,7 @@ pub fn type_counts(groups: &[Group]) -> [usize; 6] {
 /// The type a finished group exports as (paintCore.typeFinalGroup): the classifier's type replaces the painted one only
 /// when it fits every vertex within EXACT_TYPE_BAR x the diagonal, on at least 3 x its degrees of freedom vertices; an
 /// untyped group takes the classifier's type; one or two facets painted curved become a plane when they are flat.
-pub fn type_final_group(
-    tris: &[usize],
-    mesh: &Mesh,
-    painted: Option<Kind>,
-) -> (Option<Kind>, &'static str) {
+pub fn type_final_group(tris: &[usize], mesh: &Mesh, painted: Option<Kind>) -> (Option<Kind>, &'static str) {
     let keep = (painted, "fill");
     if tris.len() < 3 {
         if painted.is_some_and(|k| !k.curved()) || tris.is_empty() {

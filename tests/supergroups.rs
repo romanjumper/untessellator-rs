@@ -25,11 +25,8 @@ fn painted(pieces: &[(Kind, Vec<f64>)]) -> (Mesh, Vec<Group>) {
         let tris: Vec<usize> = (first..first + p.len() / 9).collect();
         first += p.len() / 9;
         let fit = fit_region_as(*kind, &tris, &mesh).expect("a fit");
-        let max_deviation = tris
-            .iter()
-            .flat_map(|&t| (0..3).map(move |k| (t, k)))
-            .map(|(t, k)| fit.surface.distance(mesh.corner(t, k)).abs())
-            .fold(0.0, f64::max);
+        let max_deviation =
+            tris.iter().flat_map(|&t| (0..3).map(move |k| (t, k))).map(|(t, k)| fit.surface.distance(mesh.corner(t, k)).abs()).fold(0.0, f64::max);
         groups.push(Group {
             id,
             tris,
@@ -50,12 +47,7 @@ fn painted(pieces: &[(Kind, Vec<f64>)]) -> (Mesh, Vec<Group>) {
 fn strips_of_one_cone_and_a_split_plane() {
     let mut pieces: Vec<(Kind, Vec<f64>)> = Vec::new();
     // the hub: a full cylinder of radius 10 on the z axis (the part's axis)
-    pieces.push((
-        Kind::Cylinder,
-        grid(48, 4, |u, v| {
-            pose([10.0 * (TAU * u).cos(), 10.0 * (TAU * u).sin(), 20.0 * v])
-        }),
-    ));
+    pieces.push((Kind::Cylinder, grid(48, 4, |u, v| pose([10.0 * (TAU * u).cos(), 10.0 * (TAU * u).sin(), 20.0 * v]))));
     // every other one of 24 segments of a cone round the same axis (apex at z = 60, 30 degrees): each strip lies
     // between two of the cone's lines through its apex, so it is exactly flat
     let (apex, half) = (60.0, 30f64.to_radians());
@@ -72,22 +64,14 @@ fn strips_of_one_cone_and_a_split_plane() {
     }
     // one plane (z = -5) in two separate squares
     for x0 in [-30.0, 20.0] {
-        pieces.push((
-            Kind::Plane,
-            grid(4, 4, move |u, v| {
-                pose([x0 + 10.0 * u, -5.0 + 10.0 * v, -5.0])
-            }),
-        ));
+        pieces.push((Kind::Plane, grid(4, 4, move |u, v| pose([x0 + 10.0 * u, -5.0 + 10.0 * v, -5.0]))));
     }
     // the hub's top cap as a fan from one rim vertex: every vertex on the cylinder, every facet across it
     let rim = |i: usize| {
         let a = TAU * i as f64 / 48.0;
         pose([10.0 * a.cos(), 10.0 * a.sin(), 20.0])
     };
-    let cap: Vec<f64> = (1..47)
-        .flat_map(|i| [rim(0), rim(i + 1), rim(i)])
-        .flatten()
-        .collect();
+    let cap: Vec<f64> = (1..47).flat_map(|i| [rim(0), rim(i + 1), rim(i)]).flatten().collect();
     pieces.push((Kind::Plane, cap));
 
     let (mesh, groups) = painted(&pieces);
@@ -95,26 +79,14 @@ fn strips_of_one_cone_and_a_split_plane() {
     let found = find_supergroups(&mesh, &groups);
     assert_eq!(found.len(), 2, "{found:?}");
     let cone = &found[0];
-    assert_eq!(
-        cone.members,
-        (1..=12).collect::<Vec<_>>(),
-        "the twelve strips"
-    );
-    let Surface::Cone {
-        axis, half_angle, ..
-    } = cone.surface
-    else {
-        panic!("one cone: {cone:?}")
-    };
+    assert_eq!(cone.members, (1..=12).collect::<Vec<_>>(), "the twelve strips");
+    let Surface::Cone { axis, half_angle, .. } = cone.surface else { panic!("one cone: {cone:?}") };
     let z = normalize(sub(pose([0.0, 0.0, 1.0]), pose([0.0, 0.0, 0.0])));
     assert!(dot(axis, z).abs() > 1.0 - 1e-9, "on the part's axis");
     assert!((half_angle - half).abs() < 1e-6, "half-angle {half_angle}");
     assert!(cone.max_deviation < 1e-6 * mesh.diagonal);
     let plane = &found[1];
-    assert_eq!(
-        (plane.kind(), plane.members.clone()),
-        (Kind::Plane, vec![13, 14])
-    );
+    assert_eq!((plane.kind(), plane.members.clone()), (Kind::Plane, vec![13, 14]));
     // the cap (15) is on no supergroup: not the hub's (0)
 }
 
@@ -122,11 +94,7 @@ fn strips_of_one_cone_and_a_split_plane() {
 fn neighbours_on_one_surface_are_joined_first() {
     // one plane (z = 0): a square painted as two touching halves, and a separate square
     let square = |x0: f64, w: f64| grid(4, 4, move |u, v| pose([x0 + w * u, 10.0 * v, 0.0]));
-    let pieces = vec![
-        (Kind::Plane, square(0.0, 5.0)),
-        (Kind::Plane, square(5.0, 5.0)),
-        (Kind::Plane, square(30.0, 10.0)),
-    ];
+    let pieces = vec![(Kind::Plane, square(0.0, 5.0)), (Kind::Plane, square(5.0, 5.0)), (Kind::Plane, square(30.0, 10.0))];
     let (mesh, groups) = painted(&pieces);
     let mut owner: Vec<i64> = (0..mesh.count).map(|_| -1).collect();
     for g in &groups {

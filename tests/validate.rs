@@ -16,10 +16,7 @@ fn part(name: &str) -> (Mesh, paint::Painted) {
 fn clean_part_has_no_bugs() {
     let (mesh, painted) = part("strip-fillet-A");
     let dev = deviation::measure(&mesh, &painted);
-    let bugs: Vec<_> = validate(&mesh, &painted, &dev)
-        .into_iter()
-        .filter(|i| i.severity == Severity::Bug)
-        .collect();
+    let bugs: Vec<_> = validate(&mesh, &painted, &dev).into_iter().filter(|i| i.severity == Severity::Bug).collect();
     assert!(bugs.is_empty(), "{bugs:?}");
 }
 
@@ -38,18 +35,11 @@ fn touching_members_of_one_supergroup_are_a_bug() {
     }
     painted.groups[a].supergroup = Some(0);
     painted.groups[b].supergroup = Some(0);
-    painted.supergroups = vec![SuperGroup {
-        id: 0,
-        surface,
-        max_deviation: 0.0,
-        members: vec![a.min(b), a.max(b)],
-    }];
+    painted.supergroups = vec![SuperGroup { id: 0, surface, max_deviation: 0.0, members: vec![a.min(b), a.max(b)] }];
     let dev = deviation::measure(&mesh, &painted);
     let issues = validate(&mesh, &painted, &dev);
     assert!(
-        issues.iter().any(|i| i.severity == Severity::Bug
-            && i.check == "same-surface-edge"
-            && i.groups == vec![a.min(b), a.max(b)]),
+        issues.iter().any(|i| i.severity == Severity::Bug && i.check == "same-surface-edge" && i.groups == vec![a.min(b), a.max(b)]),
         "{issues:?}"
     );
 }

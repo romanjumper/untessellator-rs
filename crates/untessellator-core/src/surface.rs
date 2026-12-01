@@ -12,13 +12,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
-        Kind::Plane,
-        Kind::Cylinder,
-        Kind::Cone,
-        Kind::Sphere,
-        Kind::Torus,
-    ];
+    pub const ALL: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus];
     /// Simplest first: the order the classifier prefers (paintCore.ORDER_RANK).
     pub fn rank(self) -> usize {
         self as usize
@@ -49,30 +43,11 @@ impl Kind {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Surface {
-    Plane {
-        origin: V3,
-        normal: V3,
-    },
-    Cylinder {
-        axis: V3,
-        point: V3,
-        radius: f64,
-    },
-    Cone {
-        axis: V3,
-        apex: V3,
-        half_angle: f64,
-    },
-    Sphere {
-        center: V3,
-        radius: f64,
-    },
-    Torus {
-        axis: V3,
-        center: V3,
-        major: f64,
-        minor: f64,
-    },
+    Plane { origin: V3, normal: V3 },
+    Cylinder { axis: V3, point: V3, radius: f64 },
+    Cone { axis: V3, apex: V3, half_angle: f64 },
+    Sphere { center: V3, radius: f64 },
+    Torus { axis: V3, center: V3, major: f64, minor: f64 },
 }
 
 impl Surface {
@@ -90,9 +65,7 @@ impl Surface {
     pub fn direction(&self) -> Option<V3> {
         match *self {
             Surface::Plane { normal, .. } => Some(normal),
-            Surface::Cylinder { axis, .. }
-            | Surface::Cone { axis, .. }
-            | Surface::Torus { axis, .. } => Some(axis),
+            Surface::Cylinder { axis, .. } | Surface::Cone { axis, .. } | Surface::Torus { axis, .. } => Some(axis),
             Surface::Sphere { .. } => None,
         }
     }
@@ -101,28 +74,15 @@ impl Surface {
     pub fn distance(&self, q: V3) -> f64 {
         match *self {
             Surface::Plane { origin, normal } => dot(sub(q, origin), normal),
-            Surface::Cylinder {
-                axis,
-                point,
-                radius,
-            } => norm(radial(q, point, axis)) - radius,
-            Surface::Cone {
-                axis,
-                apex,
-                half_angle,
-            } => {
+            Surface::Cylinder { axis, point, radius } => norm(radial(q, point, axis)) - radius,
+            Surface::Cone { axis, apex, half_angle } => {
                 let d = sub(q, apex);
                 let z = dot(d, axis);
                 let r = sub(d, scale(axis, z));
                 norm(r) * half_angle.cos() - z * half_angle.sin()
             }
             Surface::Sphere { center, radius } => norm(sub(q, center)) - radius,
-            Surface::Torus {
-                axis,
-                center,
-                major,
-                minor,
-            } => norm(sub(q, tube_centre(q, axis, center, major))) - minor,
+            Surface::Torus { axis, center, major, minor } => norm(sub(q, tube_centre(q, axis, center, major))) - minor,
         }
     }
 
@@ -131,11 +91,7 @@ impl Surface {
         match *self {
             Surface::Plane { normal, .. } => normal,
             Surface::Cylinder { axis, point, .. } => normalize(radial(q, point, axis)),
-            Surface::Cone {
-                axis,
-                apex,
-                half_angle,
-            } => {
+            Surface::Cone { axis, apex, half_angle } => {
                 let d = sub(q, apex);
                 let z = dot(d, axis);
                 let r = sub(d, scale(axis, z));
@@ -144,18 +100,10 @@ impl Surface {
                     return axis;
                 }
                 let u = scale(r, 1.0 / rn);
-                normalize(sub(
-                    scale(u, half_angle.cos()),
-                    scale(axis, half_angle.sin()),
-                ))
+                normalize(sub(scale(u, half_angle.cos()), scale(axis, half_angle.sin())))
             }
             Surface::Sphere { center, .. } => normalize(sub(q, center)),
-            Surface::Torus {
-                axis,
-                center,
-                major,
-                ..
-            } => {
+            Surface::Torus { axis, center, major, .. } => {
                 let v = sub(q, tube_centre(q, axis, center, major));
                 let vn = norm(v);
                 if vn > 1e-12 {
@@ -177,11 +125,7 @@ fn radial(q: V3, point: V3, axis: V3) -> V3 {
 fn tube_centre(q: V3, axis: V3, center: V3, major: f64) -> V3 {
     let r = radial(q, center, axis);
     let rn = norm(r);
-    let u = if rn > 1e-12 {
-        scale(r, 1.0 / rn)
-    } else {
-        perp_of(axis)
-    };
+    let u = if rn > 1e-12 { scale(r, 1.0 / rn) } else { perp_of(axis) };
     add(center, scale(u, major))
 }
 

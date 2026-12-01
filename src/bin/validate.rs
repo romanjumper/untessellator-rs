@@ -22,11 +22,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         print!("{USAGE}");
-        return if args.is_empty() {
-            ExitCode::from(2)
-        } else {
-            ExitCode::SUCCESS
-        };
+        return if args.is_empty() { ExitCode::from(2) } else { ExitCode::SUCCESS };
     }
     let quiet = args.iter().any(|a| a == "-q" || a == "--quiet");
     let tol_at = args.iter().position(|a| a == "--tol");
@@ -40,9 +36,7 @@ fn main() -> ExitCode {
     };
     let freeform_at = args.iter().position(|a| a == "--freeform");
     let freeform = match freeform_at.map(|i| {
-        args.get(i + 1)
-            .ok_or_else(|| "--freeform needs a list of kinds".to_string())
-            .and_then(|v| untessellator::freeform::FreeformKinds::parse(v))
+        args.get(i + 1).ok_or_else(|| "--freeform needs a list of kinds".to_string()).and_then(|v| untessellator::freeform::FreeformKinds::parse(v))
     }) {
         None => untessellator::freeform::FreeformKinds::NONE,
         Some(Ok(k)) => k,
@@ -53,11 +47,7 @@ fn main() -> ExitCode {
     };
     let mut any_bug = false;
     let value_of = |i: usize| [tol_at, freeform_at].iter().flatten().any(|&o| i == o + 1);
-    let files = args
-        .iter()
-        .enumerate()
-        .filter(|&(i, a)| !a.starts_with('-') && !value_of(i))
-        .map(|(_, a)| a);
+    let files = args.iter().enumerate().filter(|&(i, a)| !a.starts_with('-') && !value_of(i)).map(|(_, a)| a);
     for a in files {
         let positions = match stl::load(Path::new(a)) {
             Ok(p) if !p.is_empty() => p,
@@ -83,17 +73,10 @@ fn main() -> ExitCode {
         let issues = validate(&mesh, &painted, &dev);
         let (bugs, warnings) = counts(&issues);
         any_bug |= bugs > 0;
-        println!(
-            "{a}: {} groups, {bugs} bugs, {warnings} warnings",
-            painted.groups.len()
-        );
+        println!("{a}: {} groups, {bugs} bugs, {warnings} warnings", painted.groups.len());
         if !quiet {
             for i in &issues {
-                let tag = if i.severity == Severity::Bug {
-                    "BUG "
-                } else {
-                    "warn"
-                };
+                let tag = if i.severity == Severity::Bug { "BUG " } else { "warn" };
                 println!("  {tag} {:<24} {}", i.check, i.message);
             }
         }

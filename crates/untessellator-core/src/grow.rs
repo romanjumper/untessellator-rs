@@ -37,11 +37,7 @@ pub fn crease_for(mesh: &Mesh, kind: Kind) -> f64 {
 
 /// (distance tolerance, cos of the angle tolerance) of growth (regionGrow.lowPolyDefaults).
 pub fn tolerances(mesh: &Mesh) -> (f64, f64) {
-    let (tol_scale, angle) = if mesh.step_angle < LOWPOLY_STEP {
-        (0.5, 15.0)
-    } else {
-        (0.75, (1.5 * mesh.step_angle).max(15.0))
-    };
+    let (tol_scale, angle) = if mesh.step_angle < LOWPOLY_STEP { (0.5, 15.0) } else { (0.75, (1.5 * mesh.step_angle).max(15.0)) };
     (tol_scale * mesh.median_size, angle.to_radians().cos())
 }
 
@@ -84,13 +80,7 @@ pub fn neighbourhood(seed: usize, mesh: &Mesh, taken: &[bool], want: usize, crea
 }
 
 /// Layered breadth-first ring round `seed` (each layer in index order), at most `want` facets (seedFeatures.creaseRing).
-pub fn crease_ring(
-    seed: usize,
-    mesh: &Mesh,
-    want: usize,
-    crease: f64,
-    taken: Option<&[bool]>,
-) -> Vec<usize> {
+pub fn crease_ring(seed: usize, mesh: &Mesh, want: usize, crease: f64, taken: Option<&[bool]>) -> Vec<usize> {
     let mut seen = Region::from([seed]);
     let mut ids = vec![seed];
     let mut frontier = vec![seed];
@@ -120,19 +110,10 @@ pub fn crease_ring(
 
 /// Flood from `start` through facets whose centroid lies within `tol_d` of the surface and whose normal is within
 /// the angle tolerance of the surface's, never across `crease` or into taken facets.
-fn grow_on(
-    start: &Region,
-    mesh: &Mesh,
-    surface: &Surface,
-    tol_d: f64,
-    cos_tol: f64,
-    taken: &[bool],
-    crease: f64,
-) -> Region {
+fn grow_on(start: &Region, mesh: &Mesh, surface: &Surface, tol_d: f64, cos_tol: f64, taken: &[bool], crease: f64) -> Region {
     let fits = |t: usize| {
         let c = mesh.centroids[t];
-        surface.distance(c).abs() <= tol_d
-            && dot(mesh.normals[t], surface.normal(c)).abs() >= cos_tol
+        surface.distance(c).abs() <= tol_d && dot(mesh.normals[t], surface.normal(c)).abs() >= cos_tol
     };
     let mut region = Region::new();
     let mut queue = Vec::new();
@@ -162,13 +143,7 @@ pub struct Grown {
 
 /// paintFrom: start from `seed_region` (cut to what the seed reaches without crossing a crease) or the dozen facets
 /// round the seed, fit `kind`, then grow and refit up to four times until the region stops changing.
-pub fn paint_from(
-    seed: usize,
-    kind: Kind,
-    mesh: &Mesh,
-    seed_region: Option<&Region>,
-    taken: &[bool],
-) -> Grown {
+pub fn paint_from(seed: usize, kind: Kind, mesh: &Mesh, seed_region: Option<&Region>, taken: &[bool]) -> Grown {
     let (tol_d, cos_tol) = tolerances(mesh);
     let crease = crease_for(mesh, kind);
     let mut region = match seed_region {
@@ -179,10 +154,7 @@ pub fn paint_from(
         _ => neighbourhood(seed, mesh, taken, 12, crease),
     };
     let Some(mut fit) = fit_region_as(kind, &sorted(&region), mesh) else {
-        return Grown {
-            region: Region::from([seed]),
-            fit: None,
-        };
+        return Grown { region: Region::from([seed]), fit: None };
     };
     for _ in 0..4 {
         let grown = grow_on(&region, mesh, &fit.surface, tol_d, cos_tol, taken, crease);
@@ -199,10 +171,7 @@ pub fn paint_from(
             break;
         }
     }
-    Grown {
-        region,
-        fit: Some(fit),
-    }
+    Grown { region, fit: Some(fit) }
 }
 
 /// The piece of `region` joined to `seed` across edges below `crease`; the largest piece when the seed is not in it.

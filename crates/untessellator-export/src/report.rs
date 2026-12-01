@@ -70,10 +70,7 @@ pub fn group_name(g: &Group) -> String {
 fn num(x: f64) -> String {
     if x.is_finite() {
         // 10 significant digits, written as briefly as they allow
-        format!("{:.9e}", x)
-            .parse::<f64>()
-            .map(|v| format!("{v}"))
-            .unwrap_or_else(|_| format!("{x}"))
+        format!("{:.9e}", x).parse::<f64>().map(|v| format!("{v}")).unwrap_or_else(|_| format!("{x}"))
     } else {
         "null".into()
     }
@@ -90,41 +87,16 @@ fn surface_json(s: &Surface) -> String {
         Surface::Plane { origin, normal } => {
             format!("{{\"origin\":{},\"normal\":{}}}", v3(origin), v3(normal))
         }
-        Surface::Cylinder {
-            axis,
-            point,
-            radius,
-        } => format!(
-            "{{\"axis\":{},\"point\":{},\"radius\":{}}}",
-            v3(axis),
-            v3(point),
-            num(radius)
-        ),
-        Surface::Cone {
-            axis,
-            apex,
-            half_angle,
-        } => format!(
-            "{{\"axis\":{},\"apex\":{},\"halfAngleDeg\":{}}}",
-            v3(axis),
-            v3(apex),
-            num(half_angle.to_degrees())
-        ),
+        Surface::Cylinder { axis, point, radius } => format!("{{\"axis\":{},\"point\":{},\"radius\":{}}}", v3(axis), v3(point), num(radius)),
+        Surface::Cone { axis, apex, half_angle } => {
+            format!("{{\"axis\":{},\"apex\":{},\"halfAngleDeg\":{}}}", v3(axis), v3(apex), num(half_angle.to_degrees()))
+        }
         Surface::Sphere { center, radius } => {
             format!("{{\"center\":{},\"radius\":{}}}", v3(center), num(radius))
         }
-        Surface::Torus {
-            axis,
-            center,
-            major,
-            minor,
-        } => format!(
-            "{{\"axis\":{},\"center\":{},\"majorRadius\":{},\"minorRadius\":{}}}",
-            v3(axis),
-            v3(center),
-            num(major),
-            num(minor)
-        ),
+        Surface::Torus { axis, center, major, minor } => {
+            format!("{{\"axis\":{},\"center\":{},\"majorRadius\":{},\"minorRadius\":{}}}", v3(axis), v3(center), num(major), num(minor))
+        }
     }
 }
 
@@ -137,9 +109,7 @@ fn freeform_json(f: &Freeform) -> String {
         None => format!("{{\"kind\":\"{}\",\"surface\":null}}", f.kind.name()),
         Some(FreeformSurface::Extrusion(e)) => {
             let knots: Vec<String> = e.profile.knots.iter().map(|&k| num(k)).collect();
-            let points: Vec<String> = (0..e.profile.points.len())
-                .map(|i| v3(e.control_point(i)))
-                .collect();
+            let points: Vec<String> = (0..e.profile.points.len()).map(|i| v3(e.control_point(i))).collect();
             format!(
                 "{{\"kind\":\"extrusion\",\"surface\":{{\"direction\":{},\"length\":{},\"degree\":{},\"knots\":[{}],\"controlPoints\":[{}]}}}}",
                 v3(e.direction),
@@ -151,9 +121,7 @@ fn freeform_json(f: &Freeform) -> String {
         }
         Some(FreeformSurface::Ruled(r)) => {
             let knots: Vec<String> = r.first.knots.iter().map(|&k| num(k)).collect();
-            let rows: Vec<String> = (0..r.first.points.len())
-                .map(|i| format!("[{},{}]", v3(r.first.points[i]), v3(r.second.points[i])))
-                .collect();
+            let rows: Vec<String> = (0..r.first.points.len()).map(|i| format!("[{},{}]", v3(r.first.points[i]), v3(r.second.points[i]))).collect();
             format!(
                 "{{\"kind\":\"ruled\",\"surface\":{{\"degree\":{},\"knotsU\":[{}],\"knotsV\":[0,0,1,1],\"controlPoints\":[{}]}}}}",
                 r.first.degree,
@@ -180,13 +148,7 @@ fn freeform_json(f: &Freeform) -> String {
     }
 }
 
-pub fn report_json(
-    name: &str,
-    mesh: &Mesh,
-    painted: &Painted,
-    dev: &Deviation,
-    secs: f64,
-) -> String {
+pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, secs: f64) -> String {
     let counts = untessellator_core::paint::type_counts(&painted.groups);
     let mut s = String::new();
     let _ = write!(
@@ -209,18 +171,9 @@ pub fn report_json(
     );
     // how smooth the groups' outlines are: total turning, in turns, and their length (the perimeter)
     let o = untessellator_core::smooth::outline(mesh, &painted.owner);
-    let _ = writeln!(
-        s,
-        "  \"outline\": {{\"turns\":{},\"perimeter\":{}}},",
-        num(o.turns),
-        num(o.length)
-    );
+    let _ = writeln!(s, "  \"outline\": {{\"turns\":{},\"perimeter\":{}}},", num(o.turns), num(o.length));
     let free = untessellator_core::freeform::kind_counts(&painted.groups);
-    let _ = writeln!(
-        s,
-        "  \"freeformKinds\": {{\"extrusion\":{},\"revolution\":{},\"ruled\":{},\"patch\":{}}},",
-        free[0], free[1], free[2], free[3]
-    );
+    let _ = writeln!(s, "  \"freeformKinds\": {{\"extrusion\":{},\"revolution\":{},\"ruled\":{},\"patch\":{}}},", free[0], free[1], free[2], free[3]);
     // the part's deviation: area shares by verdict, its farthest corner and RMS, x the diagonal, and the bars
     let _ = write!(
         s,
@@ -309,17 +262,11 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
         .collect();
     let left: Vec<usize> = (0..mesh.count).filter(|&t| painted.owner[t] < 0).collect();
     if !left.is_empty() {
-        parts.push((
-            "Unpainted".into(),
-            "{\"group\":null,\"type\":\"unpainted\"}".into(),
-            [0.6, 0.6, 0.62],
-            left,
-        ));
+        parts.push(("Unpainted".into(), "{\"group\":null,\"type\":\"unpainted\"}".into(), [0.6, 0.6, 0.62], left));
     }
 
     let mut bin: Vec<u8> = Vec::new();
-    let (mut views, mut accessors, mut meshes, mut nodes, mut materials) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut views, mut accessors, mut meshes, mut nodes, mut materials) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (i, (name, extras, rgb, tris)) in parts.iter().enumerate() {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
@@ -338,11 +285,7 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
         let pos_len = bin.len() - pos_offset;
         let nrm_offset = bin.len();
         for &t in tris {
-            let n = if mesh.degenerate[t] {
-                [0.0, 0.0, 1.0]
-            } else {
-                mesh.normals[t]
-            };
+            let n = if mesh.degenerate[t] { [0.0, 0.0, 1.0] } else { mesh.normals[t] };
             for _ in 0..3 {
                 for a in 0..3 {
                     bin.extend_from_slice(&(n[a] as f32).to_le_bytes());
@@ -371,14 +314,8 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
             hi[1] as f32,
             hi[2] as f32
         ));
-        accessors.push(format!(
-            "{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\"}}",
-            3 * i + 1
-        ));
-        accessors.push(format!(
-            "{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"SCALAR\"}}",
-            3 * i + 2
-        ));
+        accessors.push(format!("{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\"}}", 3 * i + 1));
+        accessors.push(format!("{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"SCALAR\"}}", 3 * i + 2));
         materials.push(format!(
             "{{\"name\":\"{}\",\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{},{},{},1],\"metallicFactor\":0.0,\"roughnessFactor\":0.7}},\"doubleSided\":true}}",
             esc(name),
@@ -393,10 +330,7 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
             3 * i + 1,
             3 * i + 2
         ));
-        nodes.push(format!(
-            "{{\"name\":\"{}\",\"mesh\":{i},\"extras\":{extras}}}",
-            esc(name)
-        ));
+        nodes.push(format!("{{\"name\":\"{}\",\"mesh\":{i},\"extras\":{extras}}}", esc(name)));
     }
     let node_ids: Vec<String> = (0..nodes.len()).map(|i| i.to_string()).collect();
     let json = format!(
@@ -431,11 +365,7 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
 }
 
 fn srgb_to_linear(c: f64) -> String {
-    let v = if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    };
+    let v = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
     format!("{:.4}", v)
 }
 
@@ -449,16 +379,8 @@ pub fn base64(data: &[u8]) -> String {
         let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
         s.push(T[(n >> 18) as usize & 63] as char);
         s.push(T[(n >> 12) as usize & 63] as char);
-        s.push(if c.len() > 1 {
-            T[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        s.push(if c.len() > 2 {
-            T[n as usize & 63] as char
-        } else {
-            '='
-        });
+        s.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        s.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     s
 }
@@ -494,24 +416,11 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
     }
     // each face's best group (-1: unpainted), how much of the face it covers, and whether that makes it whole
     let best: Vec<(i64, f64)> = (0..faces)
-        .map(|f| {
-            cover[f]
-                .iter()
-                .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
-                .map_or((-1, 0.0), |(&g, &a)| (g, a / area[f]))
-        })
+        .map(|f| cover[f].iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))).map_or((-1, 0.0), |(&g, &a)| (g, a / area[f])))
         .collect();
     let whole = |f: usize| best[f].0 >= 0 && best[f].1 >= WHOLE;
-    let is_best: BTreeSet<i64> = (0..faces)
-        .filter(|&f| best[f].0 >= 0)
-        .map(|f| best[f].0)
-        .collect();
-    let extra: Vec<usize> = painted
-        .groups
-        .iter()
-        .filter(|g| !is_best.contains(&(g.id as i64)))
-        .map(|g| g.id)
-        .collect();
+    let is_best: BTreeSet<i64> = (0..faces).filter(|&f| best[f].0 >= 0).map(|f| best[f].0).collect();
+    let extra: Vec<usize> = painted.groups.iter().filter(|g| !is_best.contains(&(g.id as i64))).map(|g| g.id).collect();
     // a facet on no CAD face is only worth a look when it is off its own group's surface too: one the CAD's face
     // misses by a hair but its group's surface holds within the part's tolerance (00005511_003: seam facets 0.46 um
     // off its cylinder, painted at tol=0.0005) is part of that face
@@ -519,11 +428,7 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
     let loose_facet = |t: usize| {
         r.label[t] == usize::MAX
             && !(painted.owner[t] >= 0
-                && painted.groups[painted.owner[t] as usize]
-                    .fit
-                    .is_some_and(|f| {
-                        (0..3).all(|k| f.surface.distance(mesh.corner(t, k)).abs() <= tol)
-                    }))
+                && painted.groups[painted.owner[t] as usize].fit.is_some_and(|f| (0..3).all(|k| f.surface.distance(mesh.corner(t, k)).abs() <= tol)))
     };
     let status = |t: usize| -> char {
         let f = r.label[t];
@@ -544,28 +449,15 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
             's'
         }
     };
-    let mut groups: Vec<String> = painted
-        .groups
-        .iter()
-        .map(|g| {
-            format!(
-                "\"{}\":\"{}\"",
-                g.id,
-                g.tris.iter().map(|&t| status(t)).collect::<String>()
-            )
-        })
-        .collect();
-    let left: String = (0..mesh.count)
-        .filter(|&t| painted.owner[t] < 0)
-        .map(status)
-        .collect();
+    let mut groups: Vec<String> =
+        painted.groups.iter().map(|g| format!("\"{}\":\"{}\"", g.id, g.tris.iter().map(|&t| status(t)).collect::<String>())).collect();
+    let left: String = (0..mesh.count).filter(|&t| painted.owner[t] < 0).map(status).collect();
     if !left.is_empty() {
         groups.push(format!("\"unpainted\":\"{left}\""));
     }
     let face_rows: Vec<String> = (0..faces)
         .map(|f| {
-            let mut by: Vec<(i64, f64)> =
-                cover[f].iter().map(|(&g, &a)| (g, a / area[f])).collect();
+            let mut by: Vec<(i64, f64)> = cover[f].iter().map(|(&g, &a)| (g, a / area[f])).collect();
             by.sort_by(|a, b| b.1.total_cmp(&a.1));
             format!(
                 "{{\"id\":{f},\"type\":\"{}\",\"area\":{},\"whole\":{},\"typed\":{},\"groups\":[{}]}}",
@@ -573,11 +465,7 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
                 num(area[f] / total),
                 whole(f),
                 best[f].0 >= 0 && painted.groups[best[f].0 as usize].kind == Some(r.kinds[f]),
-                by.iter()
-                    .take(4)
-                    .map(|(g, c)| format!("[{g},{}]", num(*c)))
-                    .collect::<Vec<_>>()
-                    .join(",")
+                by.iter().take(4).map(|(g, c)| format!("[{g},{}]", num(*c))).collect::<Vec<_>>().join(",")
             )
         })
         .collect();
@@ -601,12 +489,7 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
             grow(&mut group_box[painted.owner[t] as usize], t);
         }
     }
-    let boxes = |b: &[[[f64; 3]; 2]]| -> String {
-        b.iter()
-            .map(|b| format!("[{},{}]", v3(b[0]), v3(b[1])))
-            .collect::<Vec<_>>()
-            .join(",")
-    };
+    let boxes = |b: &[[[f64; 3]; 2]]| -> String { b.iter().map(|b| format!("[{},{}]", v3(b[0]), v3(b[1]))).collect::<Vec<_>>().join(",") };
     // the facets on no CAD face, in pieces sharing edges: each piece's size, groups and box
     let mut seen = vec![false; mesh.count];
     let mut loose = Vec::new();
@@ -639,29 +522,18 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
             "{{\"facets\":{},\"area\":{},\"groups\":[{}],\"box\":[{},{}]}}",
             piece.len(),
             num(area / total),
-            owners
-                .iter()
-                .map(|g| g.to_string())
-                .collect::<Vec<_>>()
-                .join(","),
+            owners.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(","),
             v3(b[0]),
             v3(b[1])
         ));
     }
-    let unlabelled: f64 = (0..mesh.count)
-        .filter(|&t| r.label[t] == usize::MAX)
-        .map(|t| mesh.areas[t])
-        .sum();
+    let unlabelled: f64 = (0..mesh.count).filter(|&t| r.label[t] == usize::MAX).map(|t| mesh.areas[t]).sum();
     format!(
         "{{\"faces\":[{}],\"faceBox\":[{}],\"groupBox\":[{}],\"extra\":[{}],\"loose\":[{}],\"unlabelled\":{},\"status\":{{{}}}}}",
         face_rows.join(","),
         boxes(&face_box),
         boxes(&group_box),
-        extra
-            .iter()
-            .map(|g| g.to_string())
-            .collect::<Vec<_>>()
-            .join(","),
+        extra.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(","),
         loose.join(","),
         num(unlabelled / total),
         groups.join(",")
@@ -679,11 +551,7 @@ pub fn viewer_html_with(title: &str, glb: &[u8], report: &str, reference: Option
         .map(|&k| Some(k))
         .chain([None])
         .map(|k| (k.map_or("freeform", |k| k.name()), type_rgb(k)))
-        .chain(
-            FreeformKind::ALL
-                .into_iter()
-                .map(|k| (k.name(), freeform_rgb(k))),
-        )
+        .chain(FreeformKind::ALL.into_iter().map(|k| (k.name(), freeform_rgb(k))))
         .map(|(n, c)| format!("\"{n}\":[{:.3},{:.3},{:.3}]", c[0], c[1], c[2]))
         .collect();
     VIEWER
@@ -691,16 +559,11 @@ pub fn viewer_html_with(title: &str, glb: &[u8], report: &str, reference: Option
         .replace("__GLB__", &base64(glb))
         .replace("__REPORT__", &report.replace("</", "<\\/"))
         .replace("__TYPECOLORS__", &format!("{{{}}}", type_colors.join(",")))
-        .replace(
-            "__REFERENCE__",
-            &reference.unwrap_or("null").replace("</", "<\\/"),
-        )
+        .replace("__REFERENCE__", &reference.unwrap_or("null").replace("</", "<\\/"))
 }
 
 fn esc_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 const VIEWER: &str = r##"<!doctype html>

@@ -29,23 +29,12 @@ pub fn write(brep: &Brep, name: &str) -> String {
         let surf = w.surface(&f.surface);
         let mut bounds = Vec::new();
         for lp in &f.loops {
-            let oes: Vec<String> = lp
-                .iter()
-                .map(|&(e, fw)| {
-                    format!(
-                        "#{}",
-                        w.add(format!("ORIENTED_EDGE('',*,*,#{},{})", edge_ent[e], b(fw)))
-                    )
-                })
-                .collect();
+            let oes: Vec<String> =
+                lp.iter().map(|&(e, fw)| format!("#{}", w.add(format!("ORIENTED_EDGE('',*,*,#{},{})", edge_ent[e], b(fw))))).collect();
             let lp = w.add(format!("EDGE_LOOP('',({}))", oes.join(",")));
             bounds.push(format!("#{}", w.add(format!("FACE_BOUND('',#{lp},.T.)"))));
         }
-        let af = w.add(format!(
-            "ADVANCED_FACE('',({}),#{surf},{})",
-            bounds.join(","),
-            b(f.same_sense)
-        ));
+        let af = w.add(format!("ADVANCED_FACE('',({}),#{surf},{})", bounds.join(","), b(f.same_sense)));
         shells[f.body].push(af);
     }
     let solids: Vec<String> = shells
@@ -92,20 +81,10 @@ impl Step {
         self.n
     }
     fn point(&mut self, p: V3) -> usize {
-        self.add(format!(
-            "CARTESIAN_POINT('',({},{},{}))",
-            r(p[0]),
-            r(p[1]),
-            r(p[2])
-        ))
+        self.add(format!("CARTESIAN_POINT('',({},{},{}))", r(p[0]), r(p[1]), r(p[2])))
     }
     fn dir(&mut self, d: V3) -> usize {
-        self.add(format!(
-            "DIRECTION('',({},{},{}))",
-            r(d[0]),
-            r(d[1]),
-            r(d[2])
-        ))
+        self.add(format!("DIRECTION('',({},{},{}))", r(d[0]), r(d[1]), r(d[2])))
     }
     fn placement(&mut self, f: &Frame) -> usize {
         let (p, a, x) = (self.point(f.origin), self.dir(f.axis), self.dir(f.ref_dir));
@@ -114,10 +93,7 @@ impl Step {
 
     /// The header and the product and context entities; returns the representation context.
     fn header(&mut self, name: &str, tol: f64) -> usize {
-        let name: String = name
-            .chars()
-            .filter(|c| c.is_ascii_graphic() && *c != '\'' && *c != '\\')
-            .collect();
+        let name: String = name.chars().filter(|c| c.is_ascii_graphic() && *c != '\'' && *c != '\\').collect();
         let _ = write!(
             self.text,
             "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('untessellator B-rep'),'2;1');\n\
@@ -125,13 +101,9 @@ impl Step {
              FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n"
         );
         let app = self.add("APPLICATION_CONTEXT('automotive design')".into());
-        self.add(format!(
-            "APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"
-        ));
+        self.add(format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"));
         let pc = self.add(format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
-        let pdc = self.add(format!(
-            "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
-        ));
+        let pdc = self.add(format!("PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"));
         let prod = self.add(format!("PRODUCT('{name}','{name}','',(#{pc}))"));
         let pdf = self.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{prod})"));
         let pd = self.add(format!("PRODUCT_DEFINITION('design','',#{pdf},#{pdc})"));
@@ -139,10 +111,8 @@ impl Step {
         let len = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into());
         let ang = self.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))".into());
         let sol = self.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())".into());
-        let unc = self.add(format!(
-            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{len},'distance_accuracy_value','confusion accuracy')",
-            r(tol)
-        ));
+        let unc =
+            self.add(format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{len},'distance_accuracy_value','confusion accuracy')", r(tol)));
         let ctx = self.add(format!(
             "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc}))\
              GLOBAL_UNIT_ASSIGNED_CONTEXT((#{len},#{ang},#{sol}))REPRESENTATION_CONTEXT('3D','3D'))"
@@ -154,10 +124,7 @@ impl Step {
 
     fn footer(&mut self, ctx: usize, solids: &[String]) {
         let origin = self.placement(&Frame::new([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
-        let rep = self.add(format!(
-            "ADVANCED_BREP_SHAPE_REPRESENTATION('',({},#{origin}),#{ctx})",
-            solids.join(",")
-        ));
+        let rep = self.add(format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',({},#{origin}),#{ctx})", solids.join(",")));
         let pds = self.pds;
         self.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
         self.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
@@ -173,44 +140,24 @@ impl Step {
                 let pl = self.placement(frame);
                 self.add(format!("CYLINDRICAL_SURFACE('',#{pl},{})", r(*radius)))
             }
-            FaceSurface::Cone {
-                frame,
-                radius,
-                half_angle,
-            } => {
+            FaceSurface::Cone { frame, radius, half_angle } => {
                 let pl = self.placement(frame);
-                self.add(format!(
-                    "CONICAL_SURFACE('',#{pl},{},{})",
-                    r(*radius),
-                    r(*half_angle)
-                ))
+                self.add(format!("CONICAL_SURFACE('',#{pl},{},{})", r(*radius), r(*half_angle)))
             }
             FaceSurface::Sphere { frame, radius } => {
                 let pl = self.placement(frame);
                 self.add(format!("SPHERICAL_SURFACE('',#{pl},{})", r(*radius)))
             }
-            FaceSurface::Torus {
-                frame,
-                major,
-                minor,
-            } => {
+            FaceSurface::Torus { frame, major, minor } => {
                 let pl = self.placement(frame);
-                self.add(format!(
-                    "TOROIDAL_SURFACE('',#{pl},{},{})",
-                    r(*major),
-                    r(*minor)
-                ))
+                self.add(format!("TOROIDAL_SURFACE('',#{pl},{},{})", r(*major), r(*minor)))
             }
         }
     }
 
     fn curve(&mut self, c: &EdgeCurve) -> usize {
         match c {
-            EdgeCurve::Line {
-                origin,
-                dir,
-                length,
-            } => {
+            EdgeCurve::Line { origin, dir, length } => {
                 let (pa, d) = (self.point(*origin), self.dir(*dir));
                 let v = self.add(format!("VECTOR('',#{d},{})", r(*length)));
                 self.add(format!("LINE('',#{pa},#{v})"))
@@ -219,15 +166,8 @@ impl Step {
                 let pl = self.placement(frame);
                 self.add(format!("CIRCLE('',#{pl},{})", r(*radius)))
             }
-            EdgeCurve::BSpline {
-                degree,
-                control,
-                knots,
-            } => {
-                let pts: Vec<String> = control
-                    .iter()
-                    .map(|&c| format!("#{}", self.point(c)))
-                    .collect();
+            EdgeCurve::BSpline { degree, control, knots } => {
+                let pts: Vec<String> = control.iter().map(|&c| format!("#{}", self.point(c))).collect();
                 let (mut mult, mut uniq): (Vec<usize>, Vec<f64>) = (vec![], vec![]);
                 for &k in knots {
                     if uniq.last() == Some(&k) {

@@ -34,10 +34,7 @@ pub fn read_truth(name: &str) -> Option<Truth> {
         .collect();
     let seg = &text[text.find("\"segOf\"")?..];
     let (a, b) = (seg.find('[')? + 1, seg.find(']')?);
-    let seg_of = seg[a..b]
-        .split(',')
-        .map(|s| s.trim().parse().unwrap())
-        .collect();
+    let seg_of = seg[a..b].split(',').map(|s| s.trim().parse().unwrap()).collect();
     Some(Truth { types, seg_of })
 }
 
@@ -52,11 +49,7 @@ pub struct Score {
 }
 
 pub fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Score {
-    assert_eq!(
-        truth.seg_of.len(),
-        mesh.count,
-        "truth labels every triangle"
-    );
+    assert_eq!(truth.seg_of.len(), mesh.count, "truth labels every triangle");
     let total: f64 = mesh.areas.iter().sum();
     let (mut clean, mut typed) = (0.0, 0.0);
     let mut best_cover: HashMap<usize, f64> = HashMap::new();
@@ -71,10 +64,7 @@ pub fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Score {
             *by_face.entry(truth.seg_of[t]).or_default() += mesh.areas[t];
             area += mesh.areas[t];
         }
-        let (&face, &own) = by_face
-            .iter()
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
-            .unwrap();
+        let (&face, &own) = by_face.iter().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).unwrap();
         if g.kind.map(|k| k.name()) == Some(truth.types[face].as_str()) {
             typed += area;
             if own / area >= 0.9 {
@@ -85,10 +75,5 @@ pub fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Score {
         *cover = cover.max(own / face_area[&face]);
     }
     let whole = best_cover.values().filter(|c| **c >= 0.9).count();
-    Score {
-        faces: face_area.len(),
-        clean: clean / total,
-        typed: typed / total,
-        whole,
-    }
+    Score { faces: face_area.len(), clean: clean / total, typed: typed / total, whole }
 }

@@ -17,29 +17,14 @@ fn involute(r: f64, a: f64) -> [f64; 2] {
 fn flank(n: usize, rows: usize, h: f64, twist: f64) -> Mesh {
     let pose = |q: V3| {
         let (a, b) = (0.3f64, 0.5f64);
-        let r1 = [
-            q[0],
-            q[1] * a.cos() - q[2] * a.sin(),
-            q[1] * a.sin() + q[2] * a.cos(),
-        ];
-        add(
-            [
-                r1[0] * b.cos() + r1[2] * b.sin(),
-                r1[1],
-                -r1[0] * b.sin() + r1[2] * b.cos(),
-            ],
-            [4.0, 1.0, -3.0],
-        )
+        let r1 = [q[0], q[1] * a.cos() - q[2] * a.sin(), q[1] * a.sin() + q[2] * a.cos()];
+        add([r1[0] * b.cos() + r1[2] * b.sin(), r1[1], -r1[0] * b.sin() + r1[2] * b.cos()], [4.0, 1.0, -3.0])
     };
     let at = |i: usize, j: usize| {
         let p = involute(10.0, 0.1 + 0.6 * i as f64 / n as f64);
         let z = h * j as f64 / rows as f64;
         let w = twist * z / h;
-        pose([
-            p[0] * w.cos() - p[1] * w.sin(),
-            p[0] * w.sin() + p[1] * w.cos(),
-            z,
-        ])
+        pose([p[0] * w.cos() - p[1] * w.sin(), p[0] * w.sin() + p[1] * w.cos(), z])
     };
     let mut pos = Vec::new();
     for i in 0..n {
@@ -61,20 +46,10 @@ fn an_extruded_involute_is_an_extrusion() {
     let tris: Vec<usize> = (0..mesh.count).collect();
     let (f, worst) = describe(&tris, &mesh);
     assert_eq!(f.kind, FreeformKind::Extrusion);
-    let Some(FreeformSurface::Extrusion(e)) = &f.surface else {
-        panic!("no surface")
-    };
+    let Some(FreeformSurface::Extrusion(e)) = &f.surface else { panic!("no surface") };
     assert!(worst <= 1e-5 * mesh.diagonal, "worst {worst}");
-    assert!(
-        e.profile.points.len() < 25,
-        "fewer control points than profile points: {}",
-        e.profile.points.len()
-    );
-    assert!(
-        (e.to - e.from - 8.0).abs() < 1e-9,
-        "length {}",
-        e.to - e.from
-    );
+    assert!(e.profile.points.len() < 25, "fewer control points than profile points: {}", e.profile.points.len());
+    assert!((e.to - e.from - 8.0).abs() < 1e-9, "length {}", e.to - e.from);
     for t in 0..mesh.count {
         for k in 0..3 {
             assert!(e.distance(mesh.corner(t, k)) <= worst + 1e-12);
@@ -97,15 +72,9 @@ fn a_twisted_strip_is_ruled() {
     let tris: Vec<usize> = (0..mesh.count).collect();
     let (f, worst) = describe(&tris, &mesh);
     assert_eq!(f.kind, FreeformKind::Ruled);
-    let Some(FreeformSurface::Ruled(r)) = &f.surface else {
-        panic!("no surface")
-    };
+    let Some(FreeformSurface::Ruled(r)) = &f.surface else { panic!("no surface") };
     assert!(worst <= 1e-5 * mesh.diagonal, "worst {worst}");
-    assert!(
-        r.first.points.len() < 25,
-        "{} control points",
-        r.first.points.len()
-    );
+    assert!(r.first.points.len() < 25, "{} control points", r.first.points.len());
     for t in 0..mesh.count {
         for k in 0..3 {
             assert!(r.distance(mesh.corner(t, k)) <= worst + 1e-12);
@@ -134,16 +103,9 @@ fn a_smooth_bump_is_a_patch() {
     let tris: Vec<usize> = (0..mesh.count).collect();
     let (f, worst) = describe(&tris, &mesh);
     assert_eq!(f.kind, FreeformKind::Patch);
-    let Some(FreeformSurface::Patch(p)) = &f.surface else {
-        panic!("no surface")
-    };
+    let Some(FreeformSurface::Patch(p)) = &f.surface else { panic!("no surface") };
     assert!(worst <= 1e-5 * mesh.diagonal, "worst {worst}");
-    assert!(
-        p.nu * p.nv * 2 <= (n + 1) * (n + 1),
-        "{} x {} control points",
-        p.nu,
-        p.nv
-    );
+    assert!(p.nu * p.nv * 2 <= (n + 1) * (n + 1), "{} x {} control points", p.nu, p.nv);
     for t in 0..mesh.count {
         for k in 0..3 {
             assert!(p.distance(mesh.corner(t, k)) <= worst + 1e-12);
@@ -165,9 +127,6 @@ fn freeform_forms_are_off_by_default() {
     mesh.freeform = FreeformKinds::parse("extrusion,patch").unwrap();
     let (f, _) = describe(&tris[..mesh.count], &mesh);
     assert_ne!(f.kind, FreeformKind::Ruled);
-    assert_eq!(
-        FreeformKinds::parse("ruled,extrusion").unwrap().to_string(),
-        "extrusion,ruled"
-    );
+    assert_eq!(FreeformKinds::parse("ruled,extrusion").unwrap().to_string(), "extrusion,ruled");
     assert!(FreeformKinds::parse("spline").is_err());
 }

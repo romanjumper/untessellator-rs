@@ -83,9 +83,7 @@ fn root() -> PathBuf {
 }
 
 fn cache() -> PathBuf {
-    std::env::var_os("GALLERY_CACHE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root().join("target/gallery"))
+    std::env::var_os("GALLERY_CACHE").map(PathBuf::from).unwrap_or_else(|| root().join("target/gallery"))
 }
 
 fn baseline_path() -> PathBuf {
@@ -96,71 +94,21 @@ fn baseline_path() -> PathBuf {
 fn same_surface(a: &Surface, b: &Surface, tol: f64) -> bool {
     let par = |u: V3, v: V3| dot(u, v).abs() > 1.0 - 1e-9;
     match (*a, *b) {
-        (
-            Surface::Plane { origin, normal },
-            Surface::Plane {
-                origin: o2,
-                normal: n2,
-            },
-        ) => par(normal, n2) && dot(sub(o2, origin), normal).abs() <= tol,
-        (
-            Surface::Cylinder {
-                axis,
-                point,
-                radius,
-            },
-            Surface::Cylinder {
-                axis: a2,
-                point: p2,
-                radius: r2,
-            },
-        ) => {
+        (Surface::Plane { origin, normal }, Surface::Plane { origin: o2, normal: n2 }) => {
+            par(normal, n2) && dot(sub(o2, origin), normal).abs() <= tol
+        }
+        (Surface::Cylinder { axis, point, radius }, Surface::Cylinder { axis: a2, point: p2, radius: r2 }) => {
             let d = sub(p2, point);
-            par(axis, a2)
-                && (radius - r2).abs() <= tol
-                && norm(sub(d, scale(axis, dot(d, axis)))) <= tol
+            par(axis, a2) && (radius - r2).abs() <= tol && norm(sub(d, scale(axis, dot(d, axis)))) <= tol
         }
-        (
-            Surface::Cone {
-                axis,
-                apex,
-                half_angle,
-            },
-            Surface::Cone {
-                axis: a2,
-                apex: p2,
-                half_angle: h2,
-            },
-        ) => {
-            dot(axis, a2) > 1.0 - 1e-9
-                && norm(sub(apex, p2)) <= tol
-                && (half_angle - h2).abs() < 1e-7
+        (Surface::Cone { axis, apex, half_angle }, Surface::Cone { axis: a2, apex: p2, half_angle: h2 }) => {
+            dot(axis, a2) > 1.0 - 1e-9 && norm(sub(apex, p2)) <= tol && (half_angle - h2).abs() < 1e-7
         }
-        (
-            Surface::Sphere { center, radius },
-            Surface::Sphere {
-                center: c2,
-                radius: r2,
-            },
-        ) => norm(sub(center, c2)) <= tol && (radius - r2).abs() <= tol,
-        (
-            Surface::Torus {
-                axis,
-                center,
-                major,
-                minor,
-            },
-            Surface::Torus {
-                axis: a2,
-                center: c2,
-                major: m2,
-                minor: n2,
-            },
-        ) => {
-            par(axis, a2)
-                && norm(sub(center, c2)) <= tol
-                && (major - m2).abs() <= tol
-                && (minor - n2).abs() <= tol
+        (Surface::Sphere { center, radius }, Surface::Sphere { center: c2, radius: r2 }) => {
+            norm(sub(center, c2)) <= tol && (radius - r2).abs() <= tol
+        }
+        (Surface::Torus { axis, center, major, minor }, Surface::Torus { axis: a2, center: c2, major: m2, minor: n2 }) => {
+            par(axis, a2) && norm(sub(center, c2)) <= tol && (major - m2).abs() <= tol && (minor - n2).abs() <= tol
         }
         _ => false,
     }
@@ -172,45 +120,21 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
     // that puts the most of a sample of triangles on some face's surface
     let tol = ON_FACE * mesh.diagonal;
     let hits = |k: f64| {
-        let surfaces: Vec<Surface> = step
-            .faces
-            .iter()
-            .flatten()
-            .map(|s| step::scaled(*s, k))
-            .collect();
+        let surfaces: Vec<Surface> = step.faces.iter().flatten().map(|s| step::scaled(*s, k)).collect();
         (0..mesh.count)
             .step_by((mesh.count / 300).max(1))
-            .filter(|&t| {
-                surfaces
-                    .iter()
-                    .any(|s| (0..3).all(|c| s.distance(mesh.corner(t, c)).abs() <= tol))
-            })
+            .filter(|&t| surfaces.iter().any(|s| (0..3).all(|c| s.distance(mesh.corner(t, c)).abs() <= tol)))
             .count()
     };
-    let k = [
-        1000.0,
-        1.0,
-        25.4,
-        10.0,
-        100.0,
-        0.1,
-        0.01,
-        0.001,
-        1.0 / 25.4,
-        1000.0 / 25.4,
-    ]
-    .into_iter()
-    .map(|k| (hits(k), k))
-    .fold((0, f64::NAN), |best, c| if c.0 > best.0 { c } else { best })
-    .1;
+    let k = [1000.0, 1.0, 25.4, 10.0, 100.0, 0.1, 0.01, 0.001, 1.0 / 25.4, 1000.0 / 25.4]
+        .into_iter()
+        .map(|k| (hits(k), k))
+        .fold((0, f64::NAN), |best, c| if c.0 > best.0 { c } else { best })
+        .1;
     if k.is_nan() {
         return Err("no unit puts the mesh on the STEP's surfaces".into());
     }
-    let faces: Vec<Option<Surface>> = step
-        .faces
-        .iter()
-        .map(|f| f.map(|s| step::scaled(s, k)))
-        .collect();
+    let faces: Vec<Option<Surface>> = step.faces.iter().map(|f| f.map(|s| step::scaled(s, k))).collect();
     let mut step_types = BTreeMap::new();
     for f in &faces {
         *step_types.entry(f.map(|s| s.kind())).or_insert(0) += 1;
@@ -268,21 +192,12 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
     for (i, (_, n)) in surfaces.iter().enumerate() {
         merged += n.saturating_sub(pieces[i].max(1));
     }
-    Ok(Truth {
-        label,
-        kind,
-        step_faces: faces.len(),
-        step_types,
-        merged,
-    })
+    Ok(Truth { label, kind, step_faces: faces.len(), step_types, merged })
 }
 
 /// tests/truth.rs's score over the labelled triangles, plus the gallery's count criterion.
 fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
-    let labelled: f64 = (0..mesh.count)
-        .filter(|&t| truth.label[t] != usize::MAX)
-        .map(|t| mesh.areas[t])
-        .sum();
+    let labelled: f64 = (0..mesh.count).filter(|&t| truth.label[t] != usize::MAX).map(|t| mesh.areas[t]).sum();
     let total: f64 = mesh.areas.iter().sum();
     let mut face_area = vec![0.0; truth.kind.len()];
     for t in 0..mesh.count {
@@ -301,10 +216,7 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
                 area += mesh.areas[t];
             }
         }
-        let Some((&face, &own)) = by_face
-            .iter()
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap().then(b.0.cmp(a.0)))
-        else {
+        let Some((&face, &own)) = by_face.iter().max_by(|a, b| a.1.partial_cmp(b.1).unwrap().then(b.0.cmp(a.0))) else {
             continue;
         };
         if g.kind == Some(truth.kind[face]) {
@@ -331,19 +243,12 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     row.insert("counts", if counts { 1.0 } else { 0.0 });
     row.insert("clean", clean / labelled);
     row.insert("typed", typed / labelled);
-    row.insert(
-        "whole",
-        best_cover.iter().filter(|c| **c >= 0.9).count() as f64,
-    );
+    row.insert("whole", best_cover.iter().filter(|c| **c >= 0.9).count() as f64);
     // how smooth the outlines are (in turns, lower is better), and the true faces' (facets on no face border nothing)
     let o = untessellator::smooth::outline(mesh, &painted.owner);
     row.insert("turns", o.turns);
     row.insert("perimeter", o.length);
-    let owner: Vec<i64> = truth
-        .label
-        .iter()
-        .map(|&f| if f == usize::MAX { -1 } else { f as i64 })
-        .collect();
+    let owner: Vec<i64> = truth.label.iter().map(|&f| if f == usize::MAX { -1 } else { f as i64 }).collect();
     let t = untessellator::smooth::outline(mesh, &owner);
     row.insert("turns_truth", t.turns);
     row.insert("perimeter_truth", t.length);
@@ -360,10 +265,7 @@ fn write_page(
     truth: &Truth,
 ) -> Result<(), String> {
     use untessellator::export;
-    let reference = export::Reference {
-        kinds: truth.kind.clone(),
-        label: truth.label.clone(),
-    };
+    let reference = export::Reference { kinds: truth.kind.clone(), label: truth.label.clone() };
     let report = export::report_json(name, mesh, painted, dev, 0.0);
     let glb = export::glb(mesh, painted, dev);
     let cad = export::reference_json(mesh, painted, &reference);
@@ -551,10 +453,7 @@ fn gallery_against_the_baseline() {
             let size = std::fs::metadata(d.path().join("input.stl")).map_or(0, |m| m.len());
             (size, d.file_name().to_string_lossy().into_owned())
         })
-        .filter(|(_, n)| {
-            only.as_ref()
-                .is_none_or(|o| o.split(',').any(|o| n.contains(o)))
-        })
+        .filter(|(_, n)| only.as_ref().is_none_or(|o| o.split(',').any(|o| n.contains(o))))
         .filter(|(_, n)| !hints::skipped(&hints, n))
         .collect();
     assert!(!parts.is_empty(), "no parts in {}", dir.display());
@@ -609,8 +508,7 @@ fn gallery_against_the_baseline() {
     });
     let timed = results.into_inner().unwrap();
     let times: BTreeMap<String, f64> = timed.iter().map(|(n, (_, t))| (n.clone(), *t)).collect();
-    let results: BTreeMap<String, Result<Row, String>> =
-        timed.into_iter().map(|(n, (r, _))| (n, r)).collect();
+    let results: BTreeMap<String, Result<Row, String>> = timed.into_iter().map(|(n, (r, _))| (n, r)).collect();
 
     // totals
     let ok: Vec<&Row> = results.values().filter_map(|r| r.as_ref().ok()).collect();
@@ -640,36 +538,21 @@ fn gallery_against_the_baseline() {
     }
     println!("this run: {}", report.display());
 
-    let errors: Vec<String> = results
-        .iter()
-        .filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}")))
-        .collect();
+    let errors: Vec<String> = results.iter().filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}"))).collect();
     let (slow, time_notes) = if only.is_none() && !timing::updating() {
         timing::compare("gallery", &recorded, &times)
     } else {
         // a subset: parts against their own times only, not the total
         let (w, n) = timing::compare("gallery subset", &recorded, &times);
-        (
-            w.into_iter()
-                .filter(|x| !x.starts_with("gallery subset"))
-                .collect(),
-            n,
-        )
+        (w.into_iter().filter(|x| !x.starts_with("gallery subset")).collect(), n)
     };
     if timing::updating() && only.is_none() {
         timing::write(&timing_path, &times);
         println!("wrote {}", timing_path.display());
     }
     if updating {
-        assert!(
-            only.is_none(),
-            "not writing a baseline from a GALLERY_ONLY run"
-        );
-        assert!(
-            errors.is_empty(),
-            "parts failed, not writing a baseline:\n{}",
-            errors.join("\n")
-        );
+        assert!(only.is_none(), "not writing a baseline from a GALLERY_ONLY run");
+        assert!(errors.is_empty(), "parts failed, not writing a baseline:\n{}", errors.join("\n"));
         std::fs::write(baseline_path(), table(&results, header)).unwrap();
         println!("wrote {}", baseline_path().display());
         return;
@@ -684,19 +567,12 @@ fn gallery_against_the_baseline() {
         }
     }
     if only.is_none() {
-        for name in base
-            .keys()
-            .filter(|n| !results.contains_key(*n) && !hints::skipped(&hints, n))
-        {
+        for name in base.keys().filter(|n| !results.contains_key(*n) && !hints::skipped(&hints, n)) {
             worse.push(format!("{name}: in the baseline but not in the gallery"));
         }
     }
     if !notes.is_empty() {
-        println!(
-            "\n{} change(s), not worse:\n  {}",
-            notes.len(),
-            notes.join("\n  ")
-        );
+        println!("\n{} change(s), not worse:\n  {}", notes.len(), notes.join("\n  "));
     }
     assert!(
         worse.is_empty(),
