@@ -788,6 +788,118 @@ pub fn fillet_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) -
     split
 }
 
+/// A ROUND THAT GOES ON STRAIGHT. A fillet that runs round a corner and along a straight edge is a torus that goes on
+/// as a cylinder: where they meet, the cylinder's axis is the tangent of the torus's centre circle and its radius the
+/// torus's tube radius. A ball end that goes on as a rod is a sphere that goes on as a cylinder: its axis runs through
+/// the sphere's centre, along the planes of the rod's facets and across the circle where they meet, and its radius is
+/// the sphere's. Either pins the cylinder down entirely, so a small round whose straight run was meshed with a few
+/// chords, each painted as a plane, is found from the exact torus or sphere beside it: the plane groups next to one
+/// whose every vertex lies on the cylinder going on from it (and whose facets face across it) are joined, with those
+/// beside them on the same cylinder, into one group on it. Planes in a supergroup keep theirs. Returns how many
+/// groups were joined into others (left empty, for the caller to drop).
+pub fn round_continuations(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> usize {
+    let tol = mesh.exact();
+    let free_plane =
+        |g: &Group| g.supergroup.is_none() && g.max_deviation <= tol && g.fit.is_some_and(|f| matches!(f.surface, Surface::Plane { .. }));
+    // each plane beside a torus or sphere that lies on the cylinder going on from it
+    let mut on: BTreeMap<usize, Surface> = BTreeMap::new();
+    for ti in 0..groups.len() {
+        let t = &groups[ti];
+        let Some(round) = t.fit.map(|f| f.surface).filter(|s| matches!(s, Surface::Torus { .. } | Surface::Sphere { .. })) else { continue };
+        if t.max_deviation > tol || t.tris.is_empty() {
+            continue;
+        }
+        for h in next_to(mesh, owner, &t.tris, ti) {
+            if on.contains_key(&h) || !free_plane(&groups[h]) {
+                continue;
+            }
+            let Some(Surface::Plane { normal, .. }) = groups[h].fit.map(|f| f.surface) else { continue };
+            // a facet of the plane against the round, and the cylinders going on from it at its vertices
+            let Some(&f) = groups[h].tris.iter().find(|&&f| mesh.adjacency[f].iter().any(|e| owner[e.neighbor] == ti as i64)) else { continue };
+            let candidates = (0..3).filter_map(|k| {
+                let p = &mesh.positions[9 * f + 3 * k..9 * f + 3 * k + 3];
+                let v = [p[0], p[1], p[2]];
+                match round {
+                    Surface::Torus { axis, center, major, minor } => {
+                        let d = sub(v, center);
+                        let radial = sub(d, scale(axis, dot(d, axis)));
+                        (norm(radial) > 0.0).then(|| {
+                            let rn = normalize(radial);
+                            Surface::Cylinder { axis: normalize(cross(axis, rn)), point: add(center, scale(rn, major)), radius: minor }
+                        })
+                    }
+                    Surface::Sphere { center, radius } => {
+                        let along = cross(normal, sub(v, center));
+                        (norm(along) > 0.0).then(|| Surface::Cylinder { axis: normalize(along), point: center, radius })
+                    }
+                    _ => None,
+                }
+            });
+            for s in candidates {
+                if on_cylinder(mesh, &groups[h].tris, &s, tol) {
+                    on.insert(h, s);
+                    break;
+                }
+            }
+        }
+    }
+    // joined: the planes found, each with those beside it on the same cylinder
+    let mut joined = 0;
+    let mut done: BTreeMap<usize, ()> = BTreeMap::new();
+    let found: Vec<(usize, Surface)> = on.into_iter().collect();
+    for (h0, s) in found {
+        if done.contains_key(&h0) {
+            continue;
+        }
+        let mut set = vec![h0];
+        done.insert(h0, ());
+        let mut i = 0;
+        while i < set.len() {
+            for h in next_to(mesh, owner, &groups[set[i]].tris, set[i]) {
+                if !done.contains_key(&h) && free_plane(&groups[h]) && on_cylinder(mesh, &groups[h].tris, &s, tol) {
+                    done.insert(h, ());
+                    set.push(h);
+                }
+            }
+            i += 1;
+        }
+        let mut tris: Vec<usize> = set.iter().flat_map(|&h| groups[h].tris.iter().copied()).collect();
+        tris.sort_unstable();
+        let (fit, max_deviation) = fit_on(&tris, mesh, &s);
+        for &h in &set[1..] {
+            groups[h].tris.clear();
+            joined += 1;
+        }
+        for &t in &tris {
+            owner[t] = h0 as i64;
+        }
+        let g = &mut groups[h0];
+        (g.tris, g.kind, g.fit, g.max_deviation, g.freeform) = (tris, Some(Kind::Cylinder), Some(fit), max_deviation, None);
+        g.typed_by = "a round going on straight: the cylinder the torus or sphere beside it pins down";
+    }
+    joined
+}
+
+/// Every vertex of `tris` within `tol` of cylinder `s`, and every facet facing across it (its normal within 45
+/// degrees of the radial direction, all one way).
+fn on_cylinder(mesh: &Mesh, tris: &[usize], s: &Surface, tol: f64) -> bool {
+    let Surface::Cylinder { axis, point, .. } = *s else { return false };
+    if worst_distance(tris, mesh, s, tol) > tol {
+        return false;
+    }
+    let facing: Vec<f64> = tris
+        .iter()
+        .filter(|&&t| !mesh.degenerate[t])
+        .map(|&t| {
+            let d = sub(mesh.centroids[t], point);
+            let radial = sub(d, scale(axis, dot(d, axis)));
+            if norm(radial) > 0.0 { dot(normalize(radial), mesh.normals[t]) } else { 0.0 }
+        })
+        .collect();
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    !facing.is_empty() && (facing.iter().all(|&c| c >= half) || facing.iter().all(|&c| c <= -half))
+}
+
 /// fillet_pieces: at most this many strips (a group of more is no handful of flats and chords), faces this nearly
 /// parallel are no fillet's (radians), and the largest tilt off the axis of a fillet's facet (meshers cut across
 /// the chords now and then).
@@ -1324,5 +1436,74 @@ mod tests {
         let mesh = Mesh::new(p).unwrap();
         let piece: Vec<usize> = (0..mesh.count).collect();
         assert_eq!(around_axis(&mesh, &piece, &s), Some(5));
+    }
+
+    /// A quarter of a rod of radius 1 along x, its ball end a quarter of a sphere, the rod meshed with two chords
+    /// (vertices at 0, 45 and 90 degrees round it) painted as two planes: they become one cylinder, the one the
+    /// sphere pins down. A plane beside the rod that is no chord of it stays a plane.
+    #[test]
+    fn a_rod_going_on_from_its_ball_end() {
+        let ring = |a: f64| (a.to_radians().cos(), a.to_radians().sin());
+        let mut p: Vec<f64> = Vec::new();
+        let mut quad = |q: [V3; 4]| {
+            for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                for v in t {
+                    p.extend(v);
+                }
+            }
+        };
+        let angles = [0.0, 45.0, 90.0];
+        // the sphere: x from 0 down to -1 in 8 rings
+        let at = |phi: f64, a: f64| {
+            let (c, s) = ring(a);
+            let r = phi.to_radians().cos();
+            [-phi.to_radians().sin(), r * c, r * s]
+        };
+        for i in 0..8 {
+            let (p0, p1) = (90.0 * i as f64 / 8.0, 90.0 * (i + 1) as f64 / 8.0);
+            for w in angles.windows(2) {
+                quad([at(p1, w[0]), at(p0, w[0]), at(p0, w[1]), at(p1, w[1])]);
+            }
+        }
+        // the rod's two chords, x from 0 to 5
+        for w in angles.windows(2) {
+            let ((c0, s0), (c1, s1)) = (ring(w[0]), ring(w[1]));
+            quad([[0.0, c0, s0], [5.0, c0, s0], [5.0, c1, s1], [0.0, c1, s1]]);
+        }
+        // a flat wall beside the first chord, at y = 1, going on from it out to z = -1
+        quad([[0.0, 1.0, -1.0], [5.0, 1.0, -1.0], [5.0, 1.0, 0.0], [0.0, 1.0, 0.0]]);
+        let mesh = Mesh::new(p).unwrap();
+        let sphere: Vec<usize> = (0..32).collect();
+        let pieces: [(Vec<usize>, Surface); 4] = [
+            (sphere, Surface::Sphere { center: [0.0; 3], radius: 1.0 }),
+            (vec![32, 33], fit_region_as(Kind::Plane, &[32, 33], &mesh).unwrap().surface),
+            (vec![34, 35], fit_region_as(Kind::Plane, &[34, 35], &mesh).unwrap().surface),
+            (vec![36, 37], fit_region_as(Kind::Plane, &[36, 37], &mesh).unwrap().surface),
+        ];
+        let mut owner = vec![-1i64; mesh.count];
+        let mut groups: Vec<Group> = Vec::new();
+        for (id, (tris, s)) in pieces.into_iter().enumerate() {
+            let (fit, max_deviation) = fit_on(&tris, &mesh, &s);
+            for &t in &tris {
+                owner[t] = id as i64;
+            }
+            groups.push(Group {
+                id,
+                tris,
+                painted: Some(s.kind()),
+                kind: Some(s.kind()),
+                fit: Some(fit),
+                max_deviation,
+                typed_by: "",
+                supergroup: None,
+                freeform: None,
+            });
+        }
+        assert_eq!(round_continuations(&mesh, &mut groups, &mut owner), 1);
+        let Some(Surface::Cylinder { axis, radius, .. }) = groups[1].fit.map(|f| f.surface) else { panic!("{:?}", groups[1].kind) };
+        assert_eq!(groups[1].tris, vec![32, 33, 34, 35]);
+        assert!(groups[2].tris.is_empty());
+        assert!(dot(axis, [1.0, 0.0, 0.0]).abs() > 1.0 - 1e-9 && (radius - 1.0).abs() < 1e-9);
+        assert_eq!(groups[3].kind, Some(Kind::Plane));
     }
 }

@@ -569,7 +569,9 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     let repainted = crate::refine::repaint_patches(mesh, &mut out_groups, &mut owner);
     // a fillet of a few chords still with no surface: the cylinder its tangent neighbours pin down (refine.rs)
     let filleted = crate::refine::fillet_patches(mesh, &mut out_groups, &mut owner);
-    if refined + split + repainted + filleted > 0 {
+    // a round's straight run meshed as a few planes: the cylinder going on from the torus or sphere beside it
+    let continued = crate::refine::round_continuations(mesh, &mut out_groups, &mut owner);
+    if refined + split + repainted + filleted + continued > 0 {
         drop_empty(&mut out_groups, &mut supergroups, &mut owner);
         refresh(&mut supergroups, &out_groups);
     }
