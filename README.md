@@ -103,7 +103,7 @@ solid: 2 bodies, 12 faces on surfaces and 0 facets, 24 edges (16 lines, 8 circle
 solidcraft: 2 bodies, closed, 12 faces (2 cone, 2 cylinder, 8 plane), volume 59472.409 mm3
 ```
 
-On the gallery, all 185 parts become closed solids with as many bodies as the original, 184 of them with its faces
+On the gallery's 185 matched parts (the misses added since are not measured here yet), all become closed solids with as many bodies as the original, 184 of them with its faces
 exactly. Of the 17 gears in the extended set (with their hints), 15 become closed solids, their freeform flanks as
 facets; gear90 and wormgear, with patches over most of their teeth, do not yet. *Closed* is
 SolidCraft's: SMLib, its kernel, may still find fault with a solid (on cone-sweep, with the B-spline curves
@@ -118,7 +118,7 @@ and 1e-4 x the diagonal) both ways and no material only in one. It writes `out/s
 exits 1 on any failure; `-j N` parts at once (default half the cores), `--tol MM`, `--keep DIR` keeps each part's
 files. It is a report, not part of the gate.
 
-183 of 185 parts pass (median 2.4e-5 x the diagonal). The other two are p-00008688_009, 0.038 mm off where the
+Of the gallery's 185 matched parts, 183 pass (median 2.4e-5 x the diagonal). The other two are p-00008688_009, 0.038 mm off where the
 painting is not face for face, and p-00003357_004, a 0.0099 mm spike over 0.0017 mm2.
 
 ## Validator
@@ -294,8 +294,10 @@ clean 78% at the default), 00006241_002 (the mesher's slivers at its fillets' se
 ## Deep CI: the gallery and the extended set
 
 `gallery/` is the [Untessellator Gallery](https://github.com/h0witzer/Untessellator-Gallery) as a git submodule:
-185 CAD parts (ABC dataset parts meshed by Onshape, plus hand-painted ones), each a zip with the input STL and the
-original STEP. `ci/deep-check.sh` fetches it if needed, extracts the parts to `target/gallery/`, and runs
+313 CAD parts (ABC dataset parts meshed by Onshape, plus hand-painted ones), each with its input STL and original
+STEP: the 185 the studio matched (172 one-shot, 13 painted by hand) and the 128 one-shot parts it missed ("not
+matched yet": their STL beside the zip, not in it). This port paints all of the matched ones face for face, and 40
+of the misses, finding 89.4% of their faces whole. `ci/deep-check.sh` fetches it if needed, extracts the parts to `target/gallery/`, and runs
 `tests/gallery/` on them, every part on its own core:
 
 - **The truth** comes from the original STEP (`tests/gallery/step.rs` reads its faces' analytic surfaces). A

@@ -138,9 +138,9 @@ flanks). Every hint says why on its line.
 
 ## Deep CI: the gallery and the extended set
 
-`ci/deep-check.sh` paints every part of the Untessellator Gallery (the `gallery` git submodule, 185 CAD parts) and
-scores each face by face against its original STEP, and its deviation, against `ci/gallery-baseline.tsv`; it ends
-with the parts to review (not face for face, or with area off its surfaces). Then it measures the
+`ci/deep-check.sh` paints every part of the Untessellator Gallery (the `gallery` git submodule, 313 CAD parts: the
+185 the studio matched and the 128 it missed) and scores each face by face against its original STEP, and its
+deviation, against `ci/gallery-baseline.tsv`; it ends with the parts to review (not face for face, or with area off its surfaces). Then it measures the
 extended set (`stls_collection/unannotated/`, meshes without CAD) like SampleBracket, against `ci/extended-baseline.tsv`. It takes
 about 7 minutes, so it is not part of `ci/check.sh`.
 

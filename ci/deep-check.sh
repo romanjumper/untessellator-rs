@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Deep CI for untessellator-rs, against two sets:
-#   - the Untessellator Gallery (the `gallery` submodule): every part scored face by face against its original STEP,
+#   - the Untessellator Gallery (the `gallery` submodule; matched parts and the misses, "not matched yet"): every
+#     part scored face by face against its original STEP,
 #     against ci/gallery-baseline.tsv (tests/gallery);
 #   - the extended set (stls_collection/unannotated/, a submodule, and the optional private
 #     stls_collection_private/; no labels): measured like SampleBracket, against ci/extended-baseline.tsv
@@ -27,7 +28,8 @@ if [[ ! -f gallery/data/gallery.json ]]; then
   git submodule update --init gallery || fail "could not fetch the gallery submodule"
 fi
 git -C gallery log -1 --format='gallery at %h: %s'
-[[ -z "$(git -C gallery status --porcelain)" ]] || fail "gallery/ has local changes"
+# only what the tests read: the parts (anything else there is not ours to check)
+[[ -z "$(git -C gallery status --porcelain -- parts)" ]] || fail "gallery/parts/ has local changes"
 
 step "extract the parts (target/gallery)"
 python3 - <<'PY' || fail "extracting the parts"
@@ -40,16 +42,25 @@ for z in sorted(glob.glob('gallery/parts/*/*.zip')):
     pid = os.path.basename(os.path.dirname(z))
     ids.add(pid)
     d = os.path.join(out, pid)
+    # a matched part's zip holds its STL; a miss's ("not matched yet") STL is beside its zip, <id>.stl
+    beside = os.path.join(os.path.dirname(z), pid + '.stl')
     stamp = os.path.join(d, '.zip-mtime')
-    mt = str(os.path.getmtime(z)) + ' ' + str(os.path.getsize(z))
+    mt = ' '.join(str(os.path.getmtime(p)) + ' ' + str(os.path.getsize(p)) for p in (z, beside) if os.path.exists(p))
     if os.path.exists(stamp) and open(stamp).read() == mt:
         fresh += 1
         continue
     os.makedirs(d, exist_ok=True)
     with zipfile.ZipFile(z) as f:
+        names = set(f.namelist())
         for m in want:
-            with f.open(m) as src, open(os.path.join(d, m), 'wb') as dst:
-                dst.write(src.read())
+            if m in names:
+                with f.open(m) as src, open(os.path.join(d, m), 'wb') as dst:
+                    dst.write(src.read())
+            elif m == 'input.stl' and os.path.exists(beside):
+                with open(beside, 'rb') as src, open(os.path.join(d, m), 'wb') as dst:
+                    dst.write(src.read())
+            elif m != 'match.json':  # the gallery's own verdict, not read by the tests; two misses have none
+                raise SystemExit(f'{z}: no {m}')
     open(stamp, 'w').write(mt)
     n += 1
 # parts no longer in the gallery
@@ -64,7 +75,8 @@ if [[ ! -d stls_collection/unannotated ]]; then
   git submodule update --init stls_collection || fail "could not fetch the stls_collection submodule"
 fi
 git -C stls_collection log -1 --format='stls_collection at %h: %s'
-[[ -z "$(git -C stls_collection status --porcelain)" ]] || fail "stls_collection/ has local changes"
+[[ -z "$(git -C stls_collection status --porcelain -- unannotated)" ]] \
+  || fail "stls_collection/unannotated/ has local changes"
 
 step "stls_collection_private submodule (optional)"
 # private meshes (no license to publish them): fetched when this checkout may clone it, else their parts are skipped
@@ -75,7 +87,8 @@ if [[ ! -d stls_collection_private/unannotated ]]; then
 fi
 if [[ -d stls_collection_private/unannotated ]]; then
   git -C stls_collection_private log -1 --format='stls_collection_private at %h: %s'
-  [[ -z "$(git -C stls_collection_private status --porcelain)" ]] || fail "stls_collection_private/ has local changes"
+  [[ -z "$(git -C stls_collection_private status --porcelain -- unannotated)" ]] \
+    || fail "stls_collection_private/unannotated/ has local changes"
   sha256sum --quiet -c ci/extended-private.sha256 \
     || fail "stls_collection_private/unannotated/ differs from ci/extended-private.sha256 (if intended: sha256sum stls_collection_private/unannotated/*/*.stl > ci/extended-private.sha256)"
   untracked=$(comm -13 <(awk '{print $2}' ci/extended-private.sha256 | sort) <(ls stls_collection_private/unannotated/*/*.stl | sort))
