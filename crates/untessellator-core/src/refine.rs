@@ -227,8 +227,9 @@ pub fn adopt_slivers(mesh: &Mesh, mut groups: Vec<Group>, owner: &mut [i64]) -> 
 }
 
 /// Every group takes the simplest type holding it exactly (every vertex within the tolerance (Mesh::exact), every
-/// facet facing along it), when that is simpler than its own: a piece of a cylinder painted on its own can fit a
-/// torus closely too, and then never joins the rest of its cylinder. Returns how many groups changed type.
+/// facet facing along it), of a plausible size when its own is, when that is simpler than its own: a piece of a
+/// cylinder painted on its own can fit a torus closely too, and then never joins the rest of its cylinder. Returns
+/// how many groups changed type.
 pub fn simplest_types(mesh: &Mesh, groups: &mut [Group]) -> usize {
     let tol = mesh.exact();
     let found = par_map(groups.len(), |i| {
@@ -238,7 +239,15 @@ pub fn simplest_types(mesh: &Mesh, groups: &mut [Group]) -> usize {
         if own == 0 || g.tris.len() < 3 || g.supergroup.is_some() {
             return None;
         }
-        holding(&g.tris, mesh, tol, &Kind::ALL[..own])
+        // of a plausible size (implausible) when its own is: a narrow strip of a surface is held by a simpler one
+        // wider than the part too, tilted and further off. A group already on a surface that large (a real arc wider
+        // than the part) may still take a simpler one
+        let at = mesh.centroids[g.tris[0]];
+        let plausible_own = g.fit.is_some_and(|f| !implausible(&f.surface, at, mesh.diagonal));
+        Kind::ALL[..own].iter().find_map(|&k| {
+            let s = fit_region_as(k, &g.tris, mesh)?.surface;
+            (holds(&g.tris, mesh, &s, tol) && !(plausible_own && implausible(&s, at, mesh.diagonal))).then_some(s)
+        })
     });
     let mut changed = 0;
     for (g, s) in groups.iter_mut().zip(found) {
