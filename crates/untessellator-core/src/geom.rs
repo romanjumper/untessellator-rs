@@ -114,6 +114,7 @@ pub fn eigen3(m: [f64; 6]) -> ([f64; 3], [V3; 3]) {
 }
 
 /// 3x3 solve by Gaussian elimination with partial pivoting (meshCore.solve3); None when singular.
+#[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
 pub fn solve3(a: [[f64; 3]; 3], b: V3) -> Option<V3> {
     let mut m = [[a[0][0], a[0][1], a[0][2], b[0]], [a[1][0], a[1][1], a[1][2], b[1]], [a[2][0], a[2][1], a[2][2], b[2]]];
     for col in 0..3 {
@@ -146,6 +147,7 @@ pub fn solve3(a: [[f64; 3]; 3], b: V3) -> Option<V3> {
 }
 
 /// k x k solve with partial pivoting (gaussMap.solveN); None when singular or not finite.
+#[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
 pub fn solve_n(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
     let k = b.len();
     let mut m: Vec<Vec<f64>> = a

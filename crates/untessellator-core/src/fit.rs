@@ -194,6 +194,7 @@ const MAX_HALF: f64 = 1.5533; // 89 degrees
 /// A cone's axis cost: the spread of the normals' angle to the axis (the variance of n . axis), without the 20%
 /// furthest from its mean on 8 facets or more. It depends on the axis alone, so the axis search ranks a candidate
 /// by it before fitting the cone (refine_axis).
+#[allow(clippy::needless_range_loop)] // weights and values of parallel arrays, summed in order
 fn axis_spread(g: &Gather, ax: V3) -> f64 {
     let along: Vec<f64> = g.nn.iter().map(|&n| dot(n, ax)).collect();
     let (mut sd, mut sdd) = (0.0, 0.0);
@@ -733,6 +734,7 @@ fn levenberg_marquardt(x0: &[f64], m: usize, resid: &dyn Fn(&[f64], &mut [f64]),
 const MAX_PARAMS: usize = 7;
 
 /// geom::solve_n on the stack: `m` is the k x k system with the right-hand side in column k.
+#[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
 fn solve_small(mut m: [[f64; MAX_PARAMS + 1]; MAX_PARAMS], k: usize) -> Option<[f64; MAX_PARAMS]> {
     for c in 0..k {
         let p = (c..k).fold(c, |p, r| if m[r][c].abs() > m[p][c].abs() { r } else { p });
@@ -1019,6 +1021,7 @@ fn mad_of(a: &[f64]) -> f64 {
 
 /// Refine each start (best-looking first, one per axis when `dedupe`) and keep the candidate that explains the
 /// vertices' positions and the facets' normals best, each in units of its own robust scale.
+#[allow(clippy::needless_range_loop)] // weights and values of parallel arrays, summed in order
 fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, dedupe: bool) -> Option<Fit> {
     let (_, ext) = extent_of(pos);
     let mut ordered: Vec<(f64, usize, Fit)> = starts.into_iter().enumerate().map(|(i, s)| (mad_of(&normal_misfit(&s.surface, g)), i, s)).collect();

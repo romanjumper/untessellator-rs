@@ -693,6 +693,7 @@ fn averaged_knots(t: &[f64], n: usize, p: usize) -> Vec<f64> {
 /// A curve of degree DEGREE (or less) and `n` control points on `knots` through `pts` at parameters `t`, both ends
 /// interpolated, the rest least squares with a touch of smoothness (no span left without data makes it singular),
 /// its parameters corrected to the nearest points CORRECTIONS times; with the largest distance of a point from it.
+#[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
 fn fit_curve3(pts: &[V3], t: &[f64], n: usize, knots: &[f64]) -> Option<(BSpline3, f64)> {
     let m = pts.len() - 1;
     let p = DEGREE.min(n - 1);
