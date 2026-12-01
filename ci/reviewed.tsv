@@ -4,6 +4,8 @@
 part	reviewed
 00000088_000	2026-12-01	# the mesh is ugly (32890 triangles for its 61 faces); accepted as painted (the user's call)
 00001439_023	2026-12-01	# the mesh is ugly (12494 triangles for its 25 faces); accepted as painted (the user's call)
+00002312_012	2026-12-01	# a feature reduced in the mesh past what a person can recognise (39756 triangles for its 100 faces, all found whole, 104 groups); accepted as painted (the user's call)
+00002967_000	2026-12-01	# two 0.4 mm fillets meshed as two flat strips each (45-degree arcs, 22.5 degrees a strip) are painted as planes: only their tangency to the walls tells them from a double chamfer; accepted as painted (the user's call)
 00007811_003	2026-12-01	# the mesh is ugly (10254 triangles for its 16 faces); accepted as painted (the user's call)
 00008274_000	2026-12-01	# a feature hard to extract even by hand (0.41% of its area on no surface; its STEP is 21 planes and 17 cylinders, and freeform=extrusion changes nothing); accepted as painted (the user's call)
 00008688_009	2026-12-01	# the mesh was reduced past what can be recovered (53908 triangles for its 45 faces): neither a person nor the algorithm can reconstruct the original form; accepted as painted (the user's call)
