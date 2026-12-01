@@ -15,6 +15,7 @@ p-00002618_000	tol=0.006	# 1.0e-4 x diagonal: 6 faces exactly (works 2e-5 to 2e-
 00002516_006	skip	# needs freeform forms this port does not fit yet (94% of its area on likely wrong surfaces, 362 groups for 2 faces); skipped (the user's call)
 00003043_030	skip	# the mesh is too coarse to paint automatically (its 115 planes and cylinders: 52 whole, 9 patches with no surface); it must be painted by hand; skipped (the user's call)
 00002311_011	skip	# the mesh is very ugly (9672 triangles for its 133 planes and cylinders); skipped (the user's call)
+00004314_026	skip	# the mesh is very ugly (48714 triangles for its 276 planes and cylinders); skipped (the user's call)
 00006340_000	skip	# a tube swept round a closed spline loop (B-spline in the STEP; ring radii 12.6-19.7 mm): no torus holds it (one misses by 2.4 mm), and its pieces' tori are 0.2 mm off; skipped (the user's call)
 00005245_012	skip	# needs a surface of revolution, not fitted yet (85% likely wrong, 37 groups for 4 faces); skipped (the user's call)
 00007852_000	freeform=extrusion	# a linear extrusion face in its STEP: no surface 7.6% -> 0%, groups 24 -> 22, outline 11 mm shorter; turns 2.914 -> 2.931 (approved by the user)
