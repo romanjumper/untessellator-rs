@@ -633,6 +633,53 @@ fn next_to(mesh: &Mesh, owner: &[i64], tris: &[usize], gi: usize) -> Vec<usize> 
     near
 }
 
+/// Each facet of `part` (of group `gi`) on the surface of an exact analytic neighbour: the neighbour taking it, found
+/// from the neighbours across the part (a facet next to a neighbour, or to a facet of the part already going to
+/// it); None unless every facet has one. Where a ball joins two tubes, the facets round the corner lie one on each
+/// of the three surfaces, and no one of them holds them all.
+fn facet_by_facet(
+    mesh: &Mesh,
+    groups: &[Group],
+    owner: &[i64],
+    part: &[usize],
+    gi: usize,
+    tol: f64,
+) -> Option<BTreeMap<usize, usize>> {
+    let near = exact_near(mesh, groups, owner, part, gi);
+    let mut taker: BTreeMap<usize, usize> = BTreeMap::new();
+    loop {
+        let before = taker.len();
+        for &t in part {
+            if taker.contains_key(&t) {
+                continue;
+            }
+            let h = mesh.adjacency[t].iter().find_map(|e| {
+                let n = e.neighbor;
+                let h = match taker.get(&n) {
+                    Some(&h) => h,
+                    None if owner[n] >= 0 && near.contains(&(owner[n] as usize)) => {
+                        owner[n] as usize
+                    }
+                    None => return None,
+                };
+                groups[h]
+                    .fit
+                    .is_some_and(|f| holds(&[t], mesh, &f.surface, tol))
+                    .then_some(h)
+            });
+            if let Some(h) = h {
+                taker.insert(t, h);
+            }
+        }
+        if taker.len() == part.len() {
+            return Some(taker);
+        }
+        if taker.len() == before {
+            return None;
+        }
+    }
+}
+
 /// A group splits into at most this many groups (pieces and parts not joining a neighbour).
 const SPLIT_GROUPS: usize = 3;
 /// Seeds whose patches give no piece a split of a patch may have (split_patches) before it stops looking.
@@ -740,6 +787,11 @@ pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) ->
             });
             if let Some((k, tris, s)) = refit {
                 pieces[k] = (tris, s);
+                continue;
+            }
+            // each facet on an exact analytic neighbour's surface, though no one of them holds it all
+            if let Some(each) = facet_by_facet(mesh, groups, owner, &part, gi, tol) {
+                give.extend(each);
                 continue;
             }
             // a face of its own: smaller than a piece, the simplest analytic type holding it; else freeform (a
