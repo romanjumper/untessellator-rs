@@ -253,6 +253,54 @@ fn candidates(mesh: &Mesh, groups: &[Group]) -> Vec<Surface> {
     out
 }
 
+/// A group of at most this many facets is a sliver: too few to pin its surface down by itself; and how many of a
+/// neighbour's facets nearest it a sliver is fitted with.
+const SLIVER_FACETS: usize = 4;
+const SLIVER_REACH: usize = 64;
+
+/// join_neighbours' candidates from slivers: a sliver's own fit is whatever its few facets happen to give (a cone's
+/// strip with a few vertices inside a fillet's arc fits a torus no one else is on). A sliver of a richer type than a
+/// curved neighbour, off the neighbour's own surface, holds what the neighbour's facets lack: vertices off it, so the
+/// surface they share is that of the two together, of the sliver's type. (A plane neighbour is left out: a curved
+/// strip off a plane is the ordinary crease between them, everywhere on a coarse curved part, and a plane's facets
+/// that are a curve's chords are the fillet passes' (refine.rs).) For each such sliver and neighbour it
+/// touches (`touching`, pairs), the fit of the sliver with the neighbour's facets nearest it (up to SLIVER_REACH,
+/// grown from the sliver), when it holds both groups whole exactly (Mesh::exact).
+fn sliver_candidates<'a>(mesh: &Mesh, groups: &[Group], owner: &[i64], touching: impl Iterator<Item = &'a (usize, usize)>) -> Vec<Surface> {
+    let tol = mesh.exact();
+    let pairs: Vec<(usize, usize)> = touching
+        .flat_map(|&(a, b)| [(a, b), (b, a)])
+        .filter(|&(a, b)| {
+            groups[a].tris.len() <= SLIVER_FACETS
+                && groups[a].kind.zip(groups[b].kind).is_some_and(|(ka, kb)| kb != Kind::Plane && ka as usize > kb as usize)
+                && !groups[b].fit.is_some_and(|f| worst_distance(&groups[a].tris, mesh, &f.surface, tol) <= tol)
+        })
+        .collect();
+    par_map(pairs.len(), |i| {
+        let (a, b) = pairs[i];
+        // the sliver and the neighbour's facets nearest it
+        let mut near: Vec<usize> = groups[a].tris.clone();
+        let mut seen: BTreeSet<usize> = near.iter().copied().collect();
+        let mut k = 0;
+        while k < near.len() && near.len() < groups[a].tris.len() + SLIVER_REACH {
+            for e in &mesh.adjacency[near[k]] {
+                if owner[e.neighbor] == b as i64 && seen.insert(e.neighbor) {
+                    near.push(e.neighbor);
+                }
+            }
+            k += 1;
+        }
+        groups[a]
+            .kind
+            .and_then(|k| fit_region_as(k, &near, mesh))
+            .map(|f| f.surface)
+            .filter(|s| worst_distance(&groups[a].tris, mesh, s, tol) <= tol && worst_distance(&groups[b].tris, mesh, s, tol) <= tol)
+    })
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// A group lies on a surface: every vertex within its tolerance (on_tol), every facet facing along it. A group whose
 /// own fit is likely wrong (past deviation::doubt_rel) gets no tolerance from it: it lies on a surface only exactly (within the
 /// tolerance, Mesh::exact), as a piece of a neighbour's face painted with the wrong type does. A group with every
@@ -370,7 +418,8 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
         return (groups, 0);
     }
     let area: Vec<f64> = groups.iter().map(|g| g.tris.iter().map(|&t| mesh.areas[t]).sum()).collect();
-    let candidates = candidates(mesh, &groups);
+    let mut candidates = candidates(mesh, &groups);
+    candidates.extend(sliver_candidates(mesh, &groups, owner, steepest.keys()));
     let holds = holdings(mesh, &groups, &candidates);
     let class = |g: &Group, s: &Surface| {
         let d = worst_distance(&g.tris, mesh, s, f64::INFINITY) / mesh.diagonal;
