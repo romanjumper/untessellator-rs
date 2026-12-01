@@ -41,11 +41,7 @@ pub fn finite3(a: V3) -> bool {
 /// Unit vector; [0, 0, 1] for a vector of next to no length.
 pub fn normalize(v: V3) -> V3 {
     let n = norm(v);
-    if n > 1e-14 {
-        [v[0] / n, v[1] / n, v[2] / n]
-    } else {
-        [0.0, 0.0, 1.0]
-    }
+    if n > 1e-14 { [v[0] / n, v[1] / n, v[2] / n] } else { [0.0, 0.0, 1.0] }
 }
 
 /// A unit vector perpendicular to `v` (crossed with the axis `v` is smallest along).
@@ -63,6 +59,7 @@ pub fn perp(v: V3) -> V3 {
 }
 
 /// Eigen-decomposition of a symmetric 3x3 matrix given as [m00, m01, m02, m11, m12, m22] (Jacobi), values ascending.
+#[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
 pub fn eigen3(m: [f64; 6]) -> ([f64; 3], [V3; 3]) {
     let mut a = [[m[0], m[1], m[2]], [m[1], m[3], m[4]], [m[2], m[4], m[5]]];
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -189,14 +186,11 @@ pub fn solve_n(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
         }
         x[i] = s / m[i][i];
     }
-    if x.iter().all(|v| v.is_finite()) {
-        Some(x)
-    } else {
-        None
-    }
+    if x.iter().all(|v| v.is_finite()) { Some(x) } else { None }
 }
 
 /// n x n Gauss-Jordan with a pivot threshold relative to the matrix's scale (gaussMap.solve4, curvature.solve3sym).
+#[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
 pub fn solve_scaled<const N: usize>(a: [[f64; N]; N], b: [f64; N]) -> Option<[f64; N]> {
     let mut m: Vec<Vec<f64>> = (0..N)
         .map(|i| {

@@ -327,7 +327,7 @@ fn all_but_a_few(tris: &[usize], mesh: &Mesh, tol: f64) -> Option<(Surface, Vec<
 /// to it: the neighbour, refitted with them, is still an extrusion holding every vertex exactly, and the group takes
 /// its surface. Groups in a supergroup are left alone; ids do not change. Returns how many groups were refined.
 pub fn give_to_extrusions(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> usize {
-    use crate::freeform::{extrusion, FreeformKind};
+    use crate::freeform::{FreeformKind, extrusion};
     let tol = mesh.exact();
     let mut refined = 0;
     for gi in 0..groups.len() {
@@ -667,7 +667,7 @@ const SPLIT_MISSES: usize = 8;
 /// SPLIT_GROUPS of them with the group itself. Returns how many
 /// groups were split.
 pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) -> usize {
-    use crate::freeform::{describe, Freeform, FreeformKind};
+    use crate::freeform::{Freeform, FreeformKind, describe};
     let tol = mesh.exact();
     let simple = |f: &Freeform, worst: f64| f.kind != FreeformKind::Patch && f.surface.is_some() && worst <= tol;
     // freeform groups with no surface, and analytic groups only doubtful on theirs
@@ -749,11 +749,11 @@ pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) ->
             }
             // a face of its own: smaller than a piece, the simplest analytic type holding it; else freeform (a
             // facet or two fits any extrusion: only the last resort for a small part)
-            if part.len() < PIECE_MIN {
-                if let Some(s) = holding(&part, mesh, tol, &Kind::ALL) {
-                    pieces.push((part, s));
-                    continue;
-                }
+            if part.len() < PIECE_MIN
+                && let Some(s) = holding(&part, mesh, tol, &Kind::ALL)
+            {
+                pieces.push((part, s));
+                continue;
             }
             let (f, worst) = describe(&part, mesh);
             if simple(&f, worst) {

@@ -46,11 +46,7 @@ fn binary(data: &[u8], n: usize) -> Result<Vec<f64>, String> {
 }
 
 fn finite(v: f64) -> Result<f64, String> {
-    if v.is_finite() {
-        Ok(v)
-    } else {
-        Err("a vertex coordinate that is not finite".into())
-    }
+    if v.is_finite() { Ok(v) } else { Err("a vertex coordinate that is not finite".into()) }
 }
 
 fn ascii(text: &str) -> Result<Vec<f64>, String> {

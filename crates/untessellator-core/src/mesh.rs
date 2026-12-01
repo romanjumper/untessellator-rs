@@ -44,7 +44,7 @@ pub struct Mesh {
 impl Mesh {
     /// The mesh of `positions`, nine coordinates per facet (three corners); an error when they are not whole facets.
     pub fn new(positions: Vec<f64>) -> Result<Mesh, String> {
-        if positions.len() % 9 != 0 {
+        if !positions.len().is_multiple_of(9) {
             return Err(format!("{} coordinates are not whole facets (nine each)", positions.len()));
         }
         let count = positions.len() / 9;
@@ -303,11 +303,7 @@ fn step_angle(adjacency: &[Vec<Edge>]) -> f64 {
         }
     }
     angles.sort_by(|p, q| cmp_f64(*p, *q));
-    if angles.is_empty() {
-        0.0
-    } else {
-        angles[angles.len() / 2]
-    }
+    if angles.is_empty() { 0.0 } else { angles[angles.len() / 2] }
 }
 
 /// Principal curvatures per facet from the change of area-weighted vertex normals across it (curvature.js).
@@ -336,11 +332,7 @@ fn facet_curvature(mesh: &Mesh) -> Curvature {
         .iter()
         .map(|v| {
             let l = norm(*v);
-            if l > 1e-20 {
-                scale(*v, 1.0 / l)
-            } else {
-                [0.0; 3]
-            }
+            if l > 1e-20 { scale(*v, 1.0 / l) } else { [0.0; 3] }
         })
         .collect();
 
@@ -362,11 +354,7 @@ fn facet_curvature(mesh: &Mesh) -> Curvature {
         let v = cross(nrm, u);
         let vn_of = |i: usize| {
             let id = ids[t * 3 + i];
-            if id == usize::MAX {
-                nrm
-            } else {
-                vn[id]
-            }
+            if id == usize::MAX { nrm } else { vn[id] }
         };
         let (n0, n1, n2) = (vn_of(0), vn_of(1), vn_of(2));
         let edges = [(sub(p[2], p[1]), sub(n2, n1)), (sub(p[0], p[2]), sub(n0, n2)), (sub(p[1], p[0]), sub(n1, n0))];

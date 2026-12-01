@@ -6,7 +6,7 @@
 //! (refine_best). `classify` fits every type and takes the simplest one within 1% of the region's extent.
 
 use crate::geom::*;
-use crate::mesh::{exact_key, Mesh};
+use crate::mesh::{Mesh, exact_key};
 use crate::par::par_map;
 use crate::surface::{Kind, Surface};
 use std::collections::HashMap;
@@ -110,11 +110,7 @@ impl<'a> Pos<'a> {
     }
 }
 fn positional(g: &Gather) -> Pos<'_> {
-    if !g.vp.is_empty() {
-        Pos { p: &g.vp, w: &g.vw, wsum: g.vwsum }
-    } else {
-        Pos { p: &g.p, w: &g.w, wsum: g.wsum }
-    }
+    if !g.vp.is_empty() { Pos { p: &g.vp, w: &g.vw, wsum: g.vwsum } } else { Pos { p: &g.p, w: &g.w, wsum: g.wsum } }
 }
 
 fn fit_plane(g: &Gather) -> Fit {
@@ -231,11 +227,7 @@ fn axis_spread(g: &Gather, ax: V3) -> f64 {
         ts += g.w[i] * a;
         tss += g.w[i] * a * a;
     }
-    if tw > 0.0 {
-        (tss / tw - (ts / tw).powi(2)).max(0.0)
-    } else {
-        var_na
-    }
+    if tw > 0.0 { (tss / tw - (ts / tw).powi(2)).max(0.0) } else { var_na }
 }
 
 /// What a cone fit needs of a region whatever the axis (Gather::cone): its centre, the point its facets' tangent
@@ -424,6 +416,7 @@ fn golden(lo: f64, hi: f64, tol: f64, iters: usize, f: &dyn Fn(f64) -> f64) -> f
 
 /// Torus: offset every facet inward by the tube radius r and the points land on a circle (planar); scan r for the
 /// flattest offset cloud, then the major radius from the spine; several starts are refined.
+#[allow(clippy::needless_range_loop)] // weights and values of parallel arrays, summed in order
 fn fit_torus(g: &Gather) -> Option<Fit> {
     let pos = positional(g);
     let origin = wmean(&g.p, &g.w, g.wsum);
@@ -461,7 +454,7 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
         for i in 0..=steps {
             let r = lo + (hi - lo) * (i as f64 / steps as f64);
             let pr = probe(r, sgn);
-            if bi.map_or(true, |b| pr.planar < b.planar) {
+            if bi.is_none_or(|b| pr.planar < b.planar) {
                 bi = Some(pr);
             }
             scan.push(pr);
@@ -475,7 +468,7 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
         let span = (hi - lo) / steps as f64;
         let r = golden(lo.max(bi.r - span), hi.min(bi.r + span), 1e-9 * ext, 40, &|x| probe(x, sgn).planar);
         let pr = probe(r, sgn);
-        if best.map_or(true, |b| pr.planar < b.planar) {
+        if best.is_none_or(|b| pr.planar < b.planar) {
             best = Some(pr);
         }
     }
@@ -647,6 +640,7 @@ fn fit_sphere(g: &Gather) -> Option<Fit> {
 // ── refinement ───────────────────────────────────────────────────────────────
 
 /// Levenberg-Marquardt on residuals `resid(x, out)` with a forward-difference Jacobian.
+#[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
 fn levenberg_marquardt(x0: &[f64], m: usize, resid: &dyn Fn(&[f64], &mut [f64]), steps: &[f64], max_iter: usize) -> Option<(Vec<f64>, f64)> {
     let k = x0.len();
     if k > MAX_PARAMS {
@@ -1006,11 +1000,7 @@ fn radial_unit(q: V3, o: V3, a: V3) -> V3 {
     let d = sub(q, o);
     let r = sub(d, scale(a, dot(d, a)));
     let rn = norm(r);
-    if rn > 0.0 {
-        scale(r, 1.0 / rn)
-    } else {
-        r
-    }
+    if rn > 0.0 { scale(r, 1.0 / rn) } else { r }
 }
 
 /// The largest coordinate, in absolute value.
@@ -1036,14 +1026,12 @@ fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, dedupe: bool) -> Option<
     let mut cands: Vec<(Fit, Vec<f64>)> = Vec::new();
     let mut axes: Vec<V3> = Vec::new();
     for (_, _, s) in ordered {
-        if dedupe {
-            if let Some(dir) = s.surface.direction() {
-                let a = normalize(dir);
-                if axes.iter().any(|b| dot(a, *b).abs() > 0.9998) {
-                    continue;
-                }
-                axes.push(a);
+        if dedupe && let Some(dir) = s.surface.direction() {
+            let a = normalize(dir);
+            if axes.iter().any(|b| dot(a, *b).abs() > 0.9998) {
+                continue;
             }
+            axes.push(a);
         }
         let Some((r, fit)) = refine(pos, &s.surface) else {
             continue;
@@ -1132,12 +1120,13 @@ fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
             if spread.is_some_and(|c| c.is_finite() && !(c < axis_cost(best.as_ref()))) {
                 continue;
             }
-            if let Some(f) = fit(cand, spread.filter(|c| c.is_finite())) {
-                if f.residual.is_finite() && axis_cost(Some(&f)) < axis_cost(best.as_ref()) {
-                    best = Some(f);
-                    axis = cand;
-                    improved = true;
-                }
+            if let Some(f) = fit(cand, spread.filter(|c| c.is_finite()))
+                && f.residual.is_finite()
+                && axis_cost(Some(&f)) < axis_cost(best.as_ref())
+            {
+                best = Some(f);
+                axis = cand;
+                improved = true;
             }
         }
         if !improved {
@@ -1150,11 +1139,7 @@ fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
 fn extent(g: &Gather) -> f64 {
     let m = wmean(&g.p, &g.w, g.wsum);
     let e = g.p.iter().map(|q| norm(sub(*q, m))).fold(0.0, f64::max);
-    if e > 0.0 {
-        e
-    } else {
-        1.0
-    }
+    if e > 0.0 { e } else { 1.0 }
 }
 
 /// Fit `tris` as `kind`; None when the region cannot be fitted as one.
@@ -1227,10 +1212,10 @@ fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Option<Fit> {
     let pos = positional(&g);
     let mut candidates: Vec<Fit> = Vec::new();
     let mut push = |f: Option<Fit>| {
-        if let Some(f) = f {
-            if f.residual.is_finite() {
-                candidates.push(f);
-            }
+        if let Some(f) = f
+            && f.residual.is_finite()
+        {
+            candidates.push(f);
         }
     };
     let mut axes = vec![vectors[0]];

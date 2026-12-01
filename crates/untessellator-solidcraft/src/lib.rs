@@ -1,5 +1,6 @@
 //! Untessellator's bridge to SolidCraft: builds a STEP solid with `solidcraft-cli` (on the PATH, or
 //! $SOLIDCRAFT_CLI) and reads back SolidCraft's measure of it.
+#![forbid(unsafe_code)]
 
 use std::path::Path;
 use std::process::Command;

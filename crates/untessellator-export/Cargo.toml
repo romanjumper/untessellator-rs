@@ -1,7 +1,8 @@
 [package]
 name = "untessellator-export"
 version = "0.2.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/romanjumper/untessellator-rs"
 description = "Untessellator's file formats: STL in; the painted part as a JSON report, GLB, HTML viewer, and the solid as STEP AP214."
@@ -10,3 +11,6 @@ categories = ["graphics", "encoding", "parser-implementations"]
 
 [dependencies]
 untessellator-core = { path = "../untessellator-core", version = "0.2.0" }
+
+[lints]
+workspace = true

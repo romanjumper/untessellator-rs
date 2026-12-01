@@ -126,11 +126,7 @@ impl FreeformKinds {
 impl std::fmt::Display for FreeformKinds {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names: Vec<&str> = FreeformKind::ALL.iter().filter(|&&k| self.allows(k)).map(|k| k.name()).collect();
-        if names.is_empty() {
-            write!(f, "none")
-        } else {
-            write!(f, "{}", names.join(","))
-        }
+        if names.is_empty() { write!(f, "none") } else { write!(f, "{}", names.join(",")) }
     }
 }
 
@@ -990,10 +986,10 @@ fn ruled_rows(tris: &[usize], mesh: &Mesh, trimmed: bool) -> Option<(FreeformSur
             return Some((FreeformSurface::Ruled(r), worst));
         }
         // a trimmed strip: vertices past its rows' ends; both rails fitted to every vertex, over all of them
-        if let Some((r, worst)) = fit_ruled_to(&r, &verts, n) {
-            if worst <= tol {
-                return Some((FreeformSurface::Ruled(r), worst));
-            }
+        if let Some((r, worst)) = fit_ruled_to(&r, &verts, n)
+            && worst <= tol
+        {
+            return Some((FreeformSurface::Ruled(r), worst));
         }
     }
     None

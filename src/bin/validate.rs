@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::process::ExitCode;
-use untessellator::validate::{counts, validate, Severity};
+use untessellator::validate::{Severity, counts, validate};
 use untessellator::{deviation, mesh::Mesh, paint, stl};
 
 const USAGE: &str = "\
@@ -67,11 +67,11 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        if let Some(t) = tol {
-            if let Err(e) = mesh.set_tolerance(t) {
-                eprintln!("{a}: {e}");
-                return ExitCode::FAILURE;
-            }
+        if let Some(t) = tol
+            && let Err(e) = mesh.set_tolerance(t)
+        {
+            eprintln!("{a}: {e}");
+            return ExitCode::FAILURE;
         }
         mesh.freeform = freeform;
         let painted = paint::auto_paint(&mesh, &mut |_, _| {});
@@ -87,9 +87,5 @@ fn main() -> ExitCode {
             }
         }
     }
-    if any_bug {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
+    if any_bug { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }

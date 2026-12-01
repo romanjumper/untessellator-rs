@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use untessellator::supergroup::SuperGroup;
-use untessellator::validate::{validate, Severity};
+use untessellator::validate::{Severity, validate};
 use untessellator::{deviation, mesh::Mesh, paint, stl};
 
 fn part(name: &str) -> (Mesh, paint::Painted) {

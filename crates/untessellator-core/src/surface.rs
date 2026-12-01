@@ -106,11 +106,7 @@ impl Surface {
             Surface::Torus { axis, center, major, .. } => {
                 let v = sub(q, tube_centre(q, axis, center, major));
                 let vn = norm(v);
-                if vn > 1e-12 {
-                    scale(v, 1.0 / vn)
-                } else {
-                    axis
-                }
+                if vn > 1e-12 { scale(v, 1.0 / vn) } else { axis }
             }
         }
     }
@@ -132,11 +128,7 @@ fn tube_centre(q: V3, axis: V3, center: V3, major: f64) -> V3 {
 /// regionGrow.perpOf: a perpendicular from the axis direction the vector is smallest along.
 fn perp_of(a: V3) -> V3 {
     let k = if a[0].abs() < a[1].abs() {
-        if a[0].abs() < a[2].abs() {
-            0
-        } else {
-            2
-        }
+        if a[0].abs() < a[2].abs() { 0 } else { 2 }
     } else if a[1].abs() < a[2].abs() {
         1
     } else {

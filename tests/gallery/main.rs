@@ -23,8 +23,8 @@ mod timing;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use untessellator::geom::*;
 use untessellator::mesh::Mesh;
 use untessellator::paint::{self, Painted};
@@ -474,35 +474,37 @@ fn gallery_against_the_baseline() {
     let results = Mutex::new(BTreeMap::new());
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some((_, name)) = parts.get(i) else { break };
-                let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-                let (r, seconds) = timing::on_one_thread(|| run_part(&dir.join(name), &hints));
-                drop(watchdog);
-                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if let (Ok(row), Some(b), false) = (&r, base.get(name), updating) {
-                    let (mut worse, mut notes) = (Vec::new(), Vec::new());
-                    compare(name, b, row, &mut worse, &mut notes);
-                    for w in worse {
-                        eprintln!("  REGRESSION {w}");
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((_, name)) = parts.get(i) else { break };
+                    let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
+                    let (r, seconds) = timing::on_one_thread(|| run_part(&dir.join(name), &hints));
+                    drop(watchdog);
+                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if let (Ok(row), Some(b), false) = (&r, base.get(name), updating) {
+                        let (mut worse, mut notes) = (Vec::new(), Vec::new());
+                        compare(name, b, row, &mut worse, &mut notes);
+                        for w in worse {
+                            eprintln!("  REGRESSION {w}");
+                        }
                     }
+                    match &r {
+                        Ok(row) => eprintln!(
+                            "[{n:>3}/{}] {name:<16} {:>6} tris {:>4} faces {:>4} groups  whole {:>4}  clean {:5.1}%  {}{:.1} s",
+                            parts.len(),
+                            row["triangles"],
+                            row["faces"],
+                            row["groups"],
+                            row["whole"],
+                            100.0 * row["clean"],
+                            if row["counts"] == 1.0 { "counts ok  " } else { "" },
+                            seconds
+                        ),
+                        Err(e) => eprintln!("[{n:>3}/{}] {name:<16} error: {e}", parts.len()),
+                    }
+                    results.lock().unwrap().insert(name.clone(), (r, seconds));
                 }
-                match &r {
-                    Ok(row) => eprintln!(
-                        "[{n:>3}/{}] {name:<16} {:>6} tris {:>4} faces {:>4} groups  whole {:>4}  clean {:5.1}%  {}{:.1} s",
-                        parts.len(),
-                        row["triangles"],
-                        row["faces"],
-                        row["groups"],
-                        row["whole"],
-                        100.0 * row["clean"],
-                        if row["counts"] == 1.0 { "counts ok  " } else { "" },
-                        seconds
-                    ),
-                    Err(e) => eprintln!("[{n:>3}/{}] {name:<16} error: {e}", parts.len()),
-                }
-                results.lock().unwrap().insert(name.clone(), (r, seconds));
             });
         }
     });

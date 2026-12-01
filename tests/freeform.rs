@@ -3,7 +3,7 @@
 //! vertices, is a ruled surface; in three strips it is neither, and no surface is fitted; a smooth bump sampled on a
 //! grid is a B-spline patch.
 
-use untessellator::freeform::{describe, FreeformKind, FreeformKinds, FreeformSurface};
+use untessellator::freeform::{FreeformKind, FreeformKinds, FreeformSurface, describe};
 use untessellator::geom::*;
 use untessellator::mesh::Mesh;
 

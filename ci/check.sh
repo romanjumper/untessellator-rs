@@ -5,7 +5,7 @@
 #   ci/check.sh --quick    skip the CLI end-to-end run
 #
 # Steps: test data checksums, formatting, build without warnings, WebAssembly (the library built for the browser and
-# WASI, and a painting under Node's WASI the same as native), clippy (report only), unit and integration tests
+# WASI, and a painting under Node's WASI the same as native), clippy (every warning an error), unit and integration tests
 # (fitters, truth, regression against ci/baseline.tsv), and the CLI on every part with its outputs checked.
 set -euo pipefail
 export LC_ALL=C
@@ -56,13 +56,13 @@ step "no panics in untessellator-core (unwrap, expect, panic, assert: its lints 
 cargo clippy --release -p untessellator-core --lib -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic \
   -D clippy::todo -D clippy::unimplemented -D clippy::unreachable -D clippy::manual_assert -D clippy::unwrap_in_result \
   -D clippy::get_unwrap -A clippy::all
-awk 'FNR == 1 { tests = 0 } /^#\[cfg\(test\)\]/ { tests = 1 }
+awk 'FNR == 1 { tests = FILENAME ~ /\/tests\.rs$/ } /^#\[cfg\(test\)\]/ { tests = 1 }
   !tests && /(^|[^_a-z])(debug_)?assert(_eq|_ne)?!/ { print FILENAME ":" FNR ": " $0; bad = 1 } END { exit bad }' \
   crates/untessellator-core/src/*.rs \
   || fail "an assert in untessellator-core outside its tests: return an error to the caller instead"
 
-step "clippy (report only)"
-cargo clippy --release --workspace --all-targets 2>&1 | grep -E "^(warning|error)" | sort | uniq -c | sort -rn | head -20 || true
+step "clippy, every warning an error (SolidCraft's lints: [workspace.lints] in Cargo.toml)"
+cargo clippy --release --workspace --all-targets -- -D warnings
 
 # The tests run shortest first and the gate stops at the first failing group, so a problem shows up in seconds.
 # The regression test checks each part's painting time as CPU time (tests/common/timing.rs), so other work on the
@@ -76,7 +76,7 @@ tests() {
   grep -q "^TIMEOUT" "$log" && fail "tests: $name: a part ran past its time limit (see the TIMEOUT line above)"
   grep -q "^exit 124" "$log.status" && fail "tests: $name took more than $limit s"
   rm -f "$log.status"
-  grep -qE "^test result: FAILED|panicked|^TIMEOUT|error(\[E[0-9]+\])?:" "$log" && fail "tests: $name (see above)"
+  grep -qE "^test result: FAILED|panicked at|^TIMEOUT|error(\[E[0-9]+\])?:" "$log" && fail "tests: $name (see above)"
   grep -q "^test result: ok" "$log" || fail "tests: $name gave no results"
   rm -f "$log"
 }

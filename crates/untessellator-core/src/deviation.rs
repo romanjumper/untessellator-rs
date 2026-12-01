@@ -6,8 +6,8 @@
 //! its surface (or the part's tolerance, Mesh::on_rel); up to DOUBT_DEV (1e-3), or twice the tolerance when that is
 //! more, doubtful; past that likely wrong. A group with no surface (freeform) has none.
 
-use crate::geom::{cmp_f64, V3};
-use crate::mesh::{exact_key, Mesh};
+use crate::geom::{V3, cmp_f64};
+use crate::mesh::{Mesh, exact_key};
 use crate::paint::Painted;
 use std::collections::HashSet;
 

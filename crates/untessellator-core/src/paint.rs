@@ -2,12 +2,12 @@
 //! learned models: seeds in order of how well one simple primitive explains their neighbourhood, each fill typed by
 //! fitting (the simplest primitive that explains the facets round the seed) and grown on its surface.
 
-use crate::fit::{classify, fit_region_as, Fit};
+use crate::fit::{Fit, classify, fit_region_as};
 use crate::geom::*;
-use crate::grow::{connected_piece, crease_component, crease_for, crease_ring, paint_from, sorted, Region};
+use crate::grow::{Region, connected_piece, crease_component, crease_for, crease_ring, paint_from, sorted};
 use crate::mesh::Mesh;
 use crate::par::par_map;
-use crate::supergroup::{adopt_shared, find_supergroups, join_neighbours, vertex_distances, worst_distance, SuperGroup};
+use crate::supergroup::{SuperGroup, adopt_shared, find_supergroups, join_neighbours, vertex_distances, worst_distance};
 use crate::surface::Kind;
 use std::collections::HashMap;
 
@@ -171,11 +171,7 @@ fn quick_distance(q: &Quick, which: usize, c: V3, nt: V3) -> Option<(f64, f64)> 
     // round a radius: w from the axis or centre to the facet
     let round = |w: V3, radius: f64| {
         let y = norm(w);
-        if y > 1e-30 {
-            ((y - radius).abs(), dot(nt, w).abs() / y)
-        } else {
-            (f64::INFINITY, 0.0)
-        }
+        if y > 1e-30 { ((y - radius).abs(), dot(nt, w).abs() / y) } else { (f64::INFINITY, 0.0) }
     };
     match which {
         0 => q.plane.map(|(o, n)| (dot(sub(c, o), n).abs(), dot(nt, n).abs())),
@@ -217,11 +213,7 @@ pub fn coherence_of(t: usize, mesh: &Mesh) -> f64 {
     let ss: f64 = ring.iter().map(|&u| dot(sub(mesh.centroids[u], m), sub(mesh.centroids[u], m))).sum();
     let radius = {
         let r = (ss / nf).sqrt();
-        if r > 0.0 {
-            r
-        } else {
-            1.0
-        }
+        if r > 0.0 { r } else { 1.0 }
     };
     let mut best = f64::INFINITY;
     for which in 0..4 {
@@ -343,12 +335,12 @@ pub fn fill(seed: usize, mesh: &Mesh, taken: &[bool]) -> FillOut {
                 tries.push((Kind::Plane, flat.clone()));
             }
             let near = sorted(&around(seed, mesh, LOCAL_FACETS, FREEFORM_CREASE, taken));
-            if near.len() >= 3 {
-                if let Some(local) = classify(&near, mesh).map(|f| f.kind()) {
-                    if local != kind && !tries.iter().any(|(k, _)| *k == local) {
-                        tries.push((local, around(seed, mesh, LOCAL_FACETS, crease_for(mesh, local), taken)));
-                    }
-                }
+            if near.len() >= 3
+                && let Some(local) = classify(&near, mesh).map(|f| f.kind())
+                && local != kind
+                && !tries.iter().any(|(k, _)| *k == local)
+            {
+                tries.push((local, around(seed, mesh, LOCAL_FACETS, crease_for(mesh, local), taken)));
             }
             for (k, from) in tries {
                 let mut alt = grow_fill(seed, k, mesh, &from, taken);

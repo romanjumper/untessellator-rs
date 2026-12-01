@@ -8,7 +8,7 @@
 //! (a gear's teeth): such copies often lie on one surface of revolution about that axis. Each candidate collects the
 //! groups whose vertices it holds; the candidate holding the most area wins and its groups are taken, then the next.
 
-use crate::fit::{fit_region_as, Fit};
+use crate::fit::{Fit, fit_region_as};
 use crate::geom::*;
 use crate::grow::tolerances;
 use crate::mesh::Mesh;
@@ -312,11 +312,7 @@ pub fn find_supergroups(mesh: &Mesh, groups: &[Group]) -> Vec<SuperGroup> {
                         let tol = on_tol(groups[g].max_deviation, mesh);
                         worst_distance(&groups[g].tris, mesh, &f.surface, tol) <= tol
                     });
-                    if d <= d0 && holds_all && faces_along_coarse(&tris, mesh, &f.surface) {
-                        (f.surface, d)
-                    } else {
-                        (s0, d0)
-                    }
+                    if d <= d0 && holds_all && faces_along_coarse(&tris, mesh, &f.surface) { (f.surface, d) } else { (s0, d0) }
                 }
                 None => (s0, d0),
             }

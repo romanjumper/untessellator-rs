@@ -50,20 +50,12 @@ pub fn write(brep: &Brep, name: &str) -> String {
 }
 
 fn b(v: bool) -> &'static str {
-    if v {
-        ".T."
-    } else {
-        ".F."
-    }
+    if v { ".T." } else { ".F." }
 }
 
 /// A STEP real: always with a decimal point.
 fn r(x: f64) -> String {
-    if x == 0.0 {
-        "0.".into()
-    } else {
-        format!("{x:.15E}")
-    }
+    if x == 0.0 { "0.".into() } else { format!("{x:.15E}") }
 }
 
 #[derive(Default)]

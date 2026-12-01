@@ -1,7 +1,8 @@
 [package]
 name = "untessellator-solidcraft"
 version = "0.2.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/romanjumper/untessellator-rs"
 description = "Untessellator's bridge to SolidCraft: build a STEP solid with solidcraft-cli and read back its measure."
@@ -9,3 +10,6 @@ keywords = ["step", "cad", "solidcraft"]
 categories = ["command-line-utilities"]
 
 [dependencies]
+
+[lints]
+workspace = true

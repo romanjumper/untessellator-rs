@@ -10,7 +10,7 @@
 //! measure: shorter is better.
 
 use crate::geom::*;
-use crate::mesh::{exact_key, Mesh};
+use crate::mesh::{Mesh, exact_key};
 use std::collections::HashMap;
 
 /// The boundary between the groups `owner` paints (facets < 0 belong to none, and border nothing): its vertices'

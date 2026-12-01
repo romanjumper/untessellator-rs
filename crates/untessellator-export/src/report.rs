@@ -164,9 +164,9 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
         painted.joined,
         painted.unpainted
     );
-    let _ = write!(
+    let _ = writeln!(
         s,
-        "  \"types\": {{\"plane\":{},\"cylinder\":{},\"cone\":{},\"sphere\":{},\"torus\":{},\"freeform\":{}}},\n",
+        "  \"types\": {{\"plane\":{},\"cylinder\":{},\"cone\":{},\"sphere\":{},\"torus\":{},\"freeform\":{}}},",
         counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]
     );
     // how smooth the groups' outlines are: total turning, in turns, and their length (the perimeter)
@@ -189,9 +189,9 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
     );
     for (i, g) in painted.groups.iter().enumerate() {
         let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
-        let _ = write!(
+        let _ = writeln!(
             s,
-            "    {{\"id\":{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{},\"supergroup\":{},\"freeform\":{}}}{}\n",
+            "    {{\"id\":{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{},\"supergroup\":{},\"freeform\":{}}}{}",
             g.id,
             esc(&group_name(g)),
             g.kind.map_or("null".to_string(), |k| format!("\"{}\"", k.name())),
@@ -287,8 +287,8 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
         for &t in tris {
             let n = if mesh.degenerate[t] { [0.0, 0.0, 1.0] } else { mesh.normals[t] };
             for _ in 0..3 {
-                for a in 0..3 {
-                    bin.extend_from_slice(&(n[a] as f32).to_le_bytes());
+                for c in n {
+                    bin.extend_from_slice(&(c as f32).to_le_bytes());
                 }
             }
         }
@@ -347,7 +347,7 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
     while json.len() % 4 != 0 {
         json.push(b' ');
     }
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     let total = 12 + 8 + json.len() + 8 + bin.len();
@@ -373,7 +373,7 @@ fn srgb_to_linear(c: f64) -> String {
 
 pub fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut s = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut s = String::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
         let b = [c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)];
         let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;

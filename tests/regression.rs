@@ -370,29 +370,31 @@ fn extended_against_the_baseline() {
     let measured = std::sync::Mutex::new(BTreeMap::new());
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some((_, name)) = parts.get(i) else { break };
-                let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-                let ((row, mesh, painted, dev), seconds) = timing::on_one_thread(|| measure(name, &files_of[name]));
-                drop(watchdog);
-                let mut bad = check_outputs(name, &mesh, &painted, &dev);
-                if let Some(b) = base.get(name.as_str()) {
-                    bad.extend(compare(name, b, &row));
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((_, name)) = parts.get(i) else { break };
+                    let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
+                    let ((row, mesh, painted, dev), seconds) = timing::on_one_thread(|| measure(name, &files_of[name]));
+                    drop(watchdog);
+                    let mut bad = check_outputs(name, &mesh, &painted, &dev);
+                    if let Some(b) = base.get(name.as_str()) {
+                        bad.extend(compare(name, b, &row));
+                    }
+                    for b in &bad {
+                        println!("  REGRESSION {b}");
+                    }
+                    println!(
+                        "{name:<40} {:>6} tris {:>5} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  {:.1} s",
+                        row["triangles"],
+                        row["groups"],
+                        row["worst_rel"],
+                        row["rms_rel"],
+                        100.0 * row["on"],
+                        seconds
+                    );
+                    measured.lock().unwrap().insert(name.clone(), (row, bad, seconds));
                 }
-                for b in &bad {
-                    println!("  REGRESSION {b}");
-                }
-                println!(
-                    "{name:<40} {:>6} tris {:>5} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  {:.1} s",
-                    row["triangles"],
-                    row["groups"],
-                    row["worst_rel"],
-                    row["rms_rel"],
-                    100.0 * row["on"],
-                    seconds
-                );
-                measured.lock().unwrap().insert(name.clone(), (row, bad, seconds));
             });
         }
     });

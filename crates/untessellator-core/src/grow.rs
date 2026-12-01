@@ -1,6 +1,6 @@
 //! Region growing on a fitted surface (js/regionGrow.js): grow, refit, grow again until the region settles.
 
-use crate::fit::{fit_region_as, Fit};
+use crate::fit::{Fit, fit_region_as};
 use crate::geom::*;
 use crate::mesh::Mesh;
 use crate::surface::{Kind, Surface};

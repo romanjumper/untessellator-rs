@@ -119,7 +119,7 @@ run() {
     | grep -vE "^\s*(Compiling|Running|Finished)" || true
   grep -q "^TIMEOUT" "$log" && fail "$name: a part ran past its time limit (see the TIMEOUT line above)"
   grep -q "^exit 124" "$log.status" && fail "$name took more than $limit s"
-  grep -qE "^test result: FAILED|panicked|^TIMEOUT" "$log" && fail "$name (see above; the gallery's table: target/gallery-report.tsv)"
+  grep -qE "^test result: FAILED|panicked at|^TIMEOUT" "$log" && fail "$name (see above; the gallery's table: target/gallery-report.tsv)"
   grep -q "^test result: ok. 1 passed" "$log" || fail "$name: missing test result"
 }
 if [[ -z "${GALLERY_ONLY:-}" ]]; then
