@@ -261,8 +261,14 @@ pub fn solve_scaled<const N: usize>(a: [[f64; N]; N], b: [f64; N]) -> Option<[f6
 
 /// Weighted mean of points.
 pub fn wmean(p: &[V3], w: &[f64], wsum: f64) -> V3 {
+    wmean_by(|i| p[i], w, wsum)
+}
+
+/// wmean of the points q(0), q(1), ... (one per weight), never stored.
+pub fn wmean_by(q: impl Fn(usize) -> V3, w: &[f64], wsum: f64) -> V3 {
     let mut s = [0.0; 3];
-    for (q, &wi) in p.iter().zip(w) {
+    for (i, &wi) in w.iter().enumerate() {
+        let q = q(i);
         s[0] += wi * q[0];
         s[1] += wi * q[1];
         s[2] += wi * q[2];
@@ -272,8 +278,14 @@ pub fn wmean(p: &[V3], w: &[f64], wsum: f64) -> V3 {
 
 /// Weighted covariance about `mean`, as [c00, c01, c02, c11, c12, c22].
 pub fn wcov(p: &[V3], w: &[f64], wsum: f64, mean: V3) -> [f64; 6] {
+    wcov_by(|i| p[i], w, wsum, mean)
+}
+
+/// wcov of the points q(0), q(1), ... (one per weight), never stored.
+pub fn wcov_by(q: impl Fn(usize) -> V3, w: &[f64], wsum: f64, mean: V3) -> [f64; 6] {
     let mut c = [0.0; 6];
-    for (q, &wi) in p.iter().zip(w) {
+    for (i, &wi) in w.iter().enumerate() {
+        let q = q(i);
         let (x, y, z) = (q[0] - mean[0], q[1] - mean[1], q[2] - mean[2]);
         c[0] += wi * x * x;
         c[1] += wi * x * y;

@@ -203,7 +203,7 @@ fn run(
     if html {
         written.push(write(
             "html",
-            export::viewer_html(name, &glb, &report, &painted).as_bytes(),
+            export::viewer_html(name, &glb, &report).as_bytes(),
         )?);
     }
     // the solid: an error (an open mesh) is reported after the rest is written, and fails the run
@@ -222,10 +222,7 @@ fn run(
     }
 
     if !quiet {
-        let mut counts = [0usize; 6];
-        for g in &painted.groups {
-            counts[g.kind.map_or(5, |k| k.rank())] += 1;
-        }
+        let counts = untessellator::paint::type_counts(&painted.groups);
         eprintln!(
             "{} groups in {:.2} s: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} freeform ({}){}",
             painted.groups.len(),

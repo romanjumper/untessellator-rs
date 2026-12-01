@@ -9,39 +9,11 @@ use untessellator::paint::Group;
 use untessellator::supergroup::{find_supergroups, join_neighbours};
 use untessellator::surface::{Kind, Surface};
 
+#[path = "common/shared.rs"]
+mod shared;
+use shared::{grid, pose};
+
 const TAU: f64 = std::f64::consts::TAU;
-
-/// A (u, v) grid on `f`, two triangles per cell, as flat positions.
-fn grid(nu: usize, nv: usize, f: impl Fn(f64, f64) -> V3) -> Vec<f64> {
-    let mut p = Vec::new();
-    for i in 0..nu {
-        for j in 0..nv {
-            let (u0, u1) = (i as f64 / nu as f64, (i + 1) as f64 / nu as f64);
-            let (v0, v1) = (j as f64 / nv as f64, (j + 1) as f64 / nv as f64);
-            let (a, b, c, d) = (f(u0, v0), f(u1, v0), f(u1, v1), f(u0, v1));
-            for q in [a, b, c, a, c, d] {
-                p.extend_from_slice(&q);
-            }
-        }
-    }
-    p
-}
-
-/// A rigid pose off the coordinate axes.
-fn pose(q: V3) -> V3 {
-    let (a, b) = (0.4f64, 0.7f64);
-    let r1 = [
-        q[0],
-        q[1] * a.cos() - q[2] * a.sin(),
-        q[1] * a.sin() + q[2] * a.cos(),
-    ];
-    let r2 = [
-        r1[0] * b.cos() + r1[2] * b.sin(),
-        r1[1],
-        -r1[0] * b.sin() + r1[2] * b.cos(),
-    ];
-    add(r2, [3.0, -2.0, 5.0])
-}
 
 /// The pieces as one mesh, each piece a group fitted as its kind.
 fn painted(pieces: &[(Kind, Vec<f64>)]) -> (Mesh, Vec<Group>) {

@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod hints;
+pub mod shared;
 pub mod timing;
 
 use std::collections::HashMap;

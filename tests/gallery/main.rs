@@ -14,6 +14,8 @@
 
 #[path = "../common/hints.rs"]
 mod hints;
+#[path = "../common/shared.rs"]
+mod shared;
 mod step;
 #[path = "../common/timing.rs"]
 mod timing;
@@ -365,7 +367,7 @@ fn write_page(
     let report = export::report_json(name, mesh, painted, dev, 0.0);
     let glb = export::glb(mesh, painted, dev);
     let cad = export::reference_json(mesh, painted, &reference);
-    let html = export::viewer_html_with(name, &glb, &report, painted, Some(&cad));
+    let html = export::viewer_html_with(name, &glb, &report, Some(&cad));
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     std::fs::write(dir.join(format!("{name}.html")), html).map_err(|e| e.to_string())
 }
@@ -409,26 +411,7 @@ fn read_baseline() -> BTreeMap<String, Row> {
     let Ok(text) = std::fs::read_to_string(baseline_path()) else {
         return BTreeMap::new();
     };
-    let mut lines = text
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty());
-    let header: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
-    assert_eq!(
-        header.get(1..),
-        Some(&COLUMNS[..]),
-        "gallery baseline columns"
-    );
-    lines
-        .map(|l| {
-            let f: Vec<&str> = l.split('\t').collect();
-            let row = COLUMNS
-                .iter()
-                .zip(&f[1..])
-                .map(|(k, v)| (*k, v.parse::<f64>().unwrap()))
-                .collect();
-            (f[0].to_string(), row)
-        })
-        .collect()
+    shared::parse_baseline(&text, &COLUMNS, "gallery baseline")
 }
 
 fn table(rows: &BTreeMap<String, Result<Row, String>>, header: &str) -> String {

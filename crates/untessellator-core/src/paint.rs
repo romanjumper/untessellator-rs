@@ -10,7 +10,7 @@ use crate::grow::{
 use crate::mesh::Mesh;
 use crate::par::par_map;
 use crate::supergroup::{
-    adopt_shared, find_supergroups, join_neighbours, vertex_distances, SuperGroup,
+    adopt_shared, find_supergroups, join_neighbours, vertex_distances, worst_distance, SuperGroup,
 };
 use crate::surface::Kind;
 use std::collections::HashMap;
@@ -196,19 +196,22 @@ fn perpendicular_basis(n: V3) -> (V3, V3) {
 
 /// Unsigned distance and |cos| of a facet (centroid q, normal nt) to each quick fit.
 fn quick_distance(q: &Quick, which: usize, c: V3, nt: V3) -> Option<(f64, f64)> {
+    // round a radius: w from the axis or centre to the facet
+    let round = |w: V3, radius: f64| {
+        let y = norm(w);
+        if y > 1e-30 {
+            ((y - radius).abs(), dot(nt, w).abs() / y)
+        } else {
+            (f64::INFINITY, 0.0)
+        }
+    };
     match which {
         0 => q
             .plane
             .map(|(o, n)| (dot(sub(c, o), n).abs(), dot(nt, n).abs())),
         1 => q.cylinder.map(|(axis, center, radius)| {
             let v = sub(c, center);
-            let w = sub(v, scale(axis, dot(v, axis)));
-            let y = norm(w);
-            if y > 1e-30 {
-                ((y - radius).abs(), dot(nt, w).abs() / y)
-            } else {
-                (f64::INFINITY, 0.0)
-            }
+            round(sub(v, scale(axis, dot(v, axis))), radius)
         }),
         2 => q.cone.map(|(axis, apex, sin, cos)| {
             let v = sub(c, apex);
@@ -222,15 +225,9 @@ fn quick_distance(q: &Quick, which: usize, c: V3, nt: V3) -> Option<(f64, f64)> 
             let nrm = sub(scale(w, cos / y), scale(axis, sin * sg));
             ((y * cos - al.abs() * sin).abs(), dot(nt, nrm).abs())
         }),
-        _ => q.sphere.map(|(center, radius)| {
-            let w = sub(c, center);
-            let y = norm(w);
-            if y > 1e-30 {
-                ((y - radius).abs(), dot(nt, w).abs() / y)
-            } else {
-                (f64::INFINITY, 0.0)
-            }
-        }),
+        _ => q
+            .sphere
+            .map(|(center, radius)| round(sub(c, center), radius)),
     }
 }
 
@@ -355,9 +352,7 @@ fn holds_click(seed: usize, region: &Region, kind: Kind, mesh: &Mesh, flat: &Reg
     mine.push(seed);
     mine.sort_unstable();
     mine.dedup();
-    let worst = vertex_distances(&mine, mesh, &fit.surface)
-        .into_iter()
-        .fold(0.0, f64::max);
+    let worst = worst_distance(&mine, mesh, &fit.surface, f64::INFINITY);
     worst <= (3.0 * p90).max(EXACT_TYPE_BAR * mesh.diagonal)
 }
 
@@ -367,19 +362,13 @@ fn on_plane_of(seed: usize, flat: &Region, region: &Region, mesh: &Mesh) -> Regi
     let Some(fit) = fit_region_as(Kind::Plane, &flat_list, mesh) else {
         return region.clone();
     };
-    let spread = vertex_distances(&flat_list, mesh, &fit.surface)
-        .into_iter()
-        .fold(0.0, f64::max);
+    let spread = worst_distance(&flat_list, mesh, &fit.surface, f64::INFINITY);
     let tol = (EXACT_TYPE_BAR * mesh.diagonal).max(3.0 * spread);
     let mut on: Region = region
         .iter()
         .copied()
         .filter(|&t| {
-            flat.contains(&t)
-                || vertex_distances(&[t], mesh, &fit.surface)
-                    .into_iter()
-                    .fold(0.0, f64::max)
-                    <= tol
+            flat.contains(&t) || worst_distance(&[t], mesh, &fit.surface, f64::INFINITY) <= tol
         })
         .collect();
     on.insert(seed);
@@ -397,7 +386,7 @@ pub fn fill(seed: usize, mesh: &Mesh, taken: &[bool]) -> FillOut {
         if r.len() < 3 {
             break;
         }
-        if let Some(f) = classify(&r, mesh).fit {
+        if let Some(f) = classify(&r, mesh) {
             kind = Some(f.kind());
             start = r.into_iter().collect();
             break;
@@ -426,7 +415,7 @@ pub fn fill(seed: usize, mesh: &Mesh, taken: &[bool]) -> FillOut {
             }
             let near = sorted(&around(seed, mesh, LOCAL_FACETS, FREEFORM_CREASE, taken));
             if near.len() >= 3 {
-                if let Some(local) = classify(&near, mesh).fit.map(|f| f.kind()) {
+                if let Some(local) = classify(&near, mesh).map(|f| f.kind()) {
                     if local != kind && !tries.iter().any(|(k, _)| *k == local) {
                         tries.push((
                             local,
@@ -629,9 +618,7 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
         let (kind, typed_by) = type_final_group(tris, mesh, *painted);
         let fit = kind.and_then(|k| fit_region_as(k, tris, mesh));
         let max_deviation = fit.map_or(f64::NAN, |f| {
-            vertex_distances(tris, mesh, &f.surface)
-                .into_iter()
-                .fold(0.0, f64::max)
+            worst_distance(tris, mesh, &f.surface, f64::INFINITY)
         });
         (kind, typed_by, fit, max_deviation)
     });
@@ -743,6 +730,15 @@ fn mark_freeform(mesh: &Mesh, groups: &mut [Group]) {
     }
 }
 
+/// How many groups of each type: plane, cylinder, cone, sphere, torus, then untyped.
+pub fn type_counts(groups: &[Group]) -> [usize; 6] {
+    let mut counts = [0usize; 6];
+    for g in groups {
+        counts[g.kind.map_or(5, |k| k.rank())] += 1;
+    }
+    counts
+}
+
 /// The type a finished group exports as (paintCore.typeFinalGroup): the classifier's type replaces the painted one only
 /// when it fits every vertex within EXACT_TYPE_BAR x the diagonal, on at least 3 x its degrees of freedom vertices; an
 /// untyped group takes the classifier's type; one or two facets painted curved become a plane when they are flat.
@@ -757,16 +753,14 @@ pub fn type_final_group(
             return keep;
         }
         if let Some(plane) = fit_region_as(Kind::Plane, tris, mesh) {
-            let d = vertex_distances(tris, mesh, &plane.surface)
-                .into_iter()
-                .fold(0.0, f64::max);
+            let d = worst_distance(tris, mesh, &plane.surface, f64::INFINITY);
             if d <= 5e-4 * mesh.diagonal {
                 return (Some(Kind::Plane), "small flat");
             }
         }
         return keep;
     }
-    let Some(c) = classify(tris, mesh).fit else {
+    let Some(c) = classify(tris, mesh) else {
         return keep;
     };
     let Some(p) = painted else {

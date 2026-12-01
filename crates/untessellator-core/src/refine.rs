@@ -45,6 +45,17 @@ fn holds_facet(g: &Group, t: usize, mesh: &Mesh, near: f64) -> bool {
         && (0..3).all(|k| s.distance(mesh.corner(t, k)) <= near)
 }
 
+/// The groups but the empty ones, numbered in order, with `owner` following.
+fn renumber(groups: &mut Vec<Group>, owner: &mut [i64]) {
+    groups.retain(|g| !g.tris.is_empty());
+    for (id, g) in groups.iter_mut().enumerate() {
+        g.id = id;
+        for &t in &g.tris {
+            owner[t] = id as i64;
+        }
+    }
+}
+
 /// A group has a surface: an analytic fit, or a fitted freeform surface.
 fn has_surface(g: &Group) -> bool {
     g.fit.is_some() || g.freeform.as_ref().is_some_and(|f| f.surface.is_some())
@@ -187,13 +198,7 @@ pub fn give_back(
         hand_over(mesh, &mut groups, owner, &give);
         refined += 1;
     }
-    groups.retain(|g| !g.tris.is_empty());
-    for (id, g) in groups.iter_mut().enumerate() {
-        g.id = id;
-        for &t in &g.tris {
-            owner[t] = id as i64;
-        }
-    }
+    renumber(&mut groups, owner);
     (groups, refined)
 }
 
@@ -249,13 +254,7 @@ pub fn adopt_slivers(
         }
         adopted += 1;
     }
-    groups.retain(|g| !g.tris.is_empty());
-    for (id, g) in groups.iter_mut().enumerate() {
-        g.id = id;
-        for &t in &g.tris {
-            owner[t] = id as i64;
-        }
-    }
+    renumber(&mut groups, owner);
     (groups, adopted)
 }
 
@@ -1054,14 +1053,8 @@ pub fn regrow_freeform(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
     for g in out.iter_mut() {
         g.tris.retain(|&t| owner[t] != -2);
     }
-    out.retain(|g| !g.tris.is_empty());
     out.extend(new_groups);
-    for (id, g) in out.iter_mut().enumerate() {
-        g.id = id;
-        for &t in &g.tris {
-            owner[t] = id as i64;
-        }
-    }
+    renumber(&mut out, owner);
     (out, regrown)
 }
 

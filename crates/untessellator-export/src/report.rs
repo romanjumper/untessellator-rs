@@ -187,10 +187,7 @@ pub fn report_json(
     dev: &Deviation,
     secs: f64,
 ) -> String {
-    let mut counts = [0usize; 6];
-    for g in &painted.groups {
-        counts[g.kind.map_or(5, |k| k.rank())] += 1;
-    }
+    let counts = untessellator_core::paint::type_counts(&painted.groups);
     let mut s = String::new();
     let _ = write!(
         s,
@@ -671,49 +668,24 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
     )
 }
 
-pub fn viewer_html(title: &str, glb: &[u8], report: &str, painted: &Painted) -> String {
-    viewer_html_with(title, glb, report, painted, None)
+pub fn viewer_html(title: &str, glb: &[u8], report: &str) -> String {
+    viewer_html_with(title, glb, report, None)
 }
 
 /// The viewer, with the CAD view when a reference (reference_json) is given.
-pub fn viewer_html_with(
-    title: &str,
-    glb: &[u8],
-    report: &str,
-    painted: &Painted,
-    reference: Option<&str>,
-) -> String {
-    let mut type_colors: Vec<String> = [
-        Some(Kind::Plane),
-        Some(Kind::Cylinder),
-        Some(Kind::Cone),
-        Some(Kind::Sphere),
-        Some(Kind::Torus),
-        None,
-    ]
-    .iter()
-    .map(|k| {
-        let c = type_rgb(*k);
-        format!(
-            "\"{}\":[{:.3},{:.3},{:.3}]",
-            k.map_or("freeform", |k| k.name()),
-            c[0],
-            c[1],
-            c[2]
+pub fn viewer_html_with(title: &str, glb: &[u8], report: &str, reference: Option<&str>) -> String {
+    let type_colors: Vec<String> = Kind::ALL
+        .iter()
+        .map(|&k| Some(k))
+        .chain([None])
+        .map(|k| (k.map_or("freeform", |k| k.name()), type_rgb(k)))
+        .chain(
+            FreeformKind::ALL
+                .into_iter()
+                .map(|k| (k.name(), freeform_rgb(k))),
         )
-    })
-    .collect();
-    for k in FreeformKind::ALL {
-        let c = freeform_rgb(k);
-        type_colors.push(format!(
-            "\"{}\":[{:.3},{:.3},{:.3}]",
-            k.name(),
-            c[0],
-            c[1],
-            c[2]
-        ));
-    }
-    let _ = painted;
+        .map(|(n, c)| format!("\"{n}\":[{:.3},{:.3},{:.3}]", c[0], c[1], c[2]))
+        .collect();
     VIEWER
         .replace("__TITLE__", &esc_html(title))
         .replace("__GLB__", &base64(glb))

@@ -59,6 +59,8 @@ pub struct Gather {
     pub vp: Vec<V3>,
     pub vw: Vec<f64>,
     pub vwsum: f64,
+    /// The positional sample's weighted centre (positional): every fit of the region starts from it.
+    pmean: V3,
     /// Median |k1| over the region: the torus fitter's tube-radius hint.
     pub kmajor: Option<f64>,
     /// What a cone fit needs whatever the axis: found once.
@@ -106,6 +108,11 @@ pub fn gather(tris: &[usize], mesh: &Mesh) -> Gather {
     } else {
         None
     };
+    let pmean = if vp.is_empty() {
+        wmean(&p, &w, wsum)
+    } else {
+        wmean(&vp, &vw, vwsum)
+    };
     Gather {
         n,
         p,
@@ -115,6 +122,7 @@ pub fn gather(tris: &[usize], mesh: &Mesh) -> Gather {
         vp,
         vw,
         vwsum,
+        pmean,
         kmajor,
         cone: Default::default(),
     }
@@ -149,7 +157,7 @@ fn positional(g: &Gather) -> Pos<'_> {
 
 fn fit_plane(g: &Gather) -> Fit {
     let pos = positional(g);
-    let origin = wmean(pos.p, pos.w, pos.wsum);
+    let origin = g.pmean;
     let (_, vectors) = eigen3(wcov(pos.p, pos.w, pos.wsum, origin));
     let mut normal = vectors[0];
     let mean_n = wmean(&g.nn, &g.w, g.wsum);
@@ -166,7 +174,7 @@ fn fit_plane(g: &Gather) -> Fit {
 
 fn fit_cylinder(g: &Gather, axis: V3) -> Option<Fit> {
     let pos = positional(g);
-    let origin = wmean(pos.p, pos.w, pos.wsum);
+    let origin = g.pmean;
     let xh = perp(axis);
     let yh = normalize(cross(axis, xh));
     let mut a = [[0.0; 3]; 3];
@@ -236,9 +244,10 @@ const MAX_HALF: f64 = 1.5533; // 89 degrees
 /// furthest from its mean on 8 facets or more. It depends on the axis alone, so the axis search ranks a candidate
 /// by it before fitting the cone (refine_axis).
 fn axis_spread(g: &Gather, ax: V3) -> f64 {
+    let along: Vec<f64> = g.nn.iter().map(|&n| dot(n, ax)).collect();
     let (mut sd, mut sdd) = (0.0, 0.0);
     for i in 0..g.n {
-        let a = dot(g.nn[i], ax);
+        let a = along[i];
         sd += g.w[i] * a;
         sdd += g.w[i] * a * a;
     }
@@ -249,7 +258,7 @@ fn axis_spread(g: &Gather, ax: V3) -> f64 {
     // the `keep` nearest the mean (ties in index order), summed in index order
     let mean = sd / g.wsum;
     let keep = 4usize.max((g.n as f64 * (1.0 - TRIM_FRACTION)).floor() as usize);
-    let off = |i: usize| (dot(g.nn[i], ax) - mean).abs();
+    let off = |i: usize| (along[i] - mean).abs();
     let mut offs: Vec<f64> = (0..g.n).map(off).collect();
     let last = *offs.select_nth_unstable_by(keep - 1, f64::total_cmp).1;
     let mut ties = keep - offs[..keep].iter().filter(|&&o| o < last).count();
@@ -262,7 +271,7 @@ fn axis_spread(g: &Gather, ax: V3) -> f64 {
         if o == last {
             ties -= 1;
         }
-        let a = dot(g.nn[i], ax);
+        let a = along[i];
         tw += g.w[i];
         ts += g.w[i] * a;
         tss += g.w[i] * a * a;
@@ -286,7 +295,7 @@ struct ConeBase {
 
 fn cone_base(g: &Gather) -> ConeBase {
     let pos = positional(g);
-    let origin = wmean(pos.p, pos.w, pos.wsum);
+    let origin = g.pmean;
     let plane_apex = cone_apex_from_planes(g);
     let mut concur = f64::INFINITY;
     if let Some(pa) = plane_apex {
@@ -490,11 +499,9 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
         return None;
     }
     let probe = |r: f64, sgn: f64| -> Probe {
-        let q: Vec<V3> = (0..g.n)
-            .map(|i| sub(g.p[i], scale(g.nn[i], sgn * r)))
-            .collect();
-        let m = wmean(&q, &g.w, g.wsum);
-        let (values, vectors) = eigen3(wcov(&q, &g.w, g.wsum, m));
+        let q = |i: usize| sub(g.p[i], scale(g.nn[i], sgn * r));
+        let m = wmean_by(q, &g.w, g.wsum);
+        let (values, vectors) = eigen3(wcov_by(q, &g.w, g.wsum, m));
         Probe {
             planar: values[0].max(0.0).sqrt(),
             axis: vectors[0],
@@ -679,7 +686,7 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
     }
     let mut all: Vec<Fit> = fit.into_iter().collect();
     all.extend(starts);
-    refine_best(g, &pos, all, Kind::Torus, false).or(fit)
+    refine_best(g, &pos, all, false).or(fit)
 }
 
 fn fit_sphere(g: &Gather) -> Option<Fit> {
@@ -912,11 +919,7 @@ fn robust_fit(
     let wn: Vec<f64> = pos.w.iter().map(|w| w / pos.wsum).collect();
     let mut d = vec![0.0; n];
     let floor = 1e-12 * ext;
-    let scale_of = |d: &[f64]| {
-        let mut a: Vec<f64> = d.iter().map(|v| v.abs()).collect();
-        a.sort_by(|p, q| p.partial_cmp(q).unwrap());
-        (1.4826 * a[a.len() / 2]).max(floor)
-    };
+    let scale_of = |d: &[f64]| mad_of(d).max(floor);
     dist(&x0, &mut d);
     if !d.iter().all(|v| v.is_finite()) {
         return None;
@@ -1236,6 +1239,11 @@ fn radial_unit(q: V3, o: V3, a: V3) -> V3 {
     }
 }
 
+/// The largest coordinate, in absolute value.
+fn max_abs(p: &[V3]) -> f64 {
+    p.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()))
+}
+
 fn mad_of(a: &[f64]) -> f64 {
     if a.is_empty() {
         return f64::INFINITY;
@@ -1247,7 +1255,7 @@ fn mad_of(a: &[f64]) -> f64 {
 
 /// Refine each start (best-looking first, one per axis when `dedupe`) and keep the candidate that explains the
 /// vertices' positions and the facets' normals best, each in units of its own robust scale.
-fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, _kind: Kind, dedupe: bool) -> Option<Fit> {
+fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, dedupe: bool) -> Option<Fit> {
     let (_, ext) = extent_of(pos);
     let mut ordered: Vec<(f64, usize, Fit)> = starts
         .into_iter()
@@ -1288,12 +1296,7 @@ fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, _kind: Kind, dedupe: boo
     if cands.len() <= 1 {
         return cands.into_iter().next().map(|c| c.0);
     }
-    let mut big = 0.0f64;
-    for q in pos.p {
-        for v in q {
-            big = big.max(v.abs());
-        }
-    }
+    let big = max_abs(pos.p);
     let quantum = 6e-8 * big;
     let edge = (2.0 * g.wsum / g.n as f64).sqrt();
     let (mut sp, mut sn) = (f64::INFINITY, f64::INFINITY);
@@ -1363,8 +1366,7 @@ fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
     let mut it = 0;
     while it < 80 && step > 1e-7 {
         it += 1;
-        let t1 = perp(axis);
-        let t2 = normalize(cross(axis, t1));
+        let (t1, t2) = tangent_frame(axis);
         let mut improved = false;
         for (du, dv) in [
             (1.0, 0.0),
@@ -1408,7 +1410,9 @@ fn extent(g: &Gather) -> f64 {
 
 /// Fit `tris` as `kind`; None when the region cannot be fitted as one.
 pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
-    mesh.fits.fit(kind, tris, || fit_uncached(kind, tris, mesh))
+    memo(&mesh.fits.fits, (kind, tris.to_vec()), || {
+        fit_uncached(kind, tris, mesh)
+    })
 }
 
 fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
@@ -1423,10 +1427,11 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
             let base = fit_plane(&g);
             let mut starts = vec![base];
             starts.extend(plane_starts(&g, 8));
-            Some(refine_best(&g, &pos, starts, kind, true).unwrap_or(base))
+            Some(refine_best(&g, &pos, starts, true).unwrap_or(base))
         }
-        Kind::Sphere => fit_sphere(&g)
-            .map(|base| refine_best(&g, &pos, vec![base], kind, false).unwrap_or(base)),
+        Kind::Sphere => {
+            fit_sphere(&g).map(|base| refine_best(&g, &pos, vec![base], false).unwrap_or(base))
+        }
         Kind::Torus => fit_torus(&g),
         Kind::Cylinder | Kind::Cone => {
             let mut best: Option<Fit> = None;
@@ -1450,7 +1455,7 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
                 found.sort_by(|a, c| axis_cost(Some(a)).partial_cmp(&axis_cost(Some(c))).unwrap());
                 let mut starts = vec![b];
                 starts.extend(found);
-                refine_best(&g, &pos, starts, kind, true).unwrap_or(b)
+                refine_best(&g, &pos, starts, true).unwrap_or(b)
             })
         }
     }?;
@@ -1462,26 +1467,19 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
 
 /// The simplest primitive explaining a region: plane, cylinder, cone, sphere, torus in that order, the first within
 /// `TOL` of the region's extent and within 4x the best fit's residual; None (freeform) past `MAX_TOL`.
-#[derive(Clone)]
-pub struct Classified {
-    pub fit: Option<Fit>,
-    pub candidates: Vec<Fit>,
-}
-
 const TOL: f64 = 0.01;
 const MAX_TOL: f64 = 0.05;
 
-pub fn classify(tris: &[usize], mesh: &Mesh) -> Classified {
-    mesh.fits.classify(tris, || classify_uncached(tris, mesh))
+pub fn classify(tris: &[usize], mesh: &Mesh) -> Option<Fit> {
+    memo(&mesh.fits.classes, tris.to_vec(), || {
+        classify_uncached(tris, mesh)
+    })
 }
 
-fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Classified {
+fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Option<Fit> {
     let g = gather(tris, mesh);
     if g.n < 3 || g.wsum <= 0.0 {
-        return Classified {
-            fit: None,
-            candidates: vec![],
-        };
+        return None;
     }
     let ext = extent(&g);
     let mean_n = wmean(&g.nn, &g.w, g.wsum);
@@ -1500,52 +1498,38 @@ fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Classified {
         axes.push(vectors[1]);
     }
     // the four simpler primitives are fitted independently: in parallel, kept in this order
+    // the plane, sphere and torus are fitted as fit_region_as fits them: shared through the cache
     let mut fitted = par_map(4, |which| match which {
-        0 => {
-            let plane = fit_plane(&g);
-            let mut starts = vec![plane];
-            starts.extend(plane_starts(&g, 8));
-            Some(refine_best(&g, &pos, starts, Kind::Plane, true).unwrap_or(plane))
-        }
+        0 => fit_region_as(Kind::Plane, tris, mesh),
         1 => {
             let cyls = axes.iter().filter_map(|&ax| fit_cylinder(&g, ax)).collect();
-            refine_best(&g, &pos, cyls, Kind::Cylinder, true)
+            refine_best(&g, &pos, cyls, true)
         }
         2 => {
             let cones = axes
                 .iter()
                 .filter_map(|&ax| fit_cone(&g, ax, None))
                 .collect();
-            refine_best(&g, &pos, cones, Kind::Cone, true)
+            refine_best(&g, &pos, cones, true)
         }
-        _ => {
-            fit_sphere(&g).map(|s| refine_best(&g, &pos, vec![s], Kind::Sphere, false).unwrap_or(s))
-        }
+        _ => fit_region_as(Kind::Sphere, tris, mesh),
     });
     // the torus (the slowest fit) only when it can matter: when a simpler primitive is within TOL and at the floor
     // of best_residual (the coordinates' quantum, below), the torus cannot lower best_residual, so which simpler
     // primitives are acceptable does not depend on it, one of them is, and the torus ranks last
-    let mut big = 0.0f64;
-    for q in pos.p {
-        for v in q {
-            big = big.max(v.abs());
-        }
-    }
+    let big = max_abs(pos.p);
     let settled = fitted
         .iter()
         .flatten()
         .any(|f| f.residual.is_finite() && f.residual <= 6e-8 * big && f.residual / ext <= TOL);
     if !settled {
-        fitted.push(fit_torus(&g));
+        fitted.push(fit_region_as(Kind::Torus, tris, mesh));
     }
     for f in fitted {
         push(f);
     }
     if candidates.is_empty() {
-        return Classified {
-            fit: None,
-            candidates,
-        };
+        return None;
     }
     for c in candidates.iter_mut() {
         c.rel_residual = c.residual / ext;
@@ -1572,8 +1556,7 @@ fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Classified {
             .min_by(|a, b| a.rel_residual.partial_cmp(&b.rel_residual).unwrap())
             .unwrap()
     });
-    let fit = (best.rel_residual <= MAX_TOL).then_some(best);
-    Classified { fit, candidates }
+    (best.rel_residual <= MAX_TOL).then_some(best)
 }
 
 /// The fits already made on a mesh, by type and facets (in order): painting fits the same facets again and again (a
@@ -1581,29 +1564,19 @@ fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Classified {
 #[derive(Default)]
 pub struct Cache {
     fits: Mutex<HashMap<(Kind, Vec<usize>), Option<Fit>>>,
-    classes: Mutex<HashMap<Vec<usize>, Classified>>,
+    classes: Mutex<HashMap<Vec<usize>, Option<Fit>>>,
 }
 
-impl Cache {
-    fn fit(&self, kind: Kind, tris: &[usize], make: impl FnOnce() -> Option<Fit>) -> Option<Fit> {
-        let key = (kind, tris.to_vec());
-        if let Some(f) = self.fits.lock().unwrap().get(&key) {
-            return *f;
-        }
-        let f = make();
-        self.fits.lock().unwrap().insert(key, f);
-        f
+/// The fit `map` holds for `key`, made and kept when it has none.
+fn memo<K: std::hash::Hash + Eq>(
+    map: &Mutex<HashMap<K, Option<Fit>>>,
+    key: K,
+    make: impl FnOnce() -> Option<Fit>,
+) -> Option<Fit> {
+    if let Some(f) = map.lock().unwrap().get(&key) {
+        return *f;
     }
-
-    fn classify(&self, tris: &[usize], make: impl FnOnce() -> Classified) -> Classified {
-        if let Some(c) = self.classes.lock().unwrap().get(tris) {
-            return c.clone();
-        }
-        let c = make();
-        self.classes
-            .lock()
-            .unwrap()
-            .insert(tris.to_vec(), c.clone());
-        c
-    }
+    let f = make();
+    map.lock().unwrap().insert(key, f);
+    f
 }

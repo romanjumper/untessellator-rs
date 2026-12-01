@@ -175,34 +175,8 @@ impl BSpline2 {
             let c = self.eval(t);
             (c[0] - q[0]).powi(2) + (c[1] - q[1]).powi(2)
         };
-        let samples = 16 * self.points.len();
-        let mut best = (0.0, d2(0.0));
-        for i in 1..=samples {
-            let t = i as f64 / samples as f64;
-            let d = d2(t);
-            if d < best.1 {
-                best = (t, d);
-            }
-        }
-        let h = 1e-6;
-        let mut t = best.0;
-        for _ in 0..12 {
-            let (a, b, c) = (d2((t - h).max(0.0)), d2(t), d2((t + h).min(1.0)));
-            let (g, k) = ((c - a) / (2.0 * h), (c - 2.0 * b + a) / (h * h));
-            if !(k > 0.0) {
-                break;
-            }
-            let next = (t - g / k).clamp(0.0, 1.0);
-            if (next - t).abs() < 1e-14 {
-                t = next;
-                break;
-            }
-            t = next;
-        }
-        if d2(t) > best.1 {
-            t = best.0;
-        }
-        (t, d2(t).sqrt())
+        let (t, d) = minimise(d2, 16 * self.points.len());
+        (t, d.sqrt())
     }
 }
 
@@ -497,16 +471,7 @@ pub struct Freeform {
 fn least_squares(pts: &[[f64; 2]], t: &[f64], n: usize) -> Option<BSpline2> {
     let m = pts.len() - 1;
     let p = DEGREE.min(n - 1);
-    let mut knots = vec![0.0; p + 1];
-    if n > p + 1 {
-        let d = (m + 1) as f64 / (n - p) as f64;
-        for j in 1..(n - p) {
-            let i = (j as f64 * d).floor() as usize;
-            let a = j as f64 * d - i as f64;
-            knots.push((1.0 - a) * t[i - 1] + a * t[i.min(m)]);
-        }
-    }
-    knots.extend(std::iter::repeat_n(1.0, p + 1));
+    let knots = averaged_knots(t, n, p);
     let mut curve = BSpline2 {
         degree: p,
         knots,
@@ -805,19 +770,19 @@ fn fit_curve3(pts: &[V3], t: &[f64], n: usize, knots: &[f64]) -> Option<(BSpline
     };
     c.points[0] = pts[0];
     c.points[n - 1] = pts[m];
+    // the parameter of the curve's nearest point to q, and its squared distance
+    let nearest = |c: &BSpline3, q: V3| {
+        minimise(
+            |s| {
+                let e = sub(c.eval(s), q);
+                dot(e, e)
+            },
+            16 * n,
+        )
+    };
     let worst = |c: &BSpline3| {
         pts.iter()
-            .map(|&q| {
-                minimise(
-                    |s| {
-                        let e = sub(c.eval(s), q);
-                        dot(e, e)
-                    },
-                    16 * n,
-                )
-                .1
-                .sqrt()
-            })
+            .map(|&q| nearest(c, q).1.sqrt())
             .fold(0.0, f64::max)
     };
     let mut tt = t.to_vec();
@@ -866,14 +831,7 @@ fn fit_curve3(pts: &[V3], t: &[f64], n: usize, knots: &[f64]) -> Option<(BSpline
             break;
         }
         for (i, q) in pts.iter().enumerate().take(m).skip(1) {
-            tt[i] = minimise(
-                |s| {
-                    let e = sub(c.eval(s), *q);
-                    dot(e, e)
-                },
-                16 * n,
-            )
-            .0;
+            tt[i] = nearest(&c, *q).0;
         }
         if tt.windows(2).any(|w| w[1] <= w[0]) {
             break;

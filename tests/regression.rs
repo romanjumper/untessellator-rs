@@ -68,10 +68,7 @@ fn measure(name: &str, path: &Path) -> (Row, Mesh, Painted, Deviation) {
     hints::apply(&hints::read(&root().join("ci/hints.tsv")), name, &mut mesh);
     let painted = paint::auto_paint(&mesh, &mut |_, _| {});
     let dev = deviation::measure(&mesh, &painted);
-    let mut counts = [0usize; 6];
-    for g in &painted.groups {
-        counts[g.kind.map_or(5, |k| k.rank())] += 1;
-    }
+    let counts = untessellator::paint::type_counts(&painted.groups);
     let mut row = Row::new();
     row.insert("triangles", mesh.count as f64);
     row.insert("groups", painted.groups.len() as f64);
@@ -209,7 +206,7 @@ fn check_outputs(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation) ->
             bad.push(format!("{name}: GLB BIN chunk is wrong"));
         }
     }
-    let html = export::viewer_html(name, &glb, &report, painted);
+    let html = export::viewer_html(name, &glb, &report);
     if html.contains("__TITLE__")
         || html.contains("__GLB__")
         || html.contains("__REPORT__")
@@ -231,22 +228,7 @@ fn baseline_path() -> PathBuf {
 fn read_baseline(path: &Path) -> BTreeMap<String, Row> {
     let text = std::fs::read_to_string(path)
         .unwrap_or_else(|_| panic!("{} (create it with UPDATE_BASELINE=1)", path.display()));
-    let mut lines = text
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty());
-    let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
-    assert_eq!(&header[1..], &COLUMNS[..], "baseline columns");
-    lines
-        .map(|l| {
-            let f: Vec<&str> = l.split('\t').collect();
-            let row = COLUMNS
-                .iter()
-                .zip(&f[1..])
-                .map(|(k, v)| (*k, v.parse::<f64>().unwrap()))
-                .collect();
-            (f[0].to_string(), row)
-        })
-        .collect()
+    common::shared::parse_baseline(&text, &COLUMNS, "baseline")
 }
 
 const BASELINE_HEADER: &str =
