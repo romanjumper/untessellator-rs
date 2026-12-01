@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "untessellator"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rayon",
  "untessellator-core",
@@ -65,18 +65,18 @@ dependencies = [
 
 [[package]]
 name = "untessellator-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rayon",
 ]
 
 [[package]]
 name = "untessellator-export"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "untessellator-core",
 ]
 
 [[package]]
 name = "untessellator-solidcraft"
-version = "0.2.0"
+version = "0.3.0"
