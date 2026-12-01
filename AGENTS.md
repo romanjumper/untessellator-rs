@@ -53,14 +53,15 @@ are printed as soon as it is painted, so a problem shows up early: stop a run as
 ## Processing time is gated
 
 Every part's painting time is checked against the time recorded for it on this machine (`ci/timing.tsv`,
-`ci/extended-timing.tsv`, `ci/gallery-timing.tsv`; `tests/common/timing.rs`):
+`ci/extended-timing.tsv`, `ci/gallery-timing.tsv`; `tests/common/timing.rs`). The time is CPU time: each part paints
+on a thread of its own and is charged that thread's CPU clock, so other work on the machine does not count:
 - a part fails when it takes more than 2x its recorded time + 2 s, and a set when its total takes more than 1.25x
   its recorded total + 5 s;
 - a watchdog stops the whole run (a `TIMEOUT:` line, exit code 124) when a part runs past 5x its time + 30 s (30
   minutes with no time), and the CI scripts put a `timeout` on every test step and the CLI step.
 
 The times are each machine's own, so they are not in git (`.gitignore`). Before testing on a machine, record them
-from the code as committed, with nothing else running: `UPDATE_TIMING=1 cargo test --release --test regression`
+from the code as committed: `UPDATE_TIMING=1 cargo test --release --test regression`
 and `UPDATE_TIMING=1 ci/deep-check.sh`. With none recorded nothing is failed for time. CI runners check no time
 (`CI` set, or `UNTESSELLATOR_TIMING=off`, as `.github/workflows/ci.yml` sets).
 

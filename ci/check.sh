@@ -56,8 +56,8 @@ step "clippy (report only)"
 cargo clippy --release --workspace --all-targets 2>&1 | grep -E "^(warning|error)" | sort | uniq -c | sort -rn | head -20 || true
 
 # The tests run shortest first and the gate stops at the first failing group, so a problem shows up in seconds.
-# Nothing else runs meanwhile: the regression test checks each part's painting time (tests/common/timing.rs), and
-# `timeout` stops a group that hangs.
+# The regression test checks each part's painting time as CPU time (tests/common/timing.rs), so other work on the
+# machine does not count, and `timeout` stops a group that hangs.
 tests() {
   local name=$1 limit=$2; shift 2
   step "tests: $name"

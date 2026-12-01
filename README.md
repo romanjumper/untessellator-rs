@@ -270,7 +270,8 @@ warnings as errors, the library built for WebAssembly (`wasm32-unknown-unknown`,
 them) with SampleBracket painted under Node's WASI exactly as natively (`examples/paint_summary.rs`), and the tests, including `tests/regression.rs`. That test compares every part's group counts,
 deviation and truth scores against `ci/baseline.tsv`, and fails on anything worse or any changed count. The
 tests run shortest first and the script stops at the first failing group. On your own machine every part's painting
-time is checked too (`tests/common/timing.rs`): a part more than twice as slow, or a set more than a quarter
+time is checked too (`tests/common/timing.rs`), as CPU time (each part paints on a thread of its own and is charged
+that thread's CPU clock, so other work on the machine does not count): a part more than twice as slow, or a set more than a quarter
 slower, fails, and a watchdog stops a part that hangs. The times are each machine's own and not in git: record
 them once before testing (`UPDATE_TIMING=1 cargo test --release --test regression`, and
 `UPDATE_TIMING=1 ci/deep-check.sh` for the deep sets) into `ci/timing.tsv`, `ci/extended-timing.tsv` and

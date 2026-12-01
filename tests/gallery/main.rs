@@ -596,9 +596,7 @@ fn gallery_against_the_baseline() {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some((_, name)) = parts.get(i) else { break };
                 let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-                let t = std::time::Instant::now();
-                let r = run_part(&dir.join(name), &hints);
-                let seconds = t.elapsed().as_secs_f64();
+                let (r, seconds) = timing::on_one_thread(|| run_part(&dir.join(name), &hints));
                 drop(watchdog);
                 let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                 if let (Ok(row), Some(b), false) = (&r, base.get(name), updating) {

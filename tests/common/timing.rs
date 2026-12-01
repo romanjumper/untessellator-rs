@@ -7,6 +7,9 @@
 //! - A watchdog stops the whole run (exit code 124, a `TIMEOUT:` line) when a part runs past HANG x its recorded
 //!   time + HANG_SLACK, or UNKNOWN seconds for a part with no recorded time.
 //! - Parts run shortest first (by recorded time, else by file size), so a problem shows up early.
+//! - A part's time is CPU time (on_one_thread): it paints on a thread of its own and is charged that thread's CPU
+//!   clock, so what else the machine runs (another build, the other parts) does not count. The watchdog alone keeps
+//!   to the wall clock, to stop a part that hangs without working.
 //!
 //! The times are this machine's and stay on it (the files are not in git): record them with UPDATE_TIMING=1 before
 //! testing on a machine, and they are rewritten with the baselines (UPDATE_BASELINE=1, ci/deep-check.sh --update).
@@ -33,6 +36,45 @@ pub const NOTE: f64 = 1.25;
 pub const HANG: f64 = 5.0;
 pub const HANG_SLACK: f64 = 30.0;
 pub const UNKNOWN: f64 = 1800.0;
+
+/// Runs `f` on a rayon pool of one thread, so all of it (the painting's par_map included: serial on one thread)
+/// runs on that thread, and returns its result with the CPU time that thread spent on it, in seconds.
+pub fn on_one_thread<T: Send>(f: impl FnOnce() -> T + Send) -> (T, f64) {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .expect("a pool of one thread");
+    pool.install(|| {
+        let started = thread_cpu();
+        let r = f();
+        (r, thread_cpu() - started)
+    })
+}
+
+/// The calling thread's CPU time, in seconds (CLOCK_THREAD_CPUTIME_ID); elsewhere than Linux, the wall clock.
+#[cfg(target_os = "linux")]
+fn thread_cpu() -> f64 {
+    #[repr(C)]
+    struct Timespec {
+        sec: i64,
+        nsec: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clock: i32, ts: *mut Timespec) -> i32;
+    }
+    const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+    let mut ts = Timespec { sec: 0, nsec: 0 };
+    // SAFETY: clock_gettime writes one timespec (two 64-bit fields on 64-bit Linux) into `ts`
+    let ok = unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0;
+    assert!(ok, "clock_gettime(CLOCK_THREAD_CPUTIME_ID)");
+    ts.sec as f64 + ts.nsec as f64 * 1e-9
+}
+
+#[cfg(not(target_os = "linux"))]
+fn thread_cpu() -> f64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
 
 /// Recorded seconds per part; empty when the file does not exist yet.
 pub fn read(path: &Path) -> BTreeMap<String, f64> {

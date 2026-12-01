@@ -347,10 +347,8 @@ fn no_regression_against_the_baseline() {
     for (_, name) in &order {
         let name = name.as_str();
         let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-        let started = std::time::Instant::now();
         let path = testdata().join(format!("{name}.stl"));
-        let (row, mesh, painted, dev) = measure(name, &path);
-        let seconds = started.elapsed().as_secs_f64();
+        let ((row, mesh, painted, dev), seconds) = timing::on_one_thread(|| measure(name, &path));
         drop(watchdog);
         times.insert(name.to_string(), seconds);
         let mut bad = check_outputs(name, &mesh, &painted, &dev);
@@ -473,9 +471,8 @@ fn extended_against_the_baseline() {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some((_, name)) = parts.get(i) else { break };
                 let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-                let started = std::time::Instant::now();
-                let (row, mesh, painted, dev) = measure(name, &files_of[name]);
-                let seconds = started.elapsed().as_secs_f64();
+                let ((row, mesh, painted, dev), seconds) =
+                    timing::on_one_thread(|| measure(name, &files_of[name]));
                 drop(watchdog);
                 let mut bad = check_outputs(name, &mesh, &painted, &dev);
                 if let Some(b) = base.get(name.as_str()) {
