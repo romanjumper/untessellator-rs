@@ -253,7 +253,7 @@ pub fn seed_order(mesh: &Mesh) -> Vec<usize> {
     ids.sort_by(|&a, &b| {
         let (sa, sb) = (scores[a], scores[b]);
         let by_score = if sa == sb { std::cmp::Ordering::Equal } else { sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal) };
-        by_score.then(mesh.areas[b].partial_cmp(&mesh.areas[a]).unwrap()).then(a.cmp(&b))
+        by_score.then(cmp_f64(mesh.areas[b], mesh.areas[a])).then(a.cmp(&b))
     });
     ids
 }
@@ -284,7 +284,7 @@ fn holds_click(seed: usize, region: &Region, kind: Kind, mesh: &Mesh, flat: &Reg
         return false;
     };
     let mut rest = vertex_distances(&fit_on, mesh, &fit.surface);
-    rest.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    rest.sort_by(|a, b| cmp_f64(*a, *b));
     let p90 = rest.get(((0.9 * (rest.len().max(1) - 1) as f64).floor()) as usize).copied().unwrap_or(0.0);
     let mut mine: Vec<usize> = flat.iter().copied().filter(|t| region.contains(t)).collect();
     mine.push(seed);
@@ -395,7 +395,7 @@ fn trim_to_surface(seed: usize, mut region: Region, kind: Kind, mesh: &Mesh) -> 
         if all.is_empty() {
             break;
         }
-        all.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        all.sort_by(|a, b| cmp_f64(*a, *b));
         let median = all[all.len() / 2];
         if median > EXACT_REGION * mesh.diagonal {
             break;
@@ -507,7 +507,7 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
         if island.len() > ABSORB_UP_TO || votes.is_empty() {
             continue;
         }
-        let best = votes.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| *k).unwrap();
+        let Some(best) = votes.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| *k) else { continue };
         for &t in &island {
             taken[t] = true;
             seg_of[t] = best;

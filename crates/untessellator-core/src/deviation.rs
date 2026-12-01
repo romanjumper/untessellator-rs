@@ -6,7 +6,7 @@
 //! its surface (or the part's tolerance, Mesh::on_rel); up to DOUBT_DEV (1e-3), or twice the tolerance when that is
 //! more, doubtful; past that likely wrong. A group with no surface (freeform) has none.
 
-use crate::geom::V3;
+use crate::geom::{cmp_f64, V3};
 use crate::mesh::{exact_key, Mesh};
 use crate::paint::Painted;
 use std::collections::HashSet;
@@ -129,7 +129,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
             sq_area += mesh.areas[t];
             triangle[t] = tw;
         }
-        d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        d.sort_by(|a, b| cmp_f64(*a, *b));
         let n = d.len().max(1) as f64;
         let max = d.last().copied().unwrap_or(0.0);
         let gd = GroupDeviation {

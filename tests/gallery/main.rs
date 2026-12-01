@@ -275,7 +275,7 @@ fn write_page(
 }
 
 fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<Row, String> {
-    let mut mesh = Mesh::new(stl::load(&dir.join("input.stl"))?);
+    let mut mesh = Mesh::new(stl::load(&dir.join("input.stl"))?)?;
     let name = dir.file_name().unwrap().to_string_lossy();
     hints::apply(hints, &name, &mut mesh);
     let text = std::fs::read_to_string(dir.join("original.step")).map_err(|e| e.to_string())?;

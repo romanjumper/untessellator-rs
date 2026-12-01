@@ -64,7 +64,7 @@ type Row = BTreeMap<&'static str, f64>;
 
 /// Paint and measure the part at `path` (with its hint, ci/hints.tsv); `name` finds its labels in testdata/ (none: NaN scores).
 fn measure(name: &str, path: &Path) -> (Row, Mesh, Painted, Deviation) {
-    let mut mesh = Mesh::new(stl::load(path).unwrap());
+    let mut mesh = Mesh::new(stl::load(path).unwrap()).unwrap();
     hints::apply(&hints::read(&root().join("ci/hints.tsv")), name, &mut mesh);
     let painted = paint::auto_paint(&mesh, &mut |_, _| {});
     let dev = deviation::measure(&mesh, &painted);

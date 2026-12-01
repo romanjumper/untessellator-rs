@@ -89,7 +89,7 @@ pub fn gather(tris: &[usize], mesh: &Mesh) -> Gather {
     let c = &mesh.curvature;
     let mut a: Vec<f64> = tris.iter().filter(|&&t| c.valid[t]).map(|&t| c.k1[t].abs()).collect();
     let kmajor = if a.len() >= 3 {
-        a.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        a.sort_by(|x, y| cmp_f64(*x, *y));
         Some(a[a.len() / 2])
     } else {
         None
@@ -552,7 +552,7 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
     });
     // more starts: the other flat offsets, the curvature's tube radius, the candidates above
     let mut starts: Vec<Fit> = Vec::new();
-    minima.sort_by(|a, b| a.planar.partial_cmp(&b.planar).unwrap());
+    minima.sort_by(|a, b| cmp_f64(a.planar, b.planar));
     let mut tube_starts: Vec<Probe> = minima.into_iter().take(4).collect();
     if let Some(h) = hint {
         for sgn in [1.0, -1.0] {
@@ -649,7 +649,9 @@ fn fit_sphere(g: &Gather) -> Option<Fit> {
 /// Levenberg-Marquardt on residuals `resid(x, out)` with a forward-difference Jacobian.
 fn levenberg_marquardt(x0: &[f64], m: usize, resid: &dyn Fn(&[f64], &mut [f64]), steps: &[f64], max_iter: usize) -> Option<(Vec<f64>, f64)> {
     let k = x0.len();
-    assert!(k <= MAX_PARAMS);
+    if k > MAX_PARAMS {
+        return None;
+    }
     let mut x = [0.0; MAX_PARAMS];
     x[..k].copy_from_slice(x0);
     let mut f = vec![0.0; m];
@@ -1021,7 +1023,7 @@ fn mad_of(a: &[f64]) -> f64 {
         return f64::INFINITY;
     }
     let mut s: Vec<f64> = a.iter().map(|v| v.abs()).collect();
-    s.sort_by(|p, q| p.partial_cmp(q).unwrap());
+    s.sort_by(|p, q| cmp_f64(*p, *q));
     1.4826 * s[s.len() / 2]
 }
 
@@ -1195,7 +1197,7 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
                 }
             }
             best.map(|b| {
-                found.sort_by(|a, c| axis_cost(Some(a)).partial_cmp(&axis_cost(Some(c))).unwrap());
+                found.sort_by(|a, c| cmp_f64(axis_cost(Some(a)), axis_cost(Some(c))));
                 let mut starts = vec![b];
                 starts.extend(found);
                 refine_best(&g, &pos, starts, true).unwrap_or(b)
@@ -1268,11 +1270,8 @@ fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Option<Fit> {
     }
     let best_residual = candidates.iter().map(|c| c.residual).fold(f64::INFINITY, f64::min).max(6e-8 * big);
     let mut acceptable: Vec<Fit> = candidates.iter().copied().filter(|c| c.rel_residual <= TOL && c.residual <= 4.0 * best_residual).collect();
-    acceptable.sort_by(|a, b| a.kind().rank().cmp(&b.kind().rank()).then(a.rel_residual.partial_cmp(&b.rel_residual).unwrap()));
-    let best = acceptable
-        .first()
-        .copied()
-        .unwrap_or_else(|| *candidates.iter().min_by(|a, b| a.rel_residual.partial_cmp(&b.rel_residual).unwrap()).unwrap());
+    acceptable.sort_by(|a, b| a.kind().rank().cmp(&b.kind().rank()).then(cmp_f64(a.rel_residual, b.rel_residual)));
+    let best = acceptable.first().copied().or_else(|| candidates.iter().min_by(|a, b| cmp_f64(a.rel_residual, b.rel_residual)).copied())?;
     (best.rel_residual <= MAX_TOL).then_some(best)
 }
 
@@ -1286,10 +1285,10 @@ pub struct Cache {
 
 /// The fit `map` holds for `key`, made and kept when it has none.
 fn memo<K: std::hash::Hash + Eq>(map: &Mutex<HashMap<K, Option<Fit>>>, key: K, make: impl FnOnce() -> Option<Fit>) -> Option<Fit> {
-    if let Some(f) = map.lock().unwrap().get(&key) {
+    if let Some(f) = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
         return *f;
     }
     let f = make();
-    map.lock().unwrap().insert(key, f);
+    map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, f);
     f
 }

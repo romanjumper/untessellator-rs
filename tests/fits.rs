@@ -14,7 +14,7 @@ fn axis_z() -> V3 {
 }
 
 fn fitted(kind: Kind, positions: Vec<f64>) -> (Surface, Mesh) {
-    let mesh = Mesh::new(positions);
+    let mesh = Mesh::new(positions).unwrap();
     let all: Vec<usize> = (0..mesh.count).collect();
     let fit = fit_region_as(kind, &all, &mesh).expect("a fit");
     assert!(fit.rel_residual < 1e-6, "{kind:?} residual {}", fit.rel_residual);

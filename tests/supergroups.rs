@@ -18,7 +18,7 @@ const TAU: f64 = std::f64::consts::TAU;
 /// The pieces as one mesh, each piece a group fitted as its kind.
 fn painted(pieces: &[(Kind, Vec<f64>)]) -> (Mesh, Vec<Group>) {
     let positions: Vec<f64> = pieces.iter().flat_map(|(_, p)| p.iter().copied()).collect();
-    let mesh = Mesh::new(positions);
+    let mesh = Mesh::new(positions).unwrap();
     let mut groups: Vec<Group> = Vec::new();
     let mut first = 0;
     for (id, (kind, p)) in pieces.iter().enumerate() {

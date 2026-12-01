@@ -242,6 +242,12 @@ pub fn solve_scaled<const N: usize>(a: [[f64; N]; N], b: [f64; N]) -> Option<[f6
     Some(x)
 }
 
+/// Orders two numbers as partial_cmp does (-0 and +0 equal), and a NaN at an end instead of failing: for sorting
+/// what may hold a NaN without a panic.
+pub fn cmp_f64(a: f64, b: f64) -> std::cmp::Ordering {
+    (a + 0.0).total_cmp(&(b + 0.0))
+}
+
 /// Weighted mean of points.
 pub fn wmean(p: &[V3], w: &[f64], wsum: f64) -> V3 {
     wmean_by(|i| p[i], w, wsum)

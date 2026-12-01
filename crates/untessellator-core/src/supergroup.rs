@@ -198,7 +198,7 @@ fn copy_axes(groups: &[Group], mesh: &Mesh, len: f64, angle: f64) -> Vec<(V3, V3
         }
     }
     let mut order: Vec<usize> = (0..lines.len()).collect();
-    order.sort_by(|&i, &j| lines[j].2.partial_cmp(&lines[i].2).unwrap().then(i.cmp(&j)));
+    order.sort_by(|&i, &j| cmp_f64(lines[j].2, lines[i].2).then(i.cmp(&j)));
     order.into_iter().take(COPY_AXES).map(|i| (lines[i].0, lines[i].1)).collect()
 }
 
@@ -324,7 +324,7 @@ pub fn find_supergroups(mesh: &Mesh, groups: &[Group]) -> Vec<SuperGroup> {
         let (mut surface, mut max_deviation) = settle(&members);
         // never doubtful members with members on the surface: those of the largest member's verdict stay
         let on = |g: usize, s: &Surface| worst_distance(&groups[g].tris, mesh, s, f64::INFINITY) <= mesh.exact();
-        let lead = *members.iter().max_by(|&&a, &&b| area[a].total_cmp(&area[b]).then(b.cmp(&a))).unwrap();
+        let Some(&lead) = members.iter().max_by(|&&a, &&b| area[a].total_cmp(&area[b]).then(b.cmp(&a))) else { break };
         let lead_on = on(lead, &surface);
         if members.iter().any(|&g| on(g, &surface) != lead_on) {
             members.retain(|&g| on(g, &surface) == lead_on);
@@ -445,11 +445,14 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
     let mut out = Vec::new();
     for r in 0..n {
         let mut g = match join_of[r] {
-            None => slots[r].take().unwrap(),
+            None => match slots[r].take() {
+                Some(g) => g,
+                None => continue,
+            },
             Some(j) if joins[j].0[0] != r => continue,
             Some(j) => {
                 let (piece, candidate) = &joins[j];
-                let members: Vec<Group> = piece.iter().map(|&m| slots[m].take().unwrap()).collect();
+                let members: Vec<Group> = piece.iter().filter_map(|&m| slots[m].take()).collect();
                 let mut tris: Vec<usize> = members.iter().flat_map(|m| m.tris.iter().copied()).collect();
                 tris.sort_unstable();
                 // the joined group's own fit, of the candidate's type, when it holds the group at least as closely
@@ -459,7 +462,7 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
                     .map(|f| f.surface)
                     .filter(|s| worst_distance(&tris, mesh, s, d0) <= d0 && members.iter().all(|m| lies_on(m, s, mesh)));
                 let surface = &refit.unwrap_or(*candidate);
-                let largest = members.iter().max_by_key(|m| m.tris.len()).unwrap();
+                let Some(largest) = members.iter().max_by_key(|m| m.tris.len()) else { continue };
                 let (fit, max_deviation) = fit_on(&tris, mesh, surface);
                 Group {
                     id: 0,
@@ -516,15 +519,17 @@ pub fn join_touching_members(
     for g in 0..groups.len() {
         let r = roots[g];
         if r != g {
-            let moved = groups[g].take().unwrap().tris;
-            groups[r].as_mut().unwrap().tris.extend(moved);
+            let moved = groups[g].take().map(|m| m.tris).unwrap_or_default();
+            if let Some(into) = groups[r].as_mut() {
+                into.tris.extend(moved);
+            }
         }
     }
     // the groups that took others: on the supergroup's surface
     let took: BTreeSet<usize> = (0..roots.len()).filter(|&g| roots[g] != g).map(|g| roots[g]).collect();
     for &r in &took {
-        let g = groups[r].as_mut().unwrap();
-        let surface = supergroups[g.supergroup.unwrap()].surface;
+        let Some(g) = groups[r].as_mut() else { continue };
+        let Some(surface) = g.supergroup.and_then(|s| supergroups.get(s)).map(|s| s.surface) else { continue };
         g.tris.sort_unstable();
         let (fit, max_deviation) = fit_on(&g.tris, mesh, &surface);
         g.kind = Some(surface.kind());

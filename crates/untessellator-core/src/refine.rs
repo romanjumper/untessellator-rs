@@ -209,8 +209,8 @@ pub fn adopt_slivers(mesh: &Mesh, mut groups: Vec<Group>, owner: &mut [i64]) -> 
             })
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let Some((_, h)) = best else { continue };
+        let Some(surface) = groups[h].fit.map(|f| f.surface) else { continue };
         let moved = std::mem::take(&mut groups[gi].tris);
-        let surface = groups[h].fit.unwrap().surface;
         let hg = &mut groups[h];
         hg.tris.extend(&moved);
         hg.tris.sort_unstable();
@@ -944,7 +944,7 @@ mod tests {
                 p.extend(q);
             }
         }
-        let mesh = Mesh::new(p);
+        let mesh = Mesh::new(p).unwrap();
         let piece: Vec<usize> = (0..mesh.count).collect();
         assert_eq!(around_axis(&mesh, &piece, &s), Some(5));
     }

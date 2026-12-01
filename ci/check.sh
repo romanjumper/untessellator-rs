@@ -52,6 +52,15 @@ for threads in "" RAYON_NUM_THREADS=4; do
   [[ "$native" == "$wasi" ]] || fail "WASI paints otherwise than native, $label"
 done
 
+step "no panics in untessellator-core (unwrap, expect, panic, assert: its lints in lib.rs)"
+cargo clippy --release -p untessellator-core --lib -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic \
+  -D clippy::todo -D clippy::unimplemented -D clippy::unreachable -D clippy::manual_assert -D clippy::unwrap_in_result \
+  -D clippy::get_unwrap -A clippy::all
+awk 'FNR == 1 { tests = 0 } /^#\[cfg\(test\)\]/ { tests = 1 }
+  !tests && /(^|[^_a-z])(debug_)?assert(_eq|_ne)?!/ { print FILENAME ":" FNR ": " $0; bad = 1 } END { exit bad }' \
+  crates/untessellator-core/src/*.rs \
+  || fail "an assert in untessellator-core outside its tests: return an error to the caller instead"
+
 step "clippy (report only)"
 cargo clippy --release --workspace --all-targets 2>&1 | grep -E "^(warning|error)" | sort | uniq -c | sort -rn | head -20 || true
 

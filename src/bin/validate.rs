@@ -60,7 +60,13 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let mut mesh = Mesh::new(positions);
+        let mut mesh = match Mesh::new(positions) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("{a}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
         if let Some(t) = tol {
             if let Err(e) = mesh.set_tolerance(t) {
                 eprintln!("{a}: {e}");

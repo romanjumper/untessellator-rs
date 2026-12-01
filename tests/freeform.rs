@@ -35,7 +35,7 @@ fn flank(n: usize, rows: usize, h: f64, twist: f64) -> Mesh {
             }
         }
     }
-    let mut mesh = Mesh::new(pos);
+    let mut mesh = Mesh::new(pos).unwrap();
     mesh.freeform = FreeformKinds::ALL;
     mesh
 }
@@ -98,7 +98,7 @@ fn a_smooth_bump_is_a_patch() {
             }
         }
     }
-    let mut mesh = Mesh::new(pos);
+    let mut mesh = Mesh::new(pos).unwrap();
     mesh.freeform = FreeformKinds::ALL;
     let tris: Vec<usize> = (0..mesh.count).collect();
     let (f, worst) = describe(&tris, &mesh);
@@ -121,7 +121,7 @@ fn freeform_forms_are_off_by_default() {
     let (f, worst) = describe(&tris, &mesh);
     assert_eq!(f.kind, FreeformKind::Patch);
     assert!(f.surface.is_none() && worst.is_nan());
-    assert_eq!(Mesh::new(vec![0.0; 9]).freeform, FreeformKinds::NONE);
+    assert_eq!(Mesh::new(vec![0.0; 9]).unwrap().freeform, FreeformKinds::NONE);
     // only the forms allowed: the twisted strip is ruled only when ruled surfaces are
     let mut mesh = flank(24, 1, 8.0, 0.3);
     mesh.freeform = FreeformKinds::parse("extrusion,patch").unwrap();

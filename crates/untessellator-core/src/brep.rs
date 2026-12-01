@@ -499,7 +499,7 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
                     let l = |k: usize| norm(sub(p(t[(k + 1) % 3]), p(t[k])));
                     l(i).total_cmp(&l(j))
                 })
-                .unwrap();
+                .unwrap_or(0);
             let (a, b, c) = (p(t[k]), p(t[(k + 1) % 3]), p(t[(k + 2) % 3]));
             let e = sub(b, a);
             (norm(cross(sub(c, a), e)) <= flat * norm(e)).then_some(k)
@@ -532,7 +532,7 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
             }
             // n runs b to a, then d: it becomes (b, c, d) and (c, a, d)
             let w = tv[n];
-            let j = (0..3).find(|&j| w[j] == b && w[(j + 1) % 3] == a).unwrap();
+            let Some(j) = (0..3).find(|&j| w[j] == b && w[(j + 1) % 3] == a) else { continue };
             let d = w[(j + 2) % 3];
             // two slivers on each other, or a vertex already joined to d (a thin face of a real solid, not a
             // T-junction: the split would lay two facets on the ones there): nothing to split

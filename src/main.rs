@@ -143,7 +143,7 @@ fn run(
     if positions.is_empty() {
         return Err(format!("{}: no triangles", input.display()));
     }
-    let mut mesh = Mesh::new(positions);
+    let mut mesh = Mesh::new(positions).map_err(|e| format!("{}: {e}", input.display()))?;
     if let Some(t) = tol {
         mesh.set_tolerance(t)?;
     }

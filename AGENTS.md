@@ -25,6 +25,7 @@ A workspace (see README, Crates); keep each to its part:
   environment variables, and no pool: it runs on the rayon pool it is called in (`par.rs`, the `parallel` feature;
   without it, on the calling thread with no dependencies), and its results never depend on the pool or its size.
   Settings come from the caller as arguments. The solid is a model here (`brep::Brep`), never text.
+  It never panics on purpose: see "No panics in the core" below.
 - `crates/untessellator-export`: the file formats, on top of the core: STL in, report JSON, GLB, viewer HTML and
   STEP out. It reads and writes no file but through `stl::load`; it runs no process.
 - `crates/untessellator-solidcraft`: running `solidcraft-cli` and reading what it prints. It depends on neither.
@@ -33,6 +34,23 @@ A workspace (see README, Crates); keep each to its part:
 
 A refactor across them changes no output: run every part through the CLI before and after (with `--solid`) and
 compare the files; only the report's `seconds` may differ.
+
+## No panics in the core
+
+`untessellator-core` is a library other programs embed, so it must not bring them down:
+- no `unwrap`, `expect`, `panic!`, `assert!` (`_eq`, `_ne`, `debug_`), `unreachable!`, `todo!` or
+  `unimplemented!` outside `#[cfg(test)]`;
+- every way to fail returns its error to the caller (`Result`, or `Option` where "no answer" is normal), up to a
+  public function: `Mesh::new` (coordinates that are not whole facets), `Mesh::set_tolerance`, `brep::build`. Input
+  is not trusted: an empty, degenerate, non-finite or malformed mesh gets an error or an empty answer, not a panic;
+- where the code holds by construction (a list it just filled is not empty), say so with `let ... else` that skips
+  the case, `unwrap_or` or `filter_map`, not an `unwrap`;
+- floats are compared with `geom::cmp_f64` or `total_cmp`, never `partial_cmp(..).unwrap()`; a poisoned lock is
+  recovered (`unwrap_or_else(PoisonError::into_inner)`).
+
+The lints in `crates/untessellator-core/src/lib.rs` deny these, and `ci/check.sh` enforces them (its "no panics"
+step: clippy, and an `assert` scan). Don't allow them away. Indexing out of range is not linted: keep indices
+within what was checked. The other crates and the tests may `unwrap` where a failure is a bug in them.
 
 ## Test tiers: shortest first
 
@@ -78,7 +96,7 @@ again to get a slower change through. They are rewritten with the baselines (`UP
      `examples/paint_summary.rs` run under Node's WASI (`ci/wasi-run.mjs`) with threads asked for that WASI cannot
      start: it must print what it prints natively. Keep those two crates free of anything WebAssembly lacks (threads
      that must start, files, clocks, environment) outside `stl::load`.
-4. Clippy, report only.
+4. No panics in `untessellator-core` (see "No panics in the core"), then clippy over everything, report only.
 5. The tests, shortest first, stopping at the first failing group:
    - unit tests, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/freeform.rs`,
      `tests/supergroups.rs`, `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, checked in SolidCraft

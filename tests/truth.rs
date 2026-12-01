@@ -17,7 +17,7 @@ fn auto_paint_matches_the_truth() {
             .map(|name| {
                 scope.spawn(move || {
                     let started = std::time::Instant::now();
-                    let mesh = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap());
+                    let mesh = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap();
                     let painted = paint::auto_paint(&mesh, &mut |_, _| {});
                     let seconds = started.elapsed().as_secs_f64();
                     let s = score(&mesh, &painted, &read_truth(name).expect("labelled"));

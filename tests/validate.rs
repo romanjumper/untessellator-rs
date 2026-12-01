@@ -7,7 +7,7 @@ use untessellator::{deviation, mesh::Mesh, paint, stl};
 
 fn part(name: &str) -> (Mesh, paint::Painted) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("testdata/{name}.stl"));
-    let mesh = Mesh::new(stl::load(&path).unwrap());
+    let mesh = Mesh::new(stl::load(&path).unwrap()).unwrap();
     let painted = paint::auto_paint(&mesh, &mut |_, _| {});
     (mesh, painted)
 }

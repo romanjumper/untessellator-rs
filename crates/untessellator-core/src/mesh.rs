@@ -42,7 +42,11 @@ pub struct Mesh {
 }
 
 impl Mesh {
-    pub fn new(positions: Vec<f64>) -> Mesh {
+    /// The mesh of `positions`, nine coordinates per facet (three corners); an error when they are not whole facets.
+    pub fn new(positions: Vec<f64>) -> Result<Mesh, String> {
+        if positions.len() % 9 != 0 {
+            return Err(format!("{} coordinates are not whole facets (nine each)", positions.len()));
+        }
         let count = positions.len() / 9;
         let mut centroids = vec![[0.0; 3]; count];
         let mut normals = vec![[0.0; 3]; count];
@@ -65,7 +69,7 @@ impl Mesh {
         let (lo, hi) = bounds(&positions);
         let diagonal = hypot3(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
         let mut sizes: Vec<f64> = areas.iter().map(|a| a.max(0.0).sqrt()).collect();
-        sizes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        sizes.sort_by(|a, b| cmp_f64(*a, *b));
         let median_size = sizes.get(count / 2).copied().filter(|v| *v > 0.0).unwrap_or(1.0);
         let mut mesh = Mesh {
             count,
@@ -86,7 +90,7 @@ impl Mesh {
         mesh.adjacency = build_adjacency(&mesh);
         mesh.step_angle = step_angle(&mesh.adjacency);
         mesh.curvature = facet_curvature(&mesh);
-        mesh
+        Ok(mesh)
     }
 
     /// The tolerance in model units: on_rel x the diagonal.
@@ -272,7 +276,7 @@ pub fn pair_edges(idx: &[u32], v: &[V3]) -> Vec<i64> {
                 (angle, forward, t, corner)
             })
             .collect();
-        items.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap().then(((x.1 != 1) as i32).cmp(&((y.1 != 1) as i32))).then(x.2.cmp(&y.2)));
+        items.sort_by(|x, y| cmp_f64(x.0, y.0).then(((x.1 != 1) as i32).cmp(&((y.1 != 1) as i32))).then(x.2.cmp(&y.2)));
         let n = items.len();
         for i in 0..n {
             if items[i].1 != -1 {
@@ -298,7 +302,7 @@ fn step_angle(adjacency: &[Vec<Edge>]) -> f64 {
             }
         }
     }
-    angles.sort_by(|p, q| p.partial_cmp(q).unwrap());
+    angles.sort_by(|p, q| cmp_f64(*p, *q));
     if angles.is_empty() {
         0.0
     } else {

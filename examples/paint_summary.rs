@@ -4,7 +4,7 @@
 
 fn main() {
     let data = include_bytes!("../testdata/SampleBracket.stl");
-    let mesh = untessellator::mesh::Mesh::new(untessellator::stl::parse(data).expect("SampleBracket.stl"));
+    let mesh = untessellator::mesh::Mesh::new(untessellator::stl::parse(data).expect("SampleBracket.stl")).expect("whole facets");
     let painted = untessellator::paint::auto_paint(&mesh, &mut |_, _| {});
     // FNV-1a over the owners
     let hash = painted
