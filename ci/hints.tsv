@@ -49,3 +49,4 @@ gears/stlhardwareparts_ringgear	freeform=extrusion	# involute flanks are extrusi
 gears/stlhardwareparts_worm	freeform=extrusion,patch	# the worm's helicoid is patches (50.0%)
 gears/stlhardwareparts_wormgear	skip freeform=extrusion,patch	# helical tooth flanks are patches (6.3%); skipped (the user's call): mostly patches, its outline moves with any change to joining
 00008046_007	tol=0.17	# its STEP is a triangle mesh (1624 triangles) faceted from curves: at 0.17 mm the facets join their true surfaces (284 groups -> 59, turns 82.7 -> 12.9; at 0.15 a 6-facet patch was 0.165 mm off its wall); the user's call
+00004361_022	tol=0.0006	# at twice its default (0.0003 mm) its faces join whole: the STEP's 24 faces exactly (37 groups -> 24, turns 33.5 -> 17.7); the user's call
