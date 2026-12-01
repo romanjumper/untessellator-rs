@@ -746,13 +746,14 @@ pub fn repaint_patches(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> 
     repainted
 }
 
-/// FILLETS. CAD meshes a fillet as a few equal chords of its arc, each a flat strip, and a fillet of one to three
-/// chords pins no cylinder down by itself: three lines lie on some circle whatever their shape (determined). Its
-/// neighbours do: the arc is tangent to the faces it joins, so the profile turns half a step from a face onto the
-/// first chord, a whole step between chords, half a step off the last. A group with no surface made only of flat
-/// strips parallel to one axis (a fillet's chords with the narrow faces beside it, painted as one) is split there:
-/// each run of two or more chords turning so, between two faces the arc is tangent to (the strips beside it, or
-/// exact planes round the group), becomes a cylinder, each other strip a plane. Returns how many groups were split.
+/// FILLETS. CAD meshes a small fillet with a few chords of its arc, and its vertices on a few lines along it pin no
+/// cylinder down by themselves: three lines lie on some circle whatever their shape (determined). The faces it
+/// joins do: the arc is tangent to both, so its axis runs along both planes, its centre lies on the line midway
+/// between them, and only its radius is left, which every vertex of it gives. A group with no surface is split into
+/// its flat strips (connected facets facing one way, each on its plane) and, between any two faces round or in it
+/// (its strips, or exact planes beside it), the facets facing between them that reach both: when one radius puts
+/// every vertex of those on the cylinder tangent to both faces, and some vertex lies off both faces (so they are no
+/// single chamfer), they become that cylinder. The strips left become planes. Returns how many groups were split.
 pub fn fillet_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) -> usize {
     let tol = mesh.exact();
     let mut split = 0;
@@ -787,12 +788,22 @@ pub fn fillet_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) -
     split
 }
 
-/// Turns of a fillet's profile that agree (FILLET_TURN, radians), and the largest step a chord may turn.
-const FILLET_TURN: f64 = 0.25 * std::f64::consts::PI / 180.0;
-const FILLET_STEP: f64 = std::f64::consts::PI / 3.0;
+/// fillet_pieces: at most this many strips (a group of more is no handful of flats and chords), faces this nearly
+/// parallel are no fillet's (radians), and the largest tilt off the axis of a fillet's facet (meshers cut across
+/// the chords now and then).
+const FILLET_STRIPS: usize = 64;
+const FILLET_ANGLE: f64 = std::f64::consts::PI / 180.0;
+const FILLET_TILT: f64 = std::f64::consts::PI / 12.0;
 
-/// fillet_patches' split of group `gi`: its strips (connected facets facing one way, each on one plane) in the order
-/// of its profile, the runs of chords found, as pieces covering the group; None unless at least one fillet is found.
+/// A face a fillet may join: a strip of the group, or an exact plane beside it; its plane faces as its facets do.
+#[derive(Clone, Copy, PartialEq)]
+enum Wall {
+    Strip(usize),
+    Beside(usize),
+}
+
+/// fillet_patches' split of group `gi`: its fillets, each a cylinder, and its other strips, each a plane, covering
+/// the group; None unless at least one fillet is found.
 fn fillet_pieces(mesh: &Mesh, groups: &[Group], owner: &[i64], gi: usize, tol: f64) -> Option<Vec<(Vec<usize>, Surface)>> {
     let tris = &groups[gi].tris;
     let mut strip_of: BTreeMap<usize, usize> = BTreeMap::new();
@@ -817,170 +828,200 @@ fn fillet_pieces(mesh: &Mesh, groups: &[Group], owner: &[i64], gi: usize, tol: f
             i += 1;
         }
         strips.push(strip);
+        if strips.len() > FILLET_STRIPS {
+            return None;
+        }
     }
     if strips.len() < 2 {
         return None;
     }
-    // each strip on its plane, its normal facing as its facets do
-    let mut planes: Vec<Surface> = Vec::new();
+    let facing = |f: &[usize]| f.iter().fold([0.0; 3], |a, &t| add(a, scale(mesh.normals[t], mesh.areas[t])));
+    let oriented = |s: Surface, f: &[usize]| match s {
+        Surface::Plane { origin, normal } => Some((origin, if dot(normal, facing(f)) < 0.0 { scale(normal, -1.0) } else { normal })),
+        _ => None,
+    };
+    // each strip on its plane
+    let mut planes: Vec<(V3, V3)> = Vec::new();
     for strip in &strips {
         let s = fit_region_as(Kind::Plane, strip, mesh)?.surface;
         if worst_distance(strip, mesh, &s, tol) > tol {
             return None;
         }
-        let Surface::Plane { origin, normal } = s else { return None };
-        let facing = strip.iter().fold([0.0; 3], |a, &t| add(a, scale(mesh.normals[t], mesh.areas[t])));
-        planes.push(Surface::Plane { origin, normal: if dot(normal, facing) < 0.0 { scale(normal, -1.0) } else { normal } });
+        planes.push(oriented(s, strip)?);
     }
     // a degenerate facet goes with a strip next to it whose plane holds it
     for &t in tris {
         if strip_of.contains_key(&t) {
             continue;
         }
-        let k = mesh.adjacency[t]
-            .iter()
-            .find_map(|e| strip_of.get(&e.neighbor).copied().filter(|&k| worst_distance(&[t], mesh, &planes[k], tol) <= tol))?;
+        let k = mesh.adjacency[t].iter().find_map(|e| {
+            let k = *strip_of.get(&e.neighbor)?;
+            let (origin, normal) = planes[k];
+            (worst_distance(&[t], mesh, &Surface::Plane { origin, normal }, tol) <= tol).then_some(k)
+        })?;
         strip_of.insert(t, k);
         strips[k].push(t);
     }
-    let normal = |s: &Surface| match *s {
-        Surface::Plane { normal, .. } => normal,
-        _ => [0.0; 3],
+    // the faces: the strips and the exact planes beside the group
+    let mut walls: Vec<(Wall, V3, V3)> = (0..strips.len()).map(|k| (Wall::Strip(k), planes[k].0, planes[k].1)).collect();
+    for h in next_to(mesh, owner, tris, gi) {
+        let g = &groups[h];
+        if g.max_deviation <= tol
+            && let Some(f) = g.fit
+            && let Some((origin, normal)) = oriented(f.surface, &g.tris)
+        {
+            walls.push((Wall::Beside(h), origin, normal));
+        }
+    }
+    let touches = |t: usize, w: Wall| {
+        mesh.adjacency[t].iter().any(|e| match w {
+            Wall::Strip(k) => strip_of.get(&e.neighbor) == Some(&k),
+            Wall::Beside(h) => owner[e.neighbor] == h as i64,
+        })
     };
-    // every strip parallel to one axis
-    let (mut axis, mut best) = ([0.0; 3], 0.0);
-    for i in 0..planes.len() {
-        for j in i + 1..planes.len() {
-            let c = cross(normal(&planes[i]), normal(&planes[j]));
-            if norm(c) > best {
-                (axis, best) = (c, norm(c));
+    // the pairs of faces, the widest angle first
+    let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+    for a in 0..walls.len() {
+        for b in a + 1..walls.len() {
+            let angle = dot(walls[a].2, walls[b].2).clamp(-1.0, 1.0).acos();
+            if angle > FILLET_ANGLE && angle < std::f64::consts::PI - FILLET_ANGLE {
+                pairs.push((angle, a, b));
             }
         }
     }
-    if best < 1e-3 {
-        return None;
-    }
-    let axis = normalize(axis);
-    let across = |n: V3| dot(n, axis).abs() <= 1e-3;
-    if !planes.iter().all(|p| across(normal(p))) {
-        return None;
-    }
-    // the strips' order along the profile: a path, each end on at most one exact plane round the group
-    let mut links: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    let mut outer: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for (&t, &k) in &strip_of {
-        for e in &mesh.adjacency[t] {
-            let n = e.neighbor;
-            if let Some(&j) = strip_of.get(&n) {
-                if j != k {
-                    *links.entry((k.min(j), k.max(j))).or_default() += 1;
-                }
-            } else if owner[n] >= 0 && owner[n] != gi as i64 {
-                let h = owner[n] as usize;
-                if let Some(f) = groups[h].fit
-                    && matches!(f.surface, Surface::Plane { .. })
-                    && groups[h].max_deviation <= tol
-                    && across(normal(&f.surface))
-                {
-                    *outer.entry((k, h)).or_default() += 1;
-                }
-            }
-        }
-    }
-    let m = strips.len();
-    if links.len() != m - 1 {
-        return None;
-    }
-    let mut next: Vec<Vec<usize>> = vec![Vec::new(); m];
-    for &(a, b) in links.keys() {
-        next[a].push(b);
-        next[b].push(a);
-    }
-    let start = (0..m).find(|&k| next[k].len() == 1)?;
-    let mut order = vec![start];
-    while order.len() < m {
-        let last = order[order.len() - 1];
-        let prev = if order.len() > 1 { order[order.len() - 2] } else { usize::MAX };
-        let &n = next[last].iter().find(|&&n| n != prev)?;
-        order.push(n);
-    }
-    // the profile: [the plane round the first end], the strips, [the plane round the last end]
-    // the exact plane round an end, facing as its facets do
-    let end_plane = |k: usize| {
-        let (&(_, h), _) = outer.iter().filter(|((s, _), _)| *s == k).max_by_key(|(_, c)| **c)?;
-        let Surface::Plane { origin, normal } = groups[h].fit?.surface else { return None };
-        let facing = groups[h].tris.iter().fold([0.0; 3], |a, &t| add(a, scale(mesh.normals[t], mesh.areas[t])));
-        Some(Surface::Plane { origin, normal: if dot(normal, facing) < 0.0 { scale(normal, -1.0) } else { normal } })
-    };
-    let mut profile: Vec<(Option<usize>, Surface)> = Vec::new();
-    if let Some(p) = end_plane(order[0]) {
-        profile.push((None, p));
-    }
-    profile.extend(order.iter().map(|&k| (Some(k), planes[k])));
-    if let Some(p) = end_plane(order[m - 1]) {
-        profile.push((None, p));
-    }
-    let turn = |a: &Surface, b: &Surface| {
-        let (na, nb) = (normal(a), normal(b));
-        dot(cross(na, nb), axis).atan2(dot(na, nb))
-    };
-    let turns: Vec<f64> = profile.windows(2).map(|w| turn(&w[0].1, &w[1].1)).collect();
-    // runs of chords: two or more strips turning one step between them and half a step off the faces either side
+    pairs.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+    let mut taken = vec![false; strips.len()];
     let mut fillets: Vec<(Vec<usize>, Surface)> = Vec::new();
-    let mut in_fillet = vec![false; m];
-    let last = profile.len() - 1;
-    let mut s = 1;
-    while s + 2 <= last {
-        // chords s..=e: turn k is between profile[k] and profile[k + 1]
-        let step = turns[s];
-        let mut e = s + 1;
-        while e + 1 < last && (turns[e] - step).abs() <= FILLET_TURN {
-            e += 1;
+    for (angle, a, b) in pairs {
+        let ((wa, oa, na), (wb, ob, nb)) = (walls[a], walls[b]);
+        if [wa, wb].iter().any(|w| matches!(w, Wall::Strip(k) if taken[*k])) {
+            continue;
         }
-        let chords = &profile[s..=e];
-        let ok = step.abs() > 2.0 * FILLET_TURN
-            && step.abs() <= FILLET_STEP
-            && chords.iter().all(|c| c.0.is_some())
-            && (turns[s - 1] - step / 2.0).abs() <= FILLET_TURN
-            && (turns[e] - step / 2.0).abs() <= FILLET_TURN;
-        if ok {
-            let tris: Vec<usize> = chords.iter().filter_map(|c| c.0).flat_map(|k| strips[k].iter().copied()).collect();
-            if let Some(f) = fit_region_as(Kind::Cylinder, &tris, mesh)
-                && let Surface::Cylinder { axis: a, point, radius } = f.surface
-                && dot(a, axis).abs() >= (0.5f64).to_radians().cos()
-                && worst_distance(&tris, mesh, &f.surface, tol) <= tol
-                // tangent to the faces either side: each as far from the axis as the radius
-                && [&profile[s - 1].1, &profile[e + 1].1].iter().all(|w| {
-                    let Surface::Plane { origin, normal } = **w else { return false };
-                    (dot(sub(point, origin), normal).abs() - radius).abs() <= tol
-                })
-            {
-                for c in chords {
-                    if let Some(k) = c.0 {
-                        in_fillet[k] = true;
-                    }
-                }
-                let mut tris = tris;
-                tris.sort_unstable();
-                fillets.push((tris, f.surface));
-                s = e + 1;
+        let axis = normalize(cross(na, nb));
+        // the strips facing between the two faces, about the axis
+        let between = |n: V3| {
+            let p = sub(n, scale(axis, dot(n, axis)));
+            let l = norm(p);
+            if l <= 0.0 || dot(n, axis).abs() > FILLET_TILT.sin() {
+                return false;
+            }
+            let p = scale(p, 1.0 / l);
+            let (x, y) = (dot(na, p).clamp(-1.0, 1.0).acos(), dot(p, nb).clamp(-1.0, 1.0).acos());
+            x > FILLET_ANGLE / 2.0 && y > FILLET_ANGLE / 2.0 && x + y <= angle + FILLET_ANGLE / 2.0
+        };
+        let cand: Vec<usize> = (0..strips.len())
+            .filter(|&k| !taken[k] && wa != Wall::Strip(k) && wb != Wall::Strip(k) && strips[k].iter().all(|&t| between(mesh.normals[t])))
+            .collect();
+        // connected sets of them reaching both faces
+        let mut seen: BTreeMap<usize, ()> = BTreeMap::new();
+        for &k0 in &cand {
+            if seen.contains_key(&k0) {
                 continue;
             }
+            let mut set = vec![k0];
+            seen.insert(k0, ());
+            let mut i = 0;
+            while i < set.len() {
+                for &t in &strips[set[i]] {
+                    for e in &mesh.adjacency[t] {
+                        if let Some(&k) = strip_of.get(&e.neighbor)
+                            && !seen.contains_key(&k)
+                            && cand.contains(&k)
+                        {
+                            seen.insert(k, ());
+                            set.push(k);
+                        }
+                    }
+                }
+                i += 1;
+            }
+            let facets: Vec<usize> = set.iter().flat_map(|&k| strips[k].iter().copied()).collect();
+            if !(facets.iter().any(|&t| touches(t, wa)) && facets.iter().any(|&t| touches(t, wb))) {
+                continue;
+            }
+            let Some(s) = tangent_cylinder(mesh, &facets, (oa, na), (ob, nb), axis, tol) else {
+                continue;
+            };
+            for &k in &set {
+                taken[k] = true;
+            }
+            let mut facets = facets;
+            facets.sort_unstable();
+            fillets.push((facets, s));
         }
-        s += 1;
     }
     if fillets.is_empty() {
         return None;
     }
     let mut pieces = fillets;
-    for k in 0..m {
-        if !in_fillet[k] {
-            let mut tris = strips[k].clone();
-            tris.sort_unstable();
-            pieces.push((tris, planes[k]));
+    for (k, strip) in strips.iter().enumerate() {
+        if !taken[k] {
+            let mut f = strip.clone();
+            f.sort_unstable();
+            let (origin, normal) = planes[k];
+            pieces.push((f, Surface::Plane { origin, normal }));
         }
     }
     Some(pieces)
+}
+
+/// The cylinder along `axis` tangent to planes `a` and `b` (origin, normal) that every vertex of `facets` lies on
+/// within `tol`, with some vertex off both planes; None if there is none. Its centre is r along w from the planes'
+/// line, w the direction as far from each (±1) as each other; each vertex, d off that line across the axis, gives
+/// the radii r with |d - r w| = r: (|w|^2 - 1) r^2 - 2 (d.w) r + |d|^2 = 0.
+fn tangent_cylinder(mesh: &Mesh, facets: &[usize], a: (V3, V3), b: (V3, V3), axis: V3, tol: f64) -> Option<Surface> {
+    let ((oa, na), (ob, nb)) = (a, b);
+    let c = dot(na, nb);
+    let (da, db) = (dot(na, oa), dot(nb, ob));
+    let den = dot(na, cross(nb, axis));
+    if den.abs() < 1e-12 {
+        return None;
+    }
+    let p0 = scale(add(scale(cross(nb, axis), da), scale(cross(axis, na), db)), 1.0 / den);
+    let mut verts: Vec<V3> = facets
+        .iter()
+        .flat_map(|&t| {
+            (0..3).map(move |k| {
+                let p = &mesh.positions[9 * t + 3 * k..9 * t + 3 * k + 3];
+                [p[0], p[1], p[2]]
+            })
+        })
+        .collect();
+    verts.sort_by(|x, y| x[0].total_cmp(&y[0]).then(x[1].total_cmp(&y[1])).then(x[2].total_cmp(&y[2])));
+    verts.dedup();
+    let across = |v: V3| {
+        let d = sub(v, p0);
+        sub(d, scale(axis, dot(d, axis)))
+    };
+    // some vertex off both faces: no single chamfer
+    if !verts.iter().any(|&v| dot(sub(v, oa), na).abs() > tol && dot(sub(v, ob), nb).abs() > tol) {
+        return None;
+    }
+    let qa = (1.0 - c) / (1.0 + c);
+    let step = (verts.len() / 32).max(1);
+    let mut best: Option<(f64, Surface)> = None;
+    for sign in [-1.0, 1.0] {
+        let w = scale(add(na, nb), sign / (1.0 + c));
+        for &v in verts.iter().step_by(step) {
+            let d = across(v);
+            let (bw, dd) = (dot(d, w), dot(d, d));
+            let disc = bw * bw - qa * dd;
+            if disc < 0.0 {
+                continue;
+            }
+            for r in [(bw - disc.sqrt()) / qa, (bw + disc.sqrt()) / qa] {
+                if !(r.is_finite() && r > tol) {
+                    continue;
+                }
+                let s = Surface::Cylinder { axis, point: add(p0, scale(w, r)), radius: r };
+                let worst = verts.iter().map(|&v| (norm(sub(across(v), scale(w, r))) - r).abs()).fold(0.0, f64::max);
+                if worst <= tol && best.as_ref().is_none_or(|(b, _)| worst < *b) {
+                    best = Some((worst, s));
+                }
+            }
+        }
+    }
+    best.map(|(_, s)| s)
 }
 
 /// A group splits into at most this many groups (pieces and parts not joining a neighbour).
