@@ -567,7 +567,9 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     let refined = crate::refine::give_to_extrusions(mesh, &mut out_groups, &mut owner);
     // what still has no surface, painted again from its exact neighbours (refine.rs)
     let repainted = crate::refine::repaint_patches(mesh, &mut out_groups, &mut owner);
-    if refined + split + repainted > 0 {
+    // a fillet of a few chords still with no surface: the cylinder its tangent neighbours pin down (refine.rs)
+    let filleted = crate::refine::fillet_patches(mesh, &mut out_groups, &mut owner);
+    if refined + split + repainted + filleted > 0 {
         drop_empty(&mut out_groups, &mut supergroups, &mut owner);
         refresh(&mut supergroups, &out_groups);
     }
