@@ -409,6 +409,9 @@ const MISSES: usize = 2;
 const ANGLE_STEP: f64 = 0.2;
 /// A cylinder, cone or torus piece needs vertices in this many directions round its axis (determined).
 const MIN_DIRECTIONS: usize = 6;
+/// The directions a cylinder of a radius the part already has needs (determined): four lines, one more than a circle
+/// needs, so the fit is checked.
+const KNOWN_DIRECTIONS: usize = 4;
 
 /// `n` facets of `free` round `seed`, grown smoothest edge first: the facet across the gentlest edge from the patch
 /// joins next, so on a coarse cylinder the patch runs along its strips before it crosses into a chamfer.
@@ -465,9 +468,26 @@ fn around_axis(mesh: &Mesh, piece: &[usize], s: &Surface) -> Option<usize> {
 
 /// A piece pins its surface down: a cylinder, cone or torus needs vertices in at least MIN_DIRECTIONS directions
 /// round its axis. A gear's flank a few facets wide has three to five, and a circle through them fits exactly
-/// whatever the flank's shape; a coarse hole has one per facet strip.
-fn determined(mesh: &Mesh, piece: &[usize], s: &Surface) -> bool {
-    around_axis(mesh, piece, s).is_none_or(|n| n >= MIN_DIRECTIONS)
+/// whatever the flank's shape; a coarse hole has one per facet strip. A cylinder of a radius the part's own pinned
+/// cylinders have (`radii`, known_radii) needs only KNOWN_DIRECTIONS: a short arc of a radius used elsewhere on the
+/// part is that radius again, not a circle that happens to fit.
+fn determined(mesh: &Mesh, piece: &[usize], s: &Surface, radii: &[f64], tol: f64) -> bool {
+    around_axis(mesh, piece, s).is_none_or(|n| {
+        n >= MIN_DIRECTIONS
+            || (n >= KNOWN_DIRECTIONS && matches!(*s, Surface::Cylinder { radius, .. } if radii.iter().any(|r| (r - radius).abs() <= tol)))
+    })
+}
+
+/// The radii of the exact cylinders the part has, each pinned down by its own facets (MIN_DIRECTIONS round its axis).
+fn known_radii(mesh: &Mesh, groups: &[Group], tol: f64) -> Vec<f64> {
+    groups
+        .iter()
+        .filter(|g| g.max_deviation <= tol)
+        .filter_map(|g| match g.fit?.surface {
+            s @ Surface::Cylinder { radius, .. } if around_axis(mesh, &g.tris, &s).is_some_and(|n| n >= MIN_DIRECTIONS) => Some(radius),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The facets of `free` joined to `seed` through facets `s` holds exactly.
@@ -497,6 +517,7 @@ fn split_exact(
     mesh: &Mesh,
     region: &[usize],
     around: &[Surface],
+    radii: &[f64],
     tol: f64,
     cover: f64,
     max_misses: usize,
@@ -529,7 +550,7 @@ fn split_exact(
         for s in around {
             if holds(&[seed], mesh, s, tol) {
                 let piece = held_piece(mesh, s, seed, &free, tol);
-                if !determined(mesh, &piece, s) {
+                if !determined(mesh, &piece, s, radii, tol) {
                     continue;
                 }
                 let a = area(&piece);
@@ -553,7 +574,7 @@ fn split_exact(
                     continue;
                 }
                 let piece = held_piece(mesh, &f.surface, seed, &free, tol);
-                if !determined(mesh, &piece, &f.surface) {
+                if !determined(mesh, &piece, &f.surface, radii, tol) {
                     continue;
                 }
                 let a = area(&piece);
@@ -659,6 +680,56 @@ fn facet_by_facet(mesh: &Mesh, groups: &[Group], owner: &[i64], part: &[usize], 
     }
 }
 
+/// Groups with no surface (no analytic fit, no fitted freeform surface) are painted again from their edges: each
+/// facet on the surface of an exact analytic neighbour goes to it, growing inwards from the neighbours (a facet next
+/// to a neighbour, or to a facet already going to it), and only the facets none takes stay with the group. A face
+/// growth left with no surface is often its neighbours' facets and a little no surface holds. Groups in a
+/// supergroup keep theirs; a group given away entirely is left empty, for the caller to drop. Returns how many
+/// groups gave facets away.
+pub fn repaint_patches(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> usize {
+    let tol = mesh.exact();
+    let mut repainted = 0;
+    for gi in 0..groups.len() {
+        let g = &groups[gi];
+        if g.fit.is_some() || g.freeform.as_ref().is_some_and(|f| f.surface.is_some()) || g.supergroup.is_some() || g.tris.is_empty() {
+            continue;
+        }
+        let part = g.tris.clone();
+        let near = exact_near(mesh, groups, owner, &part, gi);
+        let mut taker: BTreeMap<usize, usize> = BTreeMap::new();
+        loop {
+            let before = taker.len();
+            for &t in &part {
+                if taker.contains_key(&t) {
+                    continue;
+                }
+                let h = mesh.adjacency[t].iter().find_map(|e| {
+                    let n = e.neighbor;
+                    let h = match taker.get(&n) {
+                        Some(&h) => h,
+                        None if owner[n] >= 0 && near.contains(&(owner[n] as usize)) => owner[n] as usize,
+                        None => return None,
+                    };
+                    groups[h].fit.is_some_and(|f| holds(&[t], mesh, &f.surface, tol)).then_some(h)
+                });
+                if let Some(h) = h {
+                    taker.insert(t, h);
+                }
+            }
+            if taker.len() == before {
+                break;
+            }
+        }
+        if taker.is_empty() {
+            continue;
+        }
+        hand_over(mesh, groups, owner, &taker);
+        groups[gi].tris.retain(|t| !taker.contains_key(t));
+        repainted += 1;
+    }
+    repainted
+}
+
 /// A group splits into at most this many groups (pieces and parts not joining a neighbour).
 const SPLIT_GROUPS: usize = 3;
 /// Seeds whose patches give no piece a split of a patch may have (split_patches) before it stops looking.
@@ -695,9 +766,10 @@ pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) ->
             exact_near(mesh, groups, owner, &groups[gi].tris, gi).iter().filter_map(|&h| groups[h].fit.map(|f| f.surface)).collect();
         (groups[gi].tris.clone(), around)
     };
+    let radii = known_radii(mesh, groups, tol);
     let mut found = par_map(patches.len(), |i| {
         let (tris, around) = inputs(groups, owner, patches[i]);
-        let f = split_exact(mesh, &tris, &around, tol, 0.0, SPLIT_MISSES);
+        let f = split_exact(mesh, &tris, &around, &radii, tol, 0.0, SPLIT_MISSES);
         (tris, around, f)
     });
     let mut split = 0;
@@ -706,7 +778,7 @@ pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) ->
         let f = if (&tris, &around) == (&found[i].0, &found[i].1) {
             found[i].2.take()
         } else {
-            split_exact(mesh, &tris, &around, tol, 0.0, SPLIT_MISSES)
+            split_exact(mesh, &tris, &around, &radii, tol, 0.0, SPLIT_MISSES)
         };
         let Some((mut pieces, rest)) = f else {
             continue;
@@ -868,6 +940,7 @@ pub fn regrow_freeform(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
     let tol = mesh.exact();
     let no_fit: Vec<bool> = groups.iter().map(|g| g.fit.is_none()).collect();
     let free_tri = |t: usize| owner[t] >= 0 && no_fit[owner[t] as usize];
+    let radii = known_radii(mesh, &groups, tol);
     // connected regions of facets without a surface
     let free: Vec<usize> = (0..mesh.count).filter(|&t| free_tri(t)).collect();
     let regions = mesh.parts(&free);
@@ -879,7 +952,7 @@ pub fn regrow_freeform(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
             .filter(|&h| !no_fit[h] && groups[h].max_deviation <= tol)
             .filter_map(|h| groups[h].fit.map(|f| f.surface))
             .collect();
-        split_exact(mesh, region, &around, tol, REGROWN, MISSES)
+        split_exact(mesh, region, &around, &radii, tol, REGROWN, MISSES)
     });
     let regrown = found.iter().filter(|f| f.is_some()).count();
     if regrown == 0 {

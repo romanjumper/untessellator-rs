@@ -565,7 +565,9 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     let split = crate::refine::split_patches(mesh, &mut out_groups, &mut owner);
     // with the freeform surfaces fitted, an extrusion takes back what a neighbour took of it (ids unchanged)
     let refined = crate::refine::give_to_extrusions(mesh, &mut out_groups, &mut owner);
-    if refined + split > 0 {
+    // what still has no surface, painted again from its exact neighbours (refine.rs)
+    let repainted = crate::refine::repaint_patches(mesh, &mut out_groups, &mut owner);
+    if refined + split + repainted > 0 {
         drop_empty(&mut out_groups, &mut supergroups, &mut owner);
         refresh(&mut supergroups, &out_groups);
     }
