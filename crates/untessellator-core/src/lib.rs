@@ -28,6 +28,7 @@ pub mod fit;
 pub mod freeform;
 pub mod geom;
 pub mod grow;
+pub mod guide;
 pub mod mesh;
 pub mod paint;
 mod par;

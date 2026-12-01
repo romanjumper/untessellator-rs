@@ -221,6 +221,22 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
             if i + 1 < painted.supergroups.len() { "," } else { "" }
         );
     }
+    // the fillet guide: each run of rounds as its spine (guide.rs)
+    s.push_str("  ],\n  \"spines\": [\n");
+    let spines = untessellator_core::guide::fillet_spines(mesh, &painted.groups, &painted.owner);
+    for (i, sp) in spines.iter().enumerate() {
+        let points: Vec<String> = sp.points.iter().map(|p| format!("[{},{},{}]", num(p[0]), num(p[1]), num(p[2]))).collect();
+        let members: Vec<String> = sp.groups.iter().map(|&g| painted.groups[g].id.to_string()).collect();
+        let _ = writeln!(
+            s,
+            "    {{\"radius\":{},\"closed\":{},\"groups\":[{}],\"points\":[{}]}}{}",
+            num(sp.radius),
+            sp.closed,
+            members.join(","),
+            points.join(","),
+            if i + 1 < spines.len() { "," } else { "" }
+        );
+    }
     s.push_str("  ]\n}\n");
     s
 }
@@ -637,6 +653,7 @@ const VIEWER: &str = r##"<!doctype html>
   .nav button:disabled { opacity: 0.4; cursor: default; }
   .now { margin-top: 6px; color: var(--text); min-height: 1em; }
   .legend { max-height: 45vh; overflow: auto; }
+  .guide { display: flex; gap: 6px; align-items: center; margin-top: 10px; cursor: pointer; }
   .hint { position: absolute; left: 12px; bottom: 10px; color: var(--dim); font-size: 12px; }
   @media (max-width: 760px) { .app { grid-template-columns: 1fr; grid-template-rows: 60vh auto; } aside { border-left: 0; border-top: 1px solid var(--line); } }
 </style>
@@ -650,6 +667,7 @@ const VIEWER: &str = r##"<!doctype html>
       <h1>__TITLE__</h1>
       <div class="meta" id="meta"></div>
       <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="super" aria-pressed="false">Supergroups</button><button data-by="cad" aria-pressed="false" hidden>CAD</button><button data-by="original" aria-pressed="false" hidden>Original CAD</button></div>
+      <label class="guide" id="guide" hidden><input type="checkbox" checked> Fillet guide <span class="num" id="guideCount"></span></label>
       <div class="legend" id="legend" hidden></div>
     </header>
     <ul id="list"></ul>
@@ -755,6 +773,30 @@ controls.target.copy(centre);
 camera.position.copy(centre).add(new THREE.Vector3(0.6, -0.9, 0.7).multiplyScalar(size));
 camera.up.set(0, 0, 1);
 camera.near = size / 1000; camera.far = size * 100; camera.updateProjectionMatrix();
+
+// the fillet guide: each run of rounds as its spine, the rolling ball's centre path, seen through the part
+const guide = new THREE.Group();
+const spines = report.spines ?? [];
+const guideColor = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue('--hi').trim());
+for (const sp of spines) {
+  const pts = sp.points.map((p) => new THREE.Vector3(...p));
+  const geom = new THREE.BufferGeometry().setFromPoints(pts);
+  const line = new (sp.closed ? THREE.LineLoop : THREE.Line)(geom, new THREE.LineBasicMaterial({ color: guideColor, depthTest: false, transparent: true, opacity: 0.95 }));
+  line.renderOrder = 10;
+  guide.add(line);
+  if (!sp.closed) {
+    const ends = new THREE.Points(new THREE.BufferGeometry().setFromPoints([pts[0], pts[pts.length - 1]]), new THREE.PointsMaterial({ color: guideColor, size: 6, sizeAttenuation: false, depthTest: false }));
+    ends.renderOrder = 10;
+    guide.add(ends);
+  }
+}
+scene.add(guide);
+if (spines.length) {
+  const box = document.getElementById('guide');
+  box.hidden = false;
+  document.getElementById('guideCount').textContent = `${spines.length} run${spines.length === 1 ? '' : 's'}, ${spines.reduce((n, s) => n + s.groups.length, 0)} rounds`;
+  box.querySelector('input').addEventListener('change', (e) => { guide.visible = e.target.checked; });
+}
 
 // a group's colour in the current view (by type: one colour per type, the same in the list as on the part)
 const typeColor = (t) => new THREE.Color().setRGB(...(TYPE_COLORS[t ?? 'freeform']), THREE.SRGBColorSpace);
