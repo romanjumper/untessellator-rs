@@ -150,6 +150,9 @@ about 7 minutes, so it is not part of `ci/check.sh`.
 - Both baselines follow the same rules as `ci/baseline.tsv`: never edit it by hand, regenerate it
   (`ci/deep-check.sh --update`) only for an intended change, commit it with that change, and get the user's
   approval for a trade-off.
+- `ci/reviewed.tsv` lists gallery parts the user has looked at and accepted: they are left out of the "to review"
+  list, and their baseline rows are still checked. Add a part only when the user says it is reviewed, with the
+  date and what was accepted.
 - `GALLERY_ONLY=<id>,<id> ci/deep-check.sh` runs some gallery parts, and not the extended set, while iterating (it
   never writes a baseline).
 - Don't modify `gallery/`. Moving the submodule to a newer gallery commit is a change of its own: bump it, run

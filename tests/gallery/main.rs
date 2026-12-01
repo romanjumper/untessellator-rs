@@ -512,11 +512,24 @@ fn compare(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &m
     }
 }
 
+/// The parts a person has reviewed and accepted (ci/reviewed.tsv): the first word of each line, but comments.
+fn reviewed() -> Vec<String> {
+    let text = std::fs::read_to_string(root().join("ci/reviewed.tsv")).unwrap_or_default();
+    text.lines()
+        .map(|l| l.split('#').next().unwrap().trim())
+        .filter(|l| !l.is_empty() && !l.starts_with("part\t"))
+        .filter_map(|l| l.split_whitespace().next().map(String::from))
+        .collect()
+}
+
 /// The parts to review, worst first: not painted face for face, or with area doubtful, likely wrong or with no
-/// surface. A part painted face for face and on its surfaces is never listed, however coarse its mesh.
+/// surface. A part painted face for face and on its surfaces is never listed, however coarse its mesh, nor one
+/// reviewed and accepted (ci/reviewed.tsv).
 fn review(results: &BTreeMap<String, Result<Row, String>>) -> Vec<String> {
+    let reviewed = reviewed();
     let mut out: Vec<(f64, String)> = results
         .iter()
+        .filter(|(name, _)| !reviewed.contains(name))
         .filter_map(|(name, r)| {
             let r = r.as_ref().ok()?;
             let off = r["maybe"] + r["off"] + r["none"];

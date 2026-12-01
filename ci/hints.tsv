@@ -23,4 +23,4 @@ gears/stlhardwareparts_pinion	freeform=extrusion,ruled	# bevel tooth flanks are 
 gears/stlhardwareparts_planetarygear	freeform=extrusion	# involute flanks are extrusions (5.6%)
 gears/stlhardwareparts_ringgear	freeform=extrusion	# involute flanks are extrusions (2.9%)
 gears/stlhardwareparts_worm	freeform=extrusion,patch	# the worm's helicoid is patches (50.0%)
-gears/stlhardwareparts_wormgear	freeform=extrusion,patch	# helical tooth flanks are patches (6.3%)
+gears/stlhardwareparts_wormgear	skip freeform=extrusion,patch	# helical tooth flanks are patches (6.3%); skipped (the user's call): mostly patches, its outline moves with any change to joining

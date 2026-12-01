@@ -286,6 +286,61 @@ pub fn simplest_types(mesh: &Mesh, groups: &mut [Group]) -> usize {
     changed
 }
 
+/// A surface no CAD face of the part is likely on: a radius past the part's diagonal (a cylinder, a sphere, either
+/// radius of a torus) or a cone's apex further than that from `at`. Fitted to a few facets or to a coarse mesh, a
+/// torus or cone can bend that little and hold them closely: 00002498_000's octagonal holes of radius 6.35, painted
+/// as tori of radii 1360 and 1354.
+fn implausible(s: &Surface, at: V3, diagonal: f64) -> bool {
+    match *s {
+        Surface::Plane { .. } => false,
+        Surface::Cylinder { radius, .. } | Surface::Sphere { radius, .. } => radius > diagonal,
+        Surface::Torus { major, minor, .. } => major > diagonal || minor > diagonal,
+        Surface::Cone { apex, .. } => norm(sub(apex, at)) > diagonal,
+    }
+}
+
+/// Every group on an implausible surface takes the simplest plausible type, simpler than its own, holding it within the tolerance
+/// (Mesh::exact), its facets facing along it as a coarse mesh of it does, though the implausible one held it
+/// closer: a cylinder of the hole's radius rather than a torus of a thousand. Only types change, no facet moves.
+/// Groups in a supergroup keep its surface. Returns how many groups changed type.
+pub fn plausible_types(mesh: &Mesh, groups: &mut [Group]) -> usize {
+    use crate::supergroup::{faces_along_coarse, worst_distance};
+    let tol = mesh.exact();
+    let found = par_map(groups.len(), |i| {
+        let g = &groups[i];
+        let fit = g.fit?;
+        if g.supergroup.is_some() || g.tris.len() < 3 {
+            return None;
+        }
+        let at = mesh.centroids[g.tris[0]];
+        if !implausible(&fit.surface, at, mesh.diagonal) {
+            return None;
+        }
+        // only a simpler type: a real arc may be wider than the part (00008022_013: cylinders of radius 228 on a
+        // diagonal of 211), and no torus is a better account of it
+        Kind::ALL[..fit.surface.kind().rank()]
+            .iter()
+            .find_map(|&k| {
+                let s = fit_region_as(k, &g.tris, mesh)?.surface;
+                (!implausible(&s, at, mesh.diagonal)
+                    && worst_distance(&g.tris, mesh, &s, tol) <= tol
+                    && faces_along_coarse(&g.tris, mesh, &s))
+                .then_some(s)
+            })
+    });
+    let mut changed = 0;
+    for (g, s) in groups.iter_mut().zip(found) {
+        let Some(s) = s else { continue };
+        let (fit, max_deviation) = fit_on(&g.tris, mesh, &s);
+        g.kind = Some(s.kind());
+        g.fit = Some(fit);
+        g.max_deviation = max_deviation;
+        g.typed_by = "plausible: the simplest type of a plausible size holding it";
+        changed += 1;
+    }
+    changed
+}
+
 /// The simplest analytic surface holding all of `tris` but a few facets exactly (fitted to all, then again without
 /// the facets that stick out), and those facets: at most AT_MOST of them, and at least one.
 fn all_but_a_few(tris: &[usize], mesh: &Mesh, tol: f64) -> Option<(Surface, Vec<usize>)> {

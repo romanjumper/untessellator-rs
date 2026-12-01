@@ -1,0 +1,4 @@
+# Gallery parts a person has looked at in the viewer (GALLERY_PAGES=<dir> ci/deep-check.sh) and accepted as painted:
+# ci/deep-check.sh leaves them out of its "to review" list. Their baseline rows are still checked: a change that
+# moves one needs a new review. Each line: the part's id, the date reviewed, and what was accepted (after a #).
+part	reviewed

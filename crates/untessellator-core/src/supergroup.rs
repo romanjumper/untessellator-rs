@@ -56,53 +56,32 @@ pub(crate) fn faces_along(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
     })
 }
 
-/// faces_along, allowing for a coarse mesh of a small radius: a facet with its corners on a curved surface tilts
-/// from its normal by up to about half the angle it spans there, asin(edge / 2r), which on a small hole
-/// (00008948_003: radius 0.4, about 8 facets round, facets 0.49 across) is past growth's angle; each facet may tilt
-/// that far, up to MAX_CHORD_TILT (a flat cap triangulated from its rim faces 90 degrees off and stays out). Only
-/// for a group already painted as the surface's type lying on it (lies_on): elsewhere, on coarse gears, it lets
+/// faces_along, allowing for a coarse mesh of a small radius: a facet with its corners on a curved surface faces
+/// within the surface's normals at its corners, so it tilts from the normal at its centroid by up to the widest angle
+/// between them, which on a small hole (00008948_003: radius 0.4, about 8 facets round, facets 0.49 across;
+/// 00002498_000: octagons, a facet skewed along the axis tilting 25 degrees) is past growth's angle; each facet may
+/// tilt that far, up to MAX_CHORD_TILT (a flat cap triangulated from its rim faces 90 degrees off and stays out).
+/// Only for a group painted as the surface's type, or exactly on it (lies_on): elsewhere, on coarse gears, it lets
 /// wrong surfaces through.
-fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
+pub(crate) fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
     let base = tolerances(mesh).1.acos();
     tris.iter().all(|&t| {
         if mesh.degenerate[t] {
             return true;
         }
         let c = mesh.centroids[t];
-        let tilt = match curvature_radius(s, c) {
-            Some(r) => {
-                let edge = (0..3)
-                    .map(|k| norm(sub(mesh.corner(t, k), mesh.corner(t, (k + 1) % 3))))
-                    .fold(0.0, f64::max);
-                base.max((edge / (2.0 * r)).min(1.0).asin())
-                    .min(MAX_CHORD_TILT.to_radians())
-            }
-            None => base,
-        };
+        // the widest angle between the surface's normals at the corners
+        let n = [0, 1, 2].map(|k| s.normal(mesh.corner(t, k)));
+        let spread = (0..3)
+            .map(|k| dot(n[k], n[(k + 1) % 3]).clamp(-1.0, 1.0).acos())
+            .fold(0.0, f64::max);
+        let tilt = base.max(spread).min(MAX_CHORD_TILT.to_radians());
         dot(mesh.normals[t], s.normal(c)).abs() >= tilt.cos()
     })
 }
 
 /// The most a facet may tilt from a curved surface it lies on (faces_along), in degrees.
 const MAX_CHORD_TILT: f64 = 45.0;
-
-/// The surface's smallest radius of curvature at p (None: flat).
-fn curvature_radius(s: &Surface, p: V3) -> Option<f64> {
-    match *s {
-        Surface::Plane { .. } => None,
-        Surface::Cylinder { radius, .. } | Surface::Sphere { radius, .. } => Some(radius),
-        Surface::Torus { minor, .. } => Some(minor),
-        Surface::Cone {
-            axis,
-            apex,
-            half_angle,
-        } => {
-            let v = sub(p, apex);
-            let off = norm(sub(v, scale(axis, dot(v, axis))));
-            Some(off / half_angle.cos().max(1e-9))
-        }
-    }
-}
 
 /// Largest distance of the vertices of `tris` from `s`, stopping early past `limit`.
 pub(crate) fn worst_distance(tris: &[usize], mesh: &Mesh, s: &Surface, limit: f64) -> f64 {
@@ -333,7 +312,9 @@ fn candidates(mesh: &Mesh, groups: &[Group]) -> Vec<Surface> {
 
 /// A group lies on a surface: every vertex within its tolerance (on_tol), every facet facing along it. A group whose
 /// own fit is likely wrong (past deviation::doubt_rel) gets no tolerance from it: it lies on a surface only exactly (within the
-/// tolerance, Mesh::exact), as a piece of a neighbour's face painted with the wrong type does.
+/// tolerance, Mesh::exact), as a piece of a neighbour's face painted with the wrong type does. A group with every
+/// vertex exactly on it may face along it as a coarse mesh does, whatever its type: the pieces of an octagonal hole
+/// painted as tori and planes (00002498_000).
 fn lies_on(g: &Group, s: &Surface, mesh: &Mesh) -> bool {
     let tol = if g.max_deviation > crate::deviation::doubt_rel(mesh.on_rel) * mesh.diagonal {
         mesh.exact()
@@ -343,7 +324,9 @@ fn lies_on(g: &Group, s: &Surface, mesh: &Mesh) -> bool {
     !g.tris.is_empty()
         && worst_distance(&g.tris, mesh, s, tol) <= tol
         && (faces_along(&g.tris, mesh, s)
-            || (g.kind == Some(s.kind()) && faces_along_coarse(&g.tris, mesh, s)))
+            || ((g.kind == Some(s.kind())
+                || worst_distance(&g.tris, mesh, s, mesh.exact()) <= mesh.exact())
+                && faces_along_coarse(&g.tris, mesh, s)))
 }
 
 /// For each candidate, the groups lying on it.

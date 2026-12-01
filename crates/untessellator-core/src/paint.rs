@@ -686,6 +686,9 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     let (out_groups, supergroups, touching) =
         crate::supergroup::join_touching_members(mesh, out_groups, supergroups, &mut owner);
     let joined = joined + touching;
+    // a group on a surface of no plausible size (a torus of a thousand on a small hole) takes a plausible type
+    let mut out_groups = out_groups;
+    crate::refine::plausible_types(mesh, &mut out_groups);
     let unpainted = owner.iter().filter(|o| **o < 0).count();
     Painted {
         groups: out_groups,
