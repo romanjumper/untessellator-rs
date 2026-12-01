@@ -25,6 +25,16 @@ pub struct Step {
     pub faces: Vec<Option<Surface>>,
     /// The same faces' surface types as the file names them, readably ("plane", "B-spline surface", ...).
     pub face_types: Vec<String>,
+    /// How many of them are triangles: a plane bounded by one loop of three straight edges.
+    pub triangles: usize,
+}
+
+impl Step {
+    /// Whether the file is a triangle mesh saved as a solid (at least 90% of its faces triangles): then it has no
+    /// design faces to compare a painting with (00008046_007: 1624 triangles).
+    pub fn is_mesh(&self) -> bool {
+        self.triangles * 10 >= self.faces.len() * 9
+    }
 }
 
 /// A surface entity's type, readably: "B_SPLINE_SURFACE_WITH_KNOTS" is a "B-spline surface", a complex entity
@@ -243,11 +253,33 @@ pub fn parse(text: &str) -> Result<Step, String> {
     };
     let mut ids: Vec<&usize> = e.keys().collect();
     ids.sort_unstable();
+    // a face that is a plane bounded by one loop of three ORIENTED_EDGEs on LINEs
+    let refs = |a: Option<&Arg>| -> Vec<usize> {
+        match a {
+            Some(Arg::List(v)) => v.iter().filter_map(|x| if let Arg::Ref(r) = x { Some(*r) } else { None }).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let arg_ref = |x: &Entity, i: usize| match x.args.get(i) {
+        Some(Arg::Ref(r)) => e.get(r),
+        _ => None,
+    };
+    let is_triangle = |face: &Entity| -> bool {
+        let bounds = refs(face.args.get(1));
+        let [b] = bounds[..] else { return false };
+        let Some(lp) = e.get(&b).and_then(|b| arg_ref(b, 1)).filter(|l| l.name == "EDGE_LOOP") else { return false };
+        let edges = refs(lp.args.get(1));
+        arg_ref(face, 2).is_some_and(|s| s.name == "PLANE")
+            && edges.len() == 3
+            && edges.iter().all(|oe| e.get(oe).and_then(|oe| arg_ref(oe, 3)).and_then(|ec| arg_ref(ec, 3)).is_some_and(|c| c.name == "LINE"))
+    };
     let mut faces = Vec::new();
     let mut face_types = Vec::new();
+    let mut triangles = 0;
     for id in ids {
         let x = &e[id];
         if x.name == "ADVANCED_FACE" {
+            triangles += usize::from(is_triangle(x));
             faces.push(x.args.get(2).and_then(surface));
             let name = match x.args.get(2) {
                 Some(Arg::Ref(r)) => e.get(r).map_or("", |s| s.name.as_str()),
@@ -259,7 +291,7 @@ pub fn parse(text: &str) -> Result<Step, String> {
     if faces.is_empty() {
         return Err("no ADVANCED_FACE".into());
     }
-    Ok(Step { faces, face_types })
+    Ok(Step { faces, face_types, triangles })
 }
 
 /// The surface scaled by `k` about the origin (unit conversion).

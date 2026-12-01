@@ -172,6 +172,9 @@ about 7 minutes, so it is not part of `ci/check.sh`.
 - Both baselines follow the same rules as `ci/baseline.tsv`: never edit it by hand, regenerate it
   (`ci/deep-check.sh --update`) only for an intended change, commit it with that change, and get the user's
   approval for a trade-off.
+- A gallery part whose original STEP is itself a triangle mesh (90% or more of its faces a plane with three straight
+  edges; `tests/gallery/step.rs`) has no design faces to score against: it is not annotated. Its face scores are
+  0 and left out of the summary, and it is reviewed on its deviation alone; the rest of its row is checked as usual.
 - `ci/reviewed.tsv` lists gallery parts the user has looked at and accepted: they are left out of the "to review"
   list, and their baseline rows are still checked. Add a part only when the user says it is reviewed, with the
   date and what was accepted.

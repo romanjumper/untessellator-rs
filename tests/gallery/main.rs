@@ -9,6 +9,10 @@
 //! faces found whole. `counts` is 1 when the groups are exactly the original's faces by number and type, the
 //! gallery's own second criterion.
 //!
+//! A part whose original STEP is itself a triangle mesh (step::Step::is_mesh) has no design faces: it is not
+//! annotated. It gets no true faces (`labelled` 0, `faces` 0; clean, typed, whole and counts 0), is left out of the
+//! face scores in the summary, and is reviewed on its deviation alone; the rest is compared as for any part.
+//!
 //! Results are compared with ci/gallery-baseline.tsv: anything worse fails. After an intended change:
 //! `ci/deep-check.sh --update`, then commit the baseline diff with it.
 
@@ -118,8 +122,24 @@ fn same_surface(a: &Surface, b: &Surface, tol: f64) -> bool {
     }
 }
 
-/// Label every triangle with its face in the original STEP.
+/// Label every triangle with its face in the original STEP; none when the STEP is a triangle mesh (not annotated).
 fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
+    let mut face_types = BTreeMap::new();
+    for t in &step.face_types {
+        *face_types.entry(t.clone()).or_insert(0) += 1;
+    }
+    if step.is_mesh() {
+        let label = vec![usize::MAX; mesh.count];
+        return Ok(Truth {
+            label,
+            kind: Vec::new(),
+            surface: Vec::new(),
+            face_types,
+            step_faces: step.faces.len(),
+            step_types: BTreeMap::new(),
+            merged: 0,
+        });
+    }
     // the STEP's length unit against the STL's (the files say metres, the meshes are in millimetres): the factor
     // that puts the most of a sample of triangles on some face's surface
     let tol = ON_FACE * mesh.diagonal;
@@ -198,10 +218,6 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
     for (i, (_, n)) in surfaces.iter().enumerate() {
         merged += n.saturating_sub(pieces[i].max(1));
     }
-    let mut face_types = BTreeMap::new();
-    for t in &step.face_types {
-        *face_types.entry(t.clone()).or_insert(0) += 1;
-    }
     Ok(Truth { label, kind, surface, face_types, step_faces: faces.len(), step_types, merged })
 }
 
@@ -241,18 +257,22 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     for g in &painted.groups {
         *ours.entry(g.kind).or_insert(0usize) += 1;
     }
-    let counts = painted.unpainted == 0 && ours == truth.step_types;
+    // not annotated (the STEP is a mesh): nothing to score against
+    let annotated = labelled > 0.0;
+    let counts = annotated && painted.unpainted == 0 && ours == truth.step_types;
+    let share = |a: f64| if annotated { a / labelled } else { 0.0 };
     let mut row = Row::new();
     row.insert("triangles", mesh.count as f64);
     row.insert("step_faces", truth.step_faces as f64);
     row.insert("faces", truth.kind.len() as f64);
     row.insert("merged", truth.merged as f64);
-    row.insert("labelled", labelled / total);
+    // + 0.0: an empty sum is -0.0
+    row.insert("labelled", labelled / total + 0.0);
     row.insert("groups", painted.groups.len() as f64);
     row.insert("supergroups", painted.supergroups.len() as f64);
     row.insert("counts", if counts { 1.0 } else { 0.0 });
-    row.insert("clean", clean / labelled);
-    row.insert("typed", typed / labelled);
+    row.insert("clean", share(clean));
+    row.insert("typed", share(typed));
     row.insert("whole", best_cover.iter().filter(|c| **c >= 0.9).count() as f64);
     // how smooth the outlines are (in turns, lower is better), and the true faces' (facets on no face border nothing)
     let o = untessellator::smooth::outline(mesh, &painted.owner);
@@ -432,8 +452,19 @@ fn review(results: &BTreeMap<String, Result<Row, String>>) -> Vec<String> {
         .filter_map(|(name, r)| {
             let r = r.as_ref().ok()?;
             let off = r["maybe"] + r["off"] + r["none"];
-            if r["counts"] == 1.0 && off == 0.0 {
+            let annotated = r["labelled"] > 0.0;
+            if (r["counts"] == 1.0 || !annotated) && off == 0.0 {
                 return None;
+            }
+            if !annotated {
+                let line = format!(
+                    "{name:<16} not annotated (its STEP is a mesh)  groups {:>3}  doubtful {:.3}%  wrong {:.3}%  no surface {:.3}%",
+                    r["groups"],
+                    100.0 * r["maybe"],
+                    100.0 * r["off"],
+                    100.0 * r["none"]
+                );
+                return Some((1.0 - off, line));
             }
             let line = format!(
                 "{name:<16} clean {:5.1}%  whole {:>3}/{:<3} groups {:>3}  doubtful {:.3}%  wrong {:.3}%  no surface {:.3}%",
@@ -527,20 +558,23 @@ fn gallery_against_the_baseline() {
     let results: BTreeMap<String, Result<Row, String>> = timed.into_iter().map(|(n, (r, _))| (n, r)).collect();
 
     // totals
-    let ok: Vec<&Row> = results.values().filter_map(|r| r.as_ref().ok()).collect();
+    let all_ok: Vec<&Row> = results.values().filter_map(|r| r.as_ref().ok()).collect();
+    // the face scores over the annotated parts only (not a STEP that is a mesh)
+    let ok: Vec<&Row> = all_ok.iter().copied().filter(|r| r["labelled"] > 0.0).collect();
     let sum = |k: &str| ok.iter().map(|r| r[k]).sum::<f64>();
     println!(
-        "\n{} parts in {:.0} s: {} faces found whole of {} ({:.1}%), {} parts painted face for face, mean clean {:.1}%, \
-         typed {:.1}%, {} errors",
+        "\n{} parts in {:.0} s ({} not annotated: their STEP is a mesh): {} faces found whole of {} ({:.1}%), {} parts \
+         painted face for face, mean clean {:.1}%, typed {:.1}%, {} errors",
         results.len(),
         started.elapsed().as_secs_f64(),
+        all_ok.len() - ok.len(),
         sum("whole"),
         sum("faces"),
         100.0 * sum("whole") / sum("faces"),
         sum("counts"),
         100.0 * sum("clean") / ok.len() as f64,
         100.0 * sum("typed") / ok.len() as f64,
-        results.len() - ok.len()
+        results.len() - all_ok.len()
     );
     let header = "# Deep CI baseline for tests/gallery (the gallery submodule's parts against their original STEP):\n\
                   # shares of the labelled area; whole and faces are faces, counts 1 when groups match the STEP's faces by\n\
