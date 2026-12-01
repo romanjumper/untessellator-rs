@@ -2,3 +2,8 @@
 # ci/deep-check.sh leaves them out of its "to review" list. Their baseline rows are still checked: a change that
 # moves one needs a new review. Each line: the part's id, the date reviewed, and what was accepted (after a #).
 part	reviewed
+00000088_000	2026-12-01	# the mesh is ugly (32890 triangles for its 61 faces); accepted as painted (the user's call)
+00001439_023	2026-12-01	# the mesh is ugly (12494 triangles for its 25 faces); accepted as painted (the user's call)
+00007811_003	2026-12-01	# the mesh is ugly (10254 triangles for its 16 faces); accepted as painted (the user's call)
+00008274_000	2026-12-01	# a feature hard to extract even by hand (0.41% of its area on no surface; its STEP is 21 planes and 17 cylinders, and freeform=extrusion changes nothing); accepted as painted (the user's call)
+00008688_009	2026-12-01	# the mesh was reduced past what can be recovered (53908 triangles for its 45 faces): neither a person nor the algorithm can reconstruct the original form; accepted as painted (the user's call)
