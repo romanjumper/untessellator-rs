@@ -725,6 +725,22 @@ pub fn repaint_patches(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> 
         }
         hand_over(mesh, groups, owner, &taker);
         groups[gi].tris.retain(|t| !taker.contains_key(t));
+        // what stays may be one surface of its own, its neighbours' facets now gone: the simplest that holds it
+        let rest = &groups[gi].tris;
+        if let Some(&at) = rest.first() {
+            let at = mesh.centroids[at];
+            let fit = Kind::ALL.iter().find_map(|&k| {
+                let f = fit_region_as(k, rest, mesh)?;
+                (holds(rest, mesh, &f.surface, tol) && !implausible(&f.surface, at, mesh.diagonal) && determined(mesh, rest, &f.surface, &[], tol))
+                    .then_some(f.surface)
+            });
+            if let Some(surface) = fit {
+                let (fit, max_deviation) = fit_on(rest, mesh, &surface);
+                let g = &mut groups[gi];
+                (g.kind, g.fit, g.max_deviation, g.freeform) = (Some(surface.kind()), Some(fit), max_deviation, None);
+                g.typed_by = "painted again: what its neighbours did not take is one surface";
+            }
+        }
         repainted += 1;
     }
     repainted
