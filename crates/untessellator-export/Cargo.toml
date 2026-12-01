@@ -1,6 +1,6 @@
 [package]
 name = "untessellator-export"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/romanjumper/untessellator-rs"
@@ -9,4 +9,4 @@ keywords = ["stl", "step", "gltf", "cad", "mesh"]
 categories = ["graphics", "encoding", "parser-implementations"]
 
 [dependencies]
-untessellator-core = { path = "../untessellator-core", version = "0.1.0" }
+untessellator-core = { path = "../untessellator-core", version = "0.2.0" }
