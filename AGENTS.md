@@ -32,8 +32,10 @@ A workspace (see README, Crates); keep each to its part:
 - the root `untessellator`: the command-line tools (argument parsing, files, progress, summaries, the thread pool:
   `--threads`) and the re-exporting library; the tests, the example and the CI scripts live here.
 
-A refactor across them changes no output: run every part through the CLI before and after (with `--solid`) and
-compare the files; only the report's `seconds` may differ.
+A refactor across them changes no output: run every part through the CLI before and after and compare the files;
+only the report's `seconds` may differ. `ci/equivalence.sh <commit>` does it (the working tree against that commit,
+every test, extended and gallery part, and the CPU each build took), and so checks a speed-up meant to change
+nothing; for a change to the solid, also compare the parts with `--solid`.
 
 ## No panics in the core
 
