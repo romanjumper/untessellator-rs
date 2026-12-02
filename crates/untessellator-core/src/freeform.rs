@@ -17,10 +17,10 @@
 //! profile points, joined by the mesh's edges into a chain), and a clamped cubic B-spline through that profile, with
 //! as few control points as will do, holds every vertex within the tolerance (Mesh::exact).
 
-use crate::geom::*;
-use crate::mesh::Mesh;
-use crate::paint::Group;
-use crate::par::par_map;
+use super::geom::*;
+use super::mesh::Mesh;
+use super::paint::Group;
+use super::par::par_map;
 use std::collections::HashMap;
 
 /// A facet belongs to an extrusion along d only when its normal is this square to d (|n . d|, about 1 degree).
@@ -907,7 +907,7 @@ fn ruled_rows(tris: &[usize], mesh: &Mesh, trimmed: bool) -> Option<(FreeformSur
     let mut id: HashMap<[u64; 3], usize> = HashMap::new();
     let mut verts: Vec<V3> = Vec::new();
     let mut vid = |q: V3| -> usize {
-        *id.entry(crate::mesh::exact_key(q)).or_insert_with(|| {
+        *id.entry(super::mesh::exact_key(q)).or_insert_with(|| {
             verts.push(q);
             verts.len() - 1
         })

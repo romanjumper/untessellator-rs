@@ -8,13 +8,13 @@
 //! surface. A group its exact neighbours' surfaces cover entirely is given away to them (on gallery part
 //! 00006241_002, two pieces of a cylinder with a few facets of their fillet's edge, painted as spheres).
 
-use crate::fit::fit_region_as;
-use crate::geom::*;
-use crate::mesh::Mesh;
-use crate::paint::Group;
-use crate::par::par_map;
-use crate::supergroup::{fit_on, holds, worst_distance};
-use crate::surface::{Kind, Surface};
+use super::fit::fit_region_as;
+use super::geom::*;
+use super::mesh::Mesh;
+use super::paint::Group;
+use super::par::par_map;
+use super::supergroup::{fit_on, holds, worst_distance};
+use super::surface::{Kind, Surface};
 use std::collections::BTreeMap;
 
 /// How many facets deep a group gives back from its boundary.
@@ -39,7 +39,7 @@ fn holds_facet(g: &Group, t: usize, mesh: &Mesh, near: f64) -> bool {
     let Some(s) = g.freeform.as_ref().and_then(|f| f.surface.as_ref()) else {
         return false;
     };
-    let cos = crate::grow::tolerances(mesh).1;
+    let cos = super::grow::tolerances(mesh).1;
     let sin = (1.0 - cos * cos).max(0.0).sqrt();
     (mesh.degenerate[t] || s.faces_along(mesh.normals[t], sin)) && (0..3).all(|k| s.distance(mesh.corner(t, k)) <= near)
 }
@@ -184,13 +184,13 @@ pub fn give_back(mesh: &Mesh, mut groups: Vec<Group>, owner: &mut [i64], dissolv
 /// with its corners on the rim faces 90 degrees off and stays out. Returns the groups (renumbered) and how many
 /// slivers joined a neighbour. `owner` follows.
 pub fn adopt_slivers(mesh: &Mesh, mut groups: Vec<Group>, owner: &mut [i64]) -> (Vec<Group>, usize) {
-    use crate::supergroup::worst_distance;
+    use super::supergroup::worst_distance;
     let tol = mesh.exact();
-    let cos = (2.0 * crate::grow::tolerances(mesh).1.acos()).cos();
+    let cos = (2.0 * super::grow::tolerances(mesh).1.acos()).cos();
     let mut adopted = 0;
     for gi in 0..groups.len() {
         let n = groups[gi].tris.len();
-        if n == 0 || n > crate::validate::SLIVER {
+        if n == 0 || n > super::validate::SLIVER {
             continue;
         }
         let near = next_to(mesh, owner, &groups[gi].tris, gi);
@@ -280,7 +280,7 @@ fn implausible(s: &Surface, at: V3, diagonal: f64) -> bool {
 /// closer: a cylinder of the hole's radius rather than a torus of a thousand. Only types change, no facet moves.
 /// Groups in a supergroup keep its surface. Returns how many groups changed type.
 pub fn plausible_types(mesh: &Mesh, groups: &mut [Group]) -> usize {
-    use crate::supergroup::{faces_along_coarse, worst_distance};
+    use super::supergroup::{faces_along_coarse, worst_distance};
     let tol = mesh.exact();
     let found = par_map(groups.len(), |i| {
         let g = &groups[i];
@@ -336,7 +336,7 @@ fn all_but_a_few(tris: &[usize], mesh: &Mesh, tol: f64) -> Option<(Surface, Vec<
 /// to it: the neighbour, refitted with them, is still an extrusion holding every vertex exactly, and the group takes
 /// its surface. Groups in a supergroup are left alone; ids do not change. Returns how many groups were refined.
 pub fn give_to_extrusions(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> usize {
-    use crate::freeform::{FreeformKind, extrusion};
+    use super::freeform::{FreeformKind, extrusion};
     let tol = mesh.exact();
     let mut refined = 0;
     for gi in 0..groups.len() {
@@ -754,7 +754,7 @@ pub fn repaint_patches(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> 
 /// a coarse mesh's facets do), it is given to them whole; otherwise it keeps them all. Groups in a supergroup keep
 /// theirs. Returns how many groups were given away (left empty, for the caller to drop).
 pub fn give_back_undetermined(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> usize {
-    use crate::supergroup::faces_along_coarse;
+    use super::supergroup::faces_along_coarse;
     let tol = mesh.exact();
     let radii = known_radii(mesh, groups, tol);
     let mut given = 0;
@@ -1312,7 +1312,7 @@ fn kinked_torus(mesh: &Mesh, facets: &[usize], j: V3, t: V3, rho: f64, side: f64
             *o = s.distance(v);
         }
     };
-    if let Some((y, _)) = crate::fit::levenberg_marquardt(&x, verts.len(), &resid, &[1e-7; 5], 200)
+    if let Some((y, _)) = super::fit::levenberg_marquardt(&x, verts.len(), &resid, &[1e-7; 5], 200)
         && let [a, b, c, d, e] = y[..]
     {
         let c = worst(&torus([a, b, c, d, e]));
@@ -1934,7 +1934,7 @@ const SPLIT_MISSES: usize = 8;
 /// SPLIT_GROUPS of them with the group itself. Returns how many
 /// groups were split. A group all of whose pieces joined neighbours is left empty, for the caller to drop.
 pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) -> usize {
-    use crate::freeform::{Freeform, FreeformKind, describe};
+    use super::freeform::{Freeform, FreeformKind, describe};
     let tol = mesh.exact();
     let simple = |f: &Freeform, worst: f64| f.kind != FreeformKind::Patch && f.surface.is_some() && worst <= tol;
     // freeform groups with no surface, and analytic groups only doubtful on theirs
@@ -2057,14 +2057,14 @@ pub fn split_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) ->
             let hg = &mut groups[h];
             hg.tris = tris;
             hg.max_deviation = worst;
-            hg.typed_by = crate::freeform::typed_by(f.kind);
+            hg.typed_by = super::freeform::typed_by(f.kind);
             hg.freeform = Some(f);
         }
         // the group keeps its largest part (or, with none, its largest piece)
         own.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
         let mut kept = false;
         for (tris, f, worst) in own {
-            let typed_by = crate::freeform::typed_by(f.kind);
+            let typed_by = super::freeform::typed_by(f.kind);
             if !kept {
                 let g = &mut groups[gi];
                 g.tris = tris;

@@ -8,13 +8,13 @@
 //! (a gear's teeth): such copies often lie on one surface of revolution about that axis. Each candidate collects the
 //! groups whose vertices it holds; the candidate holding the most area wins and its groups are taken, then the next.
 
-use crate::fit::{Fit, fit_region_as};
-use crate::geom::*;
-use crate::grow::tolerances;
-use crate::mesh::Mesh;
-use crate::paint::Group;
-use crate::par::par_map;
-use crate::surface::{Kind, Surface};
+use super::fit::{Fit, fit_region_as};
+use super::geom::*;
+use super::grow::tolerances;
+use super::mesh::Mesh;
+use super::paint::Group;
+use super::par::par_map;
+use super::surface::{Kind, Surface};
 use std::collections::BTreeSet;
 
 /// A group lies on a surface when every vertex is within this many times its own fit's largest deviation of it (it
@@ -102,7 +102,7 @@ pub(crate) fn holds(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64) -> bool 
 fn on_tol(own: f64, mesh: &Mesh) -> f64 {
     let own = if own.is_finite() { own } else { 0.0 };
     let tol = (ON_FACTOR * own).max(mesh.exact());
-    let bar = [mesh.on_rel, crate::deviation::doubt_rel(mesh.on_rel)].into_iter().map(|b| b * mesh.diagonal).find(|&b| own <= b);
+    let bar = [mesh.on_rel, super::deviation::doubt_rel(mesh.on_rel)].into_iter().map(|b| b * mesh.diagonal).find(|&b| own <= b);
     bar.map_or(tol, |b| tol.min(b))
 }
 
@@ -307,7 +307,7 @@ fn sliver_candidates<'a>(mesh: &Mesh, groups: &[Group], owner: &[i64], touching:
 /// vertex exactly on it may face along it as a coarse mesh does, whatever its type: the pieces of an octagonal hole
 /// painted as tori and planes (00002498_000).
 fn lies_on(g: &Group, s: &Surface, mesh: &Mesh) -> bool {
-    let tol = if g.max_deviation > crate::deviation::doubt_rel(mesh.on_rel) * mesh.diagonal { mesh.exact() } else { on_tol(g.max_deviation, mesh) };
+    let tol = if g.max_deviation > super::deviation::doubt_rel(mesh.on_rel) * mesh.diagonal { mesh.exact() } else { on_tol(g.max_deviation, mesh) };
     !g.tris.is_empty()
         && worst_distance(&g.tris, mesh, s, tol) <= tol
         && (faces_along(&g.tris, mesh, s)
@@ -425,7 +425,7 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
         let d = worst_distance(&g.tris, mesh, s, f64::INFINITY) / mesh.diagonal;
         if d <= mesh.on_rel {
             0u8
-        } else if d <= crate::deviation::doubt_rel(mesh.on_rel) {
+        } else if d <= super::deviation::doubt_rel(mesh.on_rel) {
             1
         } else {
             2
@@ -434,7 +434,7 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
     // the touching pieces (two groups or more) of the free groups a candidate holds
     let pieces = |c: usize, free: &[bool]| -> Vec<Vec<usize>> {
         let s = candidates[c];
-        let crease = crate::grow::crease_for(mesh, s.kind());
+        let crease = super::grow::crease_for(mesh, s.kind());
         let members: Vec<usize> = holds[c].iter().copied().filter(|&g| free[g]).collect();
         if members.len() < 2 {
             return Vec::new();

@@ -26,6 +26,8 @@ A workspace (see README, Crates); keep each to its part:
   without it, on the calling thread with no dependencies), and its results never depend on the pool or its size.
   Settings come from the caller as arguments. The solid is a model here (`brep::Brep`), never text.
   It never panics on purpose: see "No panics in the core" below.
+  It is mirrored as a module of another crate (SolidCraft's `mesh-fit`, its `src/` copied as is), so its modules
+  reach each other with `super::`, never `crate::`.
 - `crates/untessellator-export`: the file formats, on top of the core: STL in, report JSON, GLB, viewer HTML and
   STEP out. It reads and writes no file but through `stl::load`; it runs no process.
 - `crates/untessellator-solidcraft`: running `solidcraft-cli` and reading what it prints. It depends on neither.

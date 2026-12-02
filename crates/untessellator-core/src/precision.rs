@@ -10,9 +10,9 @@
 //! only when its outline is better: fewer groups, no more distinct surfaces (a supergroup's members counted once: a
 //! supergroup whose members join into one group is no loss), a boundary no longer and turning no more. Otherwise the first paint and the tolerance stand.
 
-use crate::mesh::Mesh;
-use crate::paint::{Group, Painted};
-use crate::supergroup::{faces_along_coarse, worst_distance};
+use super::mesh::Mesh;
+use super::paint::{Group, Painted};
+use super::supergroup::{faces_along_coarse, worst_distance};
 
 /// How far past the tolerance (as a multiple of it) a sliver may lie and still be evidence.
 const EVIDENCE_REACH: f64 = 20.0;
@@ -34,7 +34,7 @@ pub fn evidence(mesh: &Mesh, groups: &[Group], owner: &[i64]) -> Option<f64> {
     // each connected piece of a group a sliver of its own: one group may hold the same seam's slivers at two faces
     for (gi, g) in groups.iter().enumerate() {
         for piece in mesh.parts(&g.tris) {
-            for h in crate::refine::next_to(mesh, owner, &piece, gi) {
+            for h in super::refine::next_to(mesh, owner, &piece, gi) {
                 let hg = &groups[h];
                 let Some(s) = hg.fit.map(|f| f.surface) else { continue };
                 if hg.max_deviation > tol || hg.tris.len() < SLIVER_SHARE * piece.len() {
@@ -58,21 +58,21 @@ fn surfaces(p: &Painted) -> usize {
 
 /// Whether paint `b` has a better outline than `a` on `mesh` (see the module).
 fn better(mesh: &Mesh, a: &Painted, b: &Painted) -> bool {
-    let (oa, ob) = (crate::smooth::outline(mesh, &a.owner), crate::smooth::outline(mesh, &b.owner));
+    let (oa, ob) = (super::smooth::outline(mesh, &a.owner), super::smooth::outline(mesh, &b.owner));
     b.groups.len() < a.groups.len() && surfaces(b) <= surfaces(a) && ob.length <= oa.length && ob.turns <= oa.turns
 }
 
 /// `--tol auto`: paints `mesh` (paint::auto_paint), and again at the precision its slivers show when that gives a better outline,
 /// then leaving the mesh's tolerance raised to it. Returns the paint and the raised tolerance (model units), if any.
 pub fn auto_paint_calibrated(mesh: &mut Mesh, progress: &mut dyn FnMut(usize, usize)) -> (Painted, Option<f64>) {
-    let first = crate::paint::auto_paint(mesh, progress);
+    let first = super::paint::auto_paint(mesh, progress);
     let Some(far) = evidence(mesh, &first.groups, &first.owner) else { return (first, None) };
     let kept = mesh.on_rel;
     if mesh.set_tolerance(MARGIN * far).is_err() || mesh.on_rel <= kept {
         mesh.on_rel = kept;
         return (first, None);
     }
-    let second = crate::paint::auto_paint(mesh, progress);
+    let second = super::paint::auto_paint(mesh, progress);
     if better(mesh, &first, &second) {
         let tol = mesh.exact();
         (second, Some(tol))

@@ -5,10 +5,10 @@
 //! the fit. Several starts are refined and the one that explains both positions and normals best is kept
 //! (refine_best). `classify` fits every type and takes the simplest one within 1% of the region's extent.
 
-use crate::geom::*;
-use crate::mesh::{Mesh, exact_key};
-use crate::par::par_map;
-use crate::surface::{Kind, Surface};
+use super::geom::*;
+use super::mesh::{Mesh, exact_key};
+use super::par::par_map;
+use super::surface::{Kind, Surface};
 use std::collections::HashMap;
 use std::sync::Mutex;
 

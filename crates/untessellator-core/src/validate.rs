@@ -16,10 +16,10 @@
 //! - `likely-wrong`: a group further than DOUBT_DEV x the diagonal from its surface, or twice the tolerance when
 //!   that is more (deviation::doubt_rel).
 
-use crate::deviation::{Deviation, Verdict};
-use crate::mesh::Mesh;
-use crate::paint::Painted;
-use crate::supergroup::holds;
+use super::deviation::{Deviation, Verdict};
+use super::mesh::Mesh;
+use super::paint::Painted;
+use super::supergroup::holds;
 use std::collections::BTreeMap;
 
 /// Groups of at most this many facets are slivers.
@@ -99,7 +99,7 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
                 ),
             ),
             _ => {
-                let on = |g: &crate::paint::Group, h: &crate::paint::Group| {
+                let on = |g: &super::paint::Group, h: &super::paint::Group| {
                     g.fit.is_some_and(|f| g.max_deviation <= tol && holds(&h.tris, mesh, &f.surface, tol))
                 };
                 if on(ga, gb) || on(gb, ga) {

@@ -1,9 +1,9 @@
 //! Region growing on a fitted surface (js/regionGrow.js): grow, refit, grow again until the region settles.
 
-use crate::fit::{Fit, fit_region_as};
-use crate::geom::*;
-use crate::mesh::Mesh;
-use crate::surface::{Kind, Surface};
+use super::fit::{Fit, fit_region_as};
+use super::geom::*;
+use super::mesh::Mesh;
+use super::surface::{Kind, Surface};
 use std::collections::{HashSet, VecDeque};
 
 pub type Region = HashSet<usize>;

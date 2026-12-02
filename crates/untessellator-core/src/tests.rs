@@ -1,5 +1,5 @@
+use super::brep::FaceSurface;
 use super::*;
-use crate::brep::FaceSurface;
 
 /// A closed cylinder of `radius` and `height` along z, `n` facets round, outward-facing.
 fn cylinder(radius: f64, height: f64, n: u32) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {

@@ -2,13 +2,13 @@
 //! learned models: seeds in order of how well one simple primitive explains their neighbourhood, each fill typed by
 //! fitting (the simplest primitive that explains the facets round the seed) and grown on its surface.
 
-use crate::fit::{Fit, classify, fit_region_as};
-use crate::geom::*;
-use crate::grow::{Region, connected_piece, crease_component, crease_for, crease_ring, paint_from, sorted};
-use crate::mesh::Mesh;
-use crate::par::par_map;
-use crate::supergroup::{SuperGroup, adopt_shared, find_supergroups, join_neighbours, vertex_distances, worst_distance};
-use crate::surface::Kind;
+use super::fit::{Fit, classify, fit_region_as};
+use super::geom::*;
+use super::grow::{Region, connected_piece, crease_component, crease_for, crease_ring, paint_from, sorted};
+use super::mesh::Mesh;
+use super::par::par_map;
+use super::supergroup::{SuperGroup, adopt_shared, find_supergroups, join_neighbours, vertex_distances, worst_distance};
+use super::surface::Kind;
 use std::collections::HashMap;
 
 /// Coherence ring: facets round a seed, within this crease.
@@ -261,7 +261,7 @@ pub struct FillOut {
 
 /// Breadth-first facets round `seed`, never across `crease` or into taken ones (paintCore.around).
 fn around(seed: usize, mesh: &Mesh, want: usize, crease: f64, taken: &[bool]) -> Region {
-    crate::grow::neighbourhood(seed, mesh, taken, want, crease)
+    super::grow::neighbourhood(seed, mesh, taken, want, crease)
 }
 
 /// Whether the surface `kind` fitted to `region` passes through the click (paintCore.holdsClick): fitted without the
@@ -419,7 +419,7 @@ pub struct Group {
     /// The supergroup it belongs to, if any (supergroup.rs).
     pub supergroup: Option<usize>,
     /// Without an analytic surface: its freeform form and B-spline surface (freeform.rs).
-    pub freeform: Option<crate::freeform::Freeform>,
+    pub freeform: Option<super::freeform::Freeform>,
 }
 
 pub struct Painted {
@@ -540,58 +540,58 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     mark_freeform(mesh, &mut out_groups);
     // a group painted a strip too far gives it back to the neighbour it lies on
     // regions no surface fits, regrown as a few exact faces when they are (refine.rs)
-    let (out_groups, _) = crate::refine::regrow_freeform(mesh, out_groups, &mut owner);
-    let (mut out_groups, _) = crate::refine::give_back(mesh, out_groups, &mut owner, true);
+    let (out_groups, _) = super::refine::regrow_freeform(mesh, out_groups, &mut owner);
+    let (mut out_groups, _) = super::refine::give_back(mesh, out_groups, &mut owner, true);
     // the simplest type that holds each group exactly, so the pieces of one surface agree
-    crate::refine::simplest_types(mesh, &mut out_groups);
+    super::refine::simplest_types(mesh, &mut out_groups);
     // slivers on a neighbour's surface, facing a little further off than growth allows, join it
-    let (out_groups, _) = crate::refine::adopt_slivers(mesh, out_groups, &mut owner);
+    let (out_groups, _) = super::refine::adopt_slivers(mesh, out_groups, &mut owner);
     // neighbours on one surface are one face: joined; then the groups still apart on one surface, supergroups
     let (out_groups, joined) = join_neighbours(mesh, out_groups, &mut owner);
     let mut out_groups = out_groups;
     let mut supergroups = find_supergroups(mesh, &out_groups);
     adopt_shared(mesh, &mut out_groups, &supergroups);
     // outlines as smooth as the surfaces allow (smooth.rs)
-    if crate::smooth::smooth_outlines(mesh, &mut out_groups, &mut owner) > 0 {
+    if super::smooth::smooth_outlines(mesh, &mut out_groups, &mut owner) > 0 {
         // a supergroup's members may have taken facets: its deviation is its members' worst on its surface
         refresh(&mut supergroups, &out_groups);
         // a group that gave facets away may now be held by a simpler type (00003485_000: a chamfer that held a
         // facet of its hole as a torus is a cone without it)
-        crate::refine::simplest_types(mesh, &mut out_groups);
+        super::refine::simplest_types(mesh, &mut out_groups);
     }
     // what still has no analytic surface: its freeform form (an extrusion, ...) and B-spline surface
-    crate::freeform::describe_freeform(mesh, &mut out_groups);
+    super::freeform::describe_freeform(mesh, &mut out_groups);
     // a patch painted with an analytic face beside it: the two apart (refine.rs)
-    let split = crate::refine::split_patches(mesh, &mut out_groups, &mut owner);
+    let split = super::refine::split_patches(mesh, &mut out_groups, &mut owner);
     // with the freeform surfaces fitted, an extrusion takes back what a neighbour took of it (ids unchanged)
-    let refined = crate::refine::give_to_extrusions(mesh, &mut out_groups, &mut owner);
+    let refined = super::refine::give_to_extrusions(mesh, &mut out_groups, &mut owner);
     // what still has no surface, painted again from its exact neighbours (refine.rs)
-    let repainted = crate::refine::repaint_patches(mesh, &mut out_groups, &mut owner);
+    let repainted = super::refine::repaint_patches(mesh, &mut out_groups, &mut owner);
     // a fillet of a few chords still with no surface: the cylinder its tangent neighbours pin down (refine.rs)
-    let filleted = crate::refine::fillet_patches(mesh, &mut out_groups, &mut owner);
+    let filleted = super::refine::fillet_patches(mesh, &mut out_groups, &mut owner);
     // a fillet meshed as one chord along it, its arc showing only at its ends (refine.rs)
-    let chords = crate::refine::chord_fillets(mesh, &mut out_groups, &mut owner);
+    let chords = super::refine::chord_fillets(mesh, &mut out_groups, &mut owner);
     // a small hole meshed with a few uneven chords: the cylinder on the axis of a cylinder found (refine.rs)
-    let coaxial = crate::refine::coaxial_cylinders(mesh, &mut out_groups, &mut owner);
+    let coaxial = super::refine::coaxial_cylinders(mesh, &mut out_groups, &mut owner);
     // a fillet's bends meshed with too few rows to fit: the tori going on from its pieces found (refine.rs)
-    let spined = crate::refine::continue_fillets(mesh, &mut out_groups, &mut owner);
+    let spined = super::refine::continue_fillets(mesh, &mut out_groups, &mut owner);
     if chords + coaxial + spined > 0 {
         leave_supergroups(&mut out_groups, &mut supergroups);
     }
     // a round's straight run meshed as a few planes: the cylinder going on from the torus or sphere beside it
-    let continued = crate::refine::round_continuations(mesh, &mut out_groups, &mut owner);
+    let continued = super::refine::round_continuations(mesh, &mut out_groups, &mut owner);
     // a curved surface its few vertex directions do not pin down, its facets all on its exact neighbours' (refine.rs)
-    let given_back = crate::refine::give_back_undetermined(mesh, &mut out_groups, &mut owner);
+    let given_back = super::refine::give_back_undetermined(mesh, &mut out_groups, &mut owner);
     if refined + split + repainted + filleted + chords + coaxial + spined + continued + given_back > 0 {
         drop_empty(&mut out_groups, &mut supergroups, &mut owner);
         refresh(&mut supergroups, &out_groups);
     }
     // members of one supergroup the passes above brought together are one face
-    let (out_groups, supergroups, touching) = crate::supergroup::join_touching_members(mesh, out_groups, supergroups, &mut owner);
+    let (out_groups, supergroups, touching) = super::supergroup::join_touching_members(mesh, out_groups, supergroups, &mut owner);
     let joined = joined + touching;
     // a group on a surface of no plausible size (a torus of a thousand on a small hole) takes a plausible type
     let mut out_groups = out_groups;
-    crate::refine::plausible_types(mesh, &mut out_groups);
+    super::refine::plausible_types(mesh, &mut out_groups);
     let unpainted = owner.iter().filter(|o| **o < 0).count();
     Painted { groups: out_groups, owner, fills, second_opinions: seconds, absorbed, unpainted, joined, supergroups }
 }

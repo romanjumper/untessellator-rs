@@ -1,6 +1,6 @@
 //! Facets, adjacency and curvature of a triangle soup (js/meshCore.js, js/bodies.js pairEdges, js/curvature.js).
 
-use crate::geom::*;
+use super::geom::*;
 use std::collections::HashMap;
 
 /// One edge to a neighbouring facet and the dihedral angle across it, in degrees.
@@ -33,12 +33,12 @@ pub struct Mesh {
     /// Median dihedral of the mesh's bending edges (1-60 degrees): a coarse mesh has a large one.
     pub step_angle: f64,
     /// The fits made on it so far (fit.rs).
-    pub fits: crate::fit::Cache,
+    pub fits: super::fit::Cache,
     /// The tolerance, x the diagonal: a group is exact, and on its surface, when every vertex is within it
     /// (default PREFLIGHT_DEV, 1e-5; set_tolerance raises it for a part whose maker allows more).
     pub on_rel: f64,
     /// The freeform forms this run may fit (none by default; `untessellator --freeform`).
-    pub freeform: crate::freeform::FreeformKinds,
+    pub freeform: super::freeform::FreeformKinds,
 }
 
 impl Mesh {
@@ -84,8 +84,8 @@ impl Mesh {
             median_size,
             step_angle: 0.0,
             fits: Default::default(),
-            on_rel: crate::deviation::PREFLIGHT_DEV,
-            freeform: crate::freeform::FreeformKinds::NONE,
+            on_rel: super::deviation::PREFLIGHT_DEV,
+            freeform: super::freeform::FreeformKinds::NONE,
         };
         mesh.adjacency = build_adjacency(&mesh);
         mesh.step_angle = step_angle(&mesh.adjacency);
@@ -102,7 +102,7 @@ impl Mesh {
     /// diagonal, and at most MAX_TOL (1e-2) x the diagonal (a scanned or coarse mesh may need more than DOUBT_DEV).
     pub fn set_tolerance(&mut self, mm: f64) -> Result<(), String> {
         // past DOUBT_DEV the likely-wrong bar rises with it (deviation::doubt_rel)
-        use crate::deviation::{MAX_TOL, PREFLIGHT_DEV};
+        use super::deviation::{MAX_TOL, PREFLIGHT_DEV};
         let rel = mm / self.diagonal;
         if !(rel.is_finite() && rel > 0.0) {
             return Err(format!("tolerance {mm} is not a positive length"));
