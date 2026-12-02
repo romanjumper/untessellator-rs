@@ -131,6 +131,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     // a signal cancels; a second one ends the process (a handler that cannot be set leaves the default: ending)
+    #[cfg(not(target_family = "wasm"))]
     let _ = ctrlc::set_handler(|| {
         if SIGNALS.fetch_add(1, Ordering::SeqCst) == 0 {
             eprintln!("\ncancelling (signal again to end at once)");
