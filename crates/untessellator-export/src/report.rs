@@ -682,6 +682,7 @@ const VIEWER: &str = r##"<!doctype html>
       <h1>__TITLE__</h1>
       <div class="meta" id="meta"></div>
       <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="super" aria-pressed="false">Supergroups</button><button data-by="cad" aria-pressed="false" hidden>CAD</button><button data-by="original" aria-pressed="false" hidden>Original CAD</button></div>
+      <label class="guide"><input type="checkbox" id="showMesh"> Show mesh, every facet's edges</label>
       <div class="guidebox" id="guide" hidden>
         <label class="guide"><input type="checkbox" id="guideAligned" checked> Fillet guide, aligned <span class="num" id="guideCount"></span></label>
         <label class="guide"><input type="checkbox" id="guideRaw"> Raw spines, as fitted</label>
@@ -784,6 +785,23 @@ root.traverse((o) => {
   o.add(edges);
 });
 scene.add(root);
+// the mesh itself: every facet's edges, drawn on demand (a large part has many)
+let meshLines = null;
+document.getElementById('showMesh').addEventListener('change', (e) => {
+  if (!meshLines) {
+    meshLines = [];
+    const mat = new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.45 });
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      const wire = new THREE.LineSegments(new THREE.WireframeGeometry(o.geometry), mat);
+      wire.raycast = () => {};
+      meshLines.push(wire);
+    });
+    let k = 0;
+    root.traverse((o) => { if (o.isMesh) o.add(meshLines[k++]); });
+  }
+  for (const w of meshLines) w.visible = e.target.checked;
+});
 
 const box = new THREE.Box3().setFromObject(root);
 const size = box.getSize(new THREE.Vector3()).length() || 1;
