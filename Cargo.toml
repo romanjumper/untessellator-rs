@@ -1,6 +1,6 @@
 [package]
 name = "untessellator"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Untessellator's command-line tools: load an STL, auto-paint it into face groups, fit planes, cylinders, cones, spheres and tori, and write the part as a STEP solid."
@@ -21,9 +21,9 @@ path = "src/bin/validate.rs"
 
 [dependencies]
 rayon = "1.12.0"
-untessellator-core = { path = "crates/untessellator-core", version = "0.3.0" }
-untessellator-export = { path = "crates/untessellator-export", version = "0.3.0" }
-untessellator-solidcraft = { path = "crates/untessellator-solidcraft", version = "0.3.0" }
+untessellator-core = { path = "crates/untessellator-core", version = "0.4.0" }
+untessellator-export = { path = "crates/untessellator-export", version = "0.4.0" }
+untessellator-solidcraft = { path = "crates/untessellator-solidcraft", version = "0.4.0" }
 
 # the first SIGINT/SIGTERM/SIGHUP cancels the run (the watch), a second ends it; WebAssembly has no signals
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "untessellator"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ctrlc",
  "rayon",
@@ -149,21 +149,21 @@ dependencies = [
 
 [[package]]
 name = "untessellator-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rayon",
 ]
 
 [[package]]
 name = "untessellator-export"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "untessellator-core",
 ]
 
 [[package]]
 name = "untessellator-solidcraft"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "windows-link"

@@ -1,6 +1,6 @@
 [package]
 name = "untessellator-export"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -10,7 +10,7 @@ keywords = ["stl", "step", "gltf", "cad", "mesh"]
 categories = ["graphics", "encoding", "parser-implementations"]
 
 [dependencies]
-untessellator-core = { path = "../untessellator-core", version = "0.3.0" }
+untessellator-core = { path = "../untessellator-core", version = "0.4.0" }
 
 [lints]
 workspace = true
