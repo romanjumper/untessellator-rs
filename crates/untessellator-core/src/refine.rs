@@ -746,6 +746,68 @@ pub fn repaint_patches(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> 
     repainted
 }
 
+/// SURFACES NOT PINNED DOWN, GIVEN BACK. A curved group whose vertices lie in too few directions round its axis
+/// (determined) is exact on a circle that only happens to fit them: across a coarse thin rib with a fillet on each
+/// edge, a wide cylinder through the outer chords of both fillets and the strip of the top between them holds them
+/// all exactly. When its exact neighbours' surfaces hold every one of its facets, growing in from them (a facet next
+/// to a neighbour, or to a facet already going to it, its corners on the neighbour's surface and facing across it as
+/// a coarse mesh's facets do), it is given to them whole; otherwise it keeps them all. Groups in a supergroup keep
+/// theirs. Returns how many groups were given away (left empty, for the caller to drop).
+pub fn give_back_undetermined(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> usize {
+    use crate::supergroup::faces_along_coarse;
+    let tol = mesh.exact();
+    let radii = known_radii(mesh, groups, tol);
+    let mut given = 0;
+    for gi in 0..groups.len() {
+        let g = &groups[gi];
+        let Some(s) = g.fit.map(|f| f.surface) else { continue };
+        if g.supergroup.is_some()
+            || g.tris.is_empty()
+            || !matches!(s, Surface::Cylinder { .. } | Surface::Cone { .. } | Surface::Torus { .. })
+            || determined(mesh, &g.tris, &s, &radii, tol)
+        {
+            continue;
+        }
+        let part = g.tris.clone();
+        let mut near = next_to(mesh, owner, &part, gi);
+        near.retain(|&h| groups[h].fit.is_some() && groups[h].max_deviation <= tol && !groups[h].tris.is_empty());
+        let mut taker: BTreeMap<usize, usize> = BTreeMap::new();
+        loop {
+            let before = taker.len();
+            for &t in &part {
+                if taker.contains_key(&t) {
+                    continue;
+                }
+                let h = mesh.adjacency[t].iter().find_map(|e| {
+                    let n = e.neighbor;
+                    let h = match taker.get(&n) {
+                        Some(&h) => h,
+                        None if owner[n] >= 0 && near.contains(&(owner[n] as usize)) => owner[n] as usize,
+                        None => return None,
+                    };
+                    groups[h]
+                        .fit
+                        .is_some_and(|f| worst_distance(&[t], mesh, &f.surface, tol) <= tol && faces_along_coarse(&[t], mesh, &f.surface))
+                        .then_some(h)
+                });
+                if let Some(h) = h {
+                    taker.insert(t, h);
+                }
+            }
+            if taker.len() == before {
+                break;
+            }
+        }
+        if taker.len() < part.len() {
+            continue;
+        }
+        hand_over(mesh, groups, owner, &taker);
+        groups[gi].tris.clear();
+        given += 1;
+    }
+    given
+}
+
 /// FILLETS. CAD meshes a small fillet with a few chords of its arc, and its vertices on a few lines along it pin no
 /// cylinder down by themselves: three lines lie on some circle whatever their shape (determined). The faces it
 /// joins do: the arc is tangent to both, so its axis runs along both planes, its centre lies on the line midway
