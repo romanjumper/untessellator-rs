@@ -558,7 +558,8 @@ fn paint_watched(mesh: &Mesh, watch: &Watch, progress: &mut dyn FnMut(usize, usi
         }
         let (tris, painted) = &groups[id];
         let (kind, typed_by) = type_final_group(tris, mesh, *painted);
-        let fit = kind.and_then(|k| fit_region_as(k, tris, mesh));
+        // a torus through too few profile points of the group holds its corners only: no surface (painted again below)
+        let fit = kind.and_then(|k| fit_region_as(k, tris, mesh)).filter(|f| super::supergroup::profile_determined(tris, mesh, &f.surface));
         let max_deviation = fit.map_or(f64::NAN, |f| worst_distance(tris, mesh, &f.surface, f64::INFINITY));
         let done = fitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         watch.progress(Stage::Fitting, done, groups.len());
@@ -642,8 +643,10 @@ fn paint_watched(mesh: &Mesh, watch: &Watch, progress: &mut dyn FnMut(usize, usi
     pass(18)?;
     // a curved surface its few vertex directions do not pin down, its facets all on its exact neighbours' (refine.rs)
     let given_back = super::refine::give_back_undetermined(mesh, &mut out_groups, &mut owner, watch);
+    // a sliver lying across a short band of a cylinder or cone, its corners on both rims (refine.rs)
+    let bridged = super::refine::bridge_slivers(mesh, &mut out_groups, &mut owner, watch);
     pass(19)?;
-    if refined + split + repainted + filleted + chords + coaxial + spined + continued + given_back > 0 {
+    if refined + split + repainted + filleted + chords + coaxial + spined + continued + given_back + bridged > 0 {
         drop_empty(&mut out_groups, &mut supergroups, &mut owner);
         refresh(&mut supergroups, &out_groups);
     }

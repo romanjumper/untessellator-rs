@@ -233,6 +233,65 @@ pub fn adopt_slivers(mesh: &Mesh, mut groups: Vec<Group>, owner: &mut [i64], wat
     (groups, adopted)
 }
 
+/// A sliver (at most validate::SLIVER facets) whose every vertex lies on a larger neighbouring cylinder or cone, its
+/// facets bridging the surface's band: each facet faces along the surface (as adopt_slivers) or has its corners at two
+/// heights or more along the axis. A short band meshed with facets spanning wide arcs has facets with no edge along the
+/// axis, lying nearly flat across the surface, though every corner is on its two rims; a flat cap triangulated from one
+/// rim has its corners at one height and stays out. The sliver joins that neighbour, its surface kept; ids unchanged,
+/// the sliver left empty (drop_empty). Returns how many slivers joined a neighbour.
+pub fn bridge_slivers(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64], watch: &Watch) -> usize {
+    let tol = mesh.exact();
+    let cos = (2.0 * super::grow::tolerances(mesh).1.acos()).cos();
+    let mut joined = 0;
+    for gi in 0..groups.len() {
+        if watch.cancelled() {
+            break;
+        }
+        let n = groups[gi].tris.len();
+        if n == 0 || n > super::validate::SLIVER || groups[gi].kind.is_some_and(|k| k != Kind::Plane) || groups[gi].supergroup.is_some() {
+            continue;
+        }
+        let tris = &groups[gi].tris;
+        let best = next_to(mesh, owner, tris, gi)
+            .into_iter()
+            .filter_map(|h| {
+                let hg = &groups[h];
+                let fit = hg.fit?;
+                let axis = match fit.surface {
+                    Surface::Cylinder { axis, .. } | Surface::Cone { axis, .. } => axis,
+                    _ => return None,
+                };
+                if hg.tris.len() <= n || !(hg.max_deviation <= tol) {
+                    return None;
+                }
+                let d = worst_distance(tris, mesh, &fit.surface, tol);
+                let bridging = tris.iter().all(|&t| {
+                    if mesh.degenerate[t] || dot(mesh.normals[t], fit.surface.normal(mesh.centroids[t])).abs() >= cos {
+                        return true;
+                    }
+                    let h = [0, 1, 2].map(|k| dot(mesh.corner(t, k), axis));
+                    h.iter().copied().fold(f64::NEG_INFINITY, f64::max) - h.iter().copied().fold(f64::INFINITY, f64::min) > tol
+                });
+                (d <= tol && bridging).then_some((d, h))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let Some((_, h)) = best else { continue };
+        let Some(surface) = groups[h].fit.map(|f| f.surface) else { continue };
+        let moved = std::mem::take(&mut groups[gi].tris);
+        let hg = &mut groups[h];
+        hg.tris.extend(&moved);
+        hg.tris.sort_unstable();
+        let (fit, max_deviation) = fit_on(&hg.tris, mesh, &surface);
+        hg.fit = Some(fit);
+        hg.max_deviation = max_deviation;
+        for &t in &moved {
+            owner[t] = h as i64;
+        }
+        joined += 1;
+    }
+    joined
+}
+
 /// Every group takes the simplest type holding it exactly (every vertex within the tolerance (Mesh::exact), every
 /// facet facing along it), of a plausible size when its own is, when that is simpler than its own: a piece of a
 /// cylinder painted on its own can fit a torus closely too, and then never joins the rest of its cylinder. Returns

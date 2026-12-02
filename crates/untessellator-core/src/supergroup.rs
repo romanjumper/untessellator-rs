@@ -80,6 +80,42 @@ pub(crate) fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface) -> bo
 /// The most a facet may tilt from a curved surface it lies on (faces_along), in degrees.
 const MAX_CHORD_TILT: f64 = 45.0;
 
+/// A torus pinned down by `tris`: their vertices lie at four or more distinct points of its profile (distance from
+/// the axis, height along it), points closer than PROFILE_APART of the tube's radius counted as one. Any three points
+/// lie on some circle, so a torus always passes through three circles of vertices however they lie (a flat ring and
+/// the step above it), as a cylinder always holds three lines; and vertices at two heights only hold a tube of any
+/// size. Only when some facet also faces across the torus (tilts from its normal at the facet's centroid by more than
+/// MAX_CHORD_TILT): a fillet of two chords has three profile points too, pinned by its tangency, and its chords face
+/// along it. Other surfaces always pass.
+pub(crate) fn profile_determined(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
+    let Surface::Torus { axis, center, minor, .. } = *s else {
+        return true;
+    };
+    let cos = MAX_CHORD_TILT.to_radians().cos();
+    if tris.iter().all(|&t| mesh.degenerate[t] || dot(mesh.normals[t], s.normal(mesh.centroids[t])).abs() >= cos) {
+        return true;
+    }
+    let apart = PROFILE_APART * minor;
+    let mut points: Vec<[f64; 2]> = Vec::new();
+    for &t in tris {
+        for k in 0..3 {
+            let q = sub(mesh.corner(t, k), center);
+            let h = dot(q, axis);
+            let p = [norm(sub(q, scale(axis, h))), h];
+            if points.iter().all(|o| (o[0] - p[0]).hypot(o[1] - p[1]) > apart) {
+                points.push(p);
+                if points.len() >= 4 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// How far apart two profile points must be to count as two (profile_determined), as a share of the tube's radius.
+const PROFILE_APART: f64 = 0.05;
+
 /// Largest distance of the vertices of `tris` from `s`, stopping early past `limit`.
 pub(crate) fn worst_distance(tris: &[usize], mesh: &Mesh, s: &Surface, limit: f64) -> f64 {
     let mut worst = 0.0f64;
