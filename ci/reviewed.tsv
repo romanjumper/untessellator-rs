@@ -12,3 +12,5 @@ part	reviewed
 00008272_005	2026-12-01	# reconstructed fine; the mesh itself is bad (3078 triangles for its 22 faces; 20 found whole, 38 groups); accepted as painted (the user's call)
 00008274_000	2026-12-01	# a feature hard to extract even by hand (0.41% of its area on no surface; its STEP is 21 planes and 17 cylinders, and freeform=extrusion changes nothing); accepted as painted (the user's call)
 00008688_009	2026-12-01	# the mesh was reduced past what can be recovered (53908 triangles for its 45 faces): neither a person nor the algorithm can reconstruct the original form; accepted as painted (the user's call)
+00000848_008	2026-12-02	# the mesh is coarse (9084 triangles for its 20 faces; 19 found whole, 23 groups); accepted as painted (the user's call)
+p-00008688_009	2026-12-02	# the mesh is coarse (53908 triangles for its 45 faces; 43 found whole, 47 groups), as 00008688_009's; accepted as painted (the user's call)
