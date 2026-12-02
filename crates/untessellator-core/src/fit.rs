@@ -642,7 +642,13 @@ fn fit_sphere(g: &Gather) -> Option<Fit> {
 
 /// Levenberg-Marquardt on residuals `resid(x, out)` with a forward-difference Jacobian: lm, made for each count of
 /// parameters (1 to MAX_PARAMS) so its loops over them are fixed-length (unrolled, vectorized); None for more.
-fn levenberg_marquardt(x0: &[f64], m: usize, resid: &dyn Fn(&[f64], &mut [f64]), steps: &[f64], max_iter: usize) -> Option<(Vec<f64>, f64)> {
+pub(crate) fn levenberg_marquardt(
+    x0: &[f64],
+    m: usize,
+    resid: &dyn Fn(&[f64], &mut [f64]),
+    steps: &[f64],
+    max_iter: usize,
+) -> Option<(Vec<f64>, f64)> {
     match x0.len() {
         1 => lm::<1>(x0, m, resid, steps, max_iter),
         2 => lm::<2>(x0, m, resid, steps, max_iter),

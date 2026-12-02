@@ -1105,6 +1105,470 @@ pub fn coaxial_cylinders(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -
     found
 }
 
+/// continue_fillets: rounds of continuing (each piece found is continued in the next).
+const SPINE_ROUNDS: usize = 8;
+/// continued_torus: the bends and the radii (from just over the tube's to SPINE_REACH x it) its search starts from.
+const SPINE_BENDS: usize = 24;
+const SPINE_RADII: usize = 24;
+const SPINE_REACH: f64 = 1000.0;
+/// A torus continued needs this many facets and rows of vertices round its spine (fewer fit any bend).
+const SPINE_FACETS: usize = 3;
+/// A torus continued takes its facets this far (x its tube radius) off the piece it goes on from, at least.
+const SPINE_OFF: f64 = 0.5;
+/// continue_from: rings of loose facets round an end the torus is fitted to, at most.
+const SPINE_RINGS: usize = 6;
+/// ... and its rows reach this far round the tube (radians): a fillet's span its arc, while the facets beside a wide
+/// tube's rim, any narrow band, fit some gentle bend of it.
+const SPINE_SPAN: f64 = std::f64::consts::PI / 6.0;
+const SPINE_TYPED: &str = "fillet: continued along its spine from the piece beside it";
+
+/// A FILLET CONTINUED ALONG ITS SPINE. A fillet keeps its radius along its path, and the line of its centres (its
+/// spine) runs on smoothly from one piece to the next: a straight run is a cylinder, a bend a torus with that tube
+/// radius. A mesher may cut a small fillet with two or three rows across it, too few for a torus to be fitted by
+/// itself, and its bends are painted as patches, small planes and cones, while its straight runs are found. Where an
+/// exact cylinder or torus (more than COAXIAL_FACETS facets) meets such small or surfaceless groups at an end (the
+/// edges between them all at one point of its spine, within its radius), the torus going on from it passes through
+/// that point along the spine's direction with the same tube radius: only which way it bends and how far are left,
+/// found from those facets (their centres, one radius in from each, lie on its spine). When every vertex of the
+/// facets at the end lies on that torus, facing as it does, the facets on it reached from there (and any group all of
+/// whose facets lie on it: a ring meshed with one chord across, which a cone holds exactly) become that torus, a
+/// new group; the groups that gave facets keep their surfaces (empty ones are left for the caller to drop; those that
+/// change leave their supergroups). Facets of groups with no surface lying on the piece's own surface count as the
+/// piece's, and join it when a torus goes on from it. Each torus found
+/// is continued in turn. Where no torus goes on smoothly, one whose spine crosses the piece's at that point at an angle
+/// (two fillets meeting at a kink) is tried. Returns how many were found.
+pub fn continue_fillets(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) -> usize {
+    let tol = mesh.exact();
+    let mut found = 0;
+    for _ in 0..SPINE_ROUNDS {
+        let mut more = 0;
+        let mut ki = 0;
+        while ki < groups.len() {
+            if continue_from(mesh, groups, owner, ki, tol) {
+                more += 1;
+            } else {
+                ki += 1;
+            }
+            if more > groups.len() {
+                break;
+            }
+        }
+        if more == 0 {
+            break;
+        }
+        found += more;
+    }
+    found
+}
+
+/// The point of a fillet piece's spine nearest `v`, and the spine's direction there.
+fn spine_at(s: &Surface, v: V3) -> Option<(V3, V3)> {
+    match *s {
+        Surface::Cylinder { axis, point, .. } => Some((add(point, scale(axis, dot(sub(v, point), axis))), axis)),
+        Surface::Torus { axis, center, major, .. } => {
+            let q = sub(v, center);
+            let r = sub(q, scale(axis, dot(q, axis)));
+            (norm(r) > 0.0).then(|| {
+                let u = normalize(r);
+                (add(center, scale(u, major)), normalize(cross(axis, u)))
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Every vertex of facet `t` within `tol` of `s`, the facet facing as `s` does on the side `side` (±1).
+fn on_facing(mesh: &Mesh, t: usize, s: &Surface, tol: f64, side: f64) -> bool {
+    !mesh.degenerate[t]
+        && (0..3).all(|k| s.distance(mesh.corner(t, k)).abs() <= tol)
+        && side * dot(mesh.normals[t], s.normal(mesh.centroids[t])) >= std::f64::consts::FRAC_1_SQRT_2
+}
+
+/// The torus of tube radius `rho` whose spine passes through `j` along `t` nearest every vertex of `facets` (the
+/// largest distance least), its centre `side` x the normal from each facet, with that distance; None if none.
+fn continued_torus(mesh: &Mesh, facets: &[usize], j: V3, t: V3, rho: f64, side: f64) -> Option<(Surface, f64)> {
+    let u = perp(t);
+    let w = cross(t, u);
+    let mut verts: Vec<V3> = facets.iter().flat_map(|&f| (0..3).map(move |k| mesh.corner(f, k))).collect();
+    verts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2])));
+    verts.dedup();
+    let torus = |phi: f64, ln_r: f64| {
+        let n = add(scale(u, phi.cos()), scale(w, phi.sin()));
+        let major = ln_r.exp();
+        Surface::Torus { axis: normalize(cross(t, n)), center: add(j, scale(n, major)), major, minor: rho }
+    };
+    let worst = |s: &Surface| verts.iter().map(|&v| s.distance(v).abs()).fold(0.0, f64::max);
+    // where the facets' centres put the spine (`side` x the radius along each normal) says which way it bends;
+    // a coarse grid of bends and radii round that, then the best refined
+    let mut across = [0.0; 3];
+    for &f in facets {
+        let d = sub(add(mesh.centroids[f], scale(mesh.normals[f], side * rho)), j);
+        across = add(across, sub(d, scale(t, dot(d, t))));
+    }
+    let phi0 = if norm(across) > 0.0 { dot(across, w).atan2(dot(across, u)) } else { 0.0 };
+    let (mut phi, mut ln_r, mut best) = (phi0, (2.0 * rho).ln(), f64::INFINITY);
+    for a in 0..SPINE_BENDS {
+        let p = phi0 + std::f64::consts::TAU * a as f64 / SPINE_BENDS as f64;
+        for r in 0..SPINE_RADII {
+            let l = (1.05 * rho).ln() + (SPINE_REACH.ln() * r as f64 / (SPINE_RADII - 1) as f64);
+            let c = worst(&torus(p, l));
+            if c < best {
+                (phi, ln_r, best) = (p, l, c);
+            }
+        }
+    }
+    let mut step = std::f64::consts::TAU / SPINE_BENDS as f64;
+    let mut it = 0;
+    while it < 400 && step > 1e-10 {
+        it += 1;
+        let mut improved = false;
+        for (dp, dl) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let (p, l) = (phi + dp * step, ln_r + dl * step);
+            let c = worst(&torus(p, l));
+            if c < best {
+                (phi, ln_r, best) = (p, l, c);
+                improved = true;
+            }
+        }
+        if !improved {
+            step *= 0.5;
+        }
+    }
+    (ln_r.exp() > rho).then(|| (torus(phi, ln_r), best))
+}
+
+/// The torus of tube radius `rho` whose spine crosses the piece's (through `j` along `t`) in any direction (a fillet
+/// meeting the piece at a kink; where the two cross slides along the piece's spine, `j` being only near it) nearest
+/// every vertex of `facets` (the largest distance least), with that distance: the circle through `j` nearest the
+/// facets' centres (`side` x the radius along each normal) to start from, then refined; None if none.
+fn kinked_torus(mesh: &Mesh, facets: &[usize], j: V3, t: V3, rho: f64, side: f64) -> Option<(Surface, f64)> {
+    let pts: Vec<V3> = facets.iter().map(|&f| sub(add(mesh.centroids[f], scale(mesh.normals[f], side * rho)), j)).collect();
+    if pts.len() < 3 {
+        return None;
+    }
+    // the plane through j nearest them, and the circle in it through j nearest them: |p|^2 = 2 p.c
+    let mut m = [0.0; 6];
+    for p in &pts {
+        m = [m[0] + p[0] * p[0], m[1] + p[0] * p[1], m[2] + p[0] * p[2], m[3] + p[1] * p[1], m[4] + p[1] * p[2], m[5] + p[2] * p[2]];
+    }
+    let (_, vectors) = eigen3(m);
+    let a0 = normalize(vectors[0]);
+    let (u0, w0) = (perp(a0), cross(a0, perp(a0)));
+    let (mut sxx, mut sxy, mut syy, mut bx, mut by) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for p in &pts {
+        let (x, y) = (dot(*p, u0), dot(*p, w0));
+        let q = 0.5 * (x * x + y * y);
+        (sxx, sxy, syy, bx, by) = (sxx + x * x, sxy + x * y, syy + y * y, bx + q * x, by + q * y);
+    }
+    let det = sxx * syy - sxy * sxy;
+    if !(det.abs() > 0.0) {
+        return None;
+    }
+    let (cx, cy) = ((bx * syy - by * sxy) / det, (by * sxx - bx * sxy) / det);
+    let c0 = add(scale(u0, cx), scale(w0, cy));
+    if !(norm(c0) > rho) {
+        return None;
+    }
+    let mut verts: Vec<V3> = facets.iter().flat_map(|&f| (0..3).map(move |k| mesh.corner(f, k))).collect();
+    verts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2])));
+    verts.dedup();
+    // the axis tilted by (p, q) off a0, the centre at angle r round it from c0's direction, the radius e^l, the
+    // crossing o x the tube's radius along the piece's spine from j
+    let torus = |x: [f64; 5]| {
+        let j = add(j, scale(t, x[4] * rho));
+        let axis = normalize(add(a0, add(scale(u0, x[0]), scale(w0, x[1]))));
+        let d0 = normalize(sub(c0, scale(axis, dot(c0, axis))));
+        let n = add(scale(d0, x[2].cos()), scale(cross(axis, d0), x[2].sin()));
+        let major = x[3].exp();
+        Surface::Torus { axis, center: add(j, scale(n, major)), major, minor: rho }
+    };
+    let worst = |s: &Surface| verts.iter().map(|&v| s.distance(v).abs()).fold(0.0, f64::max);
+    let mut x = [0.0, 0.0, 0.0, norm(c0).ln(), 0.0];
+    let mut best = worst(&torus(x));
+    let mut step = 0.1;
+    let mut it = 0;
+    while it < 800 && step > 1e-10 {
+        it += 1;
+        let mut improved = false;
+        for k in 0..5 {
+            for sign in [1.0, -1.0] {
+                let mut y = x;
+                y[k] += sign * step;
+                let c = worst(&torus(y));
+                if c < best {
+                    (x, best) = (y, c);
+                    improved = true;
+                }
+            }
+        }
+        if !improved {
+            step *= 0.5;
+        }
+    }
+    // least squares from there: the search on the largest distance stalls with five unknowns this coupled
+    let resid = |y: &[f64], out: &mut [f64]| {
+        let s = torus([y[0], y[1], y[2], y[3], y[4]]);
+        for (o, &v) in out.iter_mut().zip(&verts) {
+            *o = s.distance(v);
+        }
+    };
+    if let Some((y, _)) = crate::fit::levenberg_marquardt(&x, verts.len(), &resid, &[1e-7; 5], 200)
+        && let [a, b, c, d, e] = y[..]
+    {
+        let c = worst(&torus([a, b, c, d, e]));
+        if c < best {
+            (x, best) = ([a, b, y[2], d, e], c);
+        }
+    }
+    (x[3].exp() > rho).then(|| (torus(x), best))
+}
+
+/// continue_fillets from group `ki`, at the first of its ends where a torus goes on; whether one did.
+fn continue_from(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64], ki: usize, tol: f64) -> bool {
+    let k = &groups[ki];
+    let Some(piece) = k.fit.map(|f| f.surface) else { return false };
+    let rho = match piece {
+        Surface::Cylinder { radius, .. } => radius,
+        Surface::Torus { minor, .. } => minor,
+        _ => return false,
+    };
+    if k.max_deviation > tol || k.tris.len() <= COAXIAL_FACETS || !(rho > tol) {
+        return false;
+    }
+    // the side of the facets the spine is on
+    let side_sum: f64 =
+        k.tris.iter().filter_map(|&f| spine_at(&piece, mesh.centroids[f]).map(|(p, _)| dot(mesh.normals[f], sub(p, mesh.centroids[f])))).sum();
+    let side = if side_sum >= 0.0 { 1.0 } else { -1.0 };
+    // the groups it may take facets from: small ones, and those with no surface or only doubtful on theirs (never a
+    // freeform face with a surface of its own)
+    let loose = |groups: &[Group], h: usize| {
+        let g = &groups[h];
+        let freeform = g.freeform.as_ref().is_some_and(|f| f.surface.is_some());
+        h != ki
+            && !g.tris.is_empty()
+            && g.typed_by != SPINE_TYPED
+            && !freeform
+            && (g.fit.is_none() || g.max_deviation > tol || g.tris.len() <= COAXIAL_FACETS)
+    };
+    // the facets of those with no surface lying on the piece's own surface count as the piece's (they join it when a
+    // torus goes on from it)
+    let piece_side = |t: usize| side * dot(mesh.normals[t], piece.normal(mesh.centroids[t])) <= 0.0;
+    let mut joined: Vec<usize> = Vec::new();
+    let mut stack = groups[ki].tris.clone();
+    while let Some(t) = stack.pop() {
+        for e in &mesh.adjacency[t] {
+            let u = e.neighbor;
+            let o = owner[u];
+            if o < 0 || o as usize == ki || !loose(groups, o as usize) || groups[o as usize].fit.is_some() || joined.contains(&u) {
+                continue;
+            }
+            let on = (0..3).all(|c| piece.distance(mesh.corner(u, c)).abs() <= tol)
+                && dot(mesh.normals[u], piece.normal(mesh.centroids[u])).abs() >= std::f64::consts::FRAC_1_SQRT_2;
+            if on && piece_side(u) == piece_side(t) {
+                joined.push(u);
+                stack.push(u);
+            }
+        }
+    }
+    joined.sort_unstable();
+    let in_piece = |f: usize| owner[f] == ki as i64 || joined.binary_search(&f).is_ok();
+    // its ends: the loose facets beside it, in pieces sharing edges
+    let beside: Vec<usize> = groups[ki]
+        .tris
+        .iter()
+        .chain(joined.iter())
+        .flat_map(|&t| mesh.adjacency[t].iter().map(|e| e.neighbor))
+        .filter(|&u| !in_piece(u) && owner[u] >= 0 && loose(groups, owner[u] as usize))
+        .collect::<std::collections::BTreeSet<usize>>()
+        .into_iter()
+        .collect();
+    let mut seen: BTreeMap<usize, ()> = BTreeMap::new();
+    for &c0 in &beside {
+        if seen.contains_key(&c0) {
+            continue;
+        }
+        let mut end = vec![c0];
+        seen.insert(c0, ());
+        let mut i = 0;
+        while i < end.len() {
+            for e in &mesh.adjacency[end[i]] {
+                if beside.binary_search(&e.neighbor).is_ok() && !seen.contains_key(&e.neighbor) {
+                    seen.insert(e.neighbor, ());
+                    end.push(e.neighbor);
+                }
+            }
+            i += 1;
+        }
+        // where they meet the piece: one point of its spine
+        let mut at: Vec<(V3, V3)> = Vec::new();
+        for &f in &end {
+            for e in &mesh.adjacency[f] {
+                if !in_piece(e.neighbor) {
+                    continue;
+                }
+                for a in 0..3 {
+                    let v = mesh.corner(f, a);
+                    if (0..3).any(|b| mesh.corner(e.neighbor, b) == v)
+                        && let Some(p) = spine_at(&piece, v)
+                    {
+                        at.push(p);
+                    }
+                }
+            }
+        }
+        let Some(&(_, t0)) = at.first() else { continue };
+        let j = scale(at.iter().fold([0.0; 3], |s, (p, _)| add(s, *p)), 1.0 / at.len() as f64);
+        if at.iter().any(|(p, _)| norm(sub(*p, j)) > rho) {
+            continue;
+        }
+        let t = normalize(at.iter().fold([0.0; 3], |s, (_, d)| add(s, if dot(*d, t0) < 0.0 { scale(*d, -1.0) } else { *d })));
+        // the torus going on: fitted to the loose facets within SPINE_RINGS rings of the end, the facet furthest from
+        // the best fit dropped while none holds them (a smooth continuation first, else one at a kink)
+        let mut near = end.clone();
+        let mut from = 0;
+        for _ in 0..SPINE_RINGS {
+            let till = near.len();
+            for i in from..till {
+                for e in &mesh.adjacency[near[i]] {
+                    let o = owner[e.neighbor];
+                    if o >= 0 && !in_piece(e.neighbor) && loose(groups, o as usize) && !near.contains(&e.neighbor) {
+                        near.push(e.neighbor);
+                    }
+                }
+            }
+            from = till;
+        }
+        let mut got = None;
+        while near.len() >= SPINE_FACETS {
+            let smooth = continued_torus(mesh, &near, j, t, rho, side);
+            let fit = match smooth {
+                Some((s, w)) if w <= tol => Some((s, w)),
+                _ => {
+                    let kinked = kinked_torus(mesh, &near, j, t, rho, side);
+                    match (smooth, kinked) {
+                        (Some(a), Some(b)) => Some(if b.1 < a.1 { b } else { a }),
+                        (a, b) => a.or(b),
+                    }
+                }
+            };
+            let Some((s, w)) = fit else { break };
+            if w <= tol {
+                got = Some(s);
+                break;
+            }
+            let far = |f: usize| (0..3).map(|c| s.distance(mesh.corner(f, c)).abs()).fold(0.0, f64::max);
+            let Some(k) = (0..near.len()).max_by(|&a, &b| far(near[a]).total_cmp(&far(near[b]))) else { break };
+            near.remove(k);
+        }
+        let Some(torus) = got else {
+            continue;
+        };
+        let facing = if dot(mesh.normals[c0], torus.normal(mesh.centroids[c0])) >= 0.0 { 1.0 } else { -1.0 };
+        if !end.iter().all(|&f| on_facing(mesh, f, &torus, tol, facing)) {
+            continue;
+        }
+        // the facets on it reached from the end, and whole groups lying on it
+        let mut region: Vec<usize> = end.clone();
+        let mut whole: BTreeMap<usize, bool> = BTreeMap::new();
+        let mut i = 0;
+        while i < region.len() {
+            for e in &mesh.adjacency[region[i]] {
+                let u = e.neighbor;
+                let o = owner[u];
+                if o < 0 || in_piece(u) || region.contains(&u) {
+                    continue;
+                }
+                let h = o as usize;
+                if loose(groups, h) {
+                    if on_facing(mesh, u, &torus, tol, facing) {
+                        region.push(u);
+                    }
+                } else if !matches!(groups[h].fit.map(|f| f.surface), Some(Surface::Cylinder { .. } | Surface::Torus { .. }))
+                    && *whole.entry(h).or_insert_with(|| groups[h].tris.iter().all(|&f| on_facing(mesh, f, &torus, tol, facing)))
+                {
+                    let add: Vec<usize> = groups[h].tris.iter().copied().filter(|f| !region.contains(f)).collect();
+                    region.extend(add);
+                }
+            }
+            i += 1;
+        }
+        // a bend leaving the piece's surface (by SPINE_OFF x its radius: a narrow band beside a wide tube's rim stays near
+        // it, fitting some gentle bend of it), on enough facets and rows across the tube to pin the bend down
+        let off = region.iter().flat_map(|&f| (0..3).map(move |c| mesh.corner(f, c))).map(|v| piece.distance(v).abs()).fold(0.0, f64::max);
+        if region.len() < SPINE_FACETS || off < SPINE_OFF * rho {
+            continue;
+        }
+        let mut rows: Vec<V3> = Vec::new();
+        for &f in &region {
+            for c in 0..3 {
+                let v = mesh.corner(f, c);
+                if let Some((p, _)) = spine_at(&torus, v) {
+                    let r = normalize(sub(v, p));
+                    if !rows.iter().any(|&q| dot(q, r) >= COAXIAL_APART.cos()) {
+                        rows.push(r);
+                    }
+                }
+            }
+        }
+        let span = rows.iter().flat_map(|&a| rows.iter().map(move |&b| dot(a, b).clamp(-1.0, 1.0).acos())).fold(0.0, f64::max);
+        if rows.len() < SPINE_FACETS || span < SPINE_SPAN {
+            continue;
+        }
+        region.sort_unstable();
+        let painted = groups[owner[c0] as usize].painted;
+        if !joined.is_empty() {
+            give(mesh, groups, owner, &joined, ki);
+            for &f in &joined {
+                owner[f] = ki as i64;
+            }
+            let mut tris = groups[ki].tris.clone();
+            tris.extend(joined.iter().copied());
+            tris.sort_unstable();
+            let (fit, max_deviation) = fit_on(&tris, mesh, &piece);
+            let g = &mut groups[ki];
+            (g.tris, g.fit, g.max_deviation, g.supergroup) = (tris, Some(fit), max_deviation, None);
+        }
+        let id = groups.len();
+        give(mesh, groups, owner, &region, id);
+        let (fit, max_deviation) = fit_on(&region, mesh, &torus);
+        for &f in &region {
+            owner[f] = id as i64;
+        }
+        groups.push(Group {
+            id,
+            tris: region,
+            painted,
+            kind: Some(Kind::Torus),
+            fit: Some(fit),
+            max_deviation,
+            typed_by: SPINE_TYPED,
+            supergroup: None,
+            freeform: None,
+        });
+        return true;
+    }
+    false
+}
+
+/// Facets `taken` (sorted) leave the groups holding them for group `to`: a group left with facets keeps its surface,
+/// refitted to them; one left empty, or changed, leaves its supergroup.
+fn give(mesh: &Mesh, groups: &mut [Group], owner: &[i64], taken: &[usize], to: usize) {
+    let mut from: Vec<usize> = taken.iter().filter_map(|&f| usize::try_from(owner[f]).ok()).filter(|&h| h != to).collect();
+    from.sort_unstable();
+    from.dedup();
+    for h in from {
+        let Some(g) = groups.get_mut(h) else { continue };
+        g.tris.retain(|f| !taken.contains(f));
+        g.supergroup = None;
+        if !g.tris.is_empty()
+            && let Some(f) = g.fit
+        {
+            let (fit, dev) = fit_on(&g.tris, mesh, &f.surface);
+            (g.fit, g.max_deviation) = (Some(fit), dev);
+        }
+    }
+}
+
 /// A ROUND THAT GOES ON STRAIGHT. A fillet that runs round a corner and along a straight edge is a torus that goes on
 /// as a cylinder: where they meet, the cylinder's axis is the tangent of the torus's centre circle and its radius the
 /// torus's tube radius. A ball end that goes on as a rod is a sphere that goes on as a cylinder: its axis runs through
