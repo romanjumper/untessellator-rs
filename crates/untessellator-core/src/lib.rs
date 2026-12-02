@@ -32,6 +32,7 @@ pub mod guide;
 pub mod mesh;
 pub mod paint;
 mod par;
+pub mod precision;
 pub mod refine;
 pub mod smooth;
 pub mod supergroup;

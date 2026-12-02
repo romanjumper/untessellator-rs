@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 use untessellator::solidcraft::bodies;
-use untessellator::{deviation, export, mesh::Mesh, paint, solidcraft, stl};
+use untessellator::{deviation, export, mesh::Mesh, paint, precision, solidcraft, stl};
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--freeform <kinds>] [--solid] [--threads <n>] [--no-html]
+Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>|auto] [--freeform <kinds>] [--solid] [--threads <n>] [--no-html]
                      [-q]
 
 Auto-paints the mesh into face groups (planes, cylinders, cones, spheres, tori; the rest freeform) and writes:
@@ -21,6 +21,9 @@ Options:
                     1e-5 x the part's diagonal. Raise it for a part whose mesh is known to be that coarse: groups
                     within it join, and are counted on their surface. At most 1e-2 x the diagonal; past 1e-3
                     (a scan, a very coarse mesh) a group is likely wrong only past twice the tolerance.
+                    auto: paint, then again at the precision the mesh's slivers show (small groups lying a few
+                    micrometres off a neighbour's surface, as a coarse mesher leaves them), keeping that paint only
+                    when its outline is better; costs a second pass on a part that has such slivers.
   --freeform <kinds>
                     the freeform forms a face no primitive holds may take, comma-separated: extrusion (a profile
                     swept along a direction), revolution, ruled (lines between two curves), patch (a B-spline
@@ -36,9 +39,16 @@ Options:
 ";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // --opt=value as --opt value
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .flat_map(|a| match a.strip_prefix("--").and_then(|r| r.split_once('=')) {
+            Some((k, v)) => vec![format!("--{k}"), v.to_string()],
+            None => vec![a],
+        })
+        .collect();
     let (mut input, mut out_dir, mut html, mut quiet, mut solid) = (None::<PathBuf>, None::<PathBuf>, true, false, false);
-    let mut tol: Option<f64> = None;
+    let (mut tol, mut auto_tol): (Option<f64>, bool) = (None, false);
     let mut threads: Option<usize> = None;
     let mut freeform = untessellator::freeform::FreeformKinds::NONE;
     let mut i = 0;
@@ -58,10 +68,11 @@ fn main() -> ExitCode {
             }
             "--tol" => {
                 i += 1;
-                match args.get(i).and_then(|v| v.parse::<f64>().ok()) {
-                    Some(v) if v > 0.0 => tol = Some(v),
+                match args.get(i).map(|v| (v.as_str(), v.parse::<f64>().ok())) {
+                    Some(("auto", _)) => auto_tol = true,
+                    Some((_, Some(v))) if v > 0.0 => tol = Some(v),
                     _ => {
-                        eprint!("--tol needs a positive length in model units\n\n{USAGE}");
+                        eprint!("--tol needs a positive length in model units, or auto\n\n{USAGE}");
                         return ExitCode::from(2);
                     }
                 }
@@ -111,7 +122,7 @@ fn main() -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     };
-    let work = || run(&input, out_dir.as_deref(), tol, freeform, html, solid, quiet);
+    let work = || run(&input, out_dir.as_deref(), tol, auto_tol, freeform, html, solid, quiet);
     // the painting runs on the pool it is called in: one of --threads threads, else rayon's global pool
     let result = match threads {
         Some(n) => match rayon::ThreadPoolBuilder::new().num_threads(n).build() {
@@ -133,6 +144,7 @@ fn run(
     input: &Path,
     out_dir: Option<&Path>,
     tol: Option<f64>,
+    auto_tol: bool,
     freeform: untessellator::freeform::FreeformKinds,
     html: bool,
     solid: bool,
@@ -160,15 +172,22 @@ fn run(
     }
     let mut last = Instant::now();
     let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
-    let painted = paint::auto_paint(&mesh, &mut |done, of| {
+    let mut progress = |done: usize, of: usize| {
         if !quiet && tty && last.elapsed().as_millis() > 500 {
             eprint!("\rauto-paint: {:>5.1}% painted", 100.0 * done as f64 / of.max(1) as f64);
             last = Instant::now();
         }
-    });
+    };
+    let (painted, raised) =
+        if auto_tol { precision::auto_paint_calibrated(&mut mesh, &mut progress) } else { (paint::auto_paint(&mesh, &mut progress), None) };
     let secs = started.elapsed().as_secs_f64();
     if !quiet && tty {
         eprint!("\r\x1b[K");
+    }
+    // --tol auto: the tolerance it painted with, always (also with -q: it is what was asked for)
+    if auto_tol {
+        let why = if raised.is_some() { "raised: the mesh's slivers show it is that coarse" } else { "kept: no slivers call for more" };
+        eprintln!("{}: tolerance {:.3e} ({:.2e} x the diagonal), {why}", input.display(), mesh.exact(), mesh.on_rel);
     }
 
     let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("part");

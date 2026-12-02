@@ -31,7 +31,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use untessellator::geom::*;
 use untessellator::mesh::Mesh;
-use untessellator::paint::{self, Painted};
+use untessellator::paint::Painted;
 use untessellator::stl;
 use untessellator::surface::{Kind, Surface};
 
@@ -45,7 +45,7 @@ const SHARE_SLACK: f64 = 1e-3;
 const DEV_FACTOR: f64 = 2.0;
 const DEV_FLOOR: f64 = 1e-7;
 
-const COLUMNS: [&str; 21] = [
+const COLUMNS: [&str; 22] = [
     "triangles",
     "step_faces",
     "faces",
@@ -67,6 +67,7 @@ const COLUMNS: [&str; 21] = [
     "maybe",
     "off",
     "none",
+    "tol_rel",
 ];
 
 type Row = BTreeMap<&'static str, f64>;
@@ -308,13 +309,13 @@ fn write_page(
     std::fs::write(dir.join(format!("{name}.html")), html).map_err(|e| e.to_string())
 }
 
-fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<Row, String> {
+fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<f64>) -> Result<Row, String> {
     let mut mesh = Mesh::new(stl::load(&dir.join("input.stl"))?)?;
     let name = dir.file_name().unwrap().to_string_lossy();
     hints::apply(hints, &name, &mut mesh);
     let text = std::fs::read_to_string(dir.join("original.step")).map_err(|e| e.to_string())?;
     let truth = label(&mesh, &step::parse(&text)?)?;
-    let painted = paint::auto_paint(&mesh, &mut |_, _| {});
+    let painted = hints::paint(&mut mesh, recorded);
     // the validator's bugs fail the part (validate.rs)
     let dev = untessellator::deviation::measure(&mesh, &painted);
     let bugs: Vec<String> = untessellator::validate::validate(&mesh, &painted, &dev)
@@ -336,6 +337,7 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<Row, St
     for (i, k) in ["on", "maybe", "off", "none"].into_iter().enumerate() {
         row.insert(k, dev.share[i]);
     }
+    row.insert("tol_rel", mesh.on_rel);
     Ok(row)
 }
 
@@ -505,6 +507,7 @@ fn gallery_against_the_baseline() {
     let timing_path = root().join("ci/gallery-timing.tsv");
     let recorded = timing::read(&timing_path);
     let base = read_baseline();
+    let tolerances = hints::recorded_tolerances(&baseline_path());
     let updating = std::env::var_os("UPDATE_BASELINE").is_some();
     // shortest first, so a problem shows up early; each part's regressions are printed when it is done
     timing::shortest_first(&mut parts, &recorded);
@@ -524,7 +527,7 @@ fn gallery_against_the_baseline() {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some((_, name)) = parts.get(i) else { break };
                     let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-                    let (r, seconds) = timing::on_one_thread(|| run_part(&dir.join(name), &hints));
+                    let (r, seconds) = timing::on_one_thread(|| run_part(&dir.join(name), &hints, tolerances.get(name.as_str()).copied()));
                     drop(watchdog);
                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                     if let (Ok(row), Some(b), false) = (&r, base.get(name), updating) {

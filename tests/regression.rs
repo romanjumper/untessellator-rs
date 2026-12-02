@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use untessellator::deviation::{self, Deviation};
 use untessellator::export;
 use untessellator::mesh::Mesh;
-use untessellator::paint::{self, Painted};
+use untessellator::paint::Painted;
 use untessellator::stl;
 
 const PARTS: [&str; 8] = [
@@ -29,7 +29,7 @@ const PARTS: [&str; 8] = [
 ];
 
 /// Columns of ci/baseline.tsv after the part name.
-const COLUMNS: [&str; 23] = [
+const COLUMNS: [&str; 24] = [
     "triangles",
     "groups",
     "plane",
@@ -53,6 +53,7 @@ const COLUMNS: [&str; 23] = [
     "turns_truth",
     "perimeter",
     "perimeter_truth",
+    "tol_rel",
 ];
 
 /// Slack for float noise: shares in absolute terms, deviations as a factor (and a floor near STL precision).
@@ -62,11 +63,12 @@ const DEV_FLOOR: f64 = 1e-7;
 
 type Row = BTreeMap<&'static str, f64>;
 
-/// Paint and measure the part at `path` (with its hint, ci/hints.tsv); `name` finds its labels in testdata/ (none: NaN scores).
-fn measure(name: &str, path: &Path) -> (Row, Mesh, Painted, Deviation) {
+/// Paint and measure the part at `path` (with its hint, ci/hints.tsv, at its recorded tolerance: hints::paint);
+/// `name` finds its labels in testdata/ (none: NaN scores).
+fn measure(name: &str, path: &Path, recorded: Option<f64>) -> (Row, Mesh, Painted, Deviation) {
     let mut mesh = Mesh::new(stl::load(path).unwrap()).unwrap();
     hints::apply(&hints::read(&root().join("ci/hints.tsv")), name, &mut mesh);
-    let painted = paint::auto_paint(&mesh, &mut |_, _| {});
+    let painted = hints::paint(&mut mesh, recorded);
     let dev = deviation::measure(&mesh, &painted);
     let counts = untessellator::paint::type_counts(&painted.groups);
     let mut row = Row::new();
@@ -77,6 +79,7 @@ fn measure(name: &str, path: &Path) -> (Row, Mesh, Painted, Deviation) {
     }
     row.insert("unpainted", painted.unpainted as f64);
     row.insert("supergroups", painted.supergroups.len() as f64);
+    row.insert("tol_rel", mesh.on_rel);
     row.insert("worst_rel", dev.worst_rel);
     row.insert("rms_rel", dev.rms_rel);
     for (i, k) in ["on", "maybe", "off", "none"].into_iter().enumerate() {
@@ -257,6 +260,7 @@ fn no_regression_against_the_baseline() {
     let timing_path = root().join("ci/timing.tsv");
     let recorded = timing::read(&timing_path);
     let base = if std::env::var_os("UPDATE_BASELINE").is_some() { BTreeMap::new() } else { read_baseline(&baseline_path()) };
+    let tolerances = hints::recorded_tolerances(&baseline_path());
     // one part at a time (each paints on every core), shortest first, so a problem shows up early: a part's
     // regressions are printed as soon as it is done, and the watchdog stops a part that hangs
     let hints = hints::read(&root().join("ci/hints.tsv"));
@@ -267,7 +271,7 @@ fn no_regression_against_the_baseline() {
         let name = name.as_str();
         let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
         let path = testdata().join(format!("{name}.stl"));
-        let ((row, mesh, painted, dev), seconds) = timing::on_one_thread(|| measure(name, &path));
+        let ((row, mesh, painted, dev), seconds) = timing::on_one_thread(|| measure(name, &path, tolerances.get(name).copied()));
         drop(watchdog);
         times.insert(name.to_string(), seconds);
         let mut bad = check_outputs(name, &mesh, &painted, &dev);
@@ -363,6 +367,7 @@ fn extended_against_the_baseline() {
     let recorded = timing::read(&timing_path);
     let path = root().join("ci/extended-baseline.tsv");
     let base = if std::env::var_os("UPDATE_BASELINE").is_some() { BTreeMap::new() } else { read_baseline(&path) };
+    let tolerances = hints::recorded_tolerances(&path);
     // shortest first, so a problem shows up early; each part's regressions are printed when it is done
     timing::shortest_first(&mut parts, &recorded);
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(parts.len());
@@ -375,7 +380,8 @@ fn extended_against_the_baseline() {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some((_, name)) = parts.get(i) else { break };
                     let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-                    let ((row, mesh, painted, dev), seconds) = timing::on_one_thread(|| measure(name, &files_of[name]));
+                    let ((row, mesh, painted, dev), seconds) =
+                        timing::on_one_thread(|| measure(name, &files_of[name], tolerances.get(name.as_str()).copied()));
                     drop(watchdog);
                     let mut bad = check_outputs(name, &mesh, &painted, &dev);
                     if let Some(b) = base.get(name.as_str()) {

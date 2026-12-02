@@ -1,0 +1,83 @@
+//! A mesh's own precision. The default tolerance assumes a mesh exact to a few parts in a million of its diagonal;
+//! a mesher that places a seam's vertices a few micrometres off its surfaces splits each face it crosses into the face
+//! and a sliver, the sliver lying on the face's surface but for those micrometres. The slivers are the evidence: a
+//! small group (at most a fifth of its neighbour's facets) lying on an exact neighbour's surface within EVIDENCE_REACH
+//! times the tolerance, its facets facing along it. Up to NEAR_REACH times the tolerance one sliver is enough;
+//! farther, a mesher's error repeats wherever it meshed alike, so AGREE slivers must lie as far within AGREE_SPREAD
+//! (one alone is as likely a small real feature). Painted again at just above the farthest of them, a mesh that
+//! is that coarse joins its slivers to their faces; one whose offsets are real small features (a narrow land, a
+//! shallow step) merges what it should not, and the outline shows it. The paint at the raised tolerance is kept
+//! only when its outline is better: fewer groups, no more distinct surfaces (a supergroup's members counted once: a
+//! supergroup whose members join into one group is no loss), a boundary no longer and turning no more. Otherwise the first paint and the tolerance stand.
+
+use crate::mesh::Mesh;
+use crate::paint::{Group, Painted};
+use crate::supergroup::{faces_along_coarse, worst_distance};
+
+/// How far past the tolerance (as a multiple of it) a sliver may lie and still be evidence.
+const EVIDENCE_REACH: f64 = 20.0;
+/// Up to this multiple of the tolerance one sliver is evidence; past it AGREE must agree within AGREE_SPREAD.
+const NEAR_REACH: f64 = 3.0;
+const AGREE: usize = 3;
+const AGREE_SPREAD: f64 = 1.1;
+/// A sliver has at most 1/SLIVER_SHARE of its neighbour's facets.
+const SLIVER_SHARE: usize = 5;
+/// The raised tolerance's margin over the farthest sliver.
+const MARGIN: f64 = 1.05;
+
+/// The farthest sliver's distance from its neighbour's surface (model units), past the tolerance, that the evidence
+/// supports (see the module): None without any.
+pub fn evidence(mesh: &Mesh, groups: &[Group], owner: &[i64]) -> Option<f64> {
+    let tol = mesh.exact();
+    let reach = EVIDENCE_REACH * tol;
+    let mut found: Vec<f64> = Vec::new();
+    for (gi, g) in groups.iter().enumerate() {
+        if g.tris.is_empty() {
+            continue;
+        }
+        for h in crate::refine::next_to(mesh, owner, &g.tris, gi) {
+            let hg = &groups[h];
+            let Some(s) = hg.fit.map(|f| f.surface) else { continue };
+            if hg.max_deviation > tol || hg.tris.len() < SLIVER_SHARE * g.tris.len() {
+                continue;
+            }
+            let d = worst_distance(&g.tris, mesh, &s, reach);
+            if d > tol && d <= reach && faces_along_coarse(&g.tris, mesh, &s) {
+                found.push(d);
+            }
+        }
+    }
+    found.sort_by(f64::total_cmp);
+    found.iter().rev().copied().find(|&d| d <= NEAR_REACH * tol || found.iter().filter(|&&e| e <= d && e * AGREE_SPREAD >= d).count() >= AGREE)
+}
+
+/// The distinct surfaces a paint found: its groups, those of one supergroup counted once.
+fn surfaces(p: &Painted) -> usize {
+    p.groups.len().saturating_sub(p.supergroups.iter().map(|s| s.members.len().saturating_sub(1)).sum())
+}
+
+/// Whether paint `b` has a better outline than `a` on `mesh` (see the module).
+fn better(mesh: &Mesh, a: &Painted, b: &Painted) -> bool {
+    let (oa, ob) = (crate::smooth::outline(mesh, &a.owner), crate::smooth::outline(mesh, &b.owner));
+    b.groups.len() < a.groups.len() && surfaces(b) <= surfaces(a) && ob.length <= oa.length && ob.turns <= oa.turns
+}
+
+/// `--tol auto`: paints `mesh` (paint::auto_paint), and again at the precision its slivers show when that gives a better outline,
+/// then leaving the mesh's tolerance raised to it. Returns the paint and the raised tolerance (model units), if any.
+pub fn auto_paint_calibrated(mesh: &mut Mesh, progress: &mut dyn FnMut(usize, usize)) -> (Painted, Option<f64>) {
+    let first = crate::paint::auto_paint(mesh, progress);
+    let Some(far) = evidence(mesh, &first.groups, &first.owner) else { return (first, None) };
+    let kept = mesh.on_rel;
+    if mesh.set_tolerance(MARGIN * far).is_err() || mesh.on_rel <= kept {
+        mesh.on_rel = kept;
+        return (first, None);
+    }
+    let second = crate::paint::auto_paint(mesh, progress);
+    if better(mesh, &first, &second) {
+        let tol = mesh.exact();
+        (second, Some(tol))
+    } else {
+        mesh.on_rel = kept;
+        (first, None)
+    }
+}

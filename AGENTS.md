@@ -146,6 +146,22 @@ deterministic, so a changed count always means changed behaviour. The one count 
 - Never loosen the tolerances in `tests/regression.rs` (`SHARE_SLACK`, `DEV_FACTOR`, `DEV_FLOOR`) or
   `tests/truth.rs` to pass.
 
+## The tolerance: automatic, recorded
+
+A mesh may be a few micrometres less precise than the default tolerance (1e-5 x the diagonal) assumes: its
+mesher leaves slivers along seams, a little off the faces they belong to. `untessellator --tol auto`
+(`precision::auto_paint_calibrated`, `crates/untessellator-core/src/precision.rs`) finds that precision from the
+slivers and paints again at it, keeping that paint only when its outline is better.
+
+CI checks what the automatic tolerance gives without paying for its second pass: every baseline has a `tol_rel`
+column, the tolerance (x the diagonal) `--tol auto` chose for the part when the baseline was regenerated, and the
+tests paint each part once at it (`tests/common/hints.rs`, `paint`). Regenerating a baseline (`UPDATE_BASELINE=1`,
+`ci/deep-check.sh --update`) runs `--tol auto` again on every part and records what it chooses, so a change to the
+painting that changes a part's tolerance shows in the baseline diff; say which in the commit. Record the times
+afterwards with `UPDATE_TIMING=1` (single pass), not with the update's own.
+
+Deal with tolerance generically: improve the estimate in `precision.rs` rather than giving a part a `tol=` hint.
+
 ## Per-part hints
 
 `ci/hints.tsv` gives a part of any test set hints: `skip` leaves it out, `tol=<mm>` paints it with that tolerance
@@ -154,6 +170,8 @@ freeform forms (as `untessellator --freeform`; none without one), for a part wit
 flanks). Every hint says why on its line.
 
 - A hint moves a part's numbers like a code change: regenerate the baselines with it and say so in the commit.
+- A `tol=` hint is the last resort, for a part whose mesh `--tol auto` cannot read (its STEP itself a mesh); the
+  automatic tolerance starts from it.
 - Adding, changing or removing a hint needs the user's approval, like a trade-off. Never add one to hide a
   regression: a `skip` or a raised `tol` that makes a failing part pass is weakening the gate, and so is a
   `freeform` hint that lets a freeform surface stand in for a primitive the part should have.

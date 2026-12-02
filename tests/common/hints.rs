@@ -66,3 +66,30 @@ pub fn apply(hints: &BTreeMap<String, Hint>, name: &str, mesh: &mut Mesh) {
         mesh.freeform = k;
     }
 }
+
+/// The tolerance (x the diagonal) each part was painted with, from a baseline's `tol_rel` column: the one `--tol auto`
+/// found for it (precision.rs) when the baseline was regenerated. None for a part not in it, or an older baseline.
+pub fn recorded_tolerances(path: &Path) -> BTreeMap<String, f64> {
+    let Ok(text) = std::fs::read_to_string(path) else { return BTreeMap::new() };
+    let mut lines = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+    let Some(col) = lines.next().and_then(|h| h.split('\t').position(|c| c == "tol_rel")) else { return BTreeMap::new() };
+    lines
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            Some((f.first()?.to_string(), f.get(col)?.parse::<f64>().ok()?))
+        })
+        .collect()
+}
+
+/// Paints a part as CI does, after its hints: regenerating the baselines (UPDATE_BASELINE), `--tol auto`'s way
+/// (precision::auto_paint_calibrated), whose tolerance the baseline records; otherwise once, at the tolerance recorded
+/// (`recorded`, x the diagonal), so the tests check what the automatic tolerance gives without its extra pass.
+pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> untessellator::paint::Painted {
+    if std::env::var_os("UPDATE_BASELINE").is_some() {
+        return untessellator::precision::auto_paint_calibrated(mesh, &mut |_, _| {}).0;
+    }
+    if let Some(r) = recorded {
+        mesh.on_rel = r;
+    }
+    untessellator::paint::auto_paint(mesh, &mut |_, _| {})
+}

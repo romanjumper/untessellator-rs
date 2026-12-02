@@ -633,7 +633,7 @@ fn exact_near(mesh: &Mesh, groups: &[Group], owner: &[i64], tris: &[usize], gi: 
 }
 
 /// The groups owning a facet next to `tris`, but `gi`, in order.
-fn next_to(mesh: &Mesh, owner: &[i64], tris: &[usize], gi: usize) -> Vec<usize> {
+pub(crate) fn next_to(mesh: &Mesh, owner: &[i64], tris: &[usize], gi: usize) -> Vec<usize> {
     let mut near: Vec<usize> = tris
         .iter()
         .flat_map(|&t| mesh.adjacency[t].iter().map(|e| owner[e.neighbor]))

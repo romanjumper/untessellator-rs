@@ -43,7 +43,7 @@ This writes three files to `out/`:
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`), deviation, supergroup and freeform form; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`), supergroups and allowed freeform kinds. |
 | `SampleBracket.html` | A self-contained viewer embedding both. Orbit the part, colour it by group, type, fit verdict, deviation heat map or supergroup (open with `#type`, `#fit`, `#deviation` or `#super` to start there), and click a face or a list row to see the group's surface. It loads three.js from jsDelivr. |
 
-Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--freeform <kinds>`, `--solid`, `--threads <n>`,
+Options: `-o <dir>` (default: next to the input), `--tol <mm>|auto`, `--freeform <kinds>`, `--solid`, `--threads <n>`,
 `--no-html`, `-q`.
 
 `--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
@@ -52,7 +52,10 @@ decides). Raise it for a part whose mesh you know is that coarse: groups within 
 and count as on their surface (gallery part 00006241_002 at `--tol 0.01`: its 20 faces exactly, where the default
 leaves 16 slivers a mesher added at the fillets' seams, 7.6 µm off them). A group is likely wrong past 1e-3 × the
 diagonal, or past twice the tolerance when that is more (from 5e-4 ×, for a scan or a very coarse mesh), so a
-doubtful band stays above it.
+doubtful band stays above it. `--tol auto` finds that precision itself (`precision.rs`): small groups lying a little off a
+larger neighbour's surface, facing along it, are the mesher's slivers; it paints again just past the farthest of them
+(past 3× the tolerance only where at least three agree, and up to 20×) and keeps that paint only when its outline is
+better (fewer groups, no longer, turning no more, no fewer supergroups). 00006241_002 gets 7.9 µm this way.
 
 `--freeform <kinds>` lets a face no primitive holds take those freeform forms, comma-separated: `extrusion`,
 `revolution`, `ruled`, `patch`, `all` or `none` (`revolution` is accepted but never fitted yet). By default none is
