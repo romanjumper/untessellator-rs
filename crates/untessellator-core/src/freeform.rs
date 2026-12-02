@@ -154,11 +154,21 @@ impl BSpline2 {
     /// The parameter of the curve's nearest point to q, and its distance: the best of a dense sampling, refined by
     /// Newton steps on the squared distance.
     pub fn nearest(&self, q: [f64; 2]) -> (f64, f64) {
-        let d2 = |t: f64| {
-            let c = self.eval(t);
-            (c[0] - q[0]).powi(2) + (c[1] - q[1]).powi(2)
-        };
-        let (t, d) = minimise(d2, 16 * self.points.len());
+        self.nearest_among(q, &self.samples())
+    }
+
+    /// The curve at nearest's sampling parameters, i / (16 x its control points) for i = 0 ..= that: the same for
+    /// every point, so made once for many.
+    fn samples(&self) -> Vec<[f64; 2]> {
+        let n = 16 * self.points.len();
+        (0..=n).map(|i| self.eval(i as f64 / n as f64)).collect()
+    }
+
+    /// nearest, with the curve's samples made beforehand.
+    fn nearest_among(&self, q: [f64; 2], samples: &[[f64; 2]]) -> (f64, f64) {
+        let at = |c: [f64; 2]| (c[0] - q[0]).powi(2) + (c[1] - q[1]).powi(2);
+        let sampled = |i: usize| samples.get(i).map_or(f64::INFINITY, |&c| at(c));
+        let (t, d) = minimise_sampled(|t: f64| at(self.eval(t)), sampled, 16 * self.points.len());
         (t, d.sqrt())
     }
 }
@@ -338,10 +348,15 @@ impl BSpline3 {
 /// The parameter in 0 ..= 1 minimising `d2` (a squared distance along a curve): the best of `samples` + 1, refined
 /// by Newton steps.
 fn minimise(d2: impl Fn(f64) -> f64, samples: usize) -> (f64, f64) {
-    let mut best = (0.0, d2(0.0));
+    minimise_sampled(&d2, |i| d2(if i == 0 { 0.0 } else { i as f64 / samples as f64 }), samples)
+}
+
+/// minimise, with `sampled(i)` d2 at the i-th sample (i / samples; 0 at 0), as when it is known beforehand.
+fn minimise_sampled(d2: impl Fn(f64) -> f64, sampled: impl Fn(usize) -> f64, samples: usize) -> (f64, f64) {
+    let mut best = (0.0, sampled(0));
     for i in 1..=samples {
         let t = i as f64 / samples as f64;
-        let d = d2(t);
+        let d = sampled(i);
         if d < best.1 {
             best = (t, d);
         }
@@ -487,7 +502,10 @@ fn fit_profile(pts: &[[f64; 2]], tol: f64, search: bool) -> Option<BSpline2> {
         *x /= len;
     }
     // every point within tol (stops at the first that is not)
-    let held = |c: &BSpline2| pts.iter().all(|&q| !(c.nearest(q).1 > tol));
+    let held = |c: &BSpline2| {
+        let samples = c.samples();
+        pts.iter().all(|&q| !(c.nearest_among(q, &samples).1 > tol))
+    };
     let fit = |n: usize| -> Option<BSpline2> {
         let mut tt = t.clone();
         let mut c = least_squares(pts, &tt, n)?;
@@ -495,8 +513,9 @@ fn fit_profile(pts: &[[f64; 2]], tol: f64, search: bool) -> Option<BSpline2> {
             if held(&c) {
                 return Some(c);
             }
+            let samples = c.samples();
             for (i, q) in pts.iter().enumerate().take(m).skip(1) {
-                tt[i] = c.nearest(*q).0;
+                tt[i] = c.nearest_among(*q, &samples).0;
             }
             // parameters must stay in order for the knots
             if tt.windows(2).any(|w| w[1] <= w[0]) {

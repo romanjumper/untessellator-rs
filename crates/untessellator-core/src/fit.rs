@@ -640,54 +640,65 @@ fn fit_sphere(g: &Gather) -> Option<Fit> {
 
 // ── refinement ───────────────────────────────────────────────────────────────
 
-/// Levenberg-Marquardt on residuals `resid(x, out)` with a forward-difference Jacobian.
-#[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
+/// Levenberg-Marquardt on residuals `resid(x, out)` with a forward-difference Jacobian: lm, made for each count of
+/// parameters (1 to MAX_PARAMS) so its loops over them are fixed-length (unrolled, vectorized); None for more.
 fn levenberg_marquardt(x0: &[f64], m: usize, resid: &dyn Fn(&[f64], &mut [f64]), steps: &[f64], max_iter: usize) -> Option<(Vec<f64>, f64)> {
-    let k = x0.len();
-    if k > MAX_PARAMS {
-        return None;
+    match x0.len() {
+        1 => lm::<1>(x0, m, resid, steps, max_iter),
+        2 => lm::<2>(x0, m, resid, steps, max_iter),
+        3 => lm::<3>(x0, m, resid, steps, max_iter),
+        4 => lm::<4>(x0, m, resid, steps, max_iter),
+        5 => lm::<5>(x0, m, resid, steps, max_iter),
+        6 => lm::<6>(x0, m, resid, steps, max_iter),
+        7 => lm::<7>(x0, m, resid, steps, max_iter),
+        _ => None,
     }
-    let mut x = [0.0; MAX_PARAMS];
-    x[..k].copy_from_slice(x0);
+}
+
+/// levenberg_marquardt for K parameters. Each sum runs over the residuals in order, as it would with K a variable:
+/// the result does not depend on how the loops are compiled.
+#[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
+fn lm<const K: usize>(x0: &[f64], m: usize, resid: &dyn Fn(&[f64], &mut [f64]), steps: &[f64], max_iter: usize) -> Option<(Vec<f64>, f64)> {
+    let (Ok(mut x), Ok(steps)) = (<[f64; K]>::try_from(x0), <[f64; K]>::try_from(steps.get(..K)?)) else { return None };
     let mut f = vec![0.0; m];
-    resid(&x[..k], &mut f);
+    resid(&x, &mut f);
     let sum_sq = |v: &[f64]| v.iter().map(|a| a * a).sum::<f64>();
     let mut cost = sum_sq(&f);
     if !cost.is_finite() {
         return None;
     }
-    let mut jac = vec![0.0; m * k];
+    // the Jacobian, a row of K derivatives per residual
+    let mut jac = vec![[0.0; K]; m];
     let mut fp = vec![0.0; m];
     let mut fnew = vec![0.0; m];
     let mut lam = 1e-3;
     let mut it = 0;
     while it < max_iter && cost > 0.0 {
         it += 1;
-        for j in 0..k {
+        for j in 0..K {
             let mut xp = x;
             xp[j] += steps[j];
-            resid(&xp[..k], &mut fp);
-            for i in 0..m {
-                jac[i * k + j] = (fp[i] - f[i]) / steps[j];
+            resid(&xp, &mut fp);
+            for ((row, &a), &b) in jac.iter_mut().zip(&fp).zip(&f) {
+                row[j] = (a - b) / steps[j];
             }
         }
-        let mut a = [[0.0; MAX_PARAMS]; MAX_PARAMS];
-        let mut g = [0.0; MAX_PARAMS];
-        for i in 0..m {
-            let o = i * k;
-            for p in 0..k {
-                let ja = jac[o + p];
+        let mut a = [[0.0; K]; K];
+        let mut g = [0.0; K];
+        for (row, &fi) in jac.iter().zip(&f) {
+            for p in 0..K {
+                let ja = row[p];
                 if ja == 0.0 {
                     continue;
                 }
-                g[p] += ja * f[i];
-                for q in p..k {
-                    a[p][q] += ja * jac[o + q];
+                g[p] += ja * fi;
+                for q in p..K {
+                    a[p][q] += ja * row[q];
                 }
             }
         }
         let mut dmax = 0.0f64;
-        for p in 0..k {
+        for p in 0..K {
             for q in 0..p {
                 a[p][q] = a[q][p];
             }
@@ -699,17 +710,17 @@ fn levenberg_marquardt(x0: &[f64], m: usize, resid: &dyn Fn(&[f64], &mut [f64]),
         let mut accepted = 0; // 0 no, 1 yes, 2 converged
         while lam < 1e10 {
             let mut mm = [[0.0; MAX_PARAMS + 1]; MAX_PARAMS];
-            for p in 0..k {
-                mm[p][..k].copy_from_slice(&a[p][..k]);
+            for p in 0..K {
+                mm[p][..K].copy_from_slice(&a[p]);
                 mm[p][p] += lam * a[p][p].max(1e-12 * dmax);
-                mm[p][k] = -g[p];
+                mm[p][K] = -g[p];
             }
-            if let Some(dx) = solve_small(mm, k) {
+            if let Some(dx) = solve_small(mm, K) {
                 let mut xn = x;
-                for p in 0..k {
+                for p in 0..K {
                     xn[p] += dx[p];
                 }
-                resid(&xn[..k], &mut fnew);
+                resid(&xn, &mut fnew);
                 let cn = sum_sq(&fnew);
                 if cn < cost {
                     let gain = cost - cn;
@@ -727,7 +738,7 @@ fn levenberg_marquardt(x0: &[f64], m: usize, resid: &dyn Fn(&[f64], &mut [f64]),
             break;
         }
     }
-    Some((x[..k].to_vec(), cost))
+    Some((x.to_vec(), cost))
 }
 
 /// Most parameters a surface has (a torus: 7).
@@ -828,9 +839,31 @@ fn robust_fit(pos: &Pos, x0: Vec<f64>, steps: &[f64], dist: &dyn Fn(&[f64], &mut
     Some(Robust { x, rms: e.sqrt(), d, d0 })
 }
 
+/// Points as three coordinate arrays, for loops over them the compiler can vectorize.
+struct Soa {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    z: Vec<f64>,
+}
+
+impl Soa {
+    fn of(p: &[V3]) -> Soa {
+        Soa { x: p.iter().map(|q| q[0]).collect(), y: p.iter().map(|q| q[1]).collect(), z: p.iter().map(|q| q[2]).collect() }
+    }
+}
+
+/// `out[i] = f(point i)`, over the points in order.
+#[inline(always)]
+fn each(soa: &Soa, out: &mut [f64], f: impl Fn(V3) -> f64) {
+    for (((o, &x), &y), &z) in out.iter_mut().zip(&soa.x).zip(&soa.y).zip(&soa.z) {
+        *o = f([x, y, z]);
+    }
+}
+
 /// Refine `start` of its kind; the robust result and the fit it gives (None when that is not a valid surface).
 fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
     let (c, ext) = extent_of(pos);
+    let soa = Soa::of(pos.p);
     match *start {
         Surface::Plane { origin: o0, normal } => {
             let n0 = normalize(normal);
@@ -838,9 +871,7 @@ fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
             let unpack = |x: &[f64]| (normalize(add(n0, add(scale(t1, x[0]), scale(t2, x[1])))), add(o0, scale(n0, x[2] * ext)));
             let dist = |x: &[f64], out: &mut [f64]| {
                 let (n, o) = unpack(x);
-                for (i, q) in pos.p.iter().enumerate() {
-                    out[i] = dot(sub(*q, o), n);
-                }
+                each(&soa, out, |q| dot(sub(q, o), n));
             };
             let t = robust_fit(pos, vec![0.0; 3], &[1e-7; 3], &dist, ext)?;
             let (n, o) = unpack(&t.x);
@@ -860,11 +891,11 @@ fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
             };
             let dist = |x: &[f64], out: &mut [f64]| {
                 let (p, a, r) = unpack(x);
-                for (i, q) in pos.p.iter().enumerate() {
-                    let d = sub(*q, p);
+                each(&soa, out, |q| {
+                    let d = sub(q, p);
                     let z = dot(d, a);
-                    out[i] = (dot(d, d) - z * z).max(0.0).sqrt() - r;
-                }
+                    (dot(d, d) - z * z).max(0.0).sqrt() - r
+                });
             };
             let t = robust_fit(pos, vec![0.0, 0.0, 0.0, 0.0, radius / ext], &[1e-7; 5], &dist, ext)?;
             let (p, a, r) = unpack(&t.x);
@@ -887,12 +918,12 @@ fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
             let dist = |x: &[f64], out: &mut [f64]| {
                 let (rf, a, r0, ang) = unpack(x);
                 let (ca, ta) = (ang.cos(), ang.tan());
-                for (i, q) in pos.p.iter().enumerate() {
-                    let d = sub(*q, rf);
+                each(&soa, out, |q| {
+                    let d = sub(q, rf);
                     let z = dot(d, a);
                     let rho = (dot(d, d) - z * z).max(0.0).sqrt();
-                    out[i] = (rho - r0 - z * ta) * ca;
-                }
+                    (rho - r0 - z * ta) * ca
+                });
             };
             let x0 = vec![0.0, 0.0, 0.0, 0.0, zc * half_angle.tan() / ext, half_angle];
             let t = robust_fit(pos, x0, &[1e-7; 6], &dist, ext)?;
@@ -913,9 +944,7 @@ fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
             let unpack = |x: &[f64]| (add(c0, scale([x[0], x[1], x[2]], ext)), x[3] * ext);
             let dist = |x: &[f64], out: &mut [f64]| {
                 let (cc, r) = unpack(x);
-                for (i, q) in pos.p.iter().enumerate() {
-                    out[i] = norm(sub(*q, cc)) - r;
-                }
+                each(&soa, out, |q| norm(sub(q, cc)) - r);
             };
             let t = robust_fit(pos, vec![0.0, 0.0, 0.0, radius / ext], &[1e-7; 4], &dist, ext)?;
             let (cc, r) = unpack(&t.x);
@@ -935,12 +964,12 @@ fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
             };
             let dist = |x: &[f64], out: &mut [f64]| {
                 let (cc, a, big_r, r) = unpack(x);
-                for (i, q) in pos.p.iter().enumerate() {
-                    let d = sub(*q, cc);
+                each(&soa, out, |q| {
+                    let d = sub(q, cc);
                     let z = dot(d, a);
                     let rho = (dot(d, d) - z * z).max(0.0).sqrt();
-                    out[i] = ((rho - big_r).powi(2) + z * z).sqrt() - r;
-                }
+                    ((rho - big_r).powi(2) + z * z).sqrt() - r
+                });
             };
             let x0 = vec![0.0, 0.0, 0.0, 0.0, 0.0, major / ext, minor / ext];
             let t = robust_fit(pos, x0, &[1e-7; 7], &dist, ext)?;
