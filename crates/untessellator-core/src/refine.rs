@@ -989,6 +989,122 @@ pub fn chord_fillets(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> us
     found
 }
 
+/// coaxial_cylinders: a group exact on a surface of its own (a flat face whose edges happen to lie on the circle)
+/// may be a piece of a coarse cylinder only with at most this many facets...
+const COAXIAL_FACETS: usize = 8;
+/// ... whose vertices lie on at least this many lines round the axis (two are any flat chord's), apart by more
+/// than COAXIAL_APART radians.
+const COAXIAL_LINES: usize = 3;
+const COAXIAL_APART: f64 = std::f64::consts::PI / 180.0;
+
+/// A COARSE CYLINDER ON A KNOWN AXIS. A small hole meshed with a handful of uneven chords (some cut across them)
+/// pins no cylinder down by itself, and is painted as a few planes or a wrong torus. A hole is often coaxial with a
+/// cylinder that was found (a counterbore, a boss round it): that axis leaves only the radius, which every vertex
+/// gives. Groups with no surface or only doubtful on theirs, and small exact ones (at most COAXIAL_FACETS facets),
+/// whose every vertex lies at one distance from an exact cylinder's axis, joined to each other, become one cylinder on that axis when each facet faces across it, all one
+/// way, and their vertices lie on at least COAXIAL_LINES lines round it. The first group takes the rest, left empty
+/// for the caller to drop; groups that change type leave their supergroups (`supergroup` None). Returns how many
+/// cylinders were found.
+pub fn coaxial_cylinders(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> usize {
+    let tol = mesh.exact();
+    // the exact cylinders' axes, each once
+    let mut axes: Vec<(V3, V3)> = Vec::new();
+    for g in groups.iter() {
+        let Some(Surface::Cylinder { axis, point, .. }) = g.fit.map(|f| f.surface) else { continue };
+        if g.max_deviation > tol || g.tris.is_empty() {
+            continue;
+        }
+        let same = |&(a, p): &(V3, V3)| {
+            let d = sub(point, p);
+            dot(a, axis).abs() >= 1.0 - 1e-9 && norm(sub(d, scale(a, dot(d, a)))) <= tol
+        };
+        if !axes.iter().any(same) {
+            axes.push((axis, point));
+        }
+    }
+    let corners = |tris: &[usize]| -> Vec<V3> { tris.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k))).collect() };
+    let mut found = 0;
+    for (axis, point) in axes {
+        let across = |v: V3| {
+            let d = sub(v, point);
+            sub(d, scale(axis, dot(d, axis)))
+        };
+        // the small groups at one distance from the axis, with that distance
+        // an exact cylinder on this axis is one of its own
+        let on_axis = |g: &Group| {
+            matches!(g.fit.map(|f| f.surface), Some(Surface::Cylinder { axis: a, point: p, .. })
+                if g.max_deviation <= tol && dot(a, axis).abs() >= 1.0 - 1e-9 && norm(across(p)) <= tol)
+        };
+        let mut radius: BTreeMap<usize, f64> = BTreeMap::new();
+        for (h, g) in groups.iter().enumerate() {
+            // a group exact on a surface of its own is a piece only when small; one with none, or only doubtful on
+            // its surface, has no face to lose
+            let exact = g.fit.is_some() && g.max_deviation <= tol;
+            if g.tris.is_empty() || (exact && g.tris.len() > COAXIAL_FACETS) || on_axis(g) {
+                continue;
+            }
+            let (lo, hi) = corners(&g.tris).into_iter().map(|v| norm(across(v))).fold((f64::INFINITY, 0.0f64), |(lo, hi), r| (lo.min(r), hi.max(r)));
+            if hi - lo <= tol && lo > tol {
+                radius.insert(h, 0.5 * (lo + hi));
+            }
+        }
+        // joined to each other at one distance: each set one cylinder, when its facets face across it
+        let mut done: BTreeMap<usize, ()> = BTreeMap::new();
+        let keys: Vec<usize> = radius.keys().copied().collect();
+        for h0 in keys {
+            if done.contains_key(&h0) {
+                continue;
+            }
+            let r0 = radius[&h0];
+            let mut set = vec![h0];
+            done.insert(h0, ());
+            let mut i = 0;
+            while i < set.len() {
+                for h in next_to(mesh, owner, &groups[set[i]].tris, set[i]) {
+                    if !done.contains_key(&h) && radius.get(&h).is_some_and(|&r| (r - r0).abs() <= tol) {
+                        done.insert(h, ());
+                        set.push(h);
+                    }
+                }
+                i += 1;
+            }
+            let mut tris: Vec<usize> = set.iter().flat_map(|&h| groups[h].tris.iter().copied()).collect();
+            tris.sort_unstable();
+            let verts = corners(&tris);
+            let (lo, hi) = verts.iter().map(|&v| norm(across(v))).fold((f64::INFINITY, 0.0f64), |(lo, hi), r| (lo.min(r), hi.max(r)));
+            let s = Surface::Cylinder { axis, point, radius: 0.5 * (lo + hi) };
+            if !on_cylinder(mesh, &tris, &s, tol) {
+                continue;
+            }
+            let mut lines: Vec<V3> = Vec::new();
+            for v in verts {
+                let u = normalize(across(v));
+                if !lines.iter().any(|&w| dot(u, w) >= COAXIAL_APART.cos()) {
+                    lines.push(u);
+                }
+            }
+            if lines.len() < COAXIAL_LINES {
+                continue;
+            }
+            set.sort_unstable();
+            let Some((&first, rest)) = set.split_first() else { continue };
+            for &h in rest {
+                groups[h].tris.clear();
+                groups[h].supergroup = None;
+            }
+            for &t in &tris {
+                owner[t] = first as i64;
+            }
+            let (fit, max_deviation) = fit_on(&tris, mesh, &s);
+            let g = &mut groups[first];
+            (g.tris, g.kind, g.fit, g.max_deviation, g.freeform, g.supergroup) = (tris, Some(Kind::Cylinder), Some(fit), max_deviation, None, None);
+            g.typed_by = "a coarse cylinder on the axis of a cylinder found";
+            found += 1;
+        }
+    }
+    found
+}
+
 /// A ROUND THAT GOES ON STRAIGHT. A fillet that runs round a corner and along a straight edge is a torus that goes on
 /// as a cylinder: where they meet, the cylinder's axis is the tangent of the torus's centre circle and its radius the
 /// torus's tube radius. A ball end that goes on as a rod is a sphere that goes on as a cylinder: its axis runs through
