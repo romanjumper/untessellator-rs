@@ -10,7 +10,6 @@ part	hint
 00005511_003	tol=0.0005	# 1.6e-5 x diagonal: 30 facets on no STEP face, 0.46 um off its r=0.5 cylinder; on its surface
 00002516_006	skip	# needs freeform forms this port does not fit yet (94% of its area on likely wrong surfaces, 362 groups for 2 faces); skipped (the user's call)
 00003043_030	skip	# the mesh is too coarse to paint automatically (its 115 planes and cylinders: 52 whole, 9 patches with no surface); it must be painted by hand; skipped (the user's call)
-00002311_011	skip	# the mesh is very ugly (9672 triangles for its 133 planes and cylinders); skipped (the user's call)
 00004314_026	skip	# the mesh is very ugly (48714 triangles for its 276 planes and cylinders); skipped (the user's call)
 00006340_000	skip	# a tube swept round a closed spline loop (B-spline in the STEP; ring radii 12.6-19.7 mm): no torus holds it (one misses by 2.4 mm), and its pieces' tori are 0.2 mm off; skipped (the user's call)
 00005245_012	skip	# needs a surface of revolution, not fitted yet (85% likely wrong, 37 groups for 4 faces); skipped (the user's call)
@@ -47,4 +46,3 @@ gears/stlhardwareparts_ringgear	freeform=extrusion	# involute flanks are extrusi
 gears/stlhardwareparts_worm	freeform=extrusion,patch	# the worm's helicoid is patches (50.0%)
 gears/stlhardwareparts_wormgear	skip freeform=extrusion,patch	# helical tooth flanks are patches (6.3%); skipped (the user's call): mostly patches, its outline moves with any change to joining
 00008046_007	tol=0.17	# its STEP is a triangle mesh (1624 triangles) faceted from curves: at 0.17 mm the facets join their true surfaces (284 groups -> 59, turns 82.7 -> 12.9; at 0.15 a 6-facet patch was 0.165 mm off its wall); the user's call
-00006724_000	skip	# the mesh is ugly (55440 triangles for its 142 planes and cylinders); skipped (the user's call)

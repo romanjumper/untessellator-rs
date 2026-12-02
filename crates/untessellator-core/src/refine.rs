@@ -850,6 +850,145 @@ pub fn fillet_patches(mesh: &Mesh, groups: &mut Vec<Group>, owner: &mut [i64]) -
     split
 }
 
+/// chord_fillets: a group of at most this many facets beside a strip may be an end of its fillet...
+const CHORD_END: usize = 6;
+/// ... and at most this many such groups, beside it or beside each other.
+const CHORD_GROUPS: usize = 8;
+
+/// A FILLET OF ONE CHORD. A mesher may cut a long small fillet with a single chord along its whole length, its arc
+/// showing only at its ends, where a few facets (some cut across the chords) take a vertex in the middle of the arc:
+/// painted, the chord is a flat strip (a plane group, perhaps in a supergroup with another chord it happens to be
+/// coplanar with), and its ends are a few facets of their own, with no surface or a wrong one. The strip's two lines
+/// alone are any chamfer's. The faces it joins pin the fillet down as for fillet_patches: an exact plane group facing
+/// one way, between two exact planes beside it that it touches, becomes the cylinder tangent to both that holds every
+/// vertex of it and of one of the small groups (at most CHORD_END facets, CHORD_GROUPS of them beside it or beside each
+/// other) with some vertex off both planes, and takes the facets of those groups that lie on that cylinder facing as
+/// it does, reached from the strip through each other. A group left with facets keeps its surface; groups that change
+/// type leave their supergroups (`supergroup` None, for the caller); those emptied are left for the caller to drop.
+/// Returns how many fillets were found.
+pub fn chord_fillets(mesh: &Mesh, groups: &mut [Group], owner: &mut [i64]) -> usize {
+    let tol = mesh.exact();
+    let same = (0.1f64).to_radians().cos();
+    let facing = |f: &[usize]| f.iter().fold([0.0; 3], |a, &t| add(a, scale(mesh.normals[t], mesh.areas[t])));
+    // an exact plane group's plane, its normal facing as its facets do
+    let wall = |g: &Group| match g.fit.map(|f| f.surface) {
+        Some(Surface::Plane { origin, normal }) if g.max_deviation <= tol => {
+            Some((origin, if dot(normal, facing(&g.tris)) < 0.0 { scale(normal, -1.0) } else { normal }))
+        }
+        _ => None,
+    };
+    let mut found = 0;
+    for si in 0..groups.len() {
+        let g = &groups[si];
+        if g.tris.len() <= CHORD_END {
+            continue;
+        }
+        let (Some((_, sn)), Some(&t0)) = (wall(g), g.tris.first()) else { continue };
+        if g.tris.iter().any(|&t| !mesh.degenerate[t] && dot(mesh.normals[t], mesh.normals[t0]) < same) {
+            continue;
+        }
+        // the small groups beside it, and those beside them
+        let small = |h: usize| h != si && !groups[h].tris.is_empty() && groups[h].tris.len() <= CHORD_END;
+        let mut ends: Vec<usize> = next_to(mesh, owner, &g.tris, si).into_iter().filter(|&h| small(h)).collect();
+        if ends.is_empty() {
+            continue;
+        }
+        let mut i = 0;
+        while i < ends.len() && ends.len() <= CHORD_GROUPS {
+            for h in next_to(mesh, owner, &groups[ends[i]].tris, ends[i]) {
+                if small(h) && !ends.contains(&h) {
+                    ends.push(h);
+                }
+            }
+            i += 1;
+        }
+        if ends.len() > CHORD_GROUPS {
+            continue;
+        }
+        // the faces it joins: exact planes beside it, the widest pair first
+        let walls: Vec<(usize, V3, V3)> = next_to(mesh, owner, &g.tris, si)
+            .into_iter()
+            .filter(|h| !ends.contains(h))
+            .filter_map(|h| wall(&groups[h]).map(|(o, n)| (h, o, n)))
+            .collect();
+        let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+        for a in 0..walls.len() {
+            for b in a + 1..walls.len() {
+                let angle = dot(walls[a].2, walls[b].2).clamp(-1.0, 1.0).acos();
+                if angle > FILLET_ANGLE && angle < std::f64::consts::PI - FILLET_ANGLE {
+                    pairs.push((angle, a, b));
+                }
+            }
+        }
+        pairs.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+        let mut fillet: Option<Surface> = None;
+        for (angle, a, b) in pairs {
+            let ((_, oa, na), (_, ob, nb)) = (walls[a], walls[b]);
+            let axis = normalize(cross(na, nb));
+            // the strip runs along the axis, facing between the two
+            let (x, y) = (dot(na, sn).clamp(-1.0, 1.0).acos(), dot(sn, nb).clamp(-1.0, 1.0).acos());
+            if dot(sn, axis).abs() > FILLET_TILT.sin() || !(x > FILLET_ANGLE / 2.0 && y > FILLET_ANGLE / 2.0 && x + y <= angle + FILLET_ANGLE / 2.0) {
+                continue;
+            }
+            fillet = ends.iter().find_map(|&h| {
+                let mut facets = groups[si].tris.clone();
+                facets.extend(groups[h].tris.iter().copied());
+                tangent_cylinder(mesh, &facets, (oa, na), (ob, nb), axis, tol)
+            });
+            if fillet.is_some() {
+                break;
+            }
+        }
+        let Some(s) = fillet else { continue };
+        // the ends' facets on it facing as the strip does, reached from the strip through each other
+        let mut taken: Vec<usize> = Vec::new();
+        let mut stack = groups[si].tris.clone();
+        let mut seen: BTreeMap<usize, ()> = stack.iter().map(|&t| (t, ())).collect();
+        while let Some(t) = stack.pop() {
+            for e in &mesh.adjacency[t] {
+                let u = e.neighbor;
+                let o = owner[u];
+                if seen.contains_key(&u) || o < 0 || !ends.contains(&(o as usize)) {
+                    continue;
+                }
+                seen.insert(u, ());
+                if on_cylinder(mesh, &[t0, u], &s, tol) {
+                    taken.push(u);
+                    stack.push(u);
+                }
+            }
+        }
+        let mut tris = groups[si].tris.clone();
+        tris.extend(taken.iter().copied());
+        tris.sort_unstable();
+        for &h in &ends {
+            let rest: Vec<usize> = groups[h].tris.iter().copied().filter(|t| tris.binary_search(t).is_err()).collect();
+            if rest.len() == groups[h].tris.len() {
+                continue;
+            }
+            let g = &mut groups[h];
+            if rest.is_empty() {
+                g.supergroup = None;
+            } else if let Some(f) = g.fit {
+                (g.fit, g.max_deviation) = {
+                    let (fit, dev) = fit_on(&rest, mesh, &f.surface);
+                    (Some(fit), dev)
+                };
+            }
+            g.tris = rest;
+        }
+        for &t in &tris {
+            owner[t] = si as i64;
+        }
+        let (fit, max_deviation) = fit_on(&tris, mesh, &s);
+        let g = &mut groups[si];
+        (g.tris, g.kind, g.fit, g.max_deviation, g.freeform, g.supergroup) = (tris, Some(Kind::Cylinder), Some(fit), max_deviation, None, None);
+        g.typed_by = "fillet: one chord along it, its arc showing at its ends";
+        found += 1;
+    }
+    found
+}
+
 /// A ROUND THAT GOES ON STRAIGHT. A fillet that runs round a corner and along a straight edge is a torus that goes on
 /// as a cylinder: where they meet, the cylinder's axis is the tangent of the torus's centre circle and its radius the
 /// torus's tube radius. A ball end that goes on as a rod is a sphere that goes on as a cylinder: its axis runs through

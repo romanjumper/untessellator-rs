@@ -569,11 +569,16 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     let repainted = crate::refine::repaint_patches(mesh, &mut out_groups, &mut owner);
     // a fillet of a few chords still with no surface: the cylinder its tangent neighbours pin down (refine.rs)
     let filleted = crate::refine::fillet_patches(mesh, &mut out_groups, &mut owner);
+    // a fillet meshed as one chord along it, its arc showing only at its ends (refine.rs)
+    let chords = crate::refine::chord_fillets(mesh, &mut out_groups, &mut owner);
+    if chords > 0 {
+        leave_supergroups(&mut out_groups, &mut supergroups);
+    }
     // a round's straight run meshed as a few planes: the cylinder going on from the torus or sphere beside it
     let continued = crate::refine::round_continuations(mesh, &mut out_groups, &mut owner);
     // a curved surface its few vertex directions do not pin down, its facets all on its exact neighbours' (refine.rs)
     let given_back = crate::refine::give_back_undetermined(mesh, &mut out_groups, &mut owner);
-    if refined + split + repainted + filleted + continued + given_back > 0 {
+    if refined + split + repainted + filleted + chords + continued + given_back > 0 {
         drop_empty(&mut out_groups, &mut supergroups, &mut owner);
         refresh(&mut supergroups, &out_groups);
     }
@@ -610,6 +615,31 @@ fn drop_empty(groups: &mut Vec<Group>, supergroups: &mut [SuperGroup], owner: &m
     }
     for sg in supergroups.iter_mut() {
         sg.members = sg.members.iter().filter_map(|&m| id.get(m).copied().filter(|&i| i != usize::MAX)).collect();
+    }
+}
+
+/// Members a pass took out of their supergroups (`supergroup` None) leave them; a supergroup left with fewer than two
+/// members is none, and the rest are numbered again in order.
+fn leave_supergroups(groups: &mut [Group], supergroups: &mut Vec<SuperGroup>) {
+    for sg in supergroups.iter_mut() {
+        sg.members.retain(|&m| groups.get(m).is_some_and(|g| g.supergroup == Some(sg.id)));
+        if sg.members.len() < 2 {
+            for &m in &sg.members {
+                if let Some(g) = groups.get_mut(m) {
+                    g.supergroup = None;
+                }
+            }
+            sg.members.clear();
+        }
+    }
+    supergroups.retain(|sg| !sg.members.is_empty());
+    for (i, sg) in supergroups.iter_mut().enumerate() {
+        sg.id = i;
+        for &m in &sg.members {
+            if let Some(g) = groups.get_mut(m) {
+                g.supergroup = Some(i);
+            }
+        }
     }
 }
 
