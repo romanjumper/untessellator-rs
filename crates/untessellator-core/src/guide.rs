@@ -2,7 +2,8 @@
 //! of the ball that rolls along it touching the faces it joins.
 //!
 //! A round is a cylinder or torus group that meets its neighbours tangentially on two sides of its profile: a blend,
-//! not a hole or a boss, whatever pass found it. Its spine is the axis between its ends (a cylinder) or the arc of
+//! not a hole or a boss, whatever pass found it. A torus tangent to a neighbour on one side only (a shaft turning out
+//! into a shoulder) is a turned round, drawn as its own runs. Its spine is the axis between its ends (a cylinder) or the arc of
 //! its centre circle it covers (a torus). Spines that meet end to end with one radius are chained into one run: a
 //! fillet along an edge and round its corners is one line.
 
@@ -11,14 +12,34 @@ use crate::mesh::Mesh;
 use crate::paint::Group;
 use crate::surface::Surface;
 
-/// One run of rounds: its spine as a polyline (closed when it comes back to its start), its radius, and its groups
-/// in order along it.
+/// One run of rounds. `raw` is each round's own spine as fitted, in order along the run; `points` is the run
+/// aligned (align): one radius, and its rounds' ends met at the midpoints of the gaps between them, so one line.
+/// `radius_spread` is how far the rounds' radii lie from the run's, `max_gap` the widest gap closed, `max_kink` the
+/// sharpest turn (radians) where two rounds' spines meet, `max_move` the farthest any spine point moved to align.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spine {
+    /// A turned round's (a torus tangent on one side), not a fillet's.
+    pub turned: bool,
     pub points: Vec<V3>,
+    pub raw: Vec<Vec<V3>>,
     pub closed: bool,
     pub radius: f64,
     pub groups: Vec<usize>,
+    pub radius_spread: f64,
+    pub max_gap: f64,
+    pub max_kink: f64,
+    pub max_move: f64,
+}
+
+/// One round's spine as fitted: its points, whether it closes on itself, its radius, its group and its area.
+#[derive(Clone, Debug, PartialEq)]
+struct Piece {
+    turned: bool,
+    points: Vec<V3>,
+    closed: bool,
+    radius: f64,
+    group: usize,
+    area: f64,
 }
 
 /// Surfaces this nearly tangent (radians) meet smoothly; two tangent sides this far apart in the profile (radians)
@@ -33,20 +54,23 @@ const WHOLE_GAP: f64 = 10.0 * std::f64::consts::PI / 180.0;
 /// tolerance (Mesh::exact) of their surface only.
 pub fn fillet_spines(mesh: &Mesh, groups: &[Group], owner: &[i64]) -> Vec<Spine> {
     let tol = mesh.exact();
-    let mut pieces: Vec<Spine> = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
     for (gi, g) in groups.iter().enumerate() {
         let Some(s) = g.fit.map(|f| f.surface) else { continue };
         if g.max_deviation > tol || g.tris.is_empty() || !matches!(s, Surface::Cylinder { .. } | Surface::Torus { .. }) {
             continue;
         }
-        if !blends(mesh, groups, owner, gi, &s) {
-            continue;
-        }
-        if let Some(spine) = spine_of(mesh, &g.tris, &s) {
-            pieces.push(Spine { groups: vec![gi], ..spine });
+        let turned = match tangent_sides(mesh, groups, owner, gi, &s) {
+            2 => false,
+            1 if matches!(s, Surface::Torus { .. }) => true,
+            _ => continue,
+        };
+        if let Some((points, closed, radius)) = spine_of(mesh, &g.tris, &s) {
+            let area = g.tris.iter().map(|&t| mesh.areas[t]).sum();
+            pieces.push(Piece { turned, points, closed, radius, group: gi, area });
         }
     }
-    chain(pieces, tol)
+    chain(pieces, tol).into_iter().map(|(run, closed)| align(run, closed)).collect()
 }
 
 /// The corners of facet `t`.
@@ -61,8 +85,8 @@ fn corners(mesh: &Mesh, t: usize) -> [V3; 3] {
     [p(0), p(1), p(2)]
 }
 
-/// Whether group `gi` on `s` meets exact neighbours tangentially on two sides of its profile.
-fn blends(mesh: &Mesh, groups: &[Group], owner: &[i64], gi: usize, s: &Surface) -> bool {
+/// On how many sides of its profile (0, 1 or 2) group `gi` on `s` meets exact neighbours tangentially.
+fn tangent_sides(mesh: &Mesh, groups: &[Group], owner: &[i64], gi: usize, s: &Surface) -> usize {
     let tol = mesh.exact();
     let same = 1e-9 * mesh.diagonal.max(1e-300);
     let mut sides: Vec<f64> = Vec::new();
@@ -86,7 +110,13 @@ fn blends(mesh: &Mesh, groups: &[Group], owner: &[i64], gi: usize, s: &Surface) 
         }
     }
     let (lo, hi) = sides.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| (lo.min(x), hi.max(x)));
-    hi - lo > SIDES
+    if sides.is_empty() {
+        0
+    } else if hi - lo > SIDES {
+        2
+    } else {
+        1
+    }
 }
 
 /// Where normal `n` at `m` lies round the profile of `s`: about a cylinder's axis, or round a torus's tube.
@@ -107,18 +137,14 @@ fn profile_angle(s: &Surface, m: V3, n: V3) -> f64 {
     }
 }
 
-/// The spine of `tris` on `s`: a cylinder's axis between its ends, or the arc of a torus's centre circle it covers.
-fn spine_of(mesh: &Mesh, tris: &[usize], s: &Surface) -> Option<Spine> {
+/// The spine of `tris` on `s`: a cylinder's axis between its ends, or the arc of a torus's centre circle it covers;
+/// with whether it closes on itself, and its radius.
+fn spine_of(mesh: &Mesh, tris: &[usize], s: &Surface) -> Option<(Vec<V3>, bool, f64)> {
     let verts = tris.iter().flat_map(|&t| corners(mesh, t));
     match *s {
         Surface::Cylinder { axis, point, radius } => {
             let (lo, hi) = verts.map(|v| dot(sub(v, point), axis)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
-            (hi > lo).then(|| Spine {
-                points: vec![add(point, scale(axis, lo)), add(point, scale(axis, hi))],
-                closed: false,
-                radius,
-                groups: Vec::new(),
-            })
+            (hi > lo).then(|| (vec![add(point, scale(axis, lo)), add(point, scale(axis, hi))], false, radius))
         }
         Surface::Torus { axis, center, major, minor } => {
             let u = perp(axis);
@@ -146,86 +172,161 @@ fn spine_of(mesh: &Mesh, tris: &[usize], s: &Surface) -> Option<Spine> {
             let steps = ((span / ARC_STEP).ceil() as usize).max(1);
             let at = |a: f64| add(center, add(scale(u, major * a.cos()), scale(w, major * a.sin())));
             let points: Vec<V3> = (0..steps + usize::from(!closed)).map(|i| at(start + span * i as f64 / steps as f64)).collect();
-            Some(Spine { points, closed, radius: minor, groups: Vec::new() })
+            Some((points, closed, minor))
         }
         _ => None,
     }
 }
 
-/// Spines that meet end to end (within `tol`, and a little of their radius) with one radius, chained into runs.
-fn chain(mut pieces: Vec<Spine>, tol: f64) -> Vec<Spine> {
-    let mut runs: Vec<Spine> = Vec::new();
-    while let Some(mut run) = pieces.pop() {
-        loop {
-            if run.closed {
+/// Spines that meet end to end (within `tol`, and a little of their radius) with one radius, chained into runs: each
+/// run its pieces in order, each piece turned to run along it, and whether it closes on itself.
+fn chain(mut pieces: Vec<Piece>, tol: f64) -> Vec<(Vec<Piece>, bool)> {
+    let mut runs: Vec<(Vec<Piece>, bool)> = Vec::new();
+    while let Some(first) = pieces.pop() {
+        let (radius, turned) = (first.radius, first.turned);
+        let near = |a: V3, b: V3| norm(sub(a, b)) <= tol.max(1e-3 * radius) * 10.0;
+        let mut closed = first.closed;
+        let mut run = vec![first];
+        while !closed {
+            let (Some(head), Some(tail)) = (run.first().and_then(|p| p.points.first().copied()), run.last().and_then(|p| p.points.last().copied()))
+            else {
                 break;
-            }
-            let near = |a: V3, b: V3, r: f64| norm(sub(a, b)) <= tol.max(1e-3 * r) * 10.0;
-            let Some(&head) = run.points.first() else { break };
-            let Some(&tail) = run.points.last() else { break };
+            };
             let found = pieces.iter().position(|p| {
                 !p.closed
-                    && (p.radius - run.radius).abs() <= tol
-                    && p.points
-                        .first()
-                        .zip(p.points.last())
-                        .is_some_and(|(&a, &b)| [a, b].iter().any(|&e| near(e, head, run.radius) || near(e, tail, run.radius)))
+                    && p.turned == turned
+                    && (p.radius - radius).abs() <= tol
+                    && p.points.first().zip(p.points.last()).is_some_and(|(&a, &b)| [a, b].iter().any(|&e| near(e, head) || near(e, tail)))
             });
             let Some(i) = found else { break };
             let mut p = pieces.swap_remove(i);
             let (Some(&a), Some(&b)) = (p.points.first(), p.points.last()) else { break };
-            if near(a, tail, run.radius) {
-                run.points.extend(p.points.drain(1..));
-                run.groups.append(&mut p.groups);
-            } else if near(b, tail, run.radius) {
+            if near(a, tail) {
+                run.push(p);
+            } else if near(b, tail) {
                 p.points.reverse();
-                run.points.extend(p.points.drain(1..));
-                p.groups.reverse();
-                run.groups.append(&mut p.groups);
-            } else if near(b, head, run.radius) {
-                p.points.truncate(p.points.len().saturating_sub(1));
-                p.points.append(&mut run.points);
-                run.points = p.points;
-                p.groups.append(&mut run.groups);
-                run.groups = p.groups;
+                run.push(p);
+            } else if near(b, head) {
+                run.insert(0, p);
             } else {
                 p.points.reverse();
-                p.points.truncate(p.points.len().saturating_sub(1));
-                p.points.append(&mut run.points);
-                run.points = p.points;
-                p.groups.reverse();
-                p.groups.append(&mut run.groups);
-                run.groups = p.groups;
+                run.insert(0, p);
             }
             // back at its start: a closed loop
-            if let (Some(&h), Some(&t)) = (run.points.first(), run.points.last())
-                && run.points.len() > 2
-                && near(h, t, run.radius)
+            if let (Some(h), Some(t)) = (run.first().and_then(|p| p.points.first().copied()), run.last().and_then(|p| p.points.last().copied()))
+                && run.len() > 1
+                && near(h, t)
             {
-                run.points.pop();
-                run.closed = true;
+                closed = true;
             }
         }
-        runs.push(run);
+        runs.push((run, closed));
     }
     runs.reverse();
     runs
+}
+
+/// A run aligned: its radius the rounds' radii weighted by their areas; where two rounds meet, both spines' ends moved
+/// to the midpoint of the gap between them, each spine's points shifted along it from its one end's move to the
+/// other's (a cylinder's axis becomes the line between its two meeting points); the spines then one line.
+fn align(run: Vec<Piece>, closed: bool) -> Spine {
+    let n = run.len();
+    let weight: f64 = run.iter().map(|p| p.area).sum();
+    let radius = if weight > 0.0 { run.iter().map(|p| p.radius * p.area).sum::<f64>() / weight } else { run.first().map_or(0.0, |p| p.radius) };
+    let radius_spread = run.iter().map(|p| (p.radius - radius).abs()).fold(0.0, f64::max);
+    let start = |p: &Piece| p.points.first().copied().unwrap_or([0.0; 3]);
+    let end = |p: &Piece| p.points.last().copied().unwrap_or([0.0; 3]);
+    // the direction a spine leaves its start and reaches its end
+    let dir_start = |p: &Piece| match p.points.as_slice() {
+        [a, b, ..] => normalize(sub(*b, *a)),
+        _ => [0.0; 3],
+    };
+    let dir_end = |p: &Piece| match p.points.as_slice() {
+        [.., a, b] => normalize(sub(*b, *a)),
+        _ => [0.0; 3],
+    };
+    // the meeting points: joint i between piece i and the next (the last round the loop when closed)
+    let joints = if closed && n > 1 { n } else { n.saturating_sub(1) };
+    let (mut max_gap, mut max_kink) = (0.0f64, 0.0f64);
+    let mut meet: Vec<V3> = Vec::with_capacity(joints);
+    for i in 0..joints {
+        let (a, b) = (&run[i], &run[(i + 1) % n]);
+        max_gap = max_gap.max(norm(sub(start(b), end(a))));
+        max_kink = max_kink.max(dot(dir_end(a), dir_start(b)).clamp(-1.0, 1.0).acos());
+        meet.push(scale(add(end(a), start(b)), 0.5));
+    }
+    let mut points: Vec<V3> = Vec::new();
+    let mut max_move = 0.0f64;
+    for (i, p) in run.iter().enumerate() {
+        let before = if i > 0 {
+            meet.get(i - 1)
+        } else if closed && n > 1 {
+            meet.last()
+        } else {
+            None
+        };
+        let d0 = before.map_or([0.0; 3], |&m| sub(m, start(p)));
+        let d1 = meet.get(i).filter(|_| i + 1 < n || (closed && n > 1)).map_or([0.0; 3], |&m| sub(m, end(p)));
+        max_move = max_move.max(norm(d0)).max(norm(d1));
+        let last = p.points.len().saturating_sub(1).max(1) as f64;
+        let moved = p.points.iter().enumerate().map(|(k, &q)| {
+            let t = k as f64 / last;
+            add(q, add(scale(d0, 1.0 - t), scale(d1, t)))
+        });
+        // each meeting point once
+        points.extend(moved.skip(usize::from(i > 0)));
+    }
+    if closed && n > 1 {
+        points.pop();
+    }
+    Spine {
+        turned: run.first().is_some_and(|p| p.turned),
+        points,
+        raw: run.iter().map(|p| p.points.clone()).collect(),
+        closed,
+        radius,
+        groups: run.iter().map(|p| p.group).collect(),
+        radius_spread,
+        max_gap,
+        max_kink,
+        max_move,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn piece(points: Vec<V3>, radius: f64, group: usize) -> Piece {
+        Piece { turned: false, points, closed: false, radius, group, area: 1.0 }
+    }
+
     /// A cylinder spine and a torus arc meeting at its end, with one radius, are one run; another radius is not.
     #[test]
     fn spines_meeting_end_to_end_are_one_run() {
-        let a = Spine { points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], closed: false, radius: 0.5, groups: vec![0] };
-        let b = Spine { points: vec![[2.0, 1.0, 0.0], [1.0, 0.0, 0.0]], closed: false, radius: 0.5, groups: vec![1] };
-        let c = Spine { points: vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]], closed: false, radius: 0.7, groups: vec![2] };
-        let runs = chain(vec![a, b, c], 1e-6);
+        let a = piece(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], 0.5, 0);
+        let b = piece(vec![[2.0, 1.0, 0.0], [1.0, 0.0, 0.0]], 0.5, 1);
+        let c = piece(vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]], 0.7, 2);
+        let runs: Vec<Spine> = chain(vec![a, b, c], 1e-6).into_iter().map(|(r, c)| align(r, c)).collect();
         assert_eq!(runs.len(), 2);
         let run = runs.iter().find(|r| r.groups.len() == 2).unwrap();
         assert_eq!(run.points.len(), 3);
+        assert_eq!(run.raw.len(), 2);
         assert!(!run.closed);
+    }
+
+    /// Aligning closes the gap between two rounds at its midpoint, and gives the run its rounds' mean radius.
+    #[test]
+    fn aligning_meets_the_ends_at_the_gap_midpoint() {
+        let a = piece(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], 0.5, 0);
+        let b = piece(vec![[1.0, 0.002, 0.0], [2.0, 0.002, 0.0]], 0.502, 1);
+        let runs = chain(vec![a, b], 1e-2);
+        assert_eq!(runs.len(), 1);
+        let (run, closed) = runs.into_iter().next().unwrap();
+        let s = align(run, closed);
+        assert_eq!(s.points.len(), 3);
+        assert!(norm(sub(s.points[1], [1.0, 0.001, 0.0])) < 1e-12);
+        assert!((s.radius - 0.501).abs() < 1e-12 && (s.radius_spread - 0.001).abs() < 1e-12);
+        assert!((s.max_gap - 0.002).abs() < 1e-12 && (s.max_move - 0.001).abs() < 1e-12);
     }
 }

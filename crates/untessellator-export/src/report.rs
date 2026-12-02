@@ -224,16 +224,24 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
     // the fillet guide: each run of rounds as its spine (guide.rs)
     s.push_str("  ],\n  \"spines\": [\n");
     let spines = untessellator_core::guide::fillet_spines(mesh, &painted.groups, &painted.owner);
+    let line = |pts: &[[f64; 3]]| pts.iter().map(|p| format!("[{},{},{}]", num(p[0]), num(p[1]), num(p[2]))).collect::<Vec<_>>().join(",");
     for (i, sp) in spines.iter().enumerate() {
-        let points: Vec<String> = sp.points.iter().map(|p| format!("[{},{},{}]", num(p[0]), num(p[1]), num(p[2]))).collect();
         let members: Vec<String> = sp.groups.iter().map(|&g| painted.groups[g].id.to_string()).collect();
+        let raw: Vec<String> = sp.raw.iter().map(|r| format!("[{}]", line(r))).collect();
         let _ = writeln!(
             s,
-            "    {{\"radius\":{},\"closed\":{},\"groups\":[{}],\"points\":[{}]}}{}",
+            "    {{\"turned\":{},\"radius\":{},\"closed\":{},\"groups\":[{}],\"radiusSpread\":{},\"maxGap\":{},\"maxKinkDeg\":{},\"maxMove\":{},\"tolerance\":{},\"points\":[{}],\"raw\":[{}]}}{}",
+            sp.turned,
             num(sp.radius),
             sp.closed,
             members.join(","),
-            points.join(","),
+            num(sp.radius_spread),
+            num(sp.max_gap),
+            num(sp.max_kink.to_degrees()),
+            num(sp.max_move),
+            num(mesh.exact()),
+            line(&sp.points),
+            raw.join(","),
             if i + 1 < spines.len() { "," } else { "" }
         );
     }
@@ -653,7 +661,14 @@ const VIEWER: &str = r##"<!doctype html>
   .nav button:disabled { opacity: 0.4; cursor: default; }
   .now { margin-top: 6px; color: var(--text); min-height: 1em; }
   .legend { max-height: 45vh; overflow: auto; }
-  .guide { display: flex; gap: 6px; align-items: center; margin-top: 10px; cursor: pointer; }
+  .guide { display: flex; gap: 6px; align-items: center; margin-top: 6px; cursor: pointer; }
+  .guidebox { margin-top: 8px; }
+  .runs { margin-top: 6px; color: var(--dim); font-size: 12px; }
+  .runs summary { cursor: pointer; }
+  #guideRuns { max-height: 30vh; overflow: auto; }
+  .run { padding: 3px 4px; border-radius: 4px; cursor: pointer; font-variant-numeric: tabular-nums; }
+  .run:hover, .run.on { background: color-mix(in srgb, var(--hi) 14%, transparent); color: var(--text); }
+  .run .flag { color: #e0453a; font-weight: 600; }
   .hint { position: absolute; left: 12px; bottom: 10px; color: var(--dim); font-size: 12px; }
   @media (max-width: 760px) { .app { grid-template-columns: 1fr; grid-template-rows: 60vh auto; } aside { border-left: 0; border-top: 1px solid var(--line); } }
 </style>
@@ -667,7 +682,11 @@ const VIEWER: &str = r##"<!doctype html>
       <h1>__TITLE__</h1>
       <div class="meta" id="meta"></div>
       <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="super" aria-pressed="false">Supergroups</button><button data-by="cad" aria-pressed="false" hidden>CAD</button><button data-by="original" aria-pressed="false" hidden>Original CAD</button></div>
-      <label class="guide" id="guide" hidden><input type="checkbox" checked> Fillet guide <span class="num" id="guideCount"></span></label>
+      <div class="guidebox" id="guide" hidden>
+        <label class="guide"><input type="checkbox" id="guideAligned" checked> Fillet guide, aligned <span class="num" id="guideCount"></span></label>
+        <label class="guide"><input type="checkbox" id="guideRaw"> Raw spines, as fitted</label>
+        <details class="runs"><summary>Runs <span class="num" id="guideFlagged"></span></summary><div id="guideRuns"></div></details>
+      </div>
       <div class="legend" id="legend" hidden></div>
     </header>
     <ul id="list"></ul>
@@ -774,28 +793,64 @@ camera.position.copy(centre).add(new THREE.Vector3(0.6, -0.9, 0.7).multiplyScala
 camera.up.set(0, 0, 1);
 camera.near = size / 1000; camera.far = size * 100; camera.updateProjectionMatrix();
 
-// the fillet guide: each run of rounds as its spine, the rolling ball's centre path, seen through the part
-const guide = new THREE.Group();
+// the fillet guide: each run of rounds as its spine, the rolling ball's centre path, seen through the part. Aligned:
+// one radius per run, the rounds' spines met at the midpoints of the gaps between them (guide.rs); raw: each round's
+// spine as fitted. A run that aligning moved by more than the tolerance is drawn in the flag colour.
+const guide = new THREE.Group(), rawGuide = new THREE.Group();
+rawGuide.visible = false;
 const spines = report.spines ?? [];
 const guideColor = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue('--hi').trim());
-for (const sp of spines) {
+const turnedColor = new THREE.Color('#b07cff'), flagColor = new THREE.Color('#e0453a'), rawColor = new THREE.Color('#19d3e0'), pickColor = new THREE.Color('#ffffff');
+const flagged = (sp) => sp.maxMove > sp.tolerance || sp.radiusSpread > sp.tolerance;
+const overlay = (o) => { o.renderOrder = 10; return o; };
+const runObjects = spines.map((sp) => {
+  const own = flagged(sp) ? flagColor : sp.turned ? turnedColor : guideColor;
   const pts = sp.points.map((p) => new THREE.Vector3(...p));
-  const geom = new THREE.BufferGeometry().setFromPoints(pts);
-  const line = new (sp.closed ? THREE.LineLoop : THREE.Line)(geom, new THREE.LineBasicMaterial({ color: guideColor, depthTest: false, transparent: true, opacity: 0.95 }));
-  line.renderOrder = 10;
+  const mat = new THREE.LineBasicMaterial({ color: own, depthTest: false, transparent: true, opacity: 0.95 });
+  const line = overlay(new (sp.closed ? THREE.LineLoop : THREE.Line)(new THREE.BufferGeometry().setFromPoints(pts), mat));
   guide.add(line);
-  if (!sp.closed) {
-    const ends = new THREE.Points(new THREE.BufferGeometry().setFromPoints([pts[0], pts[pts.length - 1]]), new THREE.PointsMaterial({ color: guideColor, size: 6, sizeAttenuation: false, depthTest: false }));
-    ends.renderOrder = 10;
-    guide.add(ends);
+  if (!sp.closed) guide.add(overlay(new THREE.Points(new THREE.BufferGeometry().setFromPoints([pts[0], pts[pts.length - 1]]), new THREE.PointsMaterial({ color: own, size: 6, sizeAttenuation: false, depthTest: false }))));
+  const rawMat = new THREE.LineBasicMaterial({ color: rawColor, depthTest: false, transparent: true, opacity: 0.9 });
+  for (const r of sp.raw) {
+    const rp = r.map((p) => new THREE.Vector3(...p));
+    rawGuide.add(overlay(new THREE.Line(new THREE.BufferGeometry().setFromPoints(rp), rawMat)));
+    rawGuide.add(overlay(new THREE.Points(new THREE.BufferGeometry().setFromPoints([rp[0], rp[rp.length - 1]]), new THREE.PointsMaterial({ color: rawColor, size: 4, sizeAttenuation: false, depthTest: false }))));
   }
-}
-scene.add(guide);
+  return { sp, mat, rawMat, own };
+});
+scene.add(guide, rawGuide);
 if (spines.length) {
   const box = document.getElementById('guide');
   box.hidden = false;
-  document.getElementById('guideCount').textContent = `${spines.length} run${spines.length === 1 ? '' : 's'}, ${spines.reduce((n, s) => n + s.groups.length, 0)} rounds`;
-  box.querySelector('input').addEventListener('change', (e) => { guide.visible = e.target.checked; });
+  const nFlag = spines.filter(flagged).length;
+  const nTurned = spines.filter((s) => s.turned).length;
+  document.getElementById('guideCount').textContent = `${spines.length} run${spines.length === 1 ? '' : 's'}, ${spines.reduce((n, s) => n + s.groups.length, 0)} rounds` + (nTurned ? ` (${nTurned} turned, in violet)` : '');
+  document.getElementById('guideFlagged').textContent = nFlag ? `· ${nFlag} moved past the tolerance` : '· all within the tolerance';
+  document.getElementById('guideAligned').addEventListener('change', (e) => { guide.visible = e.target.checked; });
+  document.getElementById('guideRaw').addEventListener('change', (e) => { rawGuide.visible = e.target.checked; });
+  // the runs, the flagged first: click one to pick it out (and select its first round's group)
+  const fmt = (x) => x === 0 ? '0' : x < 1e-3 ? x.toExponential(1) : x.toPrecision(3);
+  const order = runObjects.map((o, i) => i).sort((a, b) => (flagged(spines[b]) - flagged(spines[a])) || (spines[b].maxMove - spines[a].maxMove));
+  const rows = document.getElementById('guideRuns');
+  let picked = null;
+  for (const i of order) {
+    const { sp } = runObjects[i];
+    const div = document.createElement('div');
+    div.className = 'run';
+    div.innerHTML = `${flagged(sp) ? '<span class="flag">!</span> ' : ''}${sp.turned ? 'turned ' : ''}r ${fmt(sp.radius)} · ${sp.groups.length} round${sp.groups.length === 1 ? '' : 's'}${sp.closed ? ', closed' : ''} · gap ${fmt(sp.maxGap)} · moved ${fmt(sp.maxMove)} · radii ±${fmt(sp.radiusSpread)} · kink ${sp.maxKinkDeg.toFixed(1)}°`;
+    div.title = `groups ${sp.groups.join(', ')}; tolerance ${fmt(sp.tolerance)}`;
+    div.addEventListener('click', () => {
+      picked = picked === i ? null : i;
+      rows.querySelectorAll('.run').forEach((r) => r.classList.toggle('on', r === div && picked === i));
+      runObjects.forEach((o, k) => {
+        const on = picked === null || picked === k;
+        o.mat.color.copy(picked === k ? pickColor : o.own); o.mat.opacity = on ? 0.95 : 0.2;
+        o.rawMat.opacity = on ? 0.9 : 0.15;
+      });
+      if (picked !== null) select(sp.groups[0]);
+    });
+    rows.append(div);
+  }
 }
 
 // a group's colour in the current view (by type: one colour per type, the same in the list as on the part)
