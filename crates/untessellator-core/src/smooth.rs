@@ -215,12 +215,15 @@ impl Topo {
     }
 }
 
+/// A pass over every facet asks its watch every this many facets.
+pub(crate) const WATCH_EVERY: usize = 4096;
+
 /// Smooths the groups' outlines: a boundary facet moves to the neighbouring group across one of its edges when that
 /// group's surface holds it (every vertex within the exact bar, or that group's own deviation; facing along it), the
 /// outline gets smoother or shorter there and neither rougher nor longer (the score at its corners, the length of its
 /// boundary edges), and the group it leaves stays connected and not empty. Repeats until no
 /// move helps. The groups' deviations are refitted on their own surfaces; returns how many facets moved.
-pub fn smooth_outlines(mesh: &Mesh, groups: &mut [super::paint::Group], owner: &mut [i64]) -> usize {
+pub fn smooth_outlines(mesh: &Mesh, groups: &mut [super::paint::Group], owner: &mut [i64], watch: &super::watch::Watch) -> usize {
     use super::supergroup::{fit_on, holds};
     let topo = Topo::new(mesh);
     let exact = mesh.exact();
@@ -230,6 +233,10 @@ pub fn smooth_outlines(mesh: &Mesh, groups: &mut [super::paint::Group], owner: &
     for _ in 0..PASSES {
         let mut any = false;
         for t in 0..mesh.count {
+            // asked every so many facets: a pass over a large mesh is long
+            if t % WATCH_EVERY == 0 && watch.cancelled() {
+                break;
+            }
             let a = owner[t];
             if a < 0 || size[a as usize] <= 1 {
                 continue;

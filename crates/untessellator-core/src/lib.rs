@@ -38,6 +38,7 @@ pub mod smooth;
 pub mod supergroup;
 pub mod surface;
 pub mod validate;
+pub mod watch;
 
 /// What [`reconstruct`] made of a mesh: the part as faces on fitted surfaces, with their edges and
 /// vertices, and the tolerance the surfaces were fitted to.
@@ -59,11 +60,25 @@ pub struct Reconstruction {
 /// a vertex past `positions`, a vertex that is not a finite point, a mesh with no extent, an open
 /// or inconsistently oriented mesh, or one of several separate bodies.
 pub fn reconstruct(positions: &[[f64; 3]], triangles: &[[u32; 3]], tolerance: f64) -> Result<Reconstruction, String> {
+    reconstruct_watched(positions, triangles, tolerance, &watch::Watch::none()).map_err(|e| e.to_string())
+}
+
+/// [`reconstruct`], watched: it stops when `watch` says to, and tells it its progress by stage (painting, fitting,
+/// joining, building; see [`watch`]). With a watch that never cancels its result is reconstruct's exactly.
+///
+/// # Errors
+/// [`watch::Error::Cancelled`] when the watch said to stop; [`watch::Error::Refused`] for what reconstruct refuses.
+pub fn reconstruct_watched(
+    positions: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    tolerance: f64,
+    watch: &watch::Watch,
+) -> Result<Reconstruction, watch::Error> {
     if triangles.is_empty() {
-        return Err("the mesh has no triangles".into());
+        return Err(String::from("the mesh has no triangles").into());
     }
     if !tolerance.is_finite() || tolerance <= 0.0 {
-        return Err("the tolerance must be a positive length".into());
+        return Err(String::from("the tolerance must be a positive length").into());
     }
     let mut flat = Vec::with_capacity(triangles.len() * 9);
     for tri in triangles {
@@ -73,21 +88,21 @@ pub fn reconstruct(positions: &[[f64; 3]], triangles: &[[u32; 3]], tolerance: f6
                 .and_then(|i| positions.get(i))
                 .ok_or_else(|| format!("a triangle names vertex {i}, past the mesh's {}", positions.len()))?;
             if !p.iter().all(|c| c.is_finite()) {
-                return Err("the mesh has a vertex that is not a finite point".into());
+                return Err(String::from("the mesh has a vertex that is not a finite point").into());
             }
             flat.extend(p);
         }
     }
     let mut mesh = mesh::Mesh::new(flat)?;
     if !(mesh.diagonal.is_finite() && mesh.diagonal > 0.0) {
-        return Err("the mesh has no extent".into());
+        return Err(String::from("the mesh has no extent").into());
     }
     mesh.set_tolerance(tolerance.min(deviation::MAX_TOL * mesh.diagonal))?;
     mesh.freeform = freeform::FreeformKinds::NONE;
-    let painted = paint::auto_paint(&mesh, &mut |_, _| {});
-    let brep = brep::build(&mesh, &painted)?;
+    let painted = paint::auto_paint_watched(&mesh, watch)?;
+    let brep = brep::build_watched(&mesh, &painted, watch)?;
     if brep.bodies != 1 {
-        return Err(format!("the mesh is {} separate bodies: reconstruct rebuilds one", brep.bodies));
+        return Err(format!("the mesh is {} separate bodies: reconstruct rebuilds one", brep.bodies).into());
     }
     Ok(Reconstruction { brep, tolerance: mesh.exact() })
 }

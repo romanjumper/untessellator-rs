@@ -13,6 +13,7 @@
 use super::mesh::Mesh;
 use super::paint::{Group, Painted};
 use super::supergroup::{faces_along_coarse, worst_distance};
+use super::watch::{Error, Watch};
 
 /// How far past the tolerance (as a multiple of it) a sliver may lie and still be evidence.
 const EVIDENCE_REACH: f64 = 20.0;
@@ -65,19 +66,40 @@ fn better(mesh: &Mesh, a: &Painted, b: &Painted) -> bool {
 /// `--tol auto`: paints `mesh` (paint::auto_paint), and again at the precision its slivers show when that gives a better outline,
 /// then leaving the mesh's tolerance raised to it. Returns the paint and the raised tolerance (model units), if any.
 pub fn auto_paint_calibrated(mesh: &mut Mesh, progress: &mut dyn FnMut(usize, usize)) -> (Painted, Option<f64>) {
-    let first = super::paint::auto_paint(mesh, progress);
-    let Some(far) = evidence(mesh, &first.groups, &first.owner) else { return (first, None) };
+    // painting unwatched never fails
+    calibrated(mesh, &mut |m: &Mesh| Ok(super::paint::auto_paint(m, progress))).unwrap_or_default()
+}
+
+/// [`auto_paint_calibrated`], watched (paint::auto_paint_watched): stopped when the watch says to. Its progress is the
+/// first paint's; a second paint is not told (progress never goes backwards).
+///
+/// # Errors
+/// [`Error::Cancelled`] when the watch said to stop (the mesh's tolerance is then as it was).
+pub fn auto_paint_calibrated_watched(mesh: &mut Mesh, watch: &Watch) -> Result<(Painted, Option<f64>), Error> {
+    calibrated(mesh, &mut |m: &Mesh| super::paint::auto_paint_watched(m, watch))
+}
+
+/// auto_paint_calibrated with `paint` painting.
+fn calibrated(mesh: &mut Mesh, paint: &mut dyn FnMut(&Mesh) -> Result<Painted, Error>) -> Result<(Painted, Option<f64>), Error> {
+    let first = paint(mesh)?;
+    let Some(far) = evidence(mesh, &first.groups, &first.owner) else { return Ok((first, None)) };
     let kept = mesh.on_rel;
     if mesh.set_tolerance(MARGIN * far).is_err() || mesh.on_rel <= kept {
         mesh.on_rel = kept;
-        return (first, None);
+        return Ok((first, None));
     }
-    let second = super::paint::auto_paint(mesh, progress);
+    let second = match paint(mesh) {
+        Ok(p) => p,
+        Err(e) => {
+            mesh.on_rel = kept;
+            return Err(e);
+        }
+    };
     if better(mesh, &first, &second) {
         let tol = mesh.exact();
-        (second, Some(tol))
+        Ok((second, Some(tol)))
     } else {
         mesh.on_rel = kept;
-        (first, None)
+        Ok((first, None))
     }
 }

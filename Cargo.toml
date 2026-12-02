@@ -20,6 +20,8 @@ name = "untessellator-validate"
 path = "src/bin/validate.rs"
 
 [dependencies]
+# the first SIGINT/SIGTERM/SIGHUP cancels the run (the watch), a second ends it
+ctrlc = { version = "3.5.3", features = ["termination"] }
 rayon = "1.12.0"
 untessellator-core = { path = "crates/untessellator-core", version = "0.3.0" }
 untessellator-export = { path = "crates/untessellator-export", version = "0.3.0" }

@@ -9,6 +9,7 @@ use super::mesh::Mesh;
 use super::par::par_map;
 use super::supergroup::{SuperGroup, adopt_shared, find_supergroups, join_neighbours, vertex_distances, worst_distance};
 use super::surface::Kind;
+use super::watch::{Error, Stage, Watch};
 use std::collections::HashMap;
 
 /// Coherence ring: facets round a seed, within this crease.
@@ -239,8 +240,11 @@ pub fn coherence_of(t: usize, mesh: &Mesh) -> f64 {
 }
 
 /// Facets best seed first: lowest coherence, larger facet on ties; degenerate facets left out.
-pub fn seed_order(mesh: &Mesh) -> Vec<usize> {
-    let scores: Vec<f64> = par_map(mesh.count, |t| if mesh.degenerate[t] { f64::INFINITY } else { coherence_of(t, mesh) });
+pub fn seed_order(mesh: &Mesh, watch: &Watch) -> Vec<usize> {
+    // the watch asked every so many facets (once it says stop, the order is never used)
+    let scores: Vec<f64> = par_map(mesh.count, |t| {
+        if mesh.degenerate[t] || (t % super::smooth::WATCH_EVERY == 0 && watch.cancelled()) { f64::INFINITY } else { coherence_of(t, mesh) }
+    });
     let mut ids: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
     ids.sort_by(|&a, &b| {
         let (sa, sb) = (scores[a], scores[b]);
@@ -301,7 +305,7 @@ fn on_plane_of(seed: usize, flat: &Region, region: &Region, mesh: &Mesh) -> Regi
 }
 
 /// Fill from `seed`, typed automatically, never entering taken facets.
-pub fn fill(seed: usize, mesh: &Mesh, taken: &[bool]) -> FillOut {
+pub fn fill(seed: usize, mesh: &Mesh, taken: &[bool], watch: &Watch) -> FillOut {
     // the type: the simplest primitive explaining the facets round the seed (a smaller ring when that is freeform)
     let ring = crease_ring(seed, mesh, SEED_RING, FREEFORM_CREASE, Some(taken));
     let mut kind = None;
@@ -322,7 +326,7 @@ pub fn fill(seed: usize, mesh: &Mesh, taken: &[bool]) -> FillOut {
         let region = connected_piece(seed, &ring.iter().copied().collect(), mesh, FREEFORM_CREASE);
         return FillOut { region, kind: None, second_opinion: false };
     };
-    let mut out = grow_fill(seed, kind, mesh, &start, taken);
+    let mut out = grow_fill(seed, kind, mesh, &start, taken, watch);
 
     // SECOND OPINION: the ring can reach past a tangent edge (a flat face running into its fillet) and type the click
     // as the neighbour. When the surface the fill settled on does not pass through the click, the click's own surface
@@ -343,7 +347,10 @@ pub fn fill(seed: usize, mesh: &Mesh, taken: &[bool]) -> FillOut {
                 tries.push((local, around(seed, mesh, LOCAL_FACETS, crease_for(mesh, local), taken)));
             }
             for (k, from) in tries {
-                let mut alt = grow_fill(seed, k, mesh, &from, taken);
+                if watch.cancelled() {
+                    break;
+                }
+                let mut alt = grow_fill(seed, k, mesh, &from, taken, watch);
                 if k == Kind::Plane {
                     alt.region = on_plane_of(seed, &flat, &alt.region, mesh);
                 }
@@ -357,8 +364,8 @@ pub fn fill(seed: usize, mesh: &Mesh, taken: &[bool]) -> FillOut {
     out
 }
 
-fn grow_fill(seed: usize, kind: Kind, mesh: &Mesh, start: &Region, taken: &[bool]) -> FillOut {
-    let grown = paint_from(seed, kind, mesh, Some(start), taken);
+fn grow_fill(seed: usize, kind: Kind, mesh: &Mesh, start: &Region, taken: &[bool], watch: &Watch) -> FillOut {
+    let grown = paint_from(seed, kind, mesh, Some(start), taken, watch);
     let region = connected_piece(seed, &grown.region, mesh, crease_for(mesh, kind));
     let region = trim_to_surface(seed, region, kind, mesh);
     FillOut { region, kind: Some(kind), second_opinion: false }
@@ -422,6 +429,7 @@ pub struct Group {
     pub freeform: Option<super::freeform::Freeform>,
 }
 
+#[derive(Default)]
 pub struct Painted {
     pub groups: Vec<Group>,
     pub owner: Vec<i64>,
@@ -438,8 +446,32 @@ pub struct Painted {
 /// Paint every facet the seeds reach, best seed first; then unpainted islands of up to ABSORB_UP_TO facets join the
 /// group they share most edges with; then each group is typed (type_final_group) and fitted.
 pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painted {
+    // a watch that never cancels: the work always ends
+    paint_watched(mesh, &Watch::none(), progress).unwrap_or_default()
+}
+
+/// [`auto_paint`], watched: stopped when the watch says to (Err(Cancelled)), its progress told the watch by stage
+/// (see watch.rs). With a watch that never cancels it is auto_paint exactly.
+///
+/// # Errors
+/// [`Error::Cancelled`] when the watch said to stop.
+pub fn auto_paint_watched(mesh: &Mesh, watch: &Watch) -> Result<Painted, Error> {
+    paint_watched(mesh, watch, &mut |_, _| {})
+}
+
+/// The passes after the fits, each a step of [`Stage::Joining`].
+const JOINING_PASSES: usize = 21;
+
+/// auto_paint, watched, with the painting's progress also told `progress` (facets painted, of the mesh's).
+fn paint_watched(mesh: &Mesh, watch: &Watch, progress: &mut dyn FnMut(usize, usize)) -> Result<Painted, Error> {
+    let pass = |k: usize| -> Result<(), Error> {
+        watch.check()?;
+        watch.progress(Stage::Joining, k, JOINING_PASSES);
+        Ok(())
+    };
     let n = mesh.count;
-    let order = seed_order(mesh);
+    let order = seed_order(mesh, watch);
+    watch.check()?;
     let mut taken: Vec<bool> = mesh.degenerate.clone();
     let mut tried = vec![false; n];
     let mut seg_of = vec![-1i64; n];
@@ -451,7 +483,7 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
             continue;
         }
         tried[seed] = true;
-        let out = fill(seed, mesh, &taken);
+        let out = fill(seed, mesh, &taken, watch);
         fills += 1;
         let mut claim: Vec<usize> = out.region.iter().copied().filter(|&t| !taken[t]).collect();
         if claim.is_empty() {
@@ -468,6 +500,8 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
         free -= claim.len();
         groups.push((claim, out.kind));
         progress(n - free, n);
+        watch.progress(Stage::Painting, n - free, n);
+        watch.check()?;
     }
 
     // leftover islands join the run's group they share the most gentle edges with
@@ -516,13 +550,21 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
         }
     }
     // each group is typed and fitted on its own: in parallel
+    // (each asks the watch first: once it says stop, the rest are skipped and their result dropped below)
+    let fitted = std::sync::atomic::AtomicUsize::new(0);
     let typed = par_map(groups.len(), |id| {
+        if watch.cancelled() {
+            return (None, "", None, f64::NAN);
+        }
         let (tris, painted) = &groups[id];
         let (kind, typed_by) = type_final_group(tris, mesh, *painted);
         let fit = kind.and_then(|k| fit_region_as(k, tris, mesh));
         let max_deviation = fit.map_or(f64::NAN, |f| worst_distance(tris, mesh, &f.surface, f64::INFINITY));
+        let done = fitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        watch.progress(Stage::Fitting, done, groups.len());
         (kind, typed_by, fit, max_deviation)
     });
+    watch.check()?;
     let mut out_groups = Vec::with_capacity(groups.len());
     for (id, ((tris, painted), (kind, typed_by, fit, max_deviation))) in groups.into_iter().zip(typed).enumerate() {
         out_groups.push(Group {
@@ -538,50 +580,69 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
         });
     }
     mark_freeform(mesh, &mut out_groups);
+    pass(1)?;
     // a group painted a strip too far gives it back to the neighbour it lies on
     // regions no surface fits, regrown as a few exact faces when they are (refine.rs)
-    let (out_groups, _) = super::refine::regrow_freeform(mesh, out_groups, &mut owner);
-    let (mut out_groups, _) = super::refine::give_back(mesh, out_groups, &mut owner, true);
+    let (out_groups, _) = super::refine::regrow_freeform(mesh, out_groups, &mut owner, watch);
+    pass(2)?;
+    let (mut out_groups, _) = super::refine::give_back(mesh, out_groups, &mut owner, true, watch);
+    pass(3)?;
     // the simplest type that holds each group exactly, so the pieces of one surface agree
-    super::refine::simplest_types(mesh, &mut out_groups);
+    super::refine::simplest_types(mesh, &mut out_groups, watch);
+    pass(4)?;
     // slivers on a neighbour's surface, facing a little further off than growth allows, join it
-    let (out_groups, _) = super::refine::adopt_slivers(mesh, out_groups, &mut owner);
+    let (out_groups, _) = super::refine::adopt_slivers(mesh, out_groups, &mut owner, watch);
+    pass(5)?;
     // neighbours on one surface are one face: joined; then the groups still apart on one surface, supergroups
-    let (out_groups, joined) = join_neighbours(mesh, out_groups, &mut owner);
+    let (out_groups, joined) = join_neighbours(mesh, out_groups, &mut owner, watch);
+    pass(6)?;
     let mut out_groups = out_groups;
-    let mut supergroups = find_supergroups(mesh, &out_groups);
+    let mut supergroups = find_supergroups(mesh, &out_groups, watch);
+    pass(7)?;
     adopt_shared(mesh, &mut out_groups, &supergroups);
+    pass(8)?;
     // outlines as smooth as the surfaces allow (smooth.rs)
-    if super::smooth::smooth_outlines(mesh, &mut out_groups, &mut owner) > 0 {
+    if super::smooth::smooth_outlines(mesh, &mut out_groups, &mut owner, watch) > 0 {
         // a supergroup's members may have taken facets: its deviation is its members' worst on its surface
         refresh(&mut supergroups, &out_groups);
         // a group that gave facets away may now be held by a simpler type (00003485_000: a chamfer that held a
         // facet of its hole as a torus is a cone without it)
-        super::refine::simplest_types(mesh, &mut out_groups);
+        super::refine::simplest_types(mesh, &mut out_groups, watch);
     }
+    pass(9)?;
     // what still has no analytic surface: its freeform form (an extrusion, ...) and B-spline surface
     super::freeform::describe_freeform(mesh, &mut out_groups);
+    pass(10)?;
     // a patch painted with an analytic face beside it: the two apart (refine.rs)
-    let split = super::refine::split_patches(mesh, &mut out_groups, &mut owner);
+    let split = super::refine::split_patches(mesh, &mut out_groups, &mut owner, watch);
+    pass(11)?;
     // with the freeform surfaces fitted, an extrusion takes back what a neighbour took of it (ids unchanged)
-    let refined = super::refine::give_to_extrusions(mesh, &mut out_groups, &mut owner);
+    let refined = super::refine::give_to_extrusions(mesh, &mut out_groups, &mut owner, watch);
+    pass(12)?;
     // what still has no surface, painted again from its exact neighbours (refine.rs)
-    let repainted = super::refine::repaint_patches(mesh, &mut out_groups, &mut owner);
+    let repainted = super::refine::repaint_patches(mesh, &mut out_groups, &mut owner, watch);
+    pass(13)?;
     // a fillet of a few chords still with no surface: the cylinder its tangent neighbours pin down (refine.rs)
-    let filleted = super::refine::fillet_patches(mesh, &mut out_groups, &mut owner);
+    let filleted = super::refine::fillet_patches(mesh, &mut out_groups, &mut owner, watch);
+    pass(14)?;
     // a fillet meshed as one chord along it, its arc showing only at its ends (refine.rs)
-    let chords = super::refine::chord_fillets(mesh, &mut out_groups, &mut owner);
+    let chords = super::refine::chord_fillets(mesh, &mut out_groups, &mut owner, watch);
+    pass(15)?;
     // a small hole meshed with a few uneven chords: the cylinder on the axis of a cylinder found (refine.rs)
-    let coaxial = super::refine::coaxial_cylinders(mesh, &mut out_groups, &mut owner);
+    let coaxial = super::refine::coaxial_cylinders(mesh, &mut out_groups, &mut owner, watch);
+    pass(16)?;
     // a fillet's bends meshed with too few rows to fit: the tori going on from its pieces found (refine.rs)
-    let spined = super::refine::continue_fillets(mesh, &mut out_groups, &mut owner);
+    let spined = super::refine::continue_fillets(mesh, &mut out_groups, &mut owner, watch);
     if chords + coaxial + spined > 0 {
         leave_supergroups(&mut out_groups, &mut supergroups);
     }
+    pass(17)?;
     // a round's straight run meshed as a few planes: the cylinder going on from the torus or sphere beside it
-    let continued = super::refine::round_continuations(mesh, &mut out_groups, &mut owner);
+    let continued = super::refine::round_continuations(mesh, &mut out_groups, &mut owner, watch);
+    pass(18)?;
     // a curved surface its few vertex directions do not pin down, its facets all on its exact neighbours' (refine.rs)
-    let given_back = super::refine::give_back_undetermined(mesh, &mut out_groups, &mut owner);
+    let given_back = super::refine::give_back_undetermined(mesh, &mut out_groups, &mut owner, watch);
+    pass(19)?;
     if refined + split + repainted + filleted + chords + coaxial + spined + continued + given_back > 0 {
         drop_empty(&mut out_groups, &mut supergroups, &mut owner);
         refresh(&mut supergroups, &out_groups);
@@ -589,11 +650,13 @@ pub fn auto_paint(mesh: &Mesh, progress: &mut dyn FnMut(usize, usize)) -> Painte
     // members of one supergroup the passes above brought together are one face
     let (out_groups, supergroups, touching) = super::supergroup::join_touching_members(mesh, out_groups, supergroups, &mut owner);
     let joined = joined + touching;
+    pass(20)?;
     // a group on a surface of no plausible size (a torus of a thousand on a small hole) takes a plausible type
     let mut out_groups = out_groups;
     super::refine::plausible_types(mesh, &mut out_groups);
+    pass(21)?;
     let unpainted = owner.iter().filter(|o| **o < 0).count();
-    Painted { groups: out_groups, owner, fills, second_opinions: seconds, absorbed, unpainted, joined, supergroups }
+    Ok(Painted { groups: out_groups, owner, fills, second_opinions: seconds, absorbed, unpainted, joined, supergroups })
 }
 
 /// Groups left with no facets (a patch split_patches gave to its neighbours) are dropped, the rest renumbered in order

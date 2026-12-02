@@ -15,6 +15,7 @@ use super::mesh::Mesh;
 use super::paint::Group;
 use super::par::par_map;
 use super::surface::{Kind, Surface};
+use super::watch::Watch;
 use std::collections::BTreeSet;
 
 /// A group lies on a surface when every vertex is within this many times its own fit's largest deviation of it (it
@@ -238,11 +239,14 @@ fn joint_fit(tris: &[usize], mesh: &Mesh, own: f64) -> Option<(Surface, f64)> {
 }
 
 /// Candidate surfaces: each group's fit, then each set of copies' joint fit.
-fn candidates(mesh: &Mesh, groups: &[Group]) -> Vec<Surface> {
+fn candidates(mesh: &Mesh, groups: &[Group], watch: &Watch) -> Vec<Surface> {
     let mut out: Vec<Surface> = groups.iter().filter_map(|g| g.fit.map(|f| f.surface)).collect();
     let sets = copy_sets(groups, mesh);
     out.extend(
         par_map(sets.len(), |i| {
+            if watch.cancelled() {
+                return None;
+            }
             let tris: Vec<usize> = sets[i].iter().flat_map(|&m| groups[m].tris.iter().copied()).collect();
             let own = sets[i].iter().map(|&m| groups[m].max_deviation).fold(0.0, f64::max);
             joint_fit(&tris, mesh, own).map(|(s, _)| s)
@@ -266,7 +270,13 @@ const SLIVER_REACH: usize = 64;
 /// that are a curve's chords are the fillet passes' (refine.rs).) For each such sliver and neighbour it
 /// touches (`touching`, pairs), the fit of the sliver with the neighbour's facets nearest it (up to SLIVER_REACH,
 /// grown from the sliver), when it holds both groups whole exactly (Mesh::exact).
-fn sliver_candidates<'a>(mesh: &Mesh, groups: &[Group], owner: &[i64], touching: impl Iterator<Item = &'a (usize, usize)>) -> Vec<Surface> {
+fn sliver_candidates<'a>(
+    mesh: &Mesh,
+    groups: &[Group],
+    owner: &[i64],
+    touching: impl Iterator<Item = &'a (usize, usize)>,
+    watch: &Watch,
+) -> Vec<Surface> {
     let tol = mesh.exact();
     let pairs: Vec<(usize, usize)> = touching
         .flat_map(|&(a, b)| [(a, b), (b, a)])
@@ -277,6 +287,9 @@ fn sliver_candidates<'a>(mesh: &Mesh, groups: &[Group], owner: &[i64], touching:
         })
         .collect();
     par_map(pairs.len(), |i| {
+        if watch.cancelled() {
+            return None;
+        }
         let (a, b) = pairs[i];
         // the sliver and the neighbour's facets nearest it
         let mut near: Vec<usize> = groups[a].tris.clone();
@@ -315,14 +328,19 @@ fn lies_on(g: &Group, s: &Surface, mesh: &Mesh) -> bool {
 }
 
 /// For each candidate, the groups lying on it.
-fn holdings(mesh: &Mesh, groups: &[Group], candidates: &[Surface]) -> Vec<Vec<usize>> {
-    par_map(candidates.len(), |c| (0..groups.len()).filter(|&g| lies_on(&groups[g], &candidates[c], mesh)).collect())
+fn holdings(mesh: &Mesh, groups: &[Group], candidates: &[Surface], watch: &Watch) -> Vec<Vec<usize>> {
+    par_map(candidates.len(), |c| {
+        if watch.cancelled() {
+            return Vec::new();
+        }
+        (0..groups.len()).filter(|&g| lies_on(&groups[g], &candidates[c], mesh)).collect()
+    })
 }
 
 /// The supergroups of a painted part (after join_neighbours: what is left are groups apart on one surface).
-pub fn find_supergroups(mesh: &Mesh, groups: &[Group]) -> Vec<SuperGroup> {
-    let candidates = candidates(mesh, groups);
-    let holds = holdings(mesh, groups, &candidates);
+pub fn find_supergroups(mesh: &Mesh, groups: &[Group], watch: &Watch) -> Vec<SuperGroup> {
+    let candidates = candidates(mesh, groups, watch);
+    let holds = holdings(mesh, groups, &candidates, watch);
     let area: Vec<f64> = groups.iter().map(|g| g.tris.iter().map(|&t| mesh.areas[t]).sum()).collect();
 
     // the candidate holding the most area of the groups still free wins, then the next
@@ -331,8 +349,14 @@ pub fn find_supergroups(mesh: &Mesh, groups: &[Group]) -> Vec<SuperGroup> {
     let mut used = vec![false; candidates.len()];
     let mut out: Vec<SuperGroup> = Vec::new();
     loop {
+        if watch.cancelled() {
+            break;
+        }
         let mut best: Option<(f64, usize)> = None;
         for (c, h) in holds.iter().enumerate() {
+            if watch.cancelled() {
+                break;
+            }
             if used[c] {
                 continue;
             }
@@ -398,7 +422,7 @@ pub fn find_supergroups(mesh: &Mesh, groups: &[Group]) -> Vec<SuperGroup> {
 /// good face's area with it. The candidate whose joinable neighbours hold the most area joins them first, then the
 /// next. Returns the groups, renumbered (a joined group takes its first member's place), with `owner` updated, and
 /// how many groups were joined into another.
-pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (Vec<Group>, usize) {
+pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch: &Watch) -> (Vec<Group>, usize) {
     let n = groups.len();
     // touching groups, with the steepest edge between them
     let mut steepest: std::collections::BTreeMap<(usize, usize), f64> = Default::default();
@@ -418,9 +442,9 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
         return (groups, 0);
     }
     let area: Vec<f64> = groups.iter().map(|g| g.tris.iter().map(|&t| mesh.areas[t]).sum()).collect();
-    let mut candidates = candidates(mesh, &groups);
-    candidates.extend(sliver_candidates(mesh, &groups, owner, steepest.keys()));
-    let holds = holdings(mesh, &groups, &candidates);
+    let mut candidates = candidates(mesh, &groups, watch);
+    candidates.extend(sliver_candidates(mesh, &groups, owner, steepest.keys(), watch));
+    let holds = holdings(mesh, &groups, &candidates, watch);
     let class = |g: &Group, s: &Surface| {
         let d = worst_distance(&g.tris, mesh, s, f64::INFINITY) / mesh.diagonal;
         if d <= mesh.on_rel {
@@ -459,8 +483,14 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64]) -> (V
     let mut free = vec![true; n];
     let mut joins: Vec<(Vec<usize>, Surface)> = Vec::new();
     loop {
+        if watch.cancelled() {
+            break;
+        }
         let mut best: Option<(f64, usize, Vec<Vec<usize>>)> = None;
         for c in 0..candidates.len() {
+            if watch.cancelled() {
+                break;
+            }
             let p = pieces(c, &free);
             let a: f64 = p.iter().flatten().map(|&g| area[g]).sum();
             if a > 0.0 && best.as_ref().is_none_or(|(b, _, _)| a > *b) {

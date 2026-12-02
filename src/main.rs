@@ -2,9 +2,17 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use untessellator::solidcraft::bodies;
+use untessellator::watch::{Error, Stage, Watch};
 use untessellator::{deviation, export, mesh::Mesh, paint, precision, solidcraft, stl};
+
+/// SIGINT, SIGTERM and SIGHUP received: the first cancels the painting (it stops at its next check and the run ends
+/// with CANCELLED), a second ends the process at once.
+static SIGNALS: AtomicUsize = AtomicUsize::new(0);
+const CANCELLED: u8 = 130;
 
 const USAGE: &str = "\
 Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>|auto] [--freeform <kinds>] [--solid] [--threads <n>] [--no-html]
@@ -122,6 +130,15 @@ fn main() -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     };
+    // a signal cancels; a second one ends the process (a handler that cannot be set leaves the default: ending)
+    let _ = ctrlc::set_handler(|| {
+        if SIGNALS.fetch_add(1, Ordering::SeqCst) == 0 {
+            eprintln!("\ncancelling (signal again to end at once)");
+        } else {
+            eprintln!("\nended");
+            std::process::exit(i32::from(CANCELLED));
+        }
+    });
     let work = || run(&input, out_dir.as_deref(), tol, auto_tol, freeform, html, solid, quiet);
     // the painting runs on the pool it is called in: one of --threads threads, else rayon's global pool
     let result = match threads {
@@ -133,6 +150,10 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(_) if SIGNALS.load(Ordering::SeqCst) > 0 => {
+            eprintln!("cancelled");
+            ExitCode::from(CANCELLED)
+        }
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::FAILURE
@@ -170,16 +191,30 @@ fn run(
             mesh.freeform
         );
     }
-    let mut last = Instant::now();
+    // the watch: cancelled by a signal; its progress, by stage, on a terminal at most twice a second
+    let last = Mutex::new(Instant::now());
     let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
-    let mut progress = |done: usize, of: usize| {
-        if !quiet && tty && last.elapsed().as_millis() > 500 {
-            eprint!("\rauto-paint: {:>5.1}% painted", 100.0 * done as f64 / of.max(1) as f64);
-            last = Instant::now();
+    let cancelled = || SIGNALS.load(Ordering::SeqCst) > 0;
+    let progress = |stage: Stage, done: usize, of: usize| {
+        let mut last = last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !quiet && tty && (last.elapsed().as_millis() > 500 || done == of) {
+            let what = match stage {
+                Stage::Painting => "painting",
+                Stage::Fitting => "fitting",
+                Stage::Joining => "joining",
+                Stage::Building => "building the solid",
+            };
+            eprint!("\r\x1b[Kauto-paint: {what} {:>5.1}% ({done} of {of})", 100.0 * done as f64 / of.max(1) as f64);
+            *last = Instant::now();
         }
     };
-    let (painted, raised) =
-        if auto_tol { precision::auto_paint_calibrated(&mut mesh, &mut progress) } else { (paint::auto_paint(&mesh, &mut progress), None) };
+    let watch = Watch::new(&cancelled, &progress);
+    let why = |e: Error| e.to_string();
+    let (painted, raised) = if auto_tol {
+        precision::auto_paint_calibrated_watched(&mut mesh, &watch).map_err(why)?
+    } else {
+        (paint::auto_paint_watched(&mesh, &watch).map_err(why)?, None)
+    };
     let secs = started.elapsed().as_secs_f64();
     if !quiet && tty {
         eprint!("\r\x1b[K");
@@ -210,7 +245,8 @@ fn run(
     let mut built = None;
     let mut failed = None;
     if solid {
-        match untessellator::brep::build(&mesh, &painted) {
+        match untessellator::brep::build_watched(&mesh, &painted, &watch) {
+            Err(Error::Cancelled) => return Err(Error::Cancelled.to_string()),
             Ok(b) => {
                 let step = write("step", untessellator::step::write(&b, stem).as_bytes())?;
                 let sc = dir.join(format!("{stem}.sc"));
@@ -219,6 +255,9 @@ fn run(
             }
             Err(e) => failed = Some(format!("no solid: {e}")),
         }
+    }
+    if solid && !quiet && tty {
+        eprint!("\r\x1b[K");
     }
 
     if !quiet {

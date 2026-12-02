@@ -8,6 +8,7 @@ use untessellator::mesh::Mesh;
 use untessellator::paint::Group;
 use untessellator::supergroup::{find_supergroups, join_neighbours};
 use untessellator::surface::{Kind, Surface};
+use untessellator::watch::Watch;
 
 #[path = "common/shared.rs"]
 mod shared;
@@ -76,7 +77,7 @@ fn strips_of_one_cone_and_a_split_plane() {
 
     let (mesh, groups) = painted(&pieces);
 
-    let found = find_supergroups(&mesh, &groups);
+    let found = find_supergroups(&mesh, &groups, &Watch::none());
     assert_eq!(found.len(), 2, "{found:?}");
     let cone = &found[0];
     assert_eq!(cone.members, (1..=12).collect::<Vec<_>>(), "the twelve strips");
@@ -102,7 +103,7 @@ fn neighbours_on_one_surface_are_joined_first() {
             owner[t] = g.id as i64;
         }
     }
-    let (joined, n) = join_neighbours(&mesh, groups, &mut owner);
+    let (joined, n) = join_neighbours(&mesh, groups, &mut owner, &Watch::none());
     assert_eq!(n, 1, "the two halves become one group");
     assert_eq!(joined.len(), 2);
     assert_eq!(joined[0].tris.len(), 64);
@@ -113,7 +114,7 @@ fn neighbours_on_one_surface_are_joined_first() {
         assert!(g.tris.iter().all(|&t| owner[t] == id as i64));
     }
     // then the supergroup: the joined square and the separate one, apart on the plane
-    let left = find_supergroups(&mesh, &joined);
+    let left = find_supergroups(&mesh, &joined, &Watch::none());
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].members, vec![0, 1]);
 }

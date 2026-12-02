@@ -4,6 +4,7 @@ use super::fit::{Fit, fit_region_as};
 use super::geom::*;
 use super::mesh::Mesh;
 use super::surface::{Kind, Surface};
+use super::watch::Watch;
 use std::collections::{HashSet, VecDeque};
 
 pub type Region = HashSet<usize>;
@@ -143,7 +144,7 @@ pub struct Grown {
 
 /// paintFrom: start from `seed_region` (cut to what the seed reaches without crossing a crease) or the dozen facets
 /// round the seed, fit `kind`, then grow and refit up to four times until the region stops changing.
-pub fn paint_from(seed: usize, kind: Kind, mesh: &Mesh, seed_region: Option<&Region>, taken: &[bool]) -> Grown {
+pub fn paint_from(seed: usize, kind: Kind, mesh: &Mesh, seed_region: Option<&Region>, taken: &[bool], watch: &Watch) -> Grown {
     let (tol_d, cos_tol) = tolerances(mesh);
     let crease = crease_for(mesh, kind);
     let mut region = match seed_region {
@@ -157,6 +158,9 @@ pub fn paint_from(seed: usize, kind: Kind, mesh: &Mesh, seed_region: Option<&Reg
         return Grown { region: Region::from([seed]), fit: None };
     };
     for _ in 0..4 {
+        if watch.cancelled() {
+            break;
+        }
         let grown = grow_on(&region, mesh, &fit.surface, tol_d, cos_tol, taken, crease);
         if grown.is_empty() {
             break;

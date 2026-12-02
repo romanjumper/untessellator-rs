@@ -10,6 +10,7 @@ use super::geom::*;
 use super::mesh::Mesh;
 use super::paint::Painted;
 use super::surface::Surface;
+use super::watch::{Error, Stage, Watch};
 use std::collections::HashMap;
 
 /// The solid: its bodies' faces, their edges and those edges' end vertices, every curve and surface with its
@@ -147,9 +148,27 @@ struct Layout {
 
 /// The B-rep of a closed, consistently oriented mesh; an error names what is wrong with one that is not.
 pub fn build(mesh: &Mesh, painted: &Painted) -> Result<Brep, String> {
-    let (verts, mut tv, src) = weld(mesh);
+    build_watched(mesh, painted, &Watch::none()).map_err(|e| e.to_string())
+}
+
+/// The steps of [`build_watched`], each a step of [`Stage::Building`].
+const BUILDING_STEPS: usize = 4;
+
+/// [`build`], watched: it stops when `watch` says to, and tells it each step done (welded, oriented, laid out,
+/// assembled).
+///
+/// # Errors
+/// [`Error::Cancelled`] when the watch said to stop; [`Error::Refused`] for what build refuses.
+pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Brep, Error> {
+    let step = |k: usize| -> Result<(), Error> {
+        watch.check()?;
+        watch.progress(Stage::Building, k, BUILDING_STEPS);
+        Ok(())
+    };
+    let (verts, mut tv, src) = weld(mesh, watch);
+    step(1)?;
     if tv.is_empty() {
-        return Err("the mesh has no facets with area".into());
+        return Err(String::from("the mesh has no facets with area").into());
     }
     // each mesh facet's facets here (a facet a sliver was split into is two)
     let mut at: Vec<Vec<usize>> = vec![Vec::new(); mesh.count];
@@ -157,6 +176,7 @@ pub fn build(mesh: &Mesh, painted: &Painted) -> Result<Brep, String> {
         at[m].push(t);
     }
     let (body, twin) = orient(&verts, &mut tv)?;
+    step(2)?;
     let bodies = body.iter().max().map_or(0, |b| b + 1);
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); bodies];
     for (t, &b) in body.iter().enumerate() {
@@ -171,7 +191,7 @@ pub fn build(mesh: &Mesh, painted: &Painted) -> Result<Brep, String> {
             })
             .sum();
         if !(volume(&verts, &tv, m) / 6.0 > 1e-9 * area.powf(1.5)) {
-            return Err("a body encloses no volume (its facets lie flat on each other)".into());
+            return Err(String::from("a body encloses no volume (its facets lie flat on each other)").into());
         }
     }
     let tol = mesh.exact().max(1e-9 * mesh.diagonal);
@@ -196,6 +216,7 @@ pub fn build(mesh: &Mesh, painted: &Painted) -> Result<Brep, String> {
     // a face its neighbours' surfaces do not meet near the mesh becomes facets, the weaker of two first
     let mut keep = vec![true; cands.len()];
     let layout = loop {
+        watch.check()?;
         let mut tri_face = vec![NONE; tv.len()];
         let mut surfaces = Vec::new();
         let mut cand_of = Vec::new();
@@ -219,12 +240,15 @@ pub fn build(mesh: &Mesh, painted: &Painted) -> Result<Brep, String> {
                 out.sort_by_key(weakest);
                 match out.first() {
                     Some(&c) => keep[c] = false,
-                    None => return Err("a facet's corner is off its own plane".into()),
+                    None => return Err(String::from("a facet's corner is off its own plane").into()),
                 }
             }
         }
     };
-    Ok(assemble(tol, &tv, &body, bodies, layout, keep.iter().filter(|k| !**k).count()))
+    step(3)?;
+    let brep = assemble(tol, &tv, &body, bodies, layout, keep.iter().filter(|k| !**k).count());
+    step(4)?;
+    Ok(brep)
 }
 
 /// The faces' topology and geometry; Ok(Err(faces)) when some corner or edge cannot lie on all its faces'
@@ -460,7 +484,7 @@ fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, l: Layout,
 /// Distinct vertices (as the mesh pairs them, to 1e-6 of the diagonal), each facet with three of them, and the mesh
 /// facet each came from. A sliver, a facet whose middle vertex lies on its long edge (an STL's way of filling a
 /// T-junction), is dropped and the facet across that edge split at the vertex instead: the same surface, closed.
-fn weld(mesh: &Mesh) -> (Vec<V3>, Vec<[u32; 3]>, Vec<usize>) {
+fn weld(mesh: &Mesh, watch: &Watch) -> (Vec<V3>, Vec<[u32; 3]>, Vec<usize>) {
     let grid = 1e-6 * mesh.diagonal.max(1e-300);
     let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
     let mut verts = Vec::new();
@@ -479,7 +503,7 @@ fn weld(mesh: &Mesh) -> (Vec<V3>, Vec<[u32; 3]>, Vec<usize>) {
             src.push(t);
         }
     }
-    if split_slivers(&verts, &mut tv, &mut src, grid) {
+    if split_slivers(&verts, &mut tv, &mut src, grid, watch) {
         tv.clear();
         src.clear();
     }
@@ -489,9 +513,13 @@ fn weld(mesh: &Mesh) -> (Vec<V3>, Vec<[u32; 3]>, Vec<usize>) {
 /// Each sliver (a vertex within `flat` of the opposite, longest edge) removed, the facet across that edge split in
 /// two at the vertex; repeated while any is left that can be. One that cannot (no single facet across, or a sliver
 /// lying on another) stays. Returns whether every facet is a sliver.
-fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, flat: f64) -> bool {
+fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, flat: f64, watch: &Watch) -> bool {
     let p = |i: u32| verts[i as usize];
     for _ in 0..100 {
+        // stopped: the caller asks again and returns Cancelled
+        if watch.cancelled() {
+            return false;
+        }
         // the sliver's long edge as (k: from corner k to k + 1), where it is one
         let sliver = |t: &[u32; 3]| -> Option<usize> {
             let k = (0..3)
