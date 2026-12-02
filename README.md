@@ -54,7 +54,7 @@ leaves 16 slivers a mesher added at the fillets' seams, 7.6 µm off them). A gro
 diagonal, or past twice the tolerance when that is more (from 5e-4 ×, for a scan or a very coarse mesh), so a
 doubtful band stays above it. `--tol auto` finds that precision itself (`precision.rs`): small groups lying a little off a
 larger neighbour's surface, facing along it, are the mesher's slivers; it paints again just past the farthest of them
-(past 3× the tolerance only where at least three agree, and up to 20×) and keeps that paint only when its outline is
+(past 3× the tolerance only where at least two agree, and up to 20×) and keeps that paint only when its outline is
 better (fewer groups, no longer, turning no more, no fewer supergroups). 00006241_002 gets 7.9 µm this way.
 
 `--freeform <kinds>` lets a face no primitive holds take those freeform forms, comma-separated: `extrusion`,

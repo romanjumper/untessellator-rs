@@ -2,9 +2,9 @@
 //! a mesher that places a seam's vertices a few micrometres off its surfaces splits each face it crosses into the face
 //! and a sliver, the sliver lying on the face's surface but for those micrometres. The slivers are the evidence: a
 //! small group (at most a fifth of its neighbour's facets) lying on an exact neighbour's surface within EVIDENCE_REACH
-//! times the tolerance, its facets facing along it. Up to NEAR_REACH times the tolerance one sliver is enough;
-//! farther, a mesher's error repeats wherever it meshed alike, so AGREE slivers must lie as far within AGREE_SPREAD
-//! (one alone is as likely a small real feature). Painted again at just above the farthest of them, a mesh that
+//! times the tolerance, its facets facing along it; each connected piece of a group is a sliver of its own. Up to
+//! NEAR_REACH times the tolerance one sliver is enough; farther, a mesher's error repeats wherever it meshed alike,
+//! so AGREE slivers must lie as far within AGREE_SPREAD (one alone is as likely a small real feature). Painted again at just above the farthest of them, a mesh that
 //! is that coarse joins its slivers to their faces; one whose offsets are real small features (a narrow land, a
 //! shallow step) merges what it should not, and the outline shows it. The paint at the raised tolerance is kept
 //! only when its outline is better: fewer groups, no more distinct surfaces (a supergroup's members counted once: a
@@ -18,7 +18,7 @@ use crate::supergroup::{faces_along_coarse, worst_distance};
 const EVIDENCE_REACH: f64 = 20.0;
 /// Up to this multiple of the tolerance one sliver is evidence; past it AGREE must agree within AGREE_SPREAD.
 const NEAR_REACH: f64 = 3.0;
-const AGREE: usize = 3;
+const AGREE: usize = 2;
 const AGREE_SPREAD: f64 = 1.1;
 /// A sliver has at most 1/SLIVER_SHARE of its neighbour's facets.
 const SLIVER_SHARE: usize = 5;
@@ -31,19 +31,19 @@ pub fn evidence(mesh: &Mesh, groups: &[Group], owner: &[i64]) -> Option<f64> {
     let tol = mesh.exact();
     let reach = EVIDENCE_REACH * tol;
     let mut found: Vec<f64> = Vec::new();
+    // each connected piece of a group a sliver of its own: one group may hold the same seam's slivers at two faces
     for (gi, g) in groups.iter().enumerate() {
-        if g.tris.is_empty() {
-            continue;
-        }
-        for h in crate::refine::next_to(mesh, owner, &g.tris, gi) {
-            let hg = &groups[h];
-            let Some(s) = hg.fit.map(|f| f.surface) else { continue };
-            if hg.max_deviation > tol || hg.tris.len() < SLIVER_SHARE * g.tris.len() {
-                continue;
-            }
-            let d = worst_distance(&g.tris, mesh, &s, reach);
-            if d > tol && d <= reach && faces_along_coarse(&g.tris, mesh, &s) {
-                found.push(d);
+        for piece in mesh.parts(&g.tris) {
+            for h in crate::refine::next_to(mesh, owner, &piece, gi) {
+                let hg = &groups[h];
+                let Some(s) = hg.fit.map(|f| f.surface) else { continue };
+                if hg.max_deviation > tol || hg.tris.len() < SLIVER_SHARE * piece.len() {
+                    continue;
+                }
+                let d = worst_distance(&piece, mesh, &s, reach);
+                if d > tol && d <= reach && faces_along_coarse(&piece, mesh, &s) {
+                    found.push(d);
+                }
             }
         }
     }
