@@ -37,8 +37,10 @@ A workspace (see README, Crates); keep each to its part:
   makes them a painting (`paint.rs`: its types): neighbours one surface holds joined (`join.rs`), outlines smoothed. `scaffold.rs` holds
   the facet tests and the helper types the viewer draws the votes with (`scaffold_viewer.rs` in the export crate), and
   the construction geometry every stage fits (`Trace`, recorded by `vote::surfaces_traced` and `painted_traced` when
-  a viewer is written; off, it records nothing and the painting is the same). `sketch.rs` is the first pass, traced
-  only for now: the planes, their outlines followed into loops, each loop read as lines, arcs and circles.
+  a viewer is written; off, it records nothing and the painting is the same). `sketch.rs` is the first pass: the planes,
+  their outlines followed into loops, each loop read as lines, arcs and circles, and the axes those circles and arcs
+  turn round (two curves round one, or a whole circle). The seeding fits each seed about the axes near it too, and a
+  surface on a known axis does not pay in its evidence for what the axis describes.
   No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet.
   Besides the painting's checks, `ci/vote-check.sh` (not in the gate) scores the votes themselves against every
   gallery part's STEP faces (`tests/gallery/votes.rs`: faces recalled, area partitioned right, noise, parameter

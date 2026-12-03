@@ -103,6 +103,8 @@ pub enum Step {
     Planes,
     /// A plane's outline: its loops, and each loop's lines, arcs and circles (sketch.rs).
     Outlines,
+    /// An axis the outlines' circles and arcs turn round (sketch.rs).
+    Axes,
     /// A patch round a facet no vote holds yet, fitted as each kind, grown and fitted again (vote.rs, best_fit).
     Seeding,
     /// A vote fitted again at its own, wider tolerance (vote.rs, widen).
@@ -119,9 +121,10 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 8] = [
+    pub const ALL: [Step; 9] = [
         Step::Planes,
         Step::Outlines,
+        Step::Axes,
         Step::Seeding,
         Step::Widening,
         Step::JointsShortened,
@@ -134,6 +137,7 @@ impl Step {
         match self {
             Step::Planes => "planes",
             Step::Outlines => "outlines",
+            Step::Axes => "axes",
             Step::Seeding => "seeding",
             Step::Widening => "widening",
             Step::JointsShortened => "joints shortened",
@@ -191,6 +195,13 @@ pub enum Figure {
         normal: V3,
         radius: f64,
     },
+    /// An axis, drawn from `from` to `to` along `direction` from `point`.
+    Axis {
+        point: V3,
+        direction: V3,
+        from: f64,
+        to: f64,
+    },
 }
 
 impl Figure {
@@ -201,6 +212,7 @@ impl Figure {
             Figure::Line { .. } => "line",
             Figure::Arc { .. } => "arc",
             Figure::Circle { .. } => "circle",
+            Figure::Axis { .. } => "axis",
         }
     }
 }

@@ -1,7 +1,9 @@
-//! The first pass, before the votes, and traced only (construction geometry: nothing is painted from it yet). The
-//! planes: from the largest facet down, each facet no plane holds yet grows over the facets joined to it that its own
-//! plane holds, and the plane fitted on them grows again. Then each plane's outline: its boundary edges followed into
-//! loops, and each loop read as lines, arcs and circles through its vertices, which lie on the part's edges.
+//! The first pass, before the votes. The planes: from the largest facet down, each facet no plane holds yet grows
+//! over the facets joined to it that its own plane holds, and the plane fitted on them grows again. Then each plane's
+//! outline: its boundary edges followed into loops, and each loop read as lines, arcs and circles through its
+//! vertices, which lie on the part's edges. Then the axes: each circle or arc turns round the line through its centre
+//! along its plane's normal, and the curves round one line (a hole's two rims, a boss's rounded corners) share it.
+//! The votes fit the surfaces of revolution about these axes too (vote.rs, best_fit; [`about`]).
 
 use super::fit::fit_region_as;
 use super::geom::*;
@@ -20,21 +22,58 @@ const ARC_TURN: f64 = 46.0;
 const ARC_POINTS: usize = 4;
 /// Facets between two cancel checks.
 const WATCH_EVERY: usize = 4096;
+/// Two curves turn round one axis when their lines are within this many tolerances of each other across the part.
+const AXIS_SLACK: f64 = 10.0;
+/// A seed is near an axis within this many times the largest radius round it (a fillet round a hole reaches past
+/// the hole's radius).
+const AXIS_REACH: f64 = 2.0;
 
-/// The planes and their outlines, recorded in `trace` (nothing done when it is off).
+/// An axis the outlines' circles and arcs turn round: the line through `point` along `direction` (unit), the
+/// heights along it (from `point`) between which its curves' centres lie, the largest radius round it, and how many
+/// curves.
+#[derive(Clone, Debug)]
+pub struct Axis {
+    pub point: V3,
+    pub direction: V3,
+    pub from: f64,
+    pub to: f64,
+    pub radius: f64,
+    pub curves: usize,
+}
+
+impl Axis {
+    /// Whether a point is near enough to the axis for a surface round it to reach: within AXIS_REACH times its
+    /// largest radius of it, and along it within as much past its curves.
+    fn near(&self, q: V3) -> bool {
+        let reach = AXIS_REACH * self.radius;
+        let d = sub(q, self.point);
+        let h = dot(d, self.direction);
+        norm(sub(d, scale(self.direction, h))) <= reach && h >= self.from - reach && h <= self.to + reach
+    }
+}
+
+/// A circle or an arc an outline was read as: its centre, its plane's normal, its radius, whether it closes (a
+/// circle), and the facets along it.
+struct Curve {
+    center: V3,
+    normal: V3,
+    radius: f64,
+    whole: bool,
+    facets: Vec<usize>,
+}
+
+/// The planes, their outlines and the axes they turn round, each recorded in `trace`. Returns the axes.
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
-pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<(), Error> {
-    if !trace.is_on() {
-        return Ok(());
-    }
+pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Error> {
     let tol = mesh.exact();
     let cos_tol = super::grow::tolerances(mesh).1;
     let mut order: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
     order.sort_by(|&a, &b| mesh.areas[b].total_cmp(&mesh.areas[a]).then(a.cmp(&b)));
     let mut taken = vec![false; mesh.count];
     let mut faces = 0;
+    let mut curves = Vec::new();
     for (k, &t) in order.iter().enumerate() {
         if k % WATCH_EVERY == 0 {
             watch.check()?;
@@ -72,10 +111,185 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<(), Error> {
         if face {
             faces += 1;
             let normal = plane.normal(mesh.centroids[t]);
-            outlines(mesh, &region, id, normal, tol, trace);
+            curves.extend(outlines(mesh, &region, id, normal, tol, trace));
         }
     }
-    Ok(())
+    Ok(axes(mesh, &curves, trace))
+}
+
+/// The axes `curves` turn round: each curve's line (through its centre along its normal) joins the first axis it lies
+/// on (parallel, and within AXIS_SLACK tolerances of it across the part), else starts one. An axis is kept with two
+/// curves round it at least (a hole's two rims, a boss's corners at both ends) or one whole circle (a blind hole's
+/// rim): one arc alone is too little, as any smooth curve reads as arcs piece by piece. Each kept axis recorded with
+/// the facets along its curves.
+fn axes(mesh: &Mesh, curves: &[Curve], trace: &Trace) -> Vec<Axis> {
+    let slack = AXIS_SLACK * mesh.exact();
+    let angle = slack / mesh.diagonal.max(1e-300);
+    let mut out: Vec<Axis> = Vec::new();
+    let mut facets: Vec<Vec<usize>> = Vec::new();
+    let mut whole: Vec<bool> = Vec::new();
+    for c in curves {
+        // one sense for each direction: its largest component positive
+        let big = (0..3).max_by(|&a, &b| c.normal[a].abs().total_cmp(&c.normal[b].abs())).unwrap_or(2);
+        let dir = if c.normal[big] < 0.0 { neg(c.normal) } else { c.normal };
+        let on = out.iter().position(|a| {
+            let d = sub(c.center, a.point);
+            norm(cross(dir, a.direction)) <= angle && norm(sub(d, scale(a.direction, dot(d, a.direction)))) <= slack
+        });
+        match on {
+            Some(i) => {
+                let a = &mut out[i];
+                let h = dot(sub(c.center, a.point), a.direction);
+                a.from = a.from.min(h);
+                a.to = a.to.max(h);
+                a.radius = a.radius.max(c.radius);
+                a.curves += 1;
+                whole[i] |= c.whole;
+                facets[i].extend(&c.facets);
+            }
+            None => {
+                out.push(Axis { point: c.center, direction: dir, from: 0.0, to: 0.0, radius: c.radius, curves: 1 });
+                facets.push(c.facets.clone());
+                whole.push(c.whole);
+            }
+        }
+    }
+    let keep: Vec<bool> = out.iter().zip(&whole).map(|(a, &w)| a.curves >= 2 || w).collect();
+    let mut k = keep.iter();
+    out.retain(|_| k.next().copied().unwrap_or(false));
+    let mut k = keep.iter();
+    facets.retain(|_| k.next().copied().unwrap_or(false));
+    for (i, (a, f)) in out.iter().zip(&facets).enumerate() {
+        trace.record(|| {
+            let what = format!("axis {i}: round {} curve{}, radius up to {:.4}", a.curves, if a.curves == 1 { "" } else { "s" }, a.radius);
+            let pad = a.radius;
+            let figure = Figure::Axis { point: a.point, direction: a.direction, from: a.from - pad, to: a.to + pad };
+            drawn(Step::Axes, figure, f, what, Outcome::Taken)
+        });
+    }
+    out
+}
+
+/// How many of `s`'s parameters a known axis describes: a cylinder's, cone's or torus's own axis on one (its
+/// direction and its place across it: 4), a sphere's centre on one (its place across it: 2); else none. On one: parallel
+/// and within AXIS_SLACK tolerances of it across the part, as the curves round one axis are.
+pub(crate) fn axis_described(s: &Surface, mesh: &Mesh, axes: &[Axis]) -> usize {
+    if axes.is_empty() {
+        return 0;
+    }
+    let slack = AXIS_SLACK * mesh.exact();
+    let angle = slack / mesh.diagonal.max(1e-300);
+    let across = |a: &Axis, p: V3| {
+        let d = sub(p, a.point);
+        norm(sub(d, scale(a.direction, dot(d, a.direction))))
+    };
+    match *s {
+        Surface::Cylinder { axis, point, .. } | Surface::Cone { axis, apex: point, .. } | Surface::Torus { axis, center: point, .. } => {
+            if axes.iter().any(|a| norm(cross(axis, a.direction)) <= angle && across(a, point) <= slack) { 4 } else { 0 }
+        }
+        Surface::Sphere { center, .. } => {
+            if axes.iter().any(|a| across(a, center) <= slack) {
+                2
+            } else {
+                0
+            }
+        }
+        Surface::Plane { .. } => 0,
+    }
+}
+
+/// The axes near any of `seed`'s facets (AXIS_REACH), as indices into `axes`.
+pub(crate) fn axes_near(seed: &[usize], mesh: &Mesh, axes: &[Axis]) -> Vec<usize> {
+    (0..axes.len()).filter(|&a| seed.iter().any(|&t| axes[a].near(mesh.centroids[t]))).collect()
+}
+
+/// A surface of revolution of `kind` about `axis`, fitted on the distinct corners of `tris` in (height, radius)
+/// about it: a cylinder their mean radius, a cone the line through them, a sphere the circle centred on the axis, a
+/// torus any circle (least squares, algebraic). None for a plane, too few corners or a degenerate fit.
+pub(crate) fn about(kind: Kind, tris: &[usize], mesh: &Mesh, axis: &Axis) -> Option<Surface> {
+    let mut seen = HashSet::new();
+    let mut hr: Vec<(f64, f64)> = Vec::new();
+    for &t in tris {
+        for k in 0..3 {
+            let q = mesh.corner(t, k);
+            if seen.insert(exact_key(q)) {
+                let d = sub(q, axis.point);
+                let h = dot(d, axis.direction);
+                hr.push((h, norm(sub(d, scale(axis.direction, h)))));
+            }
+        }
+    }
+    if hr.len() < 4 {
+        return None;
+    }
+    let n = hr.len() as f64;
+    let (o, a) = (axis.point, axis.direction);
+    let at = |h: f64| add(o, scale(a, h));
+    let s = match kind {
+        Kind::Plane => return None,
+        Kind::Cylinder => Surface::Cylinder { axis: a, point: o, radius: hr.iter().map(|p| p.1).sum::<f64>() / n },
+        Kind::Cone => {
+            // r = c + m h
+            let (sh, sr) = hr.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1));
+            let (mh, mr) = (sh / n, sr / n);
+            let (shh, shr) = hr.iter().fold((0.0, 0.0), |s, p| (s.0 + (p.0 - mh) * (p.0 - mh), s.1 + (p.0 - mh) * (p.1 - mr)));
+            if !(shh > 0.0) {
+                return None;
+            }
+            let m = shr / shh;
+            if !(m.abs() > 1e-9) {
+                return None;
+            }
+            let apex = at(mh - mr / m);
+            Surface::Cone { axis: if m > 0.0 { a } else { neg(a) }, apex, half_angle: m.abs().atan() }
+        }
+        Kind::Sphere => {
+            // h^2 + r^2 = 2 h0 h + c
+            let (mut m, mut b) = ([[0.0; 2]; 2], [0.0; 2]);
+            for &(h, r) in &hr {
+                let row = [2.0 * h, 1.0];
+                let y = h * h + r * r;
+                for i in 0..2 {
+                    b[i] += row[i] * y;
+                    for j in 0..2 {
+                        m[i][j] += row[i] * row[j];
+                    }
+                }
+            }
+            let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+            if !(det.abs() > 0.0) {
+                return None;
+            }
+            let h0 = (b[0] * m[1][1] - m[0][1] * b[1]) / det;
+            let c = (m[0][0] * b[1] - m[1][0] * b[0]) / det;
+            let r2 = c + h0 * h0;
+            if !(r2 > 0.0) {
+                return None;
+            }
+            Surface::Sphere { center: at(h0), radius: r2.sqrt() }
+        }
+        Kind::Torus => {
+            // h^2 + r^2 = 2 hc h + 2 rc r + c
+            let (mut m, mut b) = ([[0.0; 3]; 3], [0.0; 3]);
+            for &(h, r) in &hr {
+                let row = [2.0 * h, 2.0 * r, 1.0];
+                let y = h * h + r * r;
+                for i in 0..3 {
+                    b[i] += row[i] * y;
+                    for j in 0..3 {
+                        m[i][j] += row[i] * row[j];
+                    }
+                }
+            }
+            let x = solve3(m, b)?;
+            let minor2 = x[2] + x[0] * x[0] + x[1] * x[1];
+            if !(minor2 > 0.0 && x[1] > 0.0) {
+                return None;
+            }
+            Surface::Torus { axis: a, center: at(x[0]), major: x[1], minor: minor2.sqrt() }
+        }
+    };
+    Some(s)
 }
 
 /// The facets joined to `seeds` (through each other), none `taken`, that plane `s` holds.
@@ -108,7 +322,9 @@ struct BoundaryEdge {
 
 /// Plane `id`'s outline: the loops of its boundary edges (each edge of a facet of `region` that no other of its
 /// facets shares), each recorded, then read as lines, arcs and circles, each recorded with the facets along it.
-fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trace: &Trace) {
+/// Returns its circles and arcs.
+fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trace: &Trace) -> Vec<Curve> {
+    let mut curves = Vec::new();
     let mut count: HashMap<([u64; 3], [u64; 3]), usize> = HashMap::new();
     let mut edges = Vec::new();
     for &t in region {
@@ -157,17 +373,23 @@ fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trac
         for (figure, edges_of) in pieces(&points, closed, normal, tol) {
             let along: Vec<usize> = edges_of.iter().filter_map(|&e| facets.get(e).copied()).collect();
             let n = edges_of.len();
-            let what = match &figure {
-                Figure::Line { from, to } => format!("plane {id}, outline {l}: a line of {n} edges, {:.4} long", norm(sub(*to, *from))),
-                Figure::Arc { radius, sweep, .. } => {
-                    format!("plane {id}, outline {l}: an arc of radius {radius:.4} through {:.1} degrees, {n} edges", sweep.to_degrees())
-                }
-                Figure::Circle { radius, .. } => format!("plane {id}, outline {l}: a circle of radius {radius:.4}, {n} edges"),
-                _ => format!("plane {id}, outline {l}: {n} edges"),
-            };
-            trace.record(|| drawn(Step::Outlines, figure, &along, what, Outcome::Taken));
+            if let Figure::Arc { center, normal, radius, .. } | Figure::Circle { center, normal, radius } = figure {
+                curves.push(Curve { center, normal, radius, whole: matches!(figure, Figure::Circle { .. }), facets: along.clone() });
+            }
+            trace.record(|| {
+                let what = match &figure {
+                    Figure::Line { from, to } => format!("plane {id}, outline {l}: a line of {n} edges, {:.4} long", norm(sub(*to, *from))),
+                    Figure::Arc { radius, sweep, .. } => {
+                        format!("plane {id}, outline {l}: an arc of radius {radius:.4} through {:.1} degrees, {n} edges", sweep.to_degrees())
+                    }
+                    Figure::Circle { radius, .. } => format!("plane {id}, outline {l}: a circle of radius {radius:.4}, {n} edges"),
+                    _ => format!("plane {id}, outline {l}: {n} edges"),
+                };
+                drawn(Step::Outlines, figure, &along, what, Outcome::Taken)
+            });
         }
     }
+    curves
 }
 
 /// The signed turn (radians, right-handed round `normal`) from direction `d1` to `d2`.

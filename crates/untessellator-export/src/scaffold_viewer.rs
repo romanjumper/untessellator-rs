@@ -211,6 +211,11 @@ fn construction_json(mesh: &Mesh, painted: &Painted, built: &[Built]) -> String 
                 out.push(piece(b, painted, &path(&[*from, *to], false)));
                 continue;
             }
+            Figure::Axis { point, direction, from, to } => {
+                let ends = [*from, *to].map(|h| add(*point, scale(*direction, h)));
+                out.push(piece(b, painted, &path(&ends, false)));
+                continue;
+            }
             Figure::Arc { center, normal, radius, from, sweep } => {
                 let steps = ((sweep.abs() / std::f64::consts::TAU * CIRCLE_STEPS as f64).ceil() as usize).clamp(2, CIRCLE_STEPS);
                 out.push(piece(b, painted, &path(&swept(*center, *normal, *radius, *from, *sweep, steps), false)));
@@ -336,6 +341,11 @@ pub fn scaffold_html(title: &str, glb: &[u8], report: &str, reference: Option<&s
 
 const PANEL: &str = r##"      <script type="application/json" id="scaffold">__SCAFFOLD__</script>
       <style>#scList, #cgList { max-height: 30vh; overflow: auto; } #cgList summary { margin-top: 3px; }</style>
+      <div class="guidebox" id="axBox">
+        <label class="guide"><input type="checkbox" id="axShow"> Axes, from the outlines' circles and arcs <span class="num" id="axN"></span></label>
+        <details class="runs"><summary>Axes</summary><div id="axList"></div></details>
+        <div class="now" id="axNow"></div>
+      </div>
       <div class="guidebox" id="scaffoldBox">
         <label class="guide"><input type="checkbox" id="scShow"> The votes <span class="num" id="scCount"></span></label>
         <div class="nav" id="scKinds"></div>
@@ -461,7 +471,9 @@ function scVisible() {
 
 // ── the construction geometry: every surface each stage fitted on the way to the votes (scaffold::Built), drawn over
 // the facets it was fitted or tried on; hidden until asked for, and built when first shown ──
-const construction = scaffold.construction ?? [];
+// the axes apart (their own block), the rest the stages' fits
+const axesBuilt = (scaffold.construction ?? []).filter((b) => b.step === 'axes');
+const construction = (scaffold.construction ?? []).filter((b) => b.step !== 'axes');
 const CG_STEPS = ['planes', 'outlines', 'seeding', 'widening', 'joints shortened', 'pieces refitted', 'simplest kinds', 'joining'];
 const CG_OUTCOMES = { taken: '#3cb44b', held: '#f2a900', missed: '#e0453a' };
 const cgRoot = new THREE.Group();
@@ -549,7 +561,7 @@ function cgVisible() {
 }
 {
   document.getElementById('cgBox').hidden = !construction.length;
-  document.getElementById('cgCount').textContent = `· ${scaffold.helpers.length} votes` + (construction.length ? `, ${construction.length} fits` : '');
+  document.getElementById('cgCount').textContent = `· ${axesBuilt.length} axes, ${scaffold.helpers.length} votes` + (construction.length ? `, ${construction.length} fits` : '');
   const byStep = {}, byOutcome = {};
   construction.forEach((b, i) => { (byStep[b.step] ??= []).push(i); byOutcome[b.outcome] = (byOutcome[b.outcome] ?? 0) + 1; });
   document.getElementById('cgN').textContent = `· ${construction.length}`;
@@ -595,5 +607,44 @@ function cgVisible() {
     });
     list.append(det);
   }
+}
+
+// ── the axes (sketch.rs): each circle's and arc's line through its centre along its plane's normal, the curves round
+// one line sharing it; the votes fit the surfaces of revolution about them too ──
+const axRoot = new THREE.Group();
+axRoot.visible = false;
+scene.add(axRoot);
+const axMat = fat('#00a6a6', 2.5), axPick = fat(pickColor, 4);
+cgFatAll.push(axMat, axPick);
+cgResolution();
+const axObjects = axesBuilt.map((b) => {
+  const p = b.draw.line;
+  const o = noPick(new LineSegments2(new LineSegmentsGeometry().setPositions([...p[0], ...p[1]]), axMat));
+  axRoot.add(o);
+  return o;
+});
+{
+  document.getElementById('axBox').hidden = !axesBuilt.length;
+  document.getElementById('axN').textContent = `· ${axesBuilt.length}`;
+  const show = document.getElementById('axShow');
+  show.addEventListener('change', () => { axRoot.visible = show.checked; });
+  const list = document.getElementById('axList'), now = document.getElementById('axNow');
+  let picked = null, rowOn = null;
+  axesBuilt.forEach((b, i) => {
+    const div = document.createElement('div');
+    div.className = 'run';
+    div.innerHTML = `<span style="color:#00a6a6">●</span> ${esc(b.what)}`;
+    div.addEventListener('click', () => {
+      picked = picked === i ? null : i;
+      rowOn?.classList.remove('on');
+      rowOn = picked === null ? null : div;
+      rowOn?.classList.add('on');
+      if (picked !== null && !show.checked) { show.checked = true; axRoot.visible = true; }
+      axObjects.forEach((o, k) => { o.material = picked === k ? axPick : axMat; o.visible = picked === null || picked === k; });
+      now.textContent = picked === null ? '' : `${b.what}; along ${b.facets} facets`;
+      if (picked !== null && b.group >= 0) select(b.group);
+    });
+    list.append(div);
+  });
 }
 "##;
