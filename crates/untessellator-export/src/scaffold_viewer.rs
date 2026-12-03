@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use untessellator_core::geom::*;
 use untessellator_core::mesh::Mesh;
 use untessellator_core::paint::Painted;
-use untessellator_core::scaffold::{Helper, Scaffold, Shape};
+use untessellator_core::scaffold::{Built, Helper, Scaffold, Shape};
 use untessellator_core::surface::Surface;
 use untessellator_core::vote::Vote;
 
@@ -163,13 +163,84 @@ pub fn scaffold_json(mesh: &Mesh, painted: &Painted, scaffold: &Scaffold) -> Str
         helpers.push(s);
     }
     format!(
-        "{{\"threshold\":{},\"coarse\":{{\"groups\":{},\"fitted\":[{}],\"byGroup\":{{{}}}}},\"helpers\":[{}]}}",
+        "{{\"threshold\":{},\"coarse\":{{\"groups\":{},\"fitted\":[{}],\"byGroup\":{{{}}}}},\"helpers\":[{}],\"construction\":[{}]}}",
         num(scaffold.threshold),
         coarse.groups.len(),
         fitted.join(","),
         by_group.join(","),
-        helpers.join(",")
+        helpers.join(","),
+        construction_json(mesh, painted, &scaffold.construction)
     )
+}
+
+/// A number to the viewer's precision (an f32's shortest form): construction geometry is drawn, not measured.
+fn short(x: f64) -> String {
+    let f = x as f32;
+    if f.is_finite() { f.to_string() } else { "0".into() }
+}
+
+fn short3(p: V3) -> String {
+    format!("[{},{},{}]", short(p[0]), short(p[1]), short(p[2]))
+}
+
+/// Each piece of construction geometry (scaffold::Built) as the viewer draws it, over the extent of its facets: a
+/// plane as the rectangle round them, a cylinder or cone between its ends, a sphere or torus whole. With its stage,
+/// what it was for, its outcome, how many facets, and the painted group holding most of them (to select).
+fn construction_json(mesh: &Mesh, painted: &Painted, built: &[Built]) -> String {
+    let mut out = Vec::with_capacity(built.len());
+    for b in built {
+        let draw = match b.surface {
+            Surface::Plane { origin, normal } => {
+                let u = perp(normal);
+                let w = normalize(cross(normal, u));
+                let (u0, u1) = extent(mesh, &b.tris, |q| dot(sub(q, origin), u));
+                let (w0, w1) = extent(mesh, &b.tris, |q| dot(sub(q, origin), w));
+                if !(u0.is_finite() && w0.is_finite()) {
+                    continue;
+                }
+                let at = |a: f64, c: f64| short3(add(origin, add(scale(u, a), scale(w, c))));
+                format!("{{\"rect\":[{},{},{},{}]}}", at(u0, w0), at(u1, w0), at(u1, w1), at(u0, w1))
+            }
+            Surface::Cylinder { axis, point, radius } => {
+                let (a, c) = extent(mesh, &b.tris, |q| dot(sub(q, point), axis));
+                if !a.is_finite() {
+                    continue;
+                }
+                let ends = [a, c].map(|x| short3(add(point, scale(axis, x))));
+                format!("{{\"axis\":{},\"ends\":[{},{}],\"radii\":[{r},{r}]}}", short3(axis), ends[0], ends[1], r = short(radius))
+            }
+            Surface::Cone { axis, apex, half_angle } => {
+                let (a, c) = extent(mesh, &b.tris, |q| dot(sub(q, apex), axis));
+                if !a.is_finite() {
+                    continue;
+                }
+                let [e0, e1] = [a, c].map(|x| short3(add(apex, scale(axis, x))));
+                let [r0, r1] = [a, c].map(|x| short((x * half_angle.tan()).abs()));
+                format!("{{\"axis\":{},\"ends\":[{e0},{e1}],\"radii\":[{r0},{r1}]}}", short3(axis))
+            }
+            Surface::Sphere { center, radius } => format!("{{\"center\":{},\"radius\":{}}}", short3(center), short(radius)),
+            Surface::Torus { axis, center, major, minor } => {
+                format!("{{\"center\":{},\"axis\":{},\"major\":{},\"minor\":{}}}", short3(center), short3(axis), short(major), short(minor))
+            }
+        };
+        // the painted group holding most of its facets
+        let mut count: std::collections::BTreeMap<i64, usize> = Default::default();
+        for &t in &b.tris {
+            *count.entry(painted.owner.get(t).copied().unwrap_or(-1)).or_default() += 1;
+        }
+        let group = count.iter().filter(|(g, _)| **g >= 0).max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map_or(-1, |(g, _)| *g);
+        out.push(format!(
+            "{{\"step\":\"{}\",\"type\":\"{}\",\"outcome\":\"{}\",\"what\":\"{}\",\"facets\":{},\"group\":{},\"draw\":{}}}",
+            b.step.name(),
+            b.surface.kind().name(),
+            b.outcome.name(),
+            esc(&b.what),
+            b.tris.len(),
+            group,
+            draw
+        ));
+    }
+    out.join(",")
 }
 
 /// The votes (untessellator-core's vote.rs) as a scaffold, to show in this viewer: each vote a surface helper, its
@@ -206,7 +277,7 @@ pub fn votes_scaffold(mesh: &Mesh, painted: &Painted, votes: &[Vote], notes: &[V
             }
         })
         .collect();
-    Scaffold { coarse: Default::default(), helpers, threshold: untessellator_core::scaffold::THRESHOLD }
+    Scaffold { coarse: Default::default(), helpers, threshold: untessellator_core::scaffold::THRESHOLD, construction: Vec::new() }
 }
 
 /// The scaffold viewer: report.rs's viewer (with the CAD view when a reference is given) and the scaffold
@@ -225,12 +296,20 @@ pub fn scaffold_html(title: &str, glb: &[u8], report: &str, reference: Option<&s
 }
 
 const PANEL: &str = r##"      <script type="application/json" id="scaffold">__SCAFFOLD__</script>
+      <style>#scList, #cgList { max-height: 30vh; overflow: auto; } #cgList summary { margin-top: 3px; }</style>
       <div class="guidebox" id="scaffoldBox">
-        <label class="guide"><input type="checkbox" id="scShow" checked> Helper geometry <span class="num" id="scCount"></span></label>
+        <label class="guide"><input type="checkbox" id="scShow"> The votes <span class="num" id="scCount"></span></label>
         <div class="nav" id="scKinds"></div>
         <label class="guide">Certainty at least <input type="range" id="scMin" min="0" max="1" step="0.05" value="0"> <span class="num" id="scMinV">0</span></label>
-        <details class="runs"><summary>Helpers, most certain first</summary><div id="scList"></div></details>
+        <details class="runs"><summary>Votes, most certain first</summary><div id="scList"></div></details>
         <div class="now" id="scNow"></div>
+      </div>
+      <div class="guidebox" id="cgBox">
+        <label class="guide"><input type="checkbox" id="cgShow"> Every stage's fits <span class="num" id="cgN"></span></label>
+        <div class="nav" id="cgSteps"></div>
+        <div class="nav" id="cgOutcomes"></div>
+        <details class="runs"><summary>Fits, stage by stage, in the order fitted</summary><div id="cgList"></div></details>
+        <div class="now" id="cgNow"></div>
       </div>
 "##;
 
@@ -261,7 +340,9 @@ root.traverse((o) => {
 // certainty from red (0) to green (1)
 const certColor = (c) => new THREE.Color().setHSL(0.33 * Math.max(0, Math.min(1, c)), 0.85, 0.5, THREE.SRGBColorSpace);
 const scRoot = new THREE.Group();
+scRoot.visible = false;
 scene.add(scRoot);
+document.getElementById('construction').hidden = false;
 const noPick = (o) => { o.raycast = () => {}; o.renderOrder = 10; return o; };
 const scObjects = scaffold.helpers.map((h) => {
   const g = new THREE.Group();
@@ -305,11 +386,12 @@ function scVisible() {
   const counts = {};
   for (const h of scaffold.helpers) counts[h.kind] = (counts[h.kind] ?? 0) + 1;
   const sure = scaffold.helpers.filter((h) => h.kind === 'surface' && h.certainty >= scaffold.threshold).length;
-  document.getElementById('scCount').textContent = `· ${scaffold.helpers.length}; ${sure} of ${counts.surface ?? 0} surfaces at least ${scaffold.threshold} certain`;
+  document.getElementById('scCount').textContent = `· ${scaffold.helpers.length}, ${sure} at least ${scaffold.threshold} certain`;
   const kinds = document.getElementById('scKinds');
   kinds.innerHTML = KINDS.map((k) => `<label><input type="checkbox" data-kind="${k}"${shownKinds.has(k) ? ' checked' : ''}> ${KIND_NAME[k]} ${counts[k] ?? 0}</label>`).join(' ');
   for (const c of kinds.querySelectorAll('input')) c.addEventListener('change', () => { c.checked ? shownKinds.add(c.dataset.kind) : shownKinds.delete(c.dataset.kind); scVisible(); });
-  document.getElementById('scShow').addEventListener('change', (e) => { scRoot.visible = e.target.checked; });
+  const scShow = document.getElementById('scShow');
+  scShow.addEventListener('change', () => { scRoot.visible = scShow.checked; });
   const min = document.getElementById('scMin');
   min.addEventListener('input', () => { scMin = Number(min.value); document.getElementById('scMinV').textContent = min.value; scVisible(); });
   const rows = document.getElementById('scList'), now = document.getElementById('scNow');
@@ -324,6 +406,7 @@ function scVisible() {
     div.addEventListener('click', () => {
       scPicked = scPicked === id ? null : id;
       rows.querySelectorAll('.run').forEach((r) => r.classList.toggle('on', r === div && scPicked === id));
+      if (scPicked !== null && !scShow.checked) { scShow.checked = true; scRoot.visible = true; }
       if (scPicked !== null && !shownKinds.has(h.kind)) { shownKinds.add(h.kind); kinds.querySelector(`input[data-kind="${h.kind}"]`).checked = true; }
       scVisible();
       now.textContent = scPicked === null ? '' : `${scName(h)}: certainty ${h.certainty.toFixed(3)}, evidence ${scFmt(h.evidence)}` +
@@ -335,5 +418,112 @@ function scVisible() {
     rows.append(div);
   }
   scVisible();
+}
+
+// ── the construction geometry: every surface each stage fitted on the way to the votes (scaffold::Built), drawn over
+// the facets it was fitted or tried on; hidden until asked for, and built when first shown ──
+const construction = scaffold.construction ?? [];
+const CG_STEPS = ['seeding', 'widening', 'joints shortened', 'pieces refitted', 'simplest kinds', 'joining'];
+const CG_OUTCOMES = { taken: '#3cb44b', held: '#f2a900', missed: '#e0453a' };
+const cgRoot = new THREE.Group();
+cgRoot.visible = false;
+scene.add(cgRoot);
+const cgSteps = new Set(CG_STEPS), cgOutcomes = new Set(Object.keys(CG_OUTCOMES));
+const cgMats = Object.fromEntries(Object.entries(CG_OUTCOMES).map(([k, c]) =>
+  [k, new THREE.LineBasicMaterial({ color: new THREE.Color(c), depthTest: false, transparent: true, opacity: k === 'missed' ? 0.35 : 0.8 })]));
+const cgPickMat = new THREE.LineBasicMaterial({ color: pickColor, depthTest: false });
+const cgV = (p) => new THREE.Vector3(...p);
+// a circle's points round centre c, square to n
+function cgRing(c, n, r, steps = 40) {
+  const a = cgV(n).normalize();
+  const u = Math.abs(a.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  u.sub(a.clone().multiplyScalar(u.dot(a))).normalize();
+  const w = a.clone().cross(u);
+  const pts = [];
+  for (let i = 0; i < steps; i++) {
+    const t = i / steps * Math.PI * 2;
+    pts.push(c.clone().addScaledVector(u, r * Math.cos(t)).addScaledVector(w, r * Math.sin(t)));
+  }
+  return pts;
+}
+// a piece's line segments: a plane's rectangle, a cylinder's or cone's end circles and four lines between, a torus's
+// ring and four of its tube's circles, a sphere's three great circles
+function cgSegments(d) {
+  const seg = [];
+  const loop = (pts) => { for (let i = 0; i < pts.length; i++) seg.push(pts[i], pts[(i + 1) % pts.length]); };
+  if (d.rect) loop(d.rect.map(cgV));
+  else if (d.ends) {
+    const a = cgRing(cgV(d.ends[0]), d.axis, d.radii[0]), b = cgRing(cgV(d.ends[1]), d.axis, d.radii[1]);
+    loop(a); loop(b);
+    for (const k of [0, 10, 20, 30]) seg.push(a[k], b[k]);
+  } else if (d.major !== undefined) {
+    const c = cgV(d.center), ax = cgV(d.axis).normalize();
+    const ring = cgRing(c, d.axis, d.major);
+    loop(ring);
+    for (const k of [0, 10, 20, 30]) loop(cgRing(ring[k], ax.clone().cross(ring[k].clone().sub(c).normalize()).toArray(), d.minor, 24));
+  } else {
+    for (const n of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) loop(cgRing(cgV(d.center), n, d.radius));
+  }
+  return seg;
+}
+let cgObjects = null, cgPicked = null;
+function cgVisible() {
+  if (!cgRoot.visible) return;
+  cgObjects ??= construction.map((b) => {
+    const o = noPick(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(cgSegments(b.draw)), cgMats[b.outcome]));
+    cgRoot.add(o);
+    return o;
+  });
+  construction.forEach((b, i) => {
+    const o = cgObjects[i];
+    o.visible = cgPicked === null ? cgSteps.has(b.step) && cgOutcomes.has(b.outcome) : cgPicked === i;
+    o.material = cgPicked === i ? cgPickMat : cgMats[b.outcome];
+  });
+}
+{
+  document.getElementById('cgBox').hidden = !construction.length;
+  document.getElementById('cgCount').textContent = `· ${scaffold.helpers.length} votes` + (construction.length ? `, ${construction.length} fits` : '');
+  const byStep = {}, byOutcome = {};
+  construction.forEach((b, i) => { (byStep[b.step] ??= []).push(i); byOutcome[b.outcome] = (byOutcome[b.outcome] ?? 0) + 1; });
+  document.getElementById('cgN').textContent = `· ${construction.length}`;
+  const stepsBox = document.getElementById('cgSteps');
+  stepsBox.innerHTML = CG_STEPS.filter((k) => byStep[k]).map((k) => `<label><input type="checkbox" data-step="${k}" checked> ${k} ${byStep[k].length}</label>`).join(' ');
+  for (const c of stepsBox.querySelectorAll('input')) c.addEventListener('change', () => { c.checked ? cgSteps.add(c.dataset.step) : cgSteps.delete(c.dataset.step); cgVisible(); });
+  const outBox = document.getElementById('cgOutcomes');
+  outBox.innerHTML = Object.keys(CG_OUTCOMES).map((k) => `<label><input type="checkbox" data-outcome="${k}" checked> <span style="color:${CG_OUTCOMES[k]}">●</span> ${k} ${byOutcome[k] ?? 0}</label>`).join(' ');
+  for (const c of outBox.querySelectorAll('input')) c.addEventListener('change', () => { c.checked ? cgOutcomes.add(c.dataset.outcome) : cgOutcomes.delete(c.dataset.outcome); cgVisible(); });
+  const show = document.getElementById('cgShow');
+  show.addEventListener('change', () => { cgRoot.visible = show.checked; cgVisible(); });
+  // each stage's fits, its rows made when it is opened: click one to show it alone (and select its group)
+  const list = document.getElementById('cgList'), now = document.getElementById('cgNow');
+  let rowOn = null;
+  for (const k of CG_STEPS.filter((k) => byStep[k])) {
+    const det = document.createElement('details');
+    det.innerHTML = `<summary>${k} · ${byStep[k].length}</summary>`;
+    const body = document.createElement('div');
+    det.append(body);
+    det.addEventListener('toggle', () => {
+      if (!det.open || body.childElementCount) return;
+      for (const i of byStep[k]) {
+        const b = construction[i];
+        const div = document.createElement('div');
+        div.className = 'run';
+        div.innerHTML = `<span style="color:${CG_OUTCOMES[b.outcome]}">●</span> ${esc(b.what)}`;
+        div.title = `${b.outcome}; over ${b.facets} facets`;
+        div.addEventListener('click', () => {
+          cgPicked = cgPicked === i ? null : i;
+          rowOn?.classList.remove('on');
+          rowOn = cgPicked === null ? null : div;
+          rowOn?.classList.add('on');
+          if (cgPicked !== null && !show.checked) { show.checked = true; cgRoot.visible = true; }
+          cgVisible();
+          now.textContent = cgPicked === null ? '' : `${k}: ${b.what}; ${b.outcome}, over ${b.facets} facets`;
+          if (cgPicked !== null && b.group >= 0) select(b.group);
+        });
+        body.append(div);
+      }
+    });
+    list.append(det);
+  }
 }
 "##;

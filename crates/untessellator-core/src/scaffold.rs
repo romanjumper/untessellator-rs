@@ -1,10 +1,12 @@
 //! Helper geometry the viewer draws over the part (scaffold_viewer.rs): the votes (vote.rs) as surfaces, each with
-//! its evidence and certainty; and the tests a surface holding a facet passes.
+//! its evidence and certainty; the construction geometry every stage fits on the way to them ([`Trace`]); and the
+//! tests a surface holding a facet passes.
 
 use super::fit::Fit;
 use super::geom::*;
 use super::mesh::Mesh;
 use super::surface::Surface;
+use std::sync::{Mutex, PoisonError};
 
 /// The certainty (1 - e^-evidence) a helper needs to be shown as one that painted.
 pub const THRESHOLD: f64 = 0.5;
@@ -90,6 +92,117 @@ pub struct Scaffold {
     pub helpers: Vec<Helper>,
     /// The certainty a helper needs to be shown as one that painted (THRESHOLD).
     pub threshold: f64,
+    /// The construction geometry of every stage, in the order it was fitted (none unless traced).
+    pub construction: Vec<Built>,
+}
+
+/// The stage that fitted a piece of construction geometry, in the order they run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Step {
+    /// A patch round a facet no vote holds yet, fitted as each kind, grown and fitted again (vote.rs, best_fit).
+    Seeding,
+    /// A vote fitted again at its own, wider tolerance (vote.rs, widen).
+    Widening,
+    /// A plane strip and the torus or sphere beside it, fitted as one (vote.rs, shorten_joints).
+    JointsShortened,
+    /// A curved vote and the small votes round it, fitted as one (vote.rs, pieces_refitted).
+    PiecesRefitted,
+    /// A curved vote fitted again as each simpler kind (vote.rs, simplest_kinds).
+    SimplestKinds,
+    /// A surface neighbouring groups might share: copies round an axis, a sliver with its neighbour, and each join
+    /// made (join.rs).
+    Joining,
+}
+
+impl Step {
+    pub const ALL: [Step; 6] = [Step::Seeding, Step::Widening, Step::JointsShortened, Step::PiecesRefitted, Step::SimplestKinds, Step::Joining];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Step::Seeding => "seeding",
+            Step::Widening => "widening",
+            Step::JointsShortened => "joints shortened",
+            Step::PiecesRefitted => "pieces refitted",
+            Step::SimplestKinds => "simplest kinds",
+            Step::Joining => "joining",
+        }
+    }
+}
+
+/// What became of a piece of construction geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Outcome {
+    /// It did not hold the facets it was tried on.
+    Missed,
+    /// It held them, and another was taken.
+    Held,
+    /// It was taken: the stage went on with it.
+    Taken,
+}
+
+impl Outcome {
+    pub fn name(self) -> &'static str {
+        match self {
+            Outcome::Missed => "missed",
+            Outcome::Held => "held",
+            Outcome::Taken => "taken",
+        }
+    }
+}
+
+/// A surface a stage fitted on the way to the votes: the facets it was fitted on or tried on (sorted), what it was
+/// for, and what became of it.
+#[derive(Clone, Debug)]
+pub struct Built {
+    pub step: Step,
+    pub surface: Surface,
+    pub tris: Vec<usize>,
+    pub what: String,
+    pub outcome: Outcome,
+}
+
+/// Where the stages record their construction geometry, when asked to: [`Trace::off`] records nothing and costs a
+/// test per surface fitted. Recorded from the stages' own order, so the same on any pool.
+pub struct Trace {
+    on: bool,
+    built: Mutex<Vec<Built>>,
+}
+
+impl Trace {
+    /// Records nothing.
+    pub fn off() -> Self {
+        Trace { on: false, built: Mutex::new(Vec::new()) }
+    }
+
+    /// Records every surface fitted.
+    pub fn on() -> Self {
+        Trace { on: true, built: Mutex::new(Vec::new()) }
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.on
+    }
+
+    /// Records what `make` builds, when on (`make` is not called when off).
+    pub(crate) fn record(&self, make: impl FnOnce() -> Built) {
+        if self.on {
+            let b = make();
+            self.built.lock().unwrap_or_else(PoisonError::into_inner).push(b);
+        }
+    }
+
+    /// Everything recorded, in order.
+    pub fn into_built(self) -> Vec<Built> {
+        self.built.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The construction geometry `step` fitted: `surface` on `tris` (sorted here), for `what`.
+pub(crate) fn built(step: Step, surface: Surface, tris: &[usize], what: String, outcome: Outcome) -> Built {
+    let mut tris = tris.to_vec();
+    tris.sort_unstable();
+    tris.dedup();
+    Built { step, surface, tris, what, outcome }
 }
 
 /// A facet faces along curved `s` as a chord of it may: within growth's angle, or the widest angle between the

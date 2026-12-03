@@ -97,8 +97,12 @@ pub fn paint_full(mesh: &mut Mesh, recorded: Option<f64>) -> (untessellator::pai
     {
         mesh.on_rel = r;
     }
-    let votes = untessellator::vote::surfaces(mesh, &Watch::none()).expect("never cancelled");
-    let painted = untessellator::vote::painted(mesh, &votes, &Watch::none()).expect("never cancelled");
-    let helpers = untessellator::scaffold_viewer::votes_scaffold(mesh, &painted, &votes, &[]);
+    // the construction geometry only for pages (GALLERY_PAGES): recording it is not part of the painting's time
+    use untessellator::scaffold::Trace;
+    let trace = if std::env::var_os("GALLERY_PAGES").is_some() { Trace::on() } else { Trace::off() };
+    let votes = untessellator::vote::surfaces_traced(mesh, &Watch::none(), &trace).expect("never cancelled");
+    let painted = untessellator::vote::painted_traced(mesh, &votes, &Watch::none(), &trace).expect("never cancelled");
+    let mut helpers = untessellator::scaffold_viewer::votes_scaffold(mesh, &painted, &votes, &[]);
+    helpers.construction = trace.into_built();
     (painted, Some(helpers))
 }

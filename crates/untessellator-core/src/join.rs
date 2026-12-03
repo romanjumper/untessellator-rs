@@ -10,6 +10,7 @@ use super::mesh::Mesh;
 use super::on_surface::{faces_along, fit_on, worst_distance};
 use super::paint::Group;
 use super::par::par_map;
+use super::scaffold::{Outcome, Step, Trace, built};
 use super::surface::{Kind, Surface};
 use super::watch::Watch;
 use std::collections::BTreeSet;
@@ -192,21 +193,24 @@ fn joint_fit(tris: &[usize], mesh: &Mesh, own: f64) -> Option<(Surface, f64)> {
 }
 
 /// Candidate surfaces: each group's fit, then each set of copies' joint fit.
-fn candidates(mesh: &Mesh, groups: &[Group], watch: &Watch) -> Vec<Surface> {
+fn candidates(mesh: &Mesh, groups: &[Group], watch: &Watch, trace: &Trace) -> Vec<Surface> {
     let mut out: Vec<Surface> = groups.iter().filter_map(|g| g.fit.map(|f| f.surface)).collect();
     let sets = copy_sets(groups, mesh);
-    out.extend(
-        par_map(sets.len(), |i| {
-            if watch.cancelled() {
-                return None;
-            }
-            let tris: Vec<usize> = sets[i].iter().flat_map(|&m| groups[m].tris.iter().copied()).collect();
-            let own = sets[i].iter().map(|&m| groups[m].max_deviation).fold(0.0, f64::max);
-            joint_fit(&tris, mesh, own).map(|(s, _)| s)
-        })
-        .into_iter()
-        .flatten(),
-    );
+    let fits = par_map(sets.len(), |i| {
+        if watch.cancelled() {
+            return None;
+        }
+        let tris: Vec<usize> = sets[i].iter().flat_map(|&m| groups[m].tris.iter().copied()).collect();
+        let own = sets[i].iter().map(|&m| groups[m].max_deviation).fold(0.0, f64::max);
+        joint_fit(&tris, mesh, own).map(|(s, _)| (s, tris))
+    });
+    for (i, (s, tris)) in fits.into_iter().enumerate().filter_map(|(i, f)| Some((i, f?))) {
+        trace.record(|| {
+            let what = format!("{} fitted on {} copies round an axis, a candidate", s.kind().name(), sets[i].len());
+            built(Step::Joining, s, &tris, what, Outcome::Held)
+        });
+        out.push(s);
+    }
     out
 }
 
@@ -229,6 +233,7 @@ fn sliver_candidates<'a>(
     owner: &[i64],
     touching: impl Iterator<Item = &'a (usize, usize)>,
     watch: &Watch,
+    trace: &Trace,
 ) -> Vec<Surface> {
     let tol = mesh.exact();
     let pairs: Vec<(usize, usize)> = touching
@@ -239,7 +244,7 @@ fn sliver_candidates<'a>(
                 && !groups[b].fit.is_some_and(|f| worst_distance(&groups[a].tris, mesh, &f.surface, tol) <= tol)
         })
         .collect();
-    par_map(pairs.len(), |i| {
+    let fits = par_map(pairs.len(), |i| {
         if watch.cancelled() {
             return None;
         }
@@ -256,15 +261,28 @@ fn sliver_candidates<'a>(
             }
             k += 1;
         }
-        groups[a]
-            .kind
-            .and_then(|k| fit_region_as(k, &near, mesh))
-            .map(|f| f.surface)
-            .filter(|s| worst_distance(&groups[a].tris, mesh, s, tol) <= tol && worst_distance(&groups[b].tris, mesh, s, tol) <= tol)
-    })
-    .into_iter()
-    .flatten()
-    .collect()
+        let s = groups[a].kind.and_then(|k| fit_region_as(k, &near, mesh))?.surface;
+        let ok = worst_distance(&groups[a].tris, mesh, &s, tol) <= tol && worst_distance(&groups[b].tris, mesh, &s, tol) <= tol;
+        Some((s, near, ok))
+    });
+    let mut out = Vec::new();
+    for (i, (s, near, ok)) in fits.into_iter().enumerate().filter_map(|(i, f)| Some((i, f?))) {
+        trace.record(|| {
+            let (a, b) = pairs[i];
+            let what = format!(
+                "{} fitted on a sliver of {} facets with {} of the {} beside it, a candidate",
+                s.kind().name(),
+                groups[a].tris.len(),
+                near.len() - groups[a].tris.len(),
+                groups[b].kind.map_or("group", |k| k.name())
+            );
+            built(Step::Joining, s, &near, what, if ok { Outcome::Held } else { Outcome::Missed })
+        });
+        if ok {
+            out.push(s);
+        }
+    }
+    out
 }
 
 /// A group lies on a surface: every vertex within its tolerance (on_tol), every facet facing along it. A group whose
@@ -298,7 +316,8 @@ fn holdings(mesh: &Mesh, groups: &[Group], candidates: &[Surface], watch: &Watch
 /// good face's area with it. The candidate whose joinable neighbours hold the most area joins them first, then the
 /// next. Returns the groups, renumbered (a joined group takes its first member's place), with `owner` updated, and
 /// how many groups were joined into another.
-pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch: &Watch) -> (Vec<Group>, usize) {
+/// Each candidate fitted, and each join made, is recorded in `trace`.
+pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch: &Watch, trace: &Trace) -> (Vec<Group>, usize) {
     let n = groups.len();
     // touching groups, with the steepest edge between them
     let mut steepest: std::collections::BTreeMap<(usize, usize), f64> = Default::default();
@@ -318,8 +337,8 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
         return (groups, 0);
     }
     let area: Vec<f64> = groups.iter().map(|g| g.tris.iter().map(|&t| mesh.areas[t]).sum()).collect();
-    let mut candidates = candidates(mesh, &groups, watch);
-    candidates.extend(sliver_candidates(mesh, &groups, owner, steepest.keys(), watch));
+    let mut candidates = candidates(mesh, &groups, watch, trace);
+    candidates.extend(sliver_candidates(mesh, &groups, owner, steepest.keys(), watch, trace));
     let holds = holdings(mesh, &groups, &candidates, watch);
     let class = |g: &Group, s: &Surface| {
         let d = worst_distance(&g.tris, mesh, s, f64::INFINITY) / mesh.diagonal;
@@ -407,6 +426,10 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
                 let mut tris: Vec<usize> = members.iter().flat_map(|m| m.tris.iter().copied()).collect();
                 tris.sort_unstable();
                 let surface = candidate;
+                trace.record(|| {
+                    let what = format!("{} groups joined on one {}", piece.len(), surface.kind().name());
+                    built(Step::Joining, *surface, &tris, what, Outcome::Taken)
+                });
                 let Some(largest) = members.iter().max_by_key(|m| m.tris.len()) else { continue };
                 let (fit, max_deviation) = fit_on(&tris, mesh, surface);
                 Group {

@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
+use untessellator::scaffold::Trace;
 use untessellator::solidcraft::bodies;
 use untessellator::watch::{Error, Stage, Watch};
 use untessellator::{deviation, export, mesh::Mesh, scaffold_viewer, solidcraft, stl, vote};
@@ -22,7 +23,7 @@ the rest no surface), each vote widening its own tolerance up to twice --tol whe
 and writes:
   <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
   <dir>/<name>.json   every group's type, surface parameters and fit quality
-  <dir>/<name>.html   a self-contained viewer of both, the votes drawn over the part (open it in a browser)
+  <dir>/<name>.html   a self-contained viewer of both, with the construction geometry (open it in a browser)
 
 Options:
   -o, --out <dir>   where to write (default: the input's directory)
@@ -171,8 +172,10 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, html: bool, solid
     };
     let watch = Watch::new(&cancelled, &progress);
     let why = |e: Error| e.to_string();
-    let votes = vote::surfaces(&mesh, &watch).map_err(why)?;
-    let painted = vote::painted(&mesh, &votes, &watch).map_err(why)?;
+    // the viewer's construction geometry: every surface each stage fits, recorded only when there is a viewer
+    let trace = if html { Trace::on() } else { Trace::off() };
+    let votes = vote::surfaces_traced(&mesh, &watch, &trace).map_err(why)?;
+    let painted = vote::painted_traced(&mesh, &votes, &watch, &trace).map_err(why)?;
     let secs = started.elapsed().as_secs_f64();
     if !quiet && tty {
         eprint!("\r\x1b[K");
@@ -192,7 +195,8 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, html: bool, solid
     };
     let mut written = vec![write("glb", &glb)?, write("json", report.as_bytes())?];
     if html {
-        let helpers = scaffold_viewer::votes_scaffold(&mesh, &painted, &votes, &[]);
+        let mut helpers = scaffold_viewer::votes_scaffold(&mesh, &painted, &votes, &[]);
+        helpers.construction = trace.into_built();
         let sc = scaffold_viewer::scaffold_json(&mesh, &painted, &helpers);
         written.push(write("html", scaffold_viewer::scaffold_html(name, &glb, &report, None, &sc).as_bytes())?);
     }

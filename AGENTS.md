@@ -35,7 +35,9 @@ A workspace (see README, Crates); keep each to its part:
   round each facet no vote holds yet, each kind fitted and grown, each vote widening its own tolerance up to 2x where
   its face goes on just past it, then a competition for the facets and the passes after it), and `vote::painted`
   makes them a painting (`paint.rs`: its types): neighbours one surface holds joined (`join.rs`), outlines smoothed. `scaffold.rs` holds
-  the facet tests and the helper types the viewer draws the votes with (`scaffold_viewer.rs` in the export crate).
+  the facet tests and the helper types the viewer draws the votes with (`scaffold_viewer.rs` in the export crate), and
+  the construction geometry every stage fits (`Trace`, recorded by `vote::surfaces_traced` and `painted_traced` when
+  a viewer is written; off, it records nothing and the painting is the same).
   No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet.
   Besides the painting's checks, `ci/vote-check.sh` (not in the gate) scores the votes themselves against every
   gallery part's STEP faces (`tests/gallery/votes.rs`: faces recalled, area partitioned right, noise, parameter

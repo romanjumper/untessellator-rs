@@ -606,6 +606,7 @@ const VIEWER: &str = r##"<!doctype html>
   .runs { margin-top: 6px; color: var(--dim); font-size: 12px; }
   .runs summary { cursor: pointer; }
   #guideRuns { max-height: 30vh; overflow: auto; }
+  .construction > summary { cursor: pointer; margin-top: 6px; }
   .run { padding: 3px 4px; border-radius: 4px; cursor: pointer; font-variant-numeric: tabular-nums; }
   .run:hover, .run.on { background: color-mix(in srgb, var(--hi) 14%, transparent); color: var(--text); }
   .run .flag { color: #e0453a; font-weight: 600; }
@@ -623,12 +624,14 @@ const VIEWER: &str = r##"<!doctype html>
       <div class="meta" id="meta"></div>
       <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="surface" aria-pressed="false">Surface</button><button data-by="cad" aria-pressed="false" hidden>CAD</button><button data-by="original" aria-pressed="false" hidden>Original CAD</button>__X_BUTTONS__</div>
       <label class="guide"><input type="checkbox" id="showMesh"> Show mesh, every facet's edges</label>
+      <details class="guidebox construction" id="construction" hidden><summary>Construction geometry <span class="num" id="cgCount"></span></summary>
       <div class="guidebox" id="guide" hidden>
-        <label class="guide"><input type="checkbox" id="guideAligned" checked> Fillet guide, aligned <span class="num" id="guideCount"></span></label>
+        <label class="guide"><input type="checkbox" id="guideAligned"> Fillet guide, aligned <span class="num" id="guideCount"></span></label>
         <label class="guide"><input type="checkbox" id="guideRaw"> Raw spines, as fitted</label>
         <details class="runs"><summary>Runs <span class="num" id="guideFlagged"></span></summary><div id="guideRuns"></div></details>
       </div>
-__X_PANEL__      <div class="legend" id="legend" hidden></div>
+__X_PANEL__      </details>
+      <div class="legend" id="legend" hidden></div>
     </header>
     <ul id="list"></ul>
   </aside>
@@ -745,7 +748,9 @@ camera.near = size / 1000; camera.far = size * 100; camera.updateProjectionMatri
 // the fillet guide: each run of rounds as its spine, the rolling ball's centre path, seen through the part. Aligned:
 // one radius per run, the rounds' spines met at the midpoints of the gaps between them (guide.rs); raw: each round's
 // spine as fitted. A run that aligning moved by more than the tolerance is drawn in the flag colour.
+// Construction geometry, hidden until asked for.
 const guide = new THREE.Group(), rawGuide = new THREE.Group();
+guide.visible = false;
 rawGuide.visible = false;
 const spines = report.spines ?? [];
 const guideColor = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue('--hi').trim());
@@ -771,6 +776,7 @@ scene.add(guide, rawGuide);
 if (spines.length) {
   const box = document.getElementById('guide');
   box.hidden = false;
+  document.getElementById('construction').hidden = false;
   const nFlag = spines.filter(flagged).length;
   const nTurned = spines.filter((s) => s.turned).length;
   document.getElementById('guideCount').textContent = `${spines.length} run${spines.length === 1 ? '' : 's'}, ${spines.reduce((n, s) => n + s.groups.length, 0)} rounds` + (nTurned ? ` (${nTurned} turned, in violet)` : '');

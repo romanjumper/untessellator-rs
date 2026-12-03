@@ -8,6 +8,7 @@ use untessellator::geom::*;
 use untessellator::join::join_neighbours;
 use untessellator::mesh::Mesh;
 use untessellator::paint::Group;
+use untessellator::scaffold::Trace;
 use untessellator::surface::{Kind, Surface};
 use untessellator::watch::Watch;
 
@@ -67,7 +68,7 @@ fn touching_strips_of_one_cone_join_and_a_cap_stays_off_its_cylinder() {
         ));
     }
     let (mesh, groups, mut owner) = painted(&pieces);
-    let (joined, n) = join_neighbours(&mesh, groups, &mut owner, &Watch::none());
+    let (joined, n) = join_neighbours(&mesh, groups, &mut owner, &Watch::none(), &Trace::off());
     assert_eq!((n, joined.len()), (23, 3), "the strips one group, the hub and its cap apart");
     assert_eq!((joined[0].kind, joined[1].kind), (Some(Kind::Cylinder), Some(Kind::Plane)), "the hub, then its cap");
     let cone = &joined[2];
@@ -85,7 +86,7 @@ fn neighbours_on_one_surface_are_joined() {
     let square = |x0: f64, w: f64| grid(4, 4, move |u, v| pose([x0 + w * u, 10.0 * v, 0.0]));
     let pieces = vec![(Kind::Plane, square(0.0, 5.0)), (Kind::Plane, square(5.0, 5.0)), (Kind::Plane, square(30.0, 10.0))];
     let (mesh, groups, mut owner) = painted(&pieces);
-    let (joined, n) = join_neighbours(&mesh, groups, &mut owner, &Watch::none());
+    let (joined, n) = join_neighbours(&mesh, groups, &mut owner, &Watch::none(), &Trace::off());
     assert_eq!(n, 1, "the two halves become one group");
     assert_eq!(joined.len(), 2, "the separate square stays apart");
     assert_eq!(joined[0].tris.len(), 64);
