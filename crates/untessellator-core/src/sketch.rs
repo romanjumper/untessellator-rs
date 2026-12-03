@@ -16,9 +16,18 @@ use std::collections::{HashMap, HashSet};
 /// The first pass's own tolerance, x the diagonal, whatever the votes' (`Mesh::exact`, `--tol`): the planes, the
 /// curves read from their outlines and the axes those turn round are judged against it. Fixed for now.
 const SKETCH_TOL: f64 = 1e-5;
-/// A plane through at least this many distinct points is a face, its outline followed; fewer (a quad's four corners: a
-/// chord of a curved face as often as a face) is rejected.
-const PLANE_POINTS: usize = 5;
+/// A plane through more than this many distinct points is a face whatever is beside it: the big planes, taken the
+/// most points first, their outlines followed.
+const BIG_PLANE_POINTS: usize = 20;
+/// A plane through at least this many points, and BIG_PLANE_POINTS at most, is a face only grown from a facet across
+/// a line of a face's outline meeting it at more than SHARP_ANGLE (a chamfer, a step's riser, a small flat): beside a
+/// face, not among the chords of a curved one; and only with a circle or an arc of SMALL_PLANE_TURN or more in its own
+/// outline. Fewer (a lone facet) is no face.
+const SMALL_PLANE_POINTS: usize = 4;
+/// Degrees.
+const SHARP_ANGLE: f64 = 30.0;
+/// The least a small plane's arc turns to count (degrees): a shorter one is as often a chance bend of a chord's edges.
+const SMALL_PLANE_TURN: f64 = 10.0;
 /// The most an arc turns at one vertex (degrees): a sharper turn is a corner.
 const ARC_TURN: f64 = 46.0;
 /// An arc runs through at least this many vertices: three fix any circle, so a fourth is the first evidence.
@@ -62,21 +71,30 @@ struct Curve {
     normal: V3,
     radius: f64,
     whole: bool,
+    /// How far it turns (radians; a circle's 2 pi).
+    sweep: f64,
     facets: Vec<usize>,
 }
 
 /// The planes, their outlines and the axes they turn round, each recorded in `trace`. Returns the axes.
+///
+/// The big planes first (BIG_PLANE_POINTS), the most points first: each one's outline followed piece by piece, the
+/// facets across a curved piece (an arc's or a circle's edges: a fillet's or a bore's flat facets) put out of the
+/// planes, a big plane holding one of them no face; the facets across a line meeting it at more than SHARP_ANGLE
+/// marked. Then from each marked facet in turn, a small plane (SMALL_PLANE_POINTS to BIG_PLANE_POINTS points), its
+/// outline followed the same way.
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
 pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Error> {
     let tol = sketch_tol(mesh);
     let cos_tol = super::grow::tolerances(mesh).1;
+    let cos_sharp = SHARP_ANGLE.to_radians().cos();
     let mut order: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
     order.sort_by(|&a, &b| mesh.areas[b].total_cmp(&mesh.areas[a]).then(a.cmp(&b)));
+    // the big planes: each grown from the largest facet not yet in one
     let mut taken = vec![false; mesh.count];
-    // every plane through PLANE_POINTS points or more: its surface, its facets and how many points
-    let mut planes: Vec<(Surface, Vec<usize>, usize)> = Vec::new();
+    let mut big: Vec<(Surface, Vec<usize>, usize)> = Vec::new();
     for (k, &t) in order.iter().enumerate() {
         if k % WATCH_EVERY == 0 {
             watch.check()?;
@@ -84,64 +102,111 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Er
         if taken[t] {
             continue;
         }
-        let own = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
-        let mut plane = own;
-        let mut region = grown(&[t], mesh, &own, &taken, tol, cos_tol);
-        if points(&region, mesh) >= PLANE_POINTS
-            && let Some(f) = fit_region_as(Kind::Plane, &region, mesh)
-            && region.iter().all(|&u| holds_facet(u, mesh, &f.surface, tol, cos_tol))
-        {
-            plane = f.surface;
-            region = grown(&region, mesh, &plane, &taken, tol, cos_tol);
-        }
+        let (plane, region) = plane_from(t, mesh, &taken, tol, cos_tol);
         taken[t] = true;
         for &u in &region {
             taken[u] = true;
         }
-        // fewer points: rejected, not recorded
         let n = points(&region, mesh);
-        if n >= PLANE_POINTS {
-            planes.push((plane, region, n));
+        if n > BIG_PLANE_POINTS {
+            big.push((plane, region, n));
         }
     }
-    // the planes through the most points first; each one's outline followed piece by piece, and a plane across a
-    // curved piece of it (an arc's or a circle's edges) removed: a flat facet of the curved face beyond, as a fillet's
-    // or a bore's, not a face. Across a line, a plane stays.
-    planes.sort_by_key(|p| std::cmp::Reverse(p.2));
-    let mut owner: Vec<Option<usize>> = vec![None; mesh.count];
-    for (i, (_, region, _)) in planes.iter().enumerate() {
-        for &u in region {
-            owner[u] = Some(i);
-        }
-    }
-    let mut removed: Vec<Option<usize>> = vec![None; planes.len()];
+    big.sort_by_key(|p| std::cmp::Reverse(p.2));
+    // facets in a face (used) or across a curved outline (off), both closed to the planes after
+    let mut closed = vec![false; mesh.count];
+    let mut off = vec![false; mesh.count];
+    let mut marked: Vec<usize> = Vec::new();
+    let mut is_marked = vec![false; mesh.count];
     let mut faces = 0;
     let mut curves = Vec::new();
-    for (i, (plane, region, _)) in planes.iter().enumerate() {
+    // a face taken: recorded, its outline followed, the facets across it put off or marked
+    let mut take = |plane: Surface, region: &[usize], closed: &mut Vec<bool>, off: &mut Vec<bool>, marked: &mut Vec<usize>| {
+        let id = faces;
+        faces += 1;
+        trace.record(|| drawn(Step::Planes, Figure::Surface(plane), region, format!("plane {id}, of {} facets", region.len()), Outcome::Taken));
+        for &u in region {
+            closed[u] = true;
+        }
+        let normal = facing(&plane, region, mesh);
+        let (found, on_curves, on_lines) = outlines(mesh, region, id, normal, tol, trace);
+        curves.extend(found);
+        for u in on_curves {
+            if !closed[u] {
+                off[u] = true;
+                closed[u] = true;
+            }
+        }
+        for u in on_lines {
+            if !closed[u] && !is_marked[u] && dot(normal, mesh.normals[u]) < cos_sharp {
+                is_marked[u] = true;
+                marked.push(u);
+            }
+        }
+    };
+    for (plane, region, _) in &big {
         watch.check()?;
-        if let Some(by) = removed[i] {
+        if region.iter().any(|&u| off[u]) {
             trace.record(|| {
-                let what = format!("a plane of {} facets, removed: across plane {by}'s curved outline", region.len());
-                drawn(Step::Planes, Figure::Surface(*plane), region, what, Outcome::Missed)
+                drawn(
+                    Step::Planes,
+                    Figure::Surface(*plane),
+                    region,
+                    format!("a plane of {} facets, removed: across a curved outline", region.len()),
+                    Outcome::Missed,
+                )
             });
             continue;
         }
-        let id = faces;
-        faces += 1;
-        trace.record(|| drawn(Step::Planes, Figure::Surface(*plane), region, format!("plane {id}, of {} facets", region.len()), Outcome::Taken));
-        let normal = region.first().map_or([0.0, 0.0, 1.0], |&t| plane.normal(mesh.centroids[t]));
-        let (found, across) = outlines(mesh, region, id, normal, tol, trace);
-        curves.extend(found);
-        for u in across {
-            if let Some(j) = owner[u]
-                && j > i
-                && removed[j].is_none()
-            {
-                removed[j] = Some(id);
-            }
+        take(*plane, region, &mut closed, &mut off, &mut marked);
+    }
+    // the small planes, from the marked facets (a small face's own outline marking more)
+    let mut i = 0;
+    while i < marked.len() {
+        if i % WATCH_EVERY == 0 {
+            watch.check()?;
+        }
+        let t = marked[i];
+        i += 1;
+        if closed[t] {
+            continue;
+        }
+        let (plane, region) = plane_from(t, mesh, &closed, tol, cos_tol);
+        let n = points(&region, mesh);
+        // a small face's outline has an arc or a circle (a boss's flat, a slot's floor): one of lines only is as
+        // often the first chord of a curved face leaving a face sharply
+        let curved = || {
+            let found = outlines(mesh, &region, 0, facing(&plane, &region, mesh), tol, &Trace::off()).0;
+            found.iter().any(|c| c.sweep >= SMALL_PLANE_TURN.to_radians())
+        };
+        if (SMALL_PLANE_POINTS..=BIG_PLANE_POINTS).contains(&n) && curved() {
+            take(plane, &region, &mut closed, &mut off, &mut marked);
         }
     }
     Ok(axes(mesh, &curves, trace))
+}
+
+/// `plane`'s normal, turned the way `region`'s facets face.
+fn facing(plane: &Surface, region: &[usize], mesh: &Mesh) -> V3 {
+    region.first().map_or([0.0, 0.0, 1.0], |&t| {
+        let n = plane.normal(mesh.centroids[t]);
+        if dot(n, mesh.normals[t]) < 0.0 { neg(n) } else { n }
+    })
+}
+
+/// The plane grown from facet `t` over the facets not `closed` it holds: its own plane, fitted again once it holds
+/// enough to fit.
+fn plane_from(t: usize, mesh: &Mesh, closed: &[bool], tol: f64, cos_tol: f64) -> (Surface, Vec<usize>) {
+    let own = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
+    let region = grown(&[t], mesh, &own, closed, tol, cos_tol);
+    if points(&region, mesh) >= SMALL_PLANE_POINTS
+        && let Some(f) = fit_region_as(Kind::Plane, &region, mesh)
+        && region.iter().all(|&u| holds_facet(u, mesh, &f.surface, tol, cos_tol))
+    {
+        let again = grown(&region, mesh, &f.surface, closed, tol, cos_tol);
+        return (f.surface, again);
+    }
+    (own, region)
 }
 
 /// The axes `curves` turn round: each curve's line (through its centre along its normal) joins the first axis it lies
@@ -359,10 +424,11 @@ struct BoundaryEdge {
 
 /// Plane `id`'s outline: the loops of its boundary edges (each edge of a facet of `region` that no other of its
 /// facets shares), each recorded, then read as lines, arcs and circles, each recorded with the facets along it.
-/// Returns its circles and arcs, and the facets across them (beyond their edges).
-fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trace: &Trace) -> (Vec<Curve>, Vec<usize>) {
+/// Returns its circles and arcs, the facets across them (beyond their edges), and the facets across its lines.
+fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trace: &Trace) -> (Vec<Curve>, Vec<usize>, Vec<usize>) {
     let mut curves = Vec::new();
     let mut across = Vec::new();
+    let mut across_lines = Vec::new();
     let mut count: HashMap<([u64; 3], [u64; 3]), usize> = HashMap::new();
     let mut edges = Vec::new();
     for &t in region {
@@ -412,8 +478,11 @@ fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trac
             let along: Vec<usize> = edges_of.iter().filter_map(|&e| facets.get(e).copied()).collect();
             let n = edges_of.len();
             if let Figure::Arc { center, normal, radius, .. } | Figure::Circle { center, normal, radius } = figure {
-                curves.push(Curve { center, normal, radius, whole: matches!(figure, Figure::Circle { .. }), facets: along.clone() });
+                let sweep = if let Figure::Arc { sweep, .. } = figure { sweep.abs() } else { std::f64::consts::TAU };
+                curves.push(Curve { center, normal, radius, whole: matches!(figure, Figure::Circle { .. }), sweep, facets: along.clone() });
                 across.extend(edges_of.iter().filter_map(|&e| chain.get(e).and_then(|&c| beyond(mesh, &edges[c], tol))));
+            } else if let Figure::Line { .. } = figure {
+                across_lines.extend(edges_of.iter().filter_map(|&e| chain.get(e).and_then(|&c| beyond(mesh, &edges[c], tol))));
             }
             trace.record(|| {
                 let what = match &figure {
@@ -428,7 +497,7 @@ fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trac
             });
         }
     }
-    (curves, across)
+    (curves, across, across_lines)
 }
 
 /// The facet across boundary edge `e`: the neighbour of its facet with both its ends among its corners.
