@@ -35,6 +35,7 @@ pub mod on_surface;
 pub mod paint;
 mod par;
 pub mod scaffold;
+pub mod sketch;
 pub mod smooth;
 pub mod surface;
 pub mod validate;

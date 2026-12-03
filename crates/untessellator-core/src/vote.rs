@@ -118,6 +118,8 @@ pub fn surfaces_traced(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<
 /// # Errors
 /// Error::Cancelled once `watch` says so.
 pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &Trace) -> Result<(Vec<Vote>, f64), Error> {
+    // the planes and their outlines first, as construction geometry only (the votes do not read them yet)
+    super::sketch::sketch(mesh, watch, trace)?;
     let budget = work_per_facet * mesh.count as f64;
     let mut work = 0usize;
     let tol = mesh.exact();
@@ -755,7 +757,7 @@ fn best_fit(seed: &[usize], mesh: &Mesh, tol: f64, cos_tol: f64, work: &mut usiz
         ok.then(|| (f, grow_held(&support, mesh, &f, tol, cos_tol)))
     });
     let found = simpler.unwrap_or((s, support));
-    if let Some(b) = tried.iter_mut().rev().find(|b| b.surface == found.0 && b.outcome == Outcome::Held) {
+    if let Some(b) = tried.iter_mut().rev().find(|b| b.figure == super::scaffold::Figure::Surface(found.0) && b.outcome == Outcome::Held) {
         b.outcome = Outcome::Taken;
     }
     for b in tried {

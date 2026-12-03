@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use untessellator_core::geom::*;
 use untessellator_core::mesh::Mesh;
 use untessellator_core::paint::Painted;
-use untessellator_core::scaffold::{Built, Helper, Scaffold, Shape};
+use untessellator_core::scaffold::{Built, Figure, Helper, Scaffold, Shape};
 use untessellator_core::surface::Surface;
 use untessellator_core::vote::Vote;
 
@@ -189,7 +189,41 @@ fn short3(p: V3) -> String {
 fn construction_json(mesh: &Mesh, painted: &Painted, built: &[Built]) -> String {
     let mut out = Vec::with_capacity(built.len());
     for b in built {
-        let draw = match b.surface {
+        let path =
+            |pts: &[V3], closed: bool| format!("{{\"line\":[{}],\"closed\":{closed}}}", pts.iter().map(|&p| short3(p)).collect::<Vec<_>>().join(","));
+        // points round `center` from `from`, `sweep` radians round `normal`
+        let swept = |center: V3, normal: V3, radius: f64, from: V3, sweep: f64, steps: usize| -> Vec<V3> {
+            let d = sub(from, center);
+            let u = if norm(d) > 0.0 { normalize(d) } else { perp(normal) };
+            let w = normalize(cross(normal, u));
+            (0..=steps)
+                .map(|i| sweep * i as f64 / steps as f64)
+                .map(|a| add(center, add(scale(u, radius * a.cos()), scale(w, radius * a.sin()))))
+                .collect()
+        };
+        let surface = match &b.figure {
+            Figure::Surface(s) => *s,
+            Figure::Polyline { points, closed } => {
+                out.push(piece(b, painted, &path(points, *closed)));
+                continue;
+            }
+            Figure::Line { from, to } => {
+                out.push(piece(b, painted, &path(&[*from, *to], false)));
+                continue;
+            }
+            Figure::Arc { center, normal, radius, from, sweep } => {
+                let steps = ((sweep.abs() / std::f64::consts::TAU * CIRCLE_STEPS as f64).ceil() as usize).clamp(2, CIRCLE_STEPS);
+                out.push(piece(b, painted, &path(&swept(*center, *normal, *radius, *from, *sweep, steps), false)));
+                continue;
+            }
+            Figure::Circle { center, normal, radius } => {
+                let mut pts = swept(*center, *normal, *radius, add(*center, scale(perp(*normal), *radius)), std::f64::consts::TAU, CIRCLE_STEPS);
+                pts.pop();
+                out.push(piece(b, painted, &path(&pts, true)));
+                continue;
+            }
+        };
+        let draw = match surface {
             Surface::Plane { origin, normal } => {
                 let u = perp(normal);
                 let w = normalize(cross(normal, u));
@@ -223,24 +257,29 @@ fn construction_json(mesh: &Mesh, painted: &Painted, built: &[Built]) -> String 
                 format!("{{\"center\":{},\"axis\":{},\"major\":{},\"minor\":{}}}", short3(center), short3(axis), short(major), short(minor))
             }
         };
-        // the painted group holding most of its facets
-        let mut count: std::collections::BTreeMap<i64, usize> = Default::default();
-        for &t in &b.tris {
-            *count.entry(painted.owner.get(t).copied().unwrap_or(-1)).or_default() += 1;
-        }
-        let group = count.iter().filter(|(g, _)| **g >= 0).max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map_or(-1, |(g, _)| *g);
-        out.push(format!(
-            "{{\"step\":\"{}\",\"type\":\"{}\",\"outcome\":\"{}\",\"what\":\"{}\",\"facets\":{},\"group\":{},\"draw\":{}}}",
-            b.step.name(),
-            b.surface.kind().name(),
-            b.outcome.name(),
-            esc(&b.what),
-            b.tris.len(),
-            group,
-            draw
-        ));
+        out.push(piece(b, painted, &draw));
     }
     out.join(",")
+}
+
+/// A piece of construction geometry's row: its stage, type, outcome, what it was for, its facets' count, the painted
+/// group holding most of them (to select), and `draw`.
+fn piece(b: &Built, painted: &Painted, draw: &str) -> String {
+    let mut count: std::collections::BTreeMap<i64, usize> = Default::default();
+    for &t in &b.tris {
+        *count.entry(painted.owner.get(t).copied().unwrap_or(-1)).or_default() += 1;
+    }
+    let group = count.iter().filter(|(g, _)| **g >= 0).max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map_or(-1, |(g, _)| *g);
+    format!(
+        "{{\"step\":\"{}\",\"type\":\"{}\",\"outcome\":\"{}\",\"what\":\"{}\",\"facets\":{},\"group\":{},\"draw\":{}}}",
+        b.step.name(),
+        b.figure.name(),
+        b.outcome.name(),
+        esc(&b.what),
+        b.tris.len(),
+        group,
+        draw
+    )
 }
 
 /// The votes (untessellator-core's vote.rs) as a scaffold, to show in this viewer: each vote a surface helper, its
@@ -423,7 +462,7 @@ function scVisible() {
 // ── the construction geometry: every surface each stage fitted on the way to the votes (scaffold::Built), drawn over
 // the facets it was fitted or tried on; hidden until asked for, and built when first shown ──
 const construction = scaffold.construction ?? [];
-const CG_STEPS = ['seeding', 'widening', 'joints shortened', 'pieces refitted', 'simplest kinds', 'joining'];
+const CG_STEPS = ['planes', 'outlines', 'seeding', 'widening', 'joints shortened', 'pieces refitted', 'simplest kinds', 'joining'];
 const CG_OUTCOMES = { taken: '#3cb44b', held: '#f2a900', missed: '#e0453a' };
 const cgRoot = new THREE.Group();
 cgRoot.visible = false;
@@ -432,6 +471,27 @@ const cgSteps = new Set(CG_STEPS), cgOutcomes = new Set(Object.keys(CG_OUTCOMES)
 const cgMats = Object.fromEntries(Object.entries(CG_OUTCOMES).map(([k, c]) =>
   [k, new THREE.LineBasicMaterial({ color: new THREE.Color(c), depthTest: false, transparent: true, opacity: k === 'missed' ? 0.35 : 0.8 })]));
 const cgPickMat = new THREE.LineBasicMaterial({ color: pickColor, depthTest: false });
+// an outline's curves in their type's colour, not their outcome's
+const CG_CURVES = { outline: '#9a9a9a', line: '#2f7dff', arc: '#d62bd6', circle: '#ff8c1a' };
+const cgCurveMats = Object.fromEntries(Object.entries(CG_CURVES).map(([k, c]) =>
+  [k, new THREE.LineBasicMaterial({ color: new THREE.Color(c), depthTest: false, transparent: true, opacity: k === 'outline' ? 0.6 : 1 })]));
+// the curves drawn thick (WebGL draws plain lines one pixel wide): three.js's fat lines, sized in pixels
+const { LineSegments2 } = await import('three/addons/lines/LineSegments2.js');
+const { LineSegmentsGeometry } = await import('three/addons/lines/LineSegmentsGeometry.js');
+const { LineMaterial } = await import('three/addons/lines/LineMaterial.js');
+const CG_WIDTH = { outline: 2, line: 3.5, arc: 3.5, circle: 3.5 };
+const fat = (color, width) => new LineMaterial({ color: new THREE.Color(color), linewidth: width, depthTest: false, transparent: true });
+const cgFatMats = Object.fromEntries(Object.entries(CG_CURVES).map(([k, c]) => [k, fat(c, CG_WIDTH[k])]));
+const cgFatPick = fat(pickColor, 4.5);
+const cgFatAll = [...Object.values(cgFatMats), cgFatPick];
+function cgResolution() {
+  const v = renderer.getSize(new THREE.Vector2());
+  for (const m of cgFatAll) m.resolution.set(v.x, v.y);
+}
+cgResolution();
+new ResizeObserver(cgResolution).observe(view);
+const cgMat = (b, picked) => CG_CURVES[b.type] ? (picked ? cgFatPick : cgFatMats[b.type]) : (picked ? cgPickMat : cgMats[b.outcome]);
+const cgDot = (b) => CG_CURVES[b.type] ?? CG_OUTCOMES[b.outcome];
 const cgV = (p) => new THREE.Vector3(...p);
 // a circle's points round centre c, square to n
 function cgRing(c, n, r, steps = 40) {
@@ -451,7 +511,11 @@ function cgRing(c, n, r, steps = 40) {
 function cgSegments(d) {
   const seg = [];
   const loop = (pts) => { for (let i = 0; i < pts.length; i++) seg.push(pts[i], pts[(i + 1) % pts.length]); };
-  if (d.rect) loop(d.rect.map(cgV));
+  if (d.line) {
+    const pts = d.line.map(cgV);
+    for (let i = 0; i + 1 < pts.length; i++) seg.push(pts[i], pts[i + 1]);
+    if (d.closed && pts.length > 2) seg.push(pts[pts.length - 1], pts[0]);
+  } else if (d.rect) loop(d.rect.map(cgV));
   else if (d.ends) {
     const a = cgRing(cgV(d.ends[0]), d.axis, d.radii[0]), b = cgRing(cgV(d.ends[1]), d.axis, d.radii[1]);
     loop(a); loop(b);
@@ -470,14 +534,17 @@ let cgObjects = null, cgPicked = null;
 function cgVisible() {
   if (!cgRoot.visible) return;
   cgObjects ??= construction.map((b) => {
-    const o = noPick(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(cgSegments(b.draw)), cgMats[b.outcome]));
+    const seg = cgSegments(b.draw);
+    const o = CG_CURVES[b.type]
+      ? noPick(new LineSegments2(new LineSegmentsGeometry().setPositions(seg.flatMap((p) => [p.x, p.y, p.z])), cgMat(b, false)))
+      : noPick(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(seg), cgMat(b, false)));
     cgRoot.add(o);
     return o;
   });
   construction.forEach((b, i) => {
     const o = cgObjects[i];
     o.visible = cgPicked === null ? cgSteps.has(b.step) && cgOutcomes.has(b.outcome) : cgPicked === i;
-    o.material = cgPicked === i ? cgPickMat : cgMats[b.outcome];
+    o.material = cgMat(b, cgPicked === i);
   });
 }
 {
@@ -491,6 +558,9 @@ function cgVisible() {
   for (const c of stepsBox.querySelectorAll('input')) c.addEventListener('change', () => { c.checked ? cgSteps.add(c.dataset.step) : cgSteps.delete(c.dataset.step); cgVisible(); });
   const outBox = document.getElementById('cgOutcomes');
   outBox.innerHTML = Object.keys(CG_OUTCOMES).map((k) => `<label><input type="checkbox" data-outcome="${k}" checked> <span style="color:${CG_OUTCOMES[k]}">●</span> ${k} ${byOutcome[k] ?? 0}</label>`).join(' ');
+  if (construction.some((b) => CG_CURVES[b.type])) {
+    outBox.insertAdjacentHTML('afterend', `<div class="nav">curves: ${Object.entries(CG_CURVES).map(([k, c]) => `<span><span style="color:${c}">●</span> ${k}</span>`).join(' ')}</div>`);
+  }
   for (const c of outBox.querySelectorAll('input')) c.addEventListener('change', () => { c.checked ? cgOutcomes.add(c.dataset.outcome) : cgOutcomes.delete(c.dataset.outcome); cgVisible(); });
   const show = document.getElementById('cgShow');
   show.addEventListener('change', () => { cgRoot.visible = show.checked; cgVisible(); });
@@ -508,7 +578,7 @@ function cgVisible() {
         const b = construction[i];
         const div = document.createElement('div');
         div.className = 'run';
-        div.innerHTML = `<span style="color:${CG_OUTCOMES[b.outcome]}">●</span> ${esc(b.what)}`;
+        div.innerHTML = `<span style="color:${cgDot(b)}">●</span> ${esc(b.what)}`;
         div.title = `${b.outcome}; over ${b.facets} facets`;
         div.addEventListener('click', () => {
           cgPicked = cgPicked === i ? null : i;

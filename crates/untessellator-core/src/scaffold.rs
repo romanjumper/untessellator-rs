@@ -99,6 +99,10 @@ pub struct Scaffold {
 /// The stage that fitted a piece of construction geometry, in the order they run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Step {
+    /// A plane grown from a facet over the facets it holds, and fitted again (sketch.rs).
+    Planes,
+    /// A plane's outline: its loops, and each loop's lines, arcs and circles (sketch.rs).
+    Outlines,
     /// A patch round a facet no vote holds yet, fitted as each kind, grown and fitted again (vote.rs, best_fit).
     Seeding,
     /// A vote fitted again at its own, wider tolerance (vote.rs, widen).
@@ -115,10 +119,21 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 6] = [Step::Seeding, Step::Widening, Step::JointsShortened, Step::PiecesRefitted, Step::SimplestKinds, Step::Joining];
+    pub const ALL: [Step; 8] = [
+        Step::Planes,
+        Step::Outlines,
+        Step::Seeding,
+        Step::Widening,
+        Step::JointsShortened,
+        Step::PiecesRefitted,
+        Step::SimplestKinds,
+        Step::Joining,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
+            Step::Planes => "planes",
+            Step::Outlines => "outlines",
             Step::Seeding => "seeding",
             Step::Widening => "widening",
             Step::JointsShortened => "joints shortened",
@@ -150,12 +165,52 @@ impl Outcome {
     }
 }
 
-/// A surface a stage fitted on the way to the votes: the facets it was fitted on or tried on (sorted), what it was
-/// for, and what became of it.
+/// A piece of construction geometry: a surface, or a curve on one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Figure {
+    Surface(Surface),
+    /// A path through points, closing back to the first or not.
+    Polyline {
+        points: Vec<V3>,
+        closed: bool,
+    },
+    Line {
+        from: V3,
+        to: V3,
+    },
+    /// From `from`, `sweep` radians round `normal` (right-handed) about `center`.
+    Arc {
+        center: V3,
+        normal: V3,
+        radius: f64,
+        from: V3,
+        sweep: f64,
+    },
+    Circle {
+        center: V3,
+        normal: V3,
+        radius: f64,
+    },
+}
+
+impl Figure {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Figure::Surface(s) => s.kind().name(),
+            Figure::Polyline { .. } => "outline",
+            Figure::Line { .. } => "line",
+            Figure::Arc { .. } => "arc",
+            Figure::Circle { .. } => "circle",
+        }
+    }
+}
+
+/// What a stage built on the way to the votes: the figure, the facets it was fitted on, tried on or runs along
+/// (sorted), what it was for, and what became of it.
 #[derive(Clone, Debug)]
 pub struct Built {
     pub step: Step,
-    pub surface: Surface,
+    pub figure: Figure,
     pub tris: Vec<usize>,
     pub what: String,
     pub outcome: Outcome,
@@ -199,10 +254,15 @@ impl Trace {
 
 /// The construction geometry `step` fitted: `surface` on `tris` (sorted here), for `what`.
 pub(crate) fn built(step: Step, surface: Surface, tris: &[usize], what: String, outcome: Outcome) -> Built {
+    drawn(step, Figure::Surface(surface), tris, what, outcome)
+}
+
+/// The construction geometry `step` built: `figure` over `tris` (sorted here), for `what`.
+pub(crate) fn drawn(step: Step, figure: Figure, tris: &[usize], what: String, outcome: Outcome) -> Built {
     let mut tris = tris.to_vec();
     tris.sort_unstable();
     tris.dedup();
-    Built { step, surface, tris, what, outcome }
+    Built { step, figure, tris, what, outcome }
 }
 
 /// A facet faces along curved `s` as a chord of it may: within growth's angle, or the widest angle between the
