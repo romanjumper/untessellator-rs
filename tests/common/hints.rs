@@ -1,21 +1,17 @@
 //! Per-part hints for the test sets (ci/hints.tsv): `skip` leaves a part out of its set, `tol=<mm>` paints it with
-//! that tolerance (Mesh::set_tolerance, as `untessellator --tol`), `freeform=<kinds>` lets it fit those freeform
-//! forms (Mesh::freeform, as `untessellator --freeform`; none without one). A part may have several, separated by
-//! spaces. Parts are named as in their baseline: a test part by its file stem, a gear as `gears/<stem>`, a gallery
+//! that tolerance (Mesh::set_tolerance, as `untessellator --tol`). A part may have both, separated by spaces. Parts are named as in their baseline: a test part by its file stem, a gear as `gears/<stem>`, a gallery
 //! part by its id.
 
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use std::path::Path;
-use untessellator::freeform::FreeformKinds;
+use std::path::{Path, PathBuf};
 use untessellator::mesh::Mesh;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hint {
     pub skip: bool,
     pub tol: Option<f64>,
-    pub freeform: Option<FreeformKinds>,
 }
 
 /// The hints by part; a malformed line panics, naming it.
@@ -38,11 +34,8 @@ pub fn read(path: &Path) -> BTreeMap<String, Hint> {
                     Ok(v) if v > 0.0 => hint.tol = Some(v),
                     _ => panic!("{}: bad tolerance {w:?} for {name}", path.display()),
                 }
-            } else if let Some(v) = w.strip_prefix("freeform=") {
-                let k = FreeformKinds::parse(v).unwrap_or_else(|e| panic!("{}, {name}: {e}", path.display()));
-                hint.freeform = Some(k);
             } else {
-                panic!("{}: unknown hint {w:?} for {name} (skip, tol=<mm>, freeform=<kinds>)", path.display());
+                panic!("{}: unknown hint {w:?} for {name} (skip, tol=<mm>)", path.display());
             }
         }
         if !any {
@@ -56,19 +49,16 @@ pub fn skipped(hints: &BTreeMap<String, Hint>, name: &str) -> bool {
     hints.get(name).is_some_and(|h| h.skip)
 }
 
-/// Applies a part's tolerance and freeform hints to its mesh, before painting.
+/// Applies a part's tolerance hint to its mesh, before painting.
 pub fn apply(hints: &BTreeMap<String, Hint>, name: &str, mesh: &mut Mesh) {
     let Some(h) = hints.get(name) else { return };
     if let Some(t) = h.tol {
         mesh.set_tolerance(t).unwrap_or_else(|e| panic!("ci/hints.tsv, {name}: {e}"));
     }
-    if let Some(k) = h.freeform {
-        mesh.freeform = k;
-    }
 }
 
-/// The tolerance (x the diagonal) each part was painted with, from a baseline's `tol_rel` column: the one `--tol auto`
-/// found for it (precision.rs) when the baseline was regenerated. None for a part not in it, or an older baseline.
+/// The tolerance (x the diagonal) each part was painted with, from a baseline's `tol_rel` column. None for a part not
+/// in it.
 pub fn recorded_tolerances(path: &Path) -> BTreeMap<String, f64> {
     let Ok(text) = std::fs::read_to_string(path) else { return BTreeMap::new() };
     let mut lines = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
@@ -81,15 +71,34 @@ pub fn recorded_tolerances(path: &Path) -> BTreeMap<String, f64> {
         .collect()
 }
 
-/// Paints a part as CI does, after its hints: regenerating the baselines (UPDATE_BASELINE), `--tol auto`'s way
-/// (precision::auto_paint_calibrated), whose tolerance the baseline records; otherwise once, at the tolerance recorded
-/// (`recorded`, x the diagonal), so the tests check what the automatic tolerance gives without its extra pass.
+/// A baseline or timing file: ci/<name>.
+pub fn ci_file(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("ci").join(name)
+}
+
+/// The mesh painted by the votes at its tolerance (vote::surfaces, vote::painted).
+pub fn painted(mesh: &Mesh) -> untessellator::paint::Painted {
+    use untessellator::watch::Watch;
+    let votes = untessellator::vote::surfaces(mesh, &Watch::none()).expect("never cancelled");
+    untessellator::vote::painted(mesh, &votes, &Watch::none()).expect("never cancelled")
+}
+
+/// Paints a part as CI does, after its hints: by the votes, at the tolerance recorded (`recorded`, x the diagonal)
+/// when there is one, else at the mesh's.
 pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> untessellator::paint::Painted {
-    if std::env::var_os("UPDATE_BASELINE").is_some() {
-        return untessellator::precision::auto_paint_calibrated(mesh, &mut |_, _| {}).0;
-    }
-    if let Some(r) = recorded {
+    paint_full(mesh, recorded).0
+}
+
+/// paint, with the votes as the viewer's helpers (scaffold_viewer::votes_scaffold).
+pub fn paint_full(mesh: &mut Mesh, recorded: Option<f64>) -> (untessellator::paint::Painted, Option<untessellator::scaffold::Scaffold>) {
+    use untessellator::watch::Watch;
+    if std::env::var_os("UPDATE_BASELINE").is_none()
+        && let Some(r) = recorded
+    {
         mesh.on_rel = r;
     }
-    untessellator::paint::auto_paint(mesh, &mut |_, _| {})
+    let votes = untessellator::vote::surfaces(mesh, &Watch::none()).expect("never cancelled");
+    let painted = untessellator::vote::painted(mesh, &votes, &Watch::none()).expect("never cancelled");
+    let helpers = untessellator::scaffold_viewer::votes_scaffold(mesh, &painted, &votes, &[]);
+    (painted, Some(helpers))
 }

@@ -1,17 +1,13 @@
-//! SUPERGROUPS: face groups that lie on one surface, so that an export can write that surface once and have each
-//! group's face use it (in STEP, several ADVANCED_FACEs referencing one surface entity). Found after painting, by
-//! fitting the union of groups: a supergroup's surface holds every vertex of every member, within the exactness of
-//! the members' own fits. The members keep their own types: on a tessellated cone a narrow strip can fit a plane or
-//! a cylinder on its own, and only its neighbours on the cone show what it is. (Not in the studio.)
-//!
-//! Candidate surfaces come from each group's own fit, and from the joint fit of groups that repeat round an axis
-//! (a gear's teeth): such copies often lie on one surface of revolution about that axis. Each candidate collects the
-//! groups whose vertices it holds; the candidate holding the most area wins and its groups are taken, then the next.
+//! JOINING: neighbouring groups that one surface holds are one face split in painting, and become one group
+//! carrying that surface (not in the studio). The surfaces tried are each group's own fit, the joint fit of groups
+//! that repeat round an axis (a gear's teeth: such copies often lie on one surface of revolution about it), and the
+//! fit of a sliver with its neighbour. A group lies on a surface when it fits it about as well as its own fit.
 
-use super::fit::{Fit, fit_region_as};
+use super::fit::fit_region_as;
 use super::geom::*;
 use super::grow::tolerances;
 use super::mesh::Mesh;
+use super::on_surface::{faces_along, fit_on, worst_distance};
 use super::paint::Group;
 use super::par::par_map;
 use super::surface::{Kind, Surface};
@@ -31,37 +27,13 @@ pub const COPIES_MIN: usize = 3;
 /// Axes tried for copies: those of this many of the part's largest coaxial families of cylinders, cones and tori.
 pub const COPY_AXES: usize = 5;
 
-#[derive(Clone, Debug)]
-pub struct SuperGroup {
-    pub id: usize,
-    /// The one surface every member lies on.
-    pub surface: Surface,
-    /// Largest distance of a member's vertex from it.
-    pub max_deviation: f64,
-    /// Member group ids, ascending.
-    pub members: Vec<usize>,
-}
-
-impl SuperGroup {
-    pub fn kind(&self) -> Kind {
-        self.surface.kind()
-    }
-}
-
-/// Every facet of `tris` faces as `s` does there (within growth's angle tolerance): a flat cap triangulated from its
-/// rim alone has every vertex on the cylinder, but is not part of it.
-pub(crate) fn faces_along(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
-    let cos_tol = tolerances(mesh).1;
-    tris.iter().all(|&t| mesh.degenerate[t] || dot(mesh.normals[t], s.normal(mesh.centroids[t])).abs() >= cos_tol)
-}
-
 /// faces_along, allowing for a coarse mesh of a small radius: a facet with its corners on a curved surface faces
 /// within the surface's normals at its corners, so it tilts from the normal at its centroid by up to the widest angle
-/// between them, which on a small hole (00008948_003: radius 0.4, about 8 facets round, facets 0.49 across;
-/// 00002498_000: octagons, a facet skewed along the axis tilting 25 degrees) is past growth's angle; each facet may
+/// between them, which on a small hole a few facets round (or a facet skewed along the axis) is past growth's
+/// angle; each facet may
 /// tilt that far, up to MAX_CHORD_TILT (a flat cap triangulated from its rim faces 90 degrees off and stays out).
 /// Only for a group painted as the surface's type, or exactly on it (lies_on): elsewhere, on coarse gears, it lets
-/// wrong surfaces through.
+/// wrong surfaces through (a coarse gear's flanks).
 pub(crate) fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
     let base = tolerances(mesh).1.acos();
     tris.iter().all(|&t| {
@@ -79,61 +51,6 @@ pub(crate) fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface) -> bo
 
 /// The most a facet may tilt from a curved surface it lies on (faces_along), in degrees.
 const MAX_CHORD_TILT: f64 = 45.0;
-
-/// A torus pinned down by `tris`: their vertices lie at four or more distinct points of its profile (distance from
-/// the axis, height along it), points closer than PROFILE_APART of the tube's radius counted as one. Any three points
-/// lie on some circle, so a torus always passes through three circles of vertices however they lie (a flat ring and
-/// the step above it), as a cylinder always holds three lines; and vertices at two heights only hold a tube of any
-/// size. Only when some facet also faces across the torus (tilts from its normal at the facet's centroid by more than
-/// MAX_CHORD_TILT): a fillet of two chords has three profile points too, pinned by its tangency, and its chords face
-/// along it. Other surfaces always pass.
-pub(crate) fn profile_determined(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
-    let Surface::Torus { axis, center, minor, .. } = *s else {
-        return true;
-    };
-    let cos = MAX_CHORD_TILT.to_radians().cos();
-    if tris.iter().all(|&t| mesh.degenerate[t] || dot(mesh.normals[t], s.normal(mesh.centroids[t])).abs() >= cos) {
-        return true;
-    }
-    let apart = PROFILE_APART * minor;
-    let mut points: Vec<[f64; 2]> = Vec::new();
-    for &t in tris {
-        for k in 0..3 {
-            let q = sub(mesh.corner(t, k), center);
-            let h = dot(q, axis);
-            let p = [norm(sub(q, scale(axis, h))), h];
-            if points.iter().all(|o| (o[0] - p[0]).hypot(o[1] - p[1]) > apart) {
-                points.push(p);
-                if points.len() >= 4 {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// How far apart two profile points must be to count as two (profile_determined), as a share of the tube's radius.
-const PROFILE_APART: f64 = 0.05;
-
-/// Largest distance of the vertices of `tris` from `s`, stopping early past `limit`.
-pub(crate) fn worst_distance(tris: &[usize], mesh: &Mesh, s: &Surface, limit: f64) -> f64 {
-    let mut worst = 0.0f64;
-    for &t in tris {
-        for k in 0..3 {
-            worst = worst.max(s.distance(mesh.corner(t, k)).abs());
-            if worst > limit {
-                return worst;
-            }
-        }
-    }
-    worst
-}
-
-/// `s` holds `tris`: every vertex within `tol`, every facet facing along it.
-pub(crate) fn holds(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64) -> bool {
-    worst_distance(tris, mesh, s, tol) <= tol && faces_along(tris, mesh, s)
-}
 
 /// The tolerance for a group whose own fit is off by `own` (NaN: no fit).
 fn on_tol(own: f64, mesh: &Mesh) -> f64 {
@@ -303,7 +220,7 @@ const SLIVER_REACH: usize = 64;
 /// curved neighbour, off the neighbour's own surface, holds what the neighbour's facets lack: vertices off it, so the
 /// surface they share is that of the two together, of the sliver's type. (A plane neighbour is left out: a curved
 /// strip off a plane is the ordinary crease between them, everywhere on a coarse curved part, and a plane's facets
-/// that are a curve's chords are the fillet passes' (refine.rs).) For each such sliver and neighbour it
+/// that are a curve's chords are left to the votes.) For each such sliver and neighbour it
 /// touches (`touching`, pairs), the fit of the sliver with the neighbour's facets nearest it (up to SLIVER_REACH,
 /// grown from the sliver), when it holds both groups whole exactly (Mesh::exact).
 fn sliver_candidates<'a>(
@@ -373,87 +290,10 @@ fn holdings(mesh: &Mesh, groups: &[Group], candidates: &[Surface], watch: &Watch
     })
 }
 
-/// The supergroups of a painted part (after join_neighbours: what is left are groups apart on one surface).
-pub fn find_supergroups(mesh: &Mesh, groups: &[Group], watch: &Watch) -> Vec<SuperGroup> {
-    let candidates = candidates(mesh, groups, watch);
-    let holds = holdings(mesh, groups, &candidates, watch);
-    let area: Vec<f64> = groups.iter().map(|g| g.tris.iter().map(|&t| mesh.areas[t]).sum()).collect();
-
-    // the candidate holding the most area of the groups still free wins, then the next
-    let mut free = vec![true; groups.len()];
-    // candidates whose members split by verdict left fewer than two
-    let mut used = vec![false; candidates.len()];
-    let mut out: Vec<SuperGroup> = Vec::new();
-    loop {
-        if watch.cancelled() {
-            break;
-        }
-        let mut best: Option<(f64, usize)> = None;
-        for (c, h) in holds.iter().enumerate() {
-            if watch.cancelled() {
-                break;
-            }
-            if used[c] {
-                continue;
-            }
-            let members: Vec<usize> = h.iter().copied().filter(|&g| free[g]).collect();
-            if members.len() < 2 {
-                continue;
-            }
-            let a: f64 = members.iter().map(|&g| area[g]).sum();
-            if best.is_none_or(|(b, _)| a > b) {
-                best = Some((a, c));
-            }
-        }
-        let Some((_, c)) = best else { break };
-        let mut members: Vec<usize> = holds[c].iter().copied().filter(|&g| free[g]).collect();
-        let s0 = candidates[c];
-        // the members' joint fit when it holds them as well, else the candidate itself
-        let settle = |members: &[usize]| -> (Surface, f64) {
-            let tris: Vec<usize> = members.iter().flat_map(|&g| groups[g].tris.iter().copied()).collect();
-            let d0 = worst_distance(&tris, mesh, &s0, f64::INFINITY);
-            match fit_region_as(s0.kind(), &tris, mesh) {
-                Some(f) => {
-                    let d = worst_distance(&tris, mesh, &f.surface, f64::INFINITY);
-                    // as good for every member, and within each member's own tolerance
-                    let holds_all = members.iter().all(|&g| {
-                        let tol = on_tol(groups[g].max_deviation, mesh);
-                        worst_distance(&groups[g].tris, mesh, &f.surface, tol) <= tol
-                    });
-                    if d <= d0 && holds_all && faces_along_coarse(&tris, mesh, &f.surface) { (f.surface, d) } else { (s0, d0) }
-                }
-                None => (s0, d0),
-            }
-        };
-        let (mut surface, mut max_deviation) = settle(&members);
-        // never doubtful members with members on the surface: those of the largest member's verdict stay
-        let on = |g: usize, s: &Surface| worst_distance(&groups[g].tris, mesh, s, f64::INFINITY) <= mesh.exact();
-        let Some(&lead) = members.iter().max_by(|&&a, &&b| area[a].total_cmp(&area[b]).then(b.cmp(&a))) else { break };
-        let lead_on = on(lead, &surface);
-        if members.iter().any(|&g| on(g, &surface) != lead_on) {
-            members.retain(|&g| on(g, &surface) == lead_on);
-            if members.len() < 2 {
-                used[c] = true;
-                continue;
-            }
-            (surface, max_deviation) = settle(&members);
-        }
-        for &g in &members {
-            free[g] = false;
-        }
-        out.push(SuperGroup { id: 0, surface, max_deviation, members });
-    }
-    out.sort_by_key(|s| s.members[0]);
-    for (id, s) in out.iter_mut().enumerate() {
-        s.id = id;
-    }
-    out
-}
-
-/// JOINING, before supergroups. Neighbouring groups (sharing mesh edges below the surface type's crease) that one
-/// surface holds are one face split in painting, and become one group carrying that surface. The surfaces tried are
-/// the supergroups' candidates (each group's fit, and the joint fit of groups repeating round an axis), and a group
-/// lies on one as a supergroup's member does. Neighbours join only with one verdict on the surface (on it with on
+/// Neighbouring groups (sharing mesh edges below the surface type's crease) that one surface holds are one face
+/// split in painting, and become one group carrying that surface. The surfaces tried are the candidates (each
+/// group's fit, the joint fit of groups repeating round an axis, a sliver's with its neighbour), and a group lies on
+/// one when its vertices are within on_tol of it and its facets face along it (lies_on). Neighbours join only with one verdict on the surface (on it with on
 /// it, doubtful with doubtful): a group's verdict is its farthest corner's, and a doubtful neighbour must not take a
 /// good face's area with it. The candidate whose joinable neighbours hold the most area joins them first, then the
 /// next. Returns the groups, renumbered (a joined group takes its first member's place), with `owner` updated, and
@@ -566,24 +406,17 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
                 let members: Vec<Group> = piece.iter().filter_map(|&m| slots[m].take()).collect();
                 let mut tris: Vec<usize> = members.iter().flat_map(|m| m.tris.iter().copied()).collect();
                 tris.sort_unstable();
-                // the joined group's own fit, of the candidate's type, when it holds the group at least as closely
-                // and each member as a candidate must: the candidate only had to hold them within their tolerances
-                let d0 = worst_distance(&tris, mesh, candidate, f64::INFINITY);
-                let refit = fit_region_as(candidate.kind(), &tris, mesh)
-                    .map(|f| f.surface)
-                    .filter(|s| worst_distance(&tris, mesh, s, d0) <= d0 && members.iter().all(|m| lies_on(m, s, mesh)));
-                let surface = &refit.unwrap_or(*candidate);
+                let surface = candidate;
                 let Some(largest) = members.iter().max_by_key(|m| m.tris.len()) else { continue };
                 let (fit, max_deviation) = fit_on(&tris, mesh, surface);
                 Group {
+                    tol: None,
                     id: 0,
                     painted: largest.painted,
                     kind: Some(surface.kind()),
                     fit: Some(fit),
                     max_deviation,
                     typed_by: "joined: neighbours on one surface",
-                    supergroup: None,
-                    freeform: None,
                     tris,
                 }
             }
@@ -595,131 +428,6 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
         out.push(g);
     }
     (out, joined)
-}
-
-/// Members of one supergroup that share an edge are one face: joined into the first of them, on the supergroup's
-/// surface (outline smoothing, after the supergroups are found, can bring two members together). Groups are
-/// renumbered, supergroups left with one member dissolved, `owner` follows. Returns how many groups were joined into
-/// another.
-pub fn join_touching_members(
-    mesh: &Mesh,
-    groups: Vec<Group>,
-    supergroups: Vec<SuperGroup>,
-    owner: &mut [i64],
-) -> (Vec<Group>, Vec<SuperGroup>, usize) {
-    let mut rep: Vec<usize> = (0..groups.len()).collect();
-    for t in 0..mesh.count {
-        for e in &mesh.adjacency[t] {
-            let (a, b) = (owner[t], owner[e.neighbor]);
-            if a < 0 || b < 0 || a == b {
-                continue;
-            }
-            let (a, b) = (a as usize, b as usize);
-            if groups[a].supergroup.is_some() && groups[a].supergroup == groups[b].supergroup {
-                let (ra, rb) = (find(&mut rep, a), find(&mut rep, b));
-                rep[ra.max(rb)] = ra.min(rb);
-            }
-        }
-    }
-    let roots: Vec<usize> = (0..groups.len()).map(|g| find(&mut rep, g)).collect();
-    let joined = roots.iter().enumerate().filter(|&(g, &r)| g != r).count();
-    if joined == 0 {
-        return (groups, supergroups, 0);
-    }
-    let mut groups: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
-    for g in 0..groups.len() {
-        let r = roots[g];
-        if r != g {
-            let moved = groups[g].take().map(|m| m.tris).unwrap_or_default();
-            if let Some(into) = groups[r].as_mut() {
-                into.tris.extend(moved);
-            }
-        }
-    }
-    // the groups that took others: on the supergroup's surface
-    let took: BTreeSet<usize> = (0..roots.len()).filter(|&g| roots[g] != g).map(|g| roots[g]).collect();
-    for &r in &took {
-        let Some(g) = groups[r].as_mut() else { continue };
-        let Some(surface) = g.supergroup.and_then(|s| supergroups.get(s)).map(|s| s.surface) else { continue };
-        g.tris.sort_unstable();
-        let (fit, max_deviation) = fit_on(&g.tris, mesh, &surface);
-        g.kind = Some(surface.kind());
-        g.fit = Some(fit);
-        g.max_deviation = max_deviation;
-        g.freeform = None;
-        g.typed_by = "joined: touching members of one supergroup";
-    }
-    let mut groups: Vec<Group> = groups.into_iter().flatten().collect();
-    let mut id = vec![usize::MAX; roots.len()];
-    for (i, g) in groups.iter_mut().enumerate() {
-        id[g.id] = i;
-        g.id = i;
-        for &t in &g.tris {
-            owner[t] = i as i64;
-        }
-    }
-    // supergroups keep their members still apart; one left is no supergroup
-    let mut out: Vec<SuperGroup> = Vec::new();
-    for mut sg in supergroups {
-        let mut m: Vec<usize> = sg.members.iter().map(|&g| id[roots[g]]).collect();
-        m.sort_unstable();
-        m.dedup();
-        sg.members = m;
-        if sg.members.len() >= 2 {
-            sg.id = out.len();
-            out.push(sg);
-        }
-    }
-    for g in groups.iter_mut() {
-        g.supergroup = None;
-    }
-    for sg in &out {
-        for &g in &sg.members {
-            groups[g].supergroup = Some(sg.id);
-        }
-    }
-    (groups, out, joined)
-}
-
-/// A given surface as the fit of `tris`, with its largest deviation.
-pub(crate) fn fit_on(tris: &[usize], mesh: &Mesh, surface: &Surface) -> (Fit, f64) {
-    let d = vertex_distances(tris, mesh, surface);
-    let max_deviation = d.iter().copied().fold(0.0, f64::max);
-    let residual = (d.iter().map(|x| x * x).sum::<f64>() / d.len().max(1) as f64).sqrt();
-    let fit = Fit {
-        surface: *surface,
-        residual,
-        score: f64::INFINITY,
-        axis_cost: f64::INFINITY,
-        start_only: false,
-        rel_residual: residual / mesh.diagonal,
-    };
-    (fit, max_deviation)
-}
-
-/// Members of a supergroup take its surface (and so its type) as their own: one surface, one type, as an export
-/// writes it. Membership already keeps each member's verdict (on_tol never passes its verdict's bar). Each member's
-/// `supergroup` is set. Returns how many members changed surface.
-pub fn adopt_shared(mesh: &Mesh, groups: &mut [Group], supergroups: &[SuperGroup]) -> usize {
-    let mut adopted = 0;
-    for sg in supergroups {
-        for &m in &sg.members {
-            let g = &mut groups[m];
-            g.supergroup = Some(sg.id);
-            let (fit, max_deviation) = fit_on(&g.tris, mesh, &sg.surface);
-            g.fit = Some(fit);
-            g.kind = Some(sg.surface.kind());
-            g.max_deviation = max_deviation;
-            g.typed_by = "shared: its supergroup's surface";
-            adopted += 1;
-        }
-    }
-    adopted
-}
-
-/// Distances of the distinct vertices of `tris` from `s`.
-pub(crate) fn vertex_distances(tris: &[usize], mesh: &Mesh, s: &Surface) -> Vec<f64> {
-    mesh.vertex_values(tris, |q| s.distance(q).abs())
 }
 
 /// Union-find root, with path compression.

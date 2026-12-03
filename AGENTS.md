@@ -31,6 +31,16 @@ A workspace (see README, Crates); keep each to its part:
 - `crates/untessellator-export`: the file formats, on top of the core: STL in, report JSON, GLB, viewer HTML and
   STEP out. It reads and writes no file but through `stl::load`; it runs no process.
 - `crates/untessellator-solidcraft`: running `solidcraft-cli` and reading what it prints. It depends on neither.
+- The painter is the votes, the only one: `vote.rs` in the core reads surfaces straight from the facets (a patch
+  round each facet no vote holds yet, each kind fitted and grown, each vote widening its own tolerance up to 2x where
+  its face goes on just past it, then a competition for the facets and the passes after it), and `vote::painted`
+  makes them a painting (`paint.rs`: its types): neighbours one surface holds joined (`join.rs`), outlines smoothed. `scaffold.rs` holds
+  the facet tests and the helper types the viewer draws the votes with (`scaffold_viewer.rs` in the export crate).
+  No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet.
+  Besides the painting's checks, `ci/vote-check.sh` (not in the gate) scores the votes themselves against every
+  gallery part's STEP faces (`tests/gallery/votes.rs`: faces recalled, area partitioned right, noise, parameter
+  errors) against `ci/vote/gallery-baseline.tsv`; that baseline follows the same rules as the others. Run it after
+  any change to `vote.rs`.
 - the root `untessellator`: the command-line tools (argument parsing, files, progress, summaries, the thread pool:
   `--threads`) and the re-exporting library; the tests, the example and the CI scripts live here.
 
@@ -60,7 +70,7 @@ within what was checked. The other crates and the tests may `unwrap` where a fai
 
 Run the cheapest checks first and the long ones only when a change is ready:
 
-1. While iterating: `cargo test --release --lib --test fits --test freeform --test supergroups` (seconds), then
+1. While iterating: `cargo test --release --lib --test fits --test freeform --test join` (seconds), then
    `ci/check.sh --quick`, and for painting changes `GALLERY_ONLY=<id>,<id> ci/deep-check.sh` on the parts concerned.
 2. Before every commit and push: `ci/check.sh`.
 3. Only when a change to the painting or fitting is ready to commit (before a PR): `ci/deep-check.sh`.
@@ -106,7 +116,7 @@ again to get a slower change through. They are rewritten with the baselines (`UP
    the line; any other allow needs the same and a good reason. The library crates `#![forbid(unsafe_code)]`.
 5. The tests, shortest first, stopping at the first failing group:
    - unit tests, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/freeform.rs`,
-     `tests/supergroups.rs`, `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, checked in SolidCraft
+     `tests/join.rs`, `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, checked in SolidCraft
      where it is installed).
    - `tests/truth.rs`: every labelled face is found whole with the right type.
    - `tests/regression.rs`: every part's numbers against `ci/baseline.tsv` and its time against `ci/timing.tsv`,
@@ -129,15 +139,14 @@ fails), with the true faces' as the target for labelled parts (`*_truth`):
 ## No regressions: the baseline
 
 `ci/baseline.tsv` holds, per test part:
-- group and type counts, and supergroups
+- group and type counts
 - worst and RMS deviation (× the diagonal)
 - the area share on its surface, doubtful, likely wrong and with no surface
 - clean and typed shares and faces found whole, for labelled parts
 - the outline's length (`perimeter`) and turning (`turns`), and the true faces' (`*_truth`) for labelled parts
 
-The regression test fails when any of these gets worse, and when any count changes at all. Auto-paint is
-deterministic, so a changed count always means changed behaviour. The one count that may move one way is
-`supergroups` (groups recognised as one surface): more is better, fewer fails. `perimeter` and `turns` must not rise.
+The regression test fails when any of these gets worse, and when any count changes at all. The painting is
+deterministic, so a changed count always means changed behaviour. `perimeter` and `turns` must not rise.
 
 - **Never edit `ci/baseline.tsv` by hand, and never regenerate it to make a failure go away.**
 - Regenerate it only when the change is intended and is an improvement or a deliberate trade-off:
@@ -150,35 +159,25 @@ deterministic, so a changed count always means changed behaviour. The one count 
 - Never loosen the tolerances in `tests/regression.rs` (`SHARE_SLACK`, `DEV_FACTOR`, `DEV_FLOOR`) or
   `tests/truth.rs` to pass.
 
-## The tolerance: automatic, recorded
+## The tolerance: each vote's own
 
-A mesh may be a few micrometres less precise than the default tolerance (1e-5 x the diagonal) assumes: its
-mesher leaves slivers along seams, a little off the faces they belong to. `untessellator --tol auto`
-(`precision::auto_paint_calibrated`, `crates/untessellator-core/src/precision.rs`) finds that precision from the
-slivers and paints again at it, keeping that paint only when its outline is better.
+A mesh may be a few micrometres less precise than the default tolerance (1e-5 x the diagonal, or `--tol`) assumes:
+its mesher leaves slivers along seams, a little off the faces they belong to. Each vote widens its own tolerance, up
+to twice the mesh's, where its face goes on just past it (`vote.rs`, `widen`), and its group is judged against that
+(`Group::tol`). Every baseline has a `tol_rel` column, the tolerance (x the diagonal) a part was painted at: the
+default, or its `tol=` hint.
 
-CI checks what the automatic tolerance gives without paying for its second pass: every baseline has a `tol_rel`
-column, the tolerance (x the diagonal) `--tol auto` chose for the part when the baseline was regenerated, and the
-tests paint each part once at it (`tests/common/hints.rs`, `paint`). Regenerating a baseline (`UPDATE_BASELINE=1`,
-`ci/deep-check.sh --update`) runs `--tol auto` again on every part and records what it chooses, so a change to the
-painting that changes a part's tolerance shows in the baseline diff; say which in the commit. Record the times
-afterwards with `UPDATE_TIMING=1` (single pass), not with the update's own.
-
-Deal with tolerance generically: improve the estimate in `precision.rs` rather than giving a part a `tol=` hint.
+Deal with tolerance generically: improve the votes' widening rather than giving a part a `tol=` hint.
 
 ## Per-part hints
 
 `ci/hints.tsv` gives a part of any test set hints: `skip` leaves it out, `tol=<mm>` paints it with that tolerance
-(as `untessellator --tol`), for a part whose mesh is known to be that coarse, `freeform=<kinds>` lets it fit those
-freeform forms (as `untessellator --freeform`; none without one), for a part with faces no primitive holds (gear
-flanks). Every hint says why on its line.
+(as `untessellator --tol`), for a part whose mesh is known to be that coarse. Every hint says why on its line.
 
 - A hint moves a part's numbers like a code change: regenerate the baselines with it and say so in the commit.
-- A `tol=` hint is the last resort, for a part whose mesh `--tol auto` cannot read (its STEP itself a mesh); the
-  automatic tolerance starts from it.
+- A `tol=` hint is the last resort, for a part whose mesh the votes' widening cannot read (its STEP itself a mesh).
 - Adding, changing or removing a hint needs the user's approval, like a trade-off. Never add one to hide a
-  regression: a `skip` or a raised `tol` that makes a failing part pass is weakening the gate, and so is a
-  `freeform` hint that lets a freeform surface stand in for a primitive the part should have.
+  regression: a `skip` or a raised `tol` that makes a failing part pass is weakening the gate.
 
 ## Deep CI: the gallery and the extended set
 
@@ -188,8 +187,8 @@ deviation, against `ci/gallery-baseline.tsv`; it ends with the parts to review (
 extended set (`stls_collection/unannotated/`, meshes without CAD) like SampleBracket, against `ci/extended-baseline.tsv`. It takes
 about 7 minutes, so it is not part of `ci/check.sh`.
 
-- Run it once a change to the painting or fitting (`paint.rs`, `grow.rs`, `fit.rs`, `surface.rs`, `mesh.rs` in
-  `crates/untessellator-core/src/`, and the passes they call) is ready to commit, after `ci/check.sh` passes; not while iterating. It
+- Run it once a change to the painting or fitting (`vote.rs`, `fit.rs`, `join.rs`, `smooth.rs`, `surface.rs`,
+  `mesh.rs` in `crates/untessellator-core/src/`, and what they call) is ready to commit, after `ci/check.sh` passes; not while iterating. It
   must end with `Deep CI passed`. It runs the extended set first, then the gallery.
 - Both baselines follow the same rules as `ci/baseline.tsv`: never edit it by hand, regenerate it
   (`ci/deep-check.sh --update`) only for an intended change, commit it with that change, and get the user's

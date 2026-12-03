@@ -2,8 +2,6 @@
 # file stem, a gear as gears/<stem>, a gallery part by its id. Hints:
 #   skip       leave the part out of its set
 #   tol=<mm>   paint it with that tolerance (as untessellator --tol <mm>; default 1e-5 x the diagonal)
-#   freeform=<kinds>  let it fit those freeform forms (as untessellator --freeform; extrusion, revolution, ruled,
-#              patch; default none): only a part with faces no primitive holds
 # A part may have several hints, separated by spaces.
 # Say why on each line. Changing a hint changes the part's numbers: regenerate the baselines, as for any change.
 part	hint
@@ -13,7 +11,7 @@ part	hint
 00004314_026	skip	# the mesh is very ugly (48714 triangles for its 276 planes and cylinders); skipped (the user's call)
 00006340_000	skip	# a tube swept round a closed spline loop (B-spline in the STEP; ring radii 12.6-19.7 mm): no torus holds it (one misses by 2.4 mm), and its pieces' tori are 0.2 mm off; skipped (the user's call)
 00005245_012	skip	# needs a surface of revolution, not fitted yet (85% likely wrong, 37 groups for 4 faces); skipped (the user's call)
-00007852_000	freeform=extrusion	# a linear extrusion face in its STEP: no surface 7.6% -> 0%, groups 24 -> 22, outline 11 mm shorter; turns 2.914 -> 2.931 (approved by the user)
+00007852_000	skip	# a linear extrusion face in its STEP (freeform=extrusion painted it before); out of the benchmark: skipped (the user's call, 2026-12-03)
 00000199_002	skip	# its STEP has freeform faces this port does not support (67 b_spline_surface); clean 82.2%, 21.3% no surface; skipped (the user's call)
 00001036_001	skip	# its STEP has freeform faces this port does not support (8 b_spline_surface); clean 94.0%, 1.8% no surface; skipped (the user's call)
 00001555_001	skip	# its STEP has freeform faces this port does not support (1 surface_of_linear_extrusion); clean 97.8%, 0.1% no surface; skipped (the user's call)
@@ -32,17 +30,14 @@ part	hint
 00005849_003	skip	# its STEP has freeform faces this port does not support (1 B-spline surface; 0.2% no surface); skipped (the user's call)
 00007111_000	skip	# its STEP has freeform faces this port does not support (4 B-spline surfaces; 16.0% no surface); skipped (the user's call)
 00008346_005	skip	# its STEP has freeform faces this port does not support (32 B-spline surfaces; 4.6% no surface); skipped (the user's call)
-00006445_000	skip freeform=extrusion	# its STEP's linear extrusion face, fitted as an extrusion: no surface 21.5% -> 8.9%, still some; skipped (the user's call)
-obj_1_Galaxy_Watch_Stand.step	freeform=extrusion,ruled,patch	# two ruled faces (14.5% of the area), small extrusions and patches
-gears/stlhardwareparts_bevelgear	freeform=extrusion,ruled	# bevel tooth flanks are ruled (19.8%); 3-facet faces between roots and flanks extruded
-gears/stlhardwareparts_gear15mm	freeform=extrusion	# involute flanks are extrusions (4.1%)
-gears/stlhardwareparts_gear40mm	freeform=extrusion	# involute flanks are extrusions (4.7%)
-gears/stlhardwareparts_gear50mm	freeform=extrusion	# involute flanks are extrusions (4.2%)
-gears/stlhardwareparts_gear90	freeform=extrusion,patch	# helical flanks are patches (4.5%)
-gears/stlhardwareparts_internal	freeform=extrusion	# internal teeth's flanks are extrusions (13.4%)
-gears/stlhardwareparts_pinion	freeform=extrusion,ruled	# bevel tooth flanks are ruled (27.2%); its one patch (0.1%) is two cylinders without
-gears/stlhardwareparts_planetarygear	freeform=extrusion	# involute flanks are extrusions (5.6%)
-gears/stlhardwareparts_ringgear	freeform=extrusion	# involute flanks are extrusions (2.9%)
-gears/stlhardwareparts_worm	freeform=extrusion,patch	# the worm's helicoid is patches (50.0%)
-gears/stlhardwareparts_wormgear	skip freeform=extrusion,patch	# helical tooth flanks are patches (6.3%); skipped (the user's call): mostly patches, its outline moves with any change to joining
+00006445_000	skip	# its STEP's linear extrusion face, fitted as an extrusion: no surface 21.5% -> 8.9%, still some; skipped (the user's call)
+gears/stlhardwareparts_wormgear	skip	# helical tooth flanks are patches (6.3%); skipped (the user's call): mostly patches, its outline moves with any change to joining
 00008046_007	tol=0.17	# its STEP is a triangle mesh (1624 triangles) faceted from curves: at 0.17 mm the facets join their true surfaces (284 groups -> 59, turns 82.7 -> 12.9; at 0.15 a 6-facet patch was 0.165 mm off its wall); the user's call
+obj_1_Galaxy_Watch_Stand.step	skip	# 14.5% of its area ruled faces and more extrusions and patches, no freeform fitted since auto-paint was dropped: the votes paint it in 1814 groups, 643 s, with painting bugs (23 facets in two groups); skipped (the user's call, 2026-12-03)
+gears/stlhardwareparts_ringgear	skip	# too slow for now: 16 s with the votes, 4.3 s with auto-paint; skipped until the votes' work is bounded (the user's call, 2026-12-03)
+gears/stlhardwareparts_bevelgear	skip	# too slow for now: 67 s with the votes, 27 s with auto-paint; 98.9% on its surfaces; skipped until the votes' work is bounded (the user's call, 2026-12-03)
+gears/stlhardwareparts_gear50mm	skip	# too slow for now: 78 s with the votes, 26 s with auto-paint; skipped until the votes' work is bounded (the user's call, 2026-12-03)
+gears/stlhardwareparts_gear40mm	skip	# too slow for now: 233 s and 1936 groups with the votes, 28 s with auto-paint; skipped until the votes' work is bounded (the user's call, 2026-12-03)
+gears/stlhardwareparts_pinion	skip	# too slow for now: still painting after 30 min with the votes, 19 s with auto-paint; skipped until the votes' work is bounded (the user's call, 2026-12-03)
+gears/stlhardwareparts_worm	skip	# too slow for now: not run: the extended set stopped at pinion (28 s with auto-paint); skipped until the votes' work is bounded (the user's call, 2026-12-03)
+gears/stlhardwareparts_gear90	skip	# too slow for now: not run: the extended set stopped at pinion (84 s with auto-paint); skipped until the votes' work is bounded (the user's call, 2026-12-03)

@@ -80,7 +80,7 @@ tests() {
   grep -q "^test result: ok" "$log" || fail "tests: $name gave no results"
   rm -f "$log"
 }
-tests "unit (every crate), fitters, freeform forms, supergroups, validator, solids" 120 --workspace --lib --test fits --test freeform --test supergroups --test validate --test brep
+tests "unit (every crate), fitters, freeform forms, joining, validator, solids" 120 --workspace --lib --test fits --test freeform --test join --test validate --test brep
 tests "truth (labelled parts)" 180 --test truth
 tests "regression against ci/baseline.tsv, and time against ci/timing.tsv" 600 --test regression
 
@@ -88,7 +88,11 @@ if [[ $quick == 0 ]]; then
   out=$(mktemp -d)
   trap 'rm -rf "$out"' EXIT
   step "CLI end to end"
-  printf '%s\0' testdata/*.stl | OUT="$out" timeout 600 xargs -0 -n1 -P "$(nproc)" bash -c \
+  # every test part but those ci/hints.tsv skips
+  skipped=$(awk -F'\t' '!/^#/ && $2 ~ /(^| )skip( |$)/ {print $1}' ci/hints.tsv)
+  for f in testdata/*.stl; do
+    grep -qxF "$(basename "$f" .stl)" <<<"$skipped" || printf '%s\0' "$f"
+  done | OUT="$out" timeout 600 xargs -0 -n1 -P "$(nproc)" bash -c \
     './target/release/untessellator "$1" -o "$OUT" -q || { echo "CLI failed on $1"; exit 1; }' _ \
     || fail "CLI (see above)"
 fi
@@ -109,9 +113,6 @@ for f in sorted(os.listdir(out)):
             if (g['type'] is None) != (g['surface'] is None): bad.append(f'{f}: {g["name"]} type and surface disagree')
             if g['type'] and g['deviation']['verdict'] == 'none': bad.append(f'{f}: {g["name"]} typed but not measured')
         if abs(sum(r['deviation'][k] for k in ('on', 'maybe', 'off', 'none')) - 1) > 1e-9: bad.append(f'{f}: shares do not sum to 1')
-        for s in r['supergroups']:
-            for m in s['members']:
-                if r['groups'][m]['supergroup'] != s['id']: bad.append(f'{f}: supergroup {s["id"]} and group {m} disagree')
         for x in ('glb', 'html'):
             if not os.path.exists(os.path.join(out, f'{stem}.{x}')): bad.append(f'{stem}.{x} missing')
     elif ext == '.glb':

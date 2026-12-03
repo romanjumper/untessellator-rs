@@ -13,7 +13,7 @@ const EXACT: [&str; 5] = ["ball-seat", "cone-sweep", "countersunk-plate", "Sampl
 
 fn painted(name: &str) -> (Mesh, paint::Painted) {
     let mesh = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap();
-    let painted = paint::auto_paint(&mesh, &mut |_, _| {});
+    let painted = common::hints::painted(&mesh);
     (mesh, painted)
 }
 
@@ -116,7 +116,7 @@ fn cube(o: V3, inward: bool) -> Vec<f64> {
 
 fn solid(positions: Vec<f64>) -> Result<brep::Brep, String> {
     let mesh = Mesh::new(positions).unwrap();
-    let painted = paint::auto_paint(&mesh, &mut |_, _| {});
+    let painted = common::hints::painted(&mesh);
     brep::build(&mesh, &painted)
 }
 

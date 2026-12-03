@@ -4,10 +4,10 @@
 mod common;
 
 use common::{read_truth, score, testdata};
-use untessellator::{mesh::Mesh, paint, stl};
+use untessellator::{mesh::Mesh, stl};
 
 #[test]
-fn auto_paint_matches_the_truth() {
+fn painting_matches_the_truth() {
     let parts = ["tangent-fillet", "ball-seat", "cone-sweep", "countersunk-plate", "strip-fillet-A", "strip-fillet-C"];
     println!("{:<20} {:>6} {:>6} {:>8} {:>8} {:>10} {:>7}", "part", "faces", "groups", "clean", "typed", "whole", "secs");
     let mut worst = 1.0f64;
@@ -18,7 +18,7 @@ fn auto_paint_matches_the_truth() {
                 scope.spawn(move || {
                     let started = std::time::Instant::now();
                     let mesh = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap();
-                    let painted = paint::auto_paint(&mesh, &mut |_, _| {});
+                    let painted = common::hints::painted(&mesh);
                     let seconds = started.elapsed().as_secs_f64();
                     let s = score(&mesh, &painted, &read_truth(name).expect("labelled"));
                     (painted.groups.len(), s, seconds)

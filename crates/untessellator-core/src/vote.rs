@@ -1,0 +1,855 @@
+//! Helper surfaces read straight from the facets, with nothing painted (experimental): each facet that no surface
+//! read holds yet, the largest first, seeds a patch of its nearest facets; each kind fitted on the patch that holds it
+//! all is grown over the facets joined to it that it holds and fitted again; the one grown furthest is a vote (then the
+//! simplest kind that holds all of it). A patch no kind holds is read again smaller, down to the facet's own plane.
+//!
+//! The evidence for a surface is the corners it passes through beyond its degrees of freedom, each worth more the
+//! wider it is against the tolerance: (distinct corners - dof) x ln(extent / tol) / ln(1e5).
+//!
+//! Then the votes compete for the facets: each facet stays with the surface holding it that has the most evidence
+//! (two triangles of a quad on a cylinder are a plane too, but the cylinder through many quads has more), and each
+//! surface's evidence is counted again on the facets it kept; again, by that evidence, until nothing moves.
+
+use super::fit::{Fit, fit_region_as};
+use super::geom::*;
+use super::mesh::{Mesh, exact_key};
+use super::on_surface::worst_distance;
+use super::paint::{Group, Painted};
+use super::scaffold::{holds_facet, surface_plausible};
+use super::surface::{Kind, Surface};
+use super::watch::{Error, Stage, Watch};
+use std::collections::HashSet;
+
+/// A surface the facets voted for: the facets it holds (sorted), the evidence for it (certainty 1 - e^-evidence), and
+/// the tolerance (model units) it holds them within.
+#[derive(Clone, Debug)]
+pub struct Vote {
+    pub surface: Surface,
+    pub support: Vec<usize>,
+    pub evidence: f64,
+    pub tol: f64,
+}
+
+impl Vote {
+    pub fn certainty(&self) -> f64 {
+        1.0 - (-self.evidence).exp()
+    }
+}
+
+/// ln(1e5): one corner beyond a plane's three on a plane 1e5 tolerances across is evidence 1.
+const LN_SCALE: f64 = 11.512925464970229;
+/// The most rounds of the competition for the facets (it ends sooner when nothing moves).
+const COMPETE_ROUNDS: usize = 8;
+/// Facets between two cancel checks.
+const WATCH_EVERY: usize = 4096;
+/// The patch sizes read, the whole first (a small face's patch reaches into its neighbours); under CURVED_SEED
+/// facets, a plane only.
+const PATCH_SIZES: [usize; 4] = [24, 12, 6, 1];
+const CURVED_SEED: usize = 6;
+/// A patch spreads across edges bending up to this (degrees); more is a crease between two surfaces.
+const BEND_MAX: f64 = 75.0;
+/// The kinds fitted, the simplest first.
+const KINDS: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Sphere, Kind::Cone, Kind::Torus];
+
+/// The evidence for surface `s` through the corners of `tris`: what describing them by it saves. Each distinct corner
+/// it holds is worth ln(extent / tol), the extent their bounding box's diagonal: where it lies, to the tolerance. Each
+/// of its parameters costs as much, but a radius (a cylinder's, a sphere's, a torus's two, a cone apex's distance from
+/// the corners) ln((radius + extent) / tol): a surface whose radius is far larger than the facets it holds says more
+/// than they show, so a torus of ring radius 100 over a patch a cylinder of radius 6 holds as well loses to the
+/// cylinder. Scaled by ln(1e5) (LN_SCALE); never below 0.
+pub fn evidence(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64) -> f64 {
+    let mut seen = HashSet::new();
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let mut sum = [0.0; 3];
+    for &t in tris {
+        for k in 0..3 {
+            let p = mesh.corner(t, k);
+            if seen.insert(exact_key(p)) {
+                for i in 0..3 {
+                    lo[i] = lo[i].min(p[i]);
+                    hi[i] = hi[i].max(p[i]);
+                }
+                sum = add(sum, p);
+            }
+        }
+    }
+    if seen.is_empty() || tol <= 0.0 {
+        return 0.0;
+    }
+    let extent = norm(sub(hi, lo));
+    let bits = |x: f64| (x / tol).max(std::f64::consts::E).ln();
+    let per = bits(extent);
+    let mid = scale(sum, 1.0 / seen.len() as f64);
+    let radii: Vec<f64> = match *s {
+        Surface::Plane { .. } => Vec::new(),
+        Surface::Cylinder { radius, .. } | Surface::Sphere { radius, .. } => vec![radius],
+        Surface::Cone { apex, .. } => vec![norm(sub(apex, mid))],
+        Surface::Torus { major, minor, .. } => vec![major, minor],
+    };
+    let dof = s.kind().dof();
+    let cost = dof.saturating_sub(radii.len()) as f64 * per + radii.iter().map(|&r| bits(r.abs() + extent)).sum::<f64>();
+    ((seen.len() as f64 * per - cost) / LN_SCALE).max(0.0)
+}
+
+/// The surfaces the facets vote for, after they compete for the facets, the most evidence first. Each vote holds its
+/// facets within a tolerance of its own: grown at the mesh's, then, while facets that go on from it (across edges
+/// bending at most GOES_ON) lie a little beyond (up to SHORT_REACH times the mesh's tolerance), its surface fitted on
+/// part of the face falls short of the rest: WIDEN_MARGIN past the farthest of them, grown and fitted again, up to
+/// ADAPT_ROUNDS times. Its evidence is counted at the mesh's tolerance.
+///
+/// # Errors
+/// Error::Cancelled once `watch` says so.
+pub fn surfaces(mesh: &Mesh, watch: &Watch) -> Result<Vec<Vote>, Error> {
+    Ok(surfaces_within(mesh, watch, WORK_PER_FACET)?.0)
+}
+
+/// [`surfaces`] with at most `work_per_facet` x the mesh's facets fitted in all (each fit counts its facets); past it,
+/// each facet left takes its own plane, no fit tried, so a mesh that no surface holds still ends soon. Returns the
+/// votes and the work done, per facet.
+///
+/// # Errors
+/// Error::Cancelled once `watch` says so.
+pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64) -> Result<(Vec<Vote>, f64), Error> {
+    let budget = work_per_facet * mesh.count as f64;
+    let mut work = 0usize;
+    let tol = mesh.exact();
+    let cos_tol = super::grow::tolerances(mesh).1;
+    let mut order: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
+    order.sort_by(|&a, &b| mesh.areas[b].total_cmp(&mesh.areas[a]).then(a.cmp(&b)));
+    let mut held = vec![false; mesh.count];
+    let mut votes = Vec::new();
+    for (k, &t) in order.iter().enumerate() {
+        if k % WATCH_EVERY == 0 {
+            watch.check()?;
+            watch.progress(Stage::Painting, k, order.len());
+        }
+        if held[t] {
+            continue;
+        }
+        let patch = nearest(t, mesh, &held);
+        let spent = work as f64 >= budget;
+        let found = PATCH_SIZES.iter().filter(|&&n| n <= patch.len() && (!spent || n == 1)).find_map(|&n| {
+            let mut seed = patch[..n].to_vec();
+            seed.sort_unstable();
+            best_fit(&seed, mesh, tol, cos_tol, &mut work)
+        });
+        held[t] = true;
+        if let Some((surface, support)) = found {
+            let (surface, support, own) = widen(surface, support, mesh, tol, cos_tol);
+            for &f in &support {
+                held[f] = true;
+            }
+            let evidence = evidence(&support, mesh, &surface, tol);
+            votes.push(Vote { surface, support, evidence, tol: own });
+        }
+    }
+    watch.progress(Stage::Painting, order.len(), order.len());
+    // the steps after the seeding, each one of FITTING_STEPS
+    let step = |k: usize| -> Result<(), Error> {
+        watch.check()?;
+        watch.progress(Stage::Fitting, k, FITTING_STEPS);
+        Ok(())
+    };
+    step(0)?;
+    let votes = compete(votes, mesh, watch)?;
+    step(1)?;
+    let votes = undetermined_pieces(votes, mesh);
+    step(2)?;
+    let votes = shorten_joints(votes, mesh, tol, cos_tol);
+    step(3)?;
+    let votes = pieces_refitted(votes, mesh, tol, cos_tol);
+    step(4)?;
+    let votes = islands_joined(votes, mesh);
+    step(5)?;
+    let votes = simplest_kinds(votes, mesh, tol, cos_tol);
+    step(FITTING_STEPS)?;
+    Ok((votes, work as f64 / mesh.count.max(1) as f64))
+}
+
+/// The steps of [`Stage::Fitting`] after the seeding (Stage::Painting): the competition and the five passes after it.
+const FITTING_STEPS: usize = 6;
+
+/// ISLANDS. A few facets inside one vote, its corners on the vote's surface all round, with only vertices inside them
+/// off it: a vertex the mesher put a little off the surface (on a chord), or a feature too small to tell from one.
+/// Each such island (connected votes of at most CURVED_SEED facets each, ISLAND_FACETS in all, every facet beside them
+/// the one vote's) joins the vote round it when every vertex it shares with that vote lies on its surface (within the
+/// vote's tolerance) and those inside within the bar past which a surface is likely wrong (deviation::doubt_rel): its
+/// whole outline is gone. Its deviation stays the group's, to be seen. Returns the votes, the most evidence first.
+fn islands_joined(mut votes: Vec<Vote>, mesh: &Mesh) -> Vec<Vote> {
+    let tol = mesh.exact();
+    let doubt = super::deviation::doubt_rel(mesh.on_rel) * mesh.diagonal;
+    let mut owner = vec![usize::MAX; mesh.count];
+    for (i, v) in votes.iter().enumerate() {
+        for &t in &v.support {
+            if let Some(o) = owner.get_mut(t) {
+                *o = i;
+            }
+        }
+    }
+    let small = |votes: &[Vote], o: usize| o != usize::MAX && votes[o].support.len() <= CURVED_SEED && !votes[o].support.is_empty();
+    let mut seen = vec![false; mesh.count];
+    for start in 0..mesh.count {
+        if seen[start] || !small(&votes, owner[start]) {
+            continue;
+        }
+        // the island: facets of small votes joined to it, up to ISLAND_FACETS; and the votes round it
+        let mut island = vec![start];
+        seen[start] = true;
+        let mut round: Vec<usize> = Vec::new();
+        let mut open_edge = false;
+        let mut i = 0;
+        while i < island.len() && island.len() <= ISLAND_FACETS {
+            let t = island[i];
+            if mesh.adjacency[t].len() < 3 {
+                open_edge = true;
+            }
+            for e in &mesh.adjacency[t] {
+                let u = e.neighbor;
+                let o = owner[u];
+                if small(&votes, o) {
+                    if !seen[u] {
+                        seen[u] = true;
+                        island.push(u);
+                    }
+                } else if !round.contains(&o) {
+                    round.push(o);
+                }
+            }
+            i += 1;
+        }
+        let [n] = round[..] else { continue };
+        if open_edge || island.len() > ISLAND_FACETS || n == usize::MAX {
+            continue;
+        }
+        let s = votes[n].surface;
+        let own = votes[n].tol.max(tol);
+        // its vertices shared with the vote round it on that surface, the rest within the doubt bar
+        let rim: HashSet<_> = island
+            .iter()
+            .flat_map(|&t| mesh.adjacency[t].iter().filter(|e| owner[e.neighbor] == n).map(move |e| e.neighbor))
+            .flat_map(|u| (0..3).map(move |k| exact_key(mesh.corner(u, k))))
+            .collect();
+        let fits = island.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k))).all(|q| {
+            let d = s.distance(q).abs();
+            if rim.contains(&exact_key(q)) { d <= own } else { d <= doubt }
+        });
+        if !fits {
+            continue;
+        }
+        let mut gone: Vec<usize> = island.iter().map(|&t| owner[t]).collect();
+        gone.sort_unstable();
+        gone.dedup();
+        for &t in &island {
+            owner[t] = n;
+        }
+        for g in gone {
+            votes[g].support.clear();
+        }
+        let mut all = votes[n].support.clone();
+        all.extend(&island);
+        all.sort_unstable();
+        votes[n].evidence = evidence(&all, mesh, &s, tol);
+        votes[n].support = all;
+    }
+    votes.retain(|v| !v.support.is_empty());
+    votes.sort_by(|a, b| b.evidence.total_cmp(&a.evidence).then(a.support.first().cmp(&b.support.first())));
+    votes
+}
+
+/// THE SIMPLEST KIND, ONCE GROWN. A vote's kind is read from its seed's patch, where a more general kind may hold
+/// what the simpler cannot (a patch reaching into the face beside it); once the competition has settled what it
+/// holds, a simpler kind (earlier in KINDS) may hold all of it as well, with more evidence: a torus of a large ring
+/// that is a cylinder. Each curved vote is fitted again as each simpler kind and takes the one with the most evidence
+/// that holds every facet of it within the mesh's tolerance, if any has more than its own. Returns the votes, the most
+/// evidence first.
+fn simplest_kinds(mut votes: Vec<Vote>, mesh: &Mesh, tol: f64, cos_tol: f64) -> Vec<Vote> {
+    for v in votes.iter_mut() {
+        let own = v.surface.kind();
+        let Some(at) = KINDS.iter().position(|&k| k == own) else { continue };
+        // at the mesh's tolerance: a vote's own, widened, would let a cylinder stand in for a slightly drafted cone
+        let t = tol;
+        let best = KINDS[..at]
+            .iter()
+            .filter_map(|&k| fit_region_as(k, &v.support, mesh).map(|f| f.surface))
+            .filter(|f| surface_plausible(f, mesh) && v.support.iter().all(|&x| holds_facet(x, mesh, f, t, cos_tol)))
+            .map(|f| (f, evidence(&v.support, mesh, &f, tol)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((f, e)) = best
+            && e > v.evidence
+        {
+            v.surface = f;
+            v.evidence = e;
+        }
+    }
+    votes.sort_by(|a, b| b.evidence.total_cmp(&a.evidence).then(a.support.first().cmp(&b.support.first())));
+    votes
+}
+
+/// See [`islands_joined`]: an island is at most this many facets.
+const ISLAND_FACETS: usize = 24;
+
+/// A CURVED PIECE AND THE SMALL VOTES ROUND IT, ONE FACE. Over a few rows a simpler kind holds a piece of a face as
+/// well as its own kind does (a sphere a piece of a torus; a sphere, through the two circles of a one-row chamfer, a
+/// piece of a cone), and the votes keep the simpler; the rest of the face is left to votes too small to be curved
+/// (CURVED_SEED facets or fewer, single facets mostly), each making a joint with it. For each curved vote, the small
+/// votes beside it, and beside those through small votes, are gathered, and each curved kind is fitted to their facets
+/// and the vote's within JOINT_RINGS rings of them: of those holding every one, the one with the most evidence takes them, and the joints are
+/// gone. While none holds them, the small vote farthest from the closest fit is dropped (one at least kept). Returns
+/// the votes, the most evidence first.
+fn pieces_refitted(mut votes: Vec<Vote>, mesh: &Mesh, tol: f64, cos_tol: f64) -> Vec<Vote> {
+    let mut owner = vec![usize::MAX; mesh.count];
+    for (i, v) in votes.iter().enumerate() {
+        for &t in &v.support {
+            if let Some(o) = owner.get_mut(t) {
+                *o = i;
+            }
+        }
+    }
+    for s in 0..votes.len() {
+        if !votes[s].surface.kind().curved() || votes[s].support.is_empty() {
+            continue;
+        }
+        // the small votes beside it, and beside those (the rest of a face round the sphere's piece)
+        let is_small = |n: usize| n != usize::MAX && n != s && !votes[n].support.is_empty() && votes[n].support.len() <= CURVED_SEED;
+        let mut small: Vec<usize> = Vec::new();
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut frontier: Vec<usize> = votes[s].support.clone();
+        while !frontier.is_empty() {
+            let mut next = Vec::new();
+            for &t in &frontier {
+                for e in &mesh.adjacency[t] {
+                    let n = owner[e.neighbor];
+                    if is_small(n) && seen.insert(n) {
+                        small.push(n);
+                        next.extend(&votes[n].support);
+                    }
+                }
+            }
+            frontier = next;
+        }
+        small.sort_unstable();
+        let mut first = true;
+        while !small.is_empty() {
+            let mut all = votes[s].support.clone();
+            for &n in &small {
+                all.extend(&votes[n].support);
+            }
+            all.sort_unstable();
+            // fitted near the small votes (theirs and the vote's facets within JOINT_RINGS rings of them), then held
+            // to all of them
+            let inside: HashSet<usize> = all.iter().copied().collect();
+            let mut near: Vec<usize> = small.iter().flat_map(|&n| votes[n].support.iter().copied()).collect();
+            let mut taken: HashSet<usize> = near.iter().copied().collect();
+            let mut from = 0;
+            for _ in 0..JOINT_RINGS {
+                let till = near.len();
+                for i in from..till {
+                    for e in &mesh.adjacency[near[i]] {
+                        if inside.contains(&e.neighbor) && taken.insert(e.neighbor) {
+                            near.push(e.neighbor);
+                        }
+                    }
+                }
+                from = till;
+            }
+            near.sort_unstable();
+            let worst =
+                |f: &Surface| all.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k))).map(|q| f.distance(q).abs()).fold(0.0, f64::max);
+            let fits: Vec<(Surface, f64)> = KINDS
+                .iter()
+                .filter(|k| k.curved())
+                .filter_map(|&k| fit_region_as(k, if first { &all } else { &near }, mesh).map(|f| f.surface))
+                .filter(|f| surface_plausible(f, mesh))
+                .map(|f| (f, worst(&f)))
+                .collect();
+            first = false;
+            let Some(&(closest, _)) = fits.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else { break };
+            let best = fits
+                .iter()
+                .filter(|(f, _)| all.iter().all(|&t| holds_facet(t, mesh, f, tol, cos_tol)))
+                .map(|(f, _)| (*f, evidence(&all, mesh, f, tol)))
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((f, e)) = best {
+                for &n in &small {
+                    for &t in &votes[n].support {
+                        owner[t] = s;
+                    }
+                    votes[n].support.clear();
+                }
+                votes[s] = Vote { surface: f, evidence: e, support: all, tol };
+                break;
+            }
+            let far = |n: usize| {
+                votes[n].support.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k))).map(|q| closest.distance(q).abs()).fold(0.0, f64::max)
+            };
+            let Some(k) = (0..small.len()).max_by(|&a, &b| far(small[a]).total_cmp(&far(small[b]))) else { break };
+            small.remove(k);
+        }
+    }
+    votes.retain(|v| !v.support.is_empty());
+    votes.sort_by(|a, b| b.evidence.total_cmp(&a.evidence).then(a.support.first().cmp(&b.support.first())));
+    votes
+}
+
+/// See [`shorten_joints`]: a new fit for a plane and the curved vote beside it is fitted to the facets of both within
+/// this many rings of their joint.
+const JOINT_RINGS: usize = 4;
+
+/// PIECES TOO SMALL FOR THEIR SURFACE. The competition can leave a vote a few facets, or cut what it keeps into
+/// pieces; a piece whose corners are no more than its surface's parameters (evidence 0: three corners do not fix a
+/// plane, let alone a sphere) is no evidence for it. Each such piece gives its facets away, one at a time, each to the
+/// vote beside it whose surface holds its corners (within that vote's tolerance) and faces most along it: the facing
+/// test is left out, as a chord of a coarse band (a one-row chamfer between two circles) may tilt far from its
+/// surface with every corner on it, and of two surfaces holding the corners the one it faces along takes it. Facets
+/// given away may let those beside them go; a facet no vote beside it takes stays in its own. Returns the
+/// votes, the most evidence first.
+fn undetermined_pieces(mut votes: Vec<Vote>, mesh: &Mesh) -> Vec<Vote> {
+    let tol = mesh.exact();
+    // each loose facet with the vote it came from
+    let mut loose: Vec<(usize, usize)> = Vec::new();
+    for (i, v) in votes.iter_mut().enumerate() {
+        let parts = mesh.parts(&v.support);
+        let (kept, gone): (Vec<Vec<usize>>, Vec<Vec<usize>>) = parts.into_iter().partition(|p| evidence(p, mesh, &v.surface, tol) > 0.0);
+        if gone.is_empty() {
+            continue;
+        }
+        loose.extend(gone.into_iter().flatten().map(|t| (t, i)));
+        v.support = kept.into_iter().flatten().collect();
+        v.support.sort_unstable();
+    }
+    if loose.is_empty() {
+        return votes;
+    }
+    let mut owner = vec![usize::MAX; mesh.count];
+    for (i, v) in votes.iter().enumerate() {
+        for &t in &v.support {
+            if let Some(o) = owner.get_mut(t) {
+                *o = i;
+            }
+        }
+    }
+    loose.sort_unstable();
+    loop {
+        let before = loose.len();
+        loose.retain(|&(t, _)| {
+            let to = mesh.adjacency[t]
+                .iter()
+                .map(|e| owner[e.neighbor])
+                .filter(|&o| o != usize::MAX)
+                .filter(|&o| (0..3).all(|k| votes[o].surface.distance(mesh.corner(t, k)).abs() <= votes[o].tol.max(tol)))
+                .map(|o| (o, dot(mesh.normals[t], votes[o].surface.normal(mesh.centroids[t])).abs()))
+                .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+            let Some((o, _)) = to else { return true };
+            votes[o].support.push(t);
+            owner[t] = o;
+            false
+        });
+        if loose.len() == before {
+            break;
+        }
+    }
+    for (t, i) in loose {
+        votes[i].support.push(t);
+    }
+    for v in votes.iter_mut() {
+        v.support.sort_unstable();
+        v.evidence = evidence(&v.support, mesh, &v.surface, tol);
+    }
+    votes.retain(|v| !v.support.is_empty());
+    votes.sort_by(|a, b| b.evidence.total_cmp(&a.evidence).then(a.support.first().cmp(&b.support.first())));
+    votes
+}
+
+/// The length of the edge facets `t` and `u` share (0 if none).
+fn shared_edge(mesh: &Mesh, t: usize, u: usize) -> f64 {
+    let a: Vec<V3> = (0..3).map(|k| mesh.corner(t, k)).collect();
+    let common: Vec<V3> = (0..3).map(|k| mesh.corner(u, k)).filter(|v| a.contains(v)).collect();
+    match common.as_slice() {
+        [p, q] => norm(sub(*p, *q)),
+        _ => 0.0,
+    }
+}
+
+/// JOINTS KEPT SHORT. A plane vote beside a torus or sphere vote makes a joint, the edges between them, that one face
+/// would not have: a fillet's chord strip the plane took because it was the simplest kind holding those few facets.
+/// For each such pair, longest joint first, the plane's facets with the curved vote's are tried on the curved vote's
+/// own surface, then (a plane smaller than the curved vote: a strip of it) on each kind after the plane (in KINDS order)
+/// fitted near the joint (JOINT_RINGS): the first that holds every
+/// facet of both (within the curved vote's tolerance on its own surface, the mesh's on a new fit) takes them, and the
+/// joint is gone; the outline is shorter by it and no longer anywhere else (the plane's other edges become the curved
+/// vote's). Tolerance decides what may join; the joint, which. Until none joins. Returns the votes, the most evidence
+/// first.
+fn shorten_joints(mut votes: Vec<Vote>, mesh: &Mesh, tol: f64, cos_tol: f64) -> Vec<Vote> {
+    // pairs that did not join, until either changes (by their facets' count: a vote only grows or goes)
+    let mut failed: HashSet<(usize, usize, usize, usize)> = HashSet::new();
+    loop {
+        let mut owner = vec![usize::MAX; mesh.count];
+        for (i, v) in votes.iter().enumerate() {
+            for &t in &v.support {
+                if let Some(o) = owner.get_mut(t) {
+                    *o = i;
+                }
+            }
+        }
+        // the joints between a plane vote and a torus or sphere vote, longest first
+        let mut joints: std::collections::BTreeMap<(usize, usize), f64> = std::collections::BTreeMap::new();
+        for (p, v) in votes.iter().enumerate() {
+            if v.surface.kind() != Kind::Plane {
+                continue;
+            }
+            for &t in &v.support {
+                for e in &mesh.adjacency[t] {
+                    let n = owner[e.neighbor];
+                    if n != usize::MAX && matches!(votes[n].surface.kind(), Kind::Torus | Kind::Sphere) {
+                        *joints.entry((p, n)).or_default() += shared_edge(mesh, t, e.neighbor);
+                    }
+                }
+            }
+        }
+        let mut order: Vec<((usize, usize), f64)> = joints.into_iter().filter(|(_, l)| *l > 0.0).collect();
+        order.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut joined = None;
+        for ((p, n), _) in order {
+            let key = (p, votes[p].support.len(), n, votes[n].support.len());
+            if failed.contains(&key) {
+                continue;
+            }
+            // the plane's facets first: where they are off, that is soon seen
+            let mut all = votes[p].support.clone();
+            all.extend(&votes[n].support);
+            let own = votes[n].surface;
+            let holds_all = |s: &Surface, t: f64| all.iter().all(|&f| holds_facet(f, mesh, s, t, cos_tol));
+            let surface = if holds_all(&own, votes[n].tol) {
+                Some((own, votes[n].tol))
+            } else if votes[p].support.len() >= votes[n].support.len() {
+                // a plane larger than the curved vote beside it is no strip of it
+                None
+            } else {
+                // fitted near the joint (the facets of both within JOINT_RINGS rings of it), then held to all of both
+                let inside: HashSet<usize> = votes[n].support.iter().chain(&votes[p].support).copied().collect();
+                let mut near: Vec<usize> =
+                    votes[p].support.iter().copied().filter(|&t| mesh.adjacency[t].iter().any(|e| owner[e.neighbor] == n)).collect();
+                let mut taken: HashSet<usize> = near.iter().copied().collect();
+                let mut from = 0;
+                for _ in 0..JOINT_RINGS {
+                    let till = near.len();
+                    for i in from..till {
+                        for e in &mesh.adjacency[near[i]] {
+                            if inside.contains(&e.neighbor) && taken.insert(e.neighbor) {
+                                near.push(e.neighbor);
+                            }
+                        }
+                    }
+                    from = till;
+                }
+                near.sort_unstable();
+                KINDS.iter().filter(|&&k| k != Kind::Plane).find_map(|&k| {
+                    let f = fit_region_as(k, &near, mesh)?.surface;
+                    (surface_plausible(&f, mesh) && holds_all(&f, tol)).then_some((f, tol))
+                })
+            };
+            if let Some((s, t)) = surface {
+                joined = Some((p, n, s, t, all));
+                break;
+            }
+            failed.insert(key);
+        }
+        let Some((p, n, s, t, mut all)) = joined else { break };
+        all.sort_unstable();
+        votes[n] = Vote { surface: s, evidence: evidence(&all, mesh, &s, tol), support: all, tol: t };
+        // left empty, not removed: the indices in `failed` stay
+        votes[p].support.clear();
+    }
+    votes.retain(|v| !v.support.is_empty());
+    votes.sort_by(|a, b| b.evidence.total_cmp(&a.evidence).then(a.support.first().cmp(&b.support.first())));
+    votes
+}
+
+/// Each facet kept by the vote with the most evidence that holds it (ties: fewer degrees of freedom, then the one
+/// read first); each vote's evidence counted again on what it kept; the votes left with no facet dropped.
+fn compete(votes: Vec<Vote>, mesh: &Mesh, watch: &Watch) -> Result<Vec<Vote>, Error> {
+    let tol = mesh.exact();
+    // each round, the facets go to the votes by the evidence of what they kept the round before (a vote that wins a
+    // facet but loses the rest of its own to stronger ones has little left to win it with), until nothing moves
+    let mut evidence_now: Vec<f64> = votes.iter().map(|v| v.evidence).collect();
+    let mut owner = vec![usize::MAX; mesh.count];
+    for _ in 0..COMPETE_ROUNDS {
+        watch.check()?;
+        let mut order: Vec<usize> = (0..votes.len()).collect();
+        order.sort_by(|&a, &b| {
+            evidence_now[b].total_cmp(&evidence_now[a]).then(votes[a].surface.kind().dof().cmp(&votes[b].surface.kind().dof())).then(a.cmp(&b))
+        });
+        let mut next = vec![usize::MAX; mesh.count];
+        for &i in &order {
+            for &t in &votes[i].support {
+                if let Some(o) = next.get_mut(t)
+                    && *o == usize::MAX
+                {
+                    *o = i;
+                }
+            }
+        }
+        if next == owner {
+            break;
+        }
+        owner = next;
+        for (i, v) in votes.iter().enumerate() {
+            let kept: Vec<usize> = v.support.iter().copied().filter(|&t| owner.get(t) == Some(&i)).collect();
+            evidence_now[i] = evidence(&kept, mesh, &v.surface, tol);
+        }
+    }
+    let mut out = Vec::new();
+    for (i, mut v) in votes.into_iter().enumerate() {
+        if i % WATCH_EVERY == 0 {
+            watch.check()?;
+        }
+        v.support.retain(|&t| owner.get(t) == Some(&i));
+        if v.support.is_empty() {
+            continue;
+        }
+        v.evidence = evidence(&v.support, mesh, &v.surface, tol);
+        out.push(v);
+    }
+    out.sort_by(|a, b| b.evidence.total_cmp(&a.evidence).then(a.support.first().cmp(&b.support.first())));
+    Ok(out)
+}
+
+/// The facets joined to `seed` (through each other) that `s` holds, `seed`'s held ones among them.
+fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64) -> Vec<usize> {
+    let mut seen: HashSet<usize> = HashSet::new();
+    let mut stack: Vec<usize> = seed.iter().copied().filter(|&t| holds_facet(t, mesh, s, tol, cos_tol) && seen.insert(t)).collect();
+    let mut out = Vec::new();
+    while let Some(t) = stack.pop() {
+        out.push(t);
+        for e in &mesh.adjacency[t] {
+            let u = e.neighbor;
+            if !seen.contains(&u) && !mesh.degenerate[u] && holds_facet(u, mesh, s, tol, cos_tol) {
+                seen.insert(u);
+                stack.push(u);
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Up to the largest patch size of facets round `t`, nearest first, across edges bending up to BEND_MAX, none `held`.
+fn nearest(t: usize, mesh: &Mesh, held: &[bool]) -> Vec<usize> {
+    let mut patch = vec![t];
+    let mut seen = HashSet::from([t]);
+    let mut i = 0;
+    while i < patch.len() && patch.len() < PATCH_SIZES[0] {
+        let f = patch[i];
+        i += 1;
+        for e in &mesh.adjacency[f] {
+            let u = e.neighbor;
+            if e.angle <= BEND_MAX && !mesh.degenerate[u] && !held[u] && seen.insert(u) {
+                patch.push(u);
+            }
+        }
+    }
+    patch
+}
+
+/// Each kind that holds all of `seed`, grown over the facets it holds and fitted again: the one with the most
+/// evidence on what it grew over (a plane at once, when one holds the seed: a nearly flat cylinder would grow past its
+/// edge), then the simplest kind
+/// that holds all it grew over (a torus can stand in for a shallow cone, but the cone is the surface).
+fn best_fit(seed: &[usize], mesh: &Mesh, tol: f64, cos_tol: f64, work: &mut usize) -> Option<(Surface, Vec<usize>)> {
+    let kinds = if seed.len() >= CURVED_SEED { &KINDS[..] } else { &KINDS[..1] };
+    let holds_all = |s: &Surface, tris: &[usize]| surface_plausible(s, mesh) && tris.iter().all(|&t| holds_facet(t, mesh, s, tol, cos_tol));
+    // the kind whose surface describes the most for least (evidence: corners held, against its parameters and radii)
+    let mut best: Option<(Kind, Surface, Vec<usize>, f64)> = None;
+    for &kind in kinds {
+        // one facet: its own plane (no fitter reads one)
+        let fitted = match seed {
+            [t] if kind == Kind::Plane => Some(Surface::Plane { origin: mesh.centroids[*t], normal: mesh.normals[*t] }),
+            _ => {
+                *work += seed.len();
+                fit_region_as(kind, seed, mesh).map(|f| f.surface)
+            }
+        };
+        let Some(s) = fitted.filter(|s| holds_all(s, seed)) else { continue };
+        let support = grow_held(seed, mesh, &s, tol, cos_tol);
+        *work += support.len();
+        let (s, support) = match fit_region_as(kind, &support, mesh).map(|f| f.surface) {
+            Some(s2) if holds_all(&s2, &support) => {
+                let grown = grow_held(&support, mesh, &s2, tol, cos_tol);
+                (s2, grown)
+            }
+            _ => (s, support),
+        };
+        let e = evidence(&support, mesh, &s, tol);
+        if best.as_ref().is_none_or(|b| e > b.3) {
+            best = Some((kind, s, support, e));
+        }
+        if kind == Kind::Plane {
+            break;
+        }
+    }
+    let (kind, s, support, _) = best?;
+    let simpler = kinds.iter().copied().take_while(|&k| k != kind).find_map(|k| {
+        *work += support.len();
+        let f = fit_region_as(k, &support, mesh)?.surface;
+        holds_all(&f, &support).then(|| (f, grow_held(&support, mesh, &f, tol, cos_tol)))
+    });
+    Some(simpler.unwrap_or((s, support)))
+}
+
+/// A vote's own tolerance (see [`surfaces`]): from `tol`, raised while facets going on from `support` lie a
+/// little beyond it, `s` grown and fitted again at each. Returns the surface, its facets and its tolerance.
+fn widen(mut s: Surface, mut support: Vec<usize>, mesh: &Mesh, tol: f64, cos_tol: f64) -> (Surface, Vec<usize>, f64) {
+    let mut own = tol;
+    for _ in 0..ADAPT_ROUNDS {
+        let inside: HashSet<usize> = support.iter().copied().collect();
+        let mut far = 0.0f64;
+        for &f in &support {
+            for e in &mesh.adjacency[f] {
+                let u = e.neighbor;
+                if e.angle > GOES_ON || inside.contains(&u) || mesh.degenerate[u] {
+                    continue;
+                }
+                let d = (0..3).map(|k| s.distance(mesh.corner(u, k)).abs()).fold(0.0f64, f64::max);
+                if d > own && d <= SHORT_REACH * tol {
+                    far = far.max(d);
+                }
+            }
+        }
+        if far == 0.0 {
+            break;
+        }
+        own = (WIDEN_MARGIN * far).min(SHORT_REACH * tol);
+        support = grow_held(&support, mesh, &s, own, cos_tol);
+        if let Some(s2) = fit_region_as(s.kind(), &support, mesh).map(|f| f.surface)
+            && surface_plausible(&s2, mesh)
+            && support.iter().all(|&t| holds_facet(t, mesh, &s2, own, cos_tol))
+        {
+            s = s2;
+            support = grow_held(&support, mesh, &s, own, cos_tol);
+        }
+    }
+    (s, support, own)
+}
+
+/// See [`widen`]: a vote's tolerance is raised to this much above the farthest facet going on from it.
+const WIDEN_MARGIN: f64 = 1.05;
+/// See [`widen`]: facets going on from a vote cross edges bending at most GOES_ON degrees and lie within SHORT_REACH
+/// times the mesh's tolerance; at most ADAPT_ROUNDS raises.
+const GOES_ON: f64 = 1.0;
+const SHORT_REACH: f64 = 2.0;
+const ADAPT_ROUNDS: usize = 2;
+
+/// The facets [`surfaces`] fits in all, per facet of the mesh, before it stops fitting.
+const WORK_PER_FACET: f64 = 8.0;
+
+/// The votes as a painting, to look at and measure as one (the partition a solid built from them would have): each
+/// vote's facets, in their connected parts, a group on its surface; the facets no vote kept, in their parts, groups
+/// with no surface. Then neighbouring groups one surface holds are joined (join.rs), and the outlines smoothed, at
+/// the mesh's tolerance. Nothing is grown or refined.
+pub fn painted(mesh: &Mesh, votes: &[Vote], watch: &Watch) -> Result<Painted, Error> {
+    // each step one of JOINING_STEPS
+    let step = |k: usize| -> Result<(), Error> {
+        watch.check()?;
+        watch.progress(Stage::Joining, k, JOINING_STEPS);
+        Ok(())
+    };
+    step(0)?;
+    let mut p = parts_painted(mesh, votes);
+    step(1)?;
+    let (groups, _) = super::join::join_neighbours(mesh, p.groups, &mut p.owner, watch);
+    p.groups = groups;
+    // join_neighbours stops early once cancelled: what it joined is not all
+    step(2)?;
+    super::smooth::smooth_outlines(mesh, &mut p.groups, &mut p.owner, watch);
+    step(JOINING_STEPS)?;
+    Ok(p)
+}
+
+/// The steps of [`Stage::Joining`] in [`painted`]: the groups made, neighbours on one surface joined, the outlines
+/// smoothed.
+const JOINING_STEPS: usize = 3;
+
+/// The votes' facets, each vote's connected parts a group on its surface, the rest groups with no surface.
+fn parts_painted(mesh: &Mesh, votes: &[Vote]) -> Painted {
+    let mut groups: Vec<Group> = Vec::new();
+    let mut owner = vec![-1i64; mesh.count];
+    for v in votes {
+        for part in mesh.parts(&v.support) {
+            let max_deviation = worst_distance(&part, mesh, &v.surface, f64::INFINITY);
+            let fit = Fit {
+                surface: v.surface,
+                residual: max_deviation,
+                score: f64::INFINITY,
+                axis_cost: f64::INFINITY,
+                start_only: false,
+                rel_residual: f64::INFINITY,
+            };
+            let kind = Some(v.surface.kind());
+            groups.push(Group {
+                tol: Some(v.tol),
+                id: groups.len(),
+                tris: part,
+                painted: kind,
+                kind,
+                fit: Some(fit),
+                max_deviation,
+                typed_by: "vote",
+            });
+        }
+    }
+    for g in &groups {
+        for &t in &g.tris {
+            owner[t] = g.id as i64;
+        }
+    }
+    let left: Vec<usize> = (0..mesh.count).filter(|&t| owner[t] < 0).collect();
+    for part in mesh.parts(&left) {
+        for &t in &part {
+            owner[t] = groups.len() as i64;
+        }
+        groups.push(Group {
+            tol: None,
+            id: groups.len(),
+            tris: part,
+            painted: None,
+            kind: None,
+            fit: None,
+            max_deviation: f64::NAN,
+            typed_by: "vote: none",
+        });
+    }
+    // the facets in no group (those no vote kept are in groups with no surface)
+    let unpainted = owner.iter().filter(|&&o| o < 0).count();
+    Painted { groups, owner, fills: votes.len(), unpainted }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A unit cube's 12 triangles.
+    fn cube() -> Mesh {
+        let v = |i: usize| [(i & 1) as f64, ((i >> 1) & 1) as f64, ((i >> 2) & 1) as f64];
+        let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        let mut pos = Vec::new();
+        for q in quads {
+            for tri in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                for i in tri {
+                    pos.extend(v(i));
+                }
+            }
+        }
+        Mesh::new(pos).unwrap()
+    }
+
+    #[test]
+    fn a_cube_votes_for_six_planes() {
+        let mesh = cube();
+        let votes = surfaces(&mesh, &Watch::none()).unwrap();
+        assert_eq!(votes.len(), 6);
+        assert!(votes.iter().all(|v| v.surface.kind() == Kind::Plane && v.support.len() == 2 && v.evidence > 0.0));
+        let p = painted(&mesh, &votes, &Watch::none()).unwrap();
+        assert_eq!(p.groups.len(), 6);
+        assert!(p.owner.iter().all(|&o| o >= 0));
+    }
+}

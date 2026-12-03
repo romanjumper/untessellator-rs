@@ -3,5 +3,6 @@
 #![forbid(unsafe_code)]
 
 pub mod report;
+pub mod scaffold_viewer;
 pub mod step;
 pub mod stl;

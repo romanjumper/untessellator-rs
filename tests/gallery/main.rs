@@ -1,9 +1,10 @@
-//! Deep CI: auto-paint against the Untessellator Gallery's parts library (the `gallery` submodule), each part scored
+//! Deep CI: the votes' painting against the Untessellator Gallery's parts library (the `gallery` submodule), each part scored
 //! face by face against its original CAD. Run it with `ci/deep-check.sh`, which extracts the parts first; ignored by
 //! a plain `cargo test`.
 //!
 //! The truth comes from each part's original STEP: a triangle belongs to the face whose analytic surface holds all
-//! three of its corners (Onshape's mesher puts every vertex on its face's surface). Faces lying on one surface (two
+//! three of its corners within ON_FACE (Onshape's mesher puts every vertex on its face's surface), or, for a mesh a
+//! little less precise, the nearest neighbour's surface holding them within ON_FACE_GROWN. Faces lying on one surface (two
 //! coplanar faces, a cylinder in two halves) are told apart by connectivity; where the mesh joins them they are
 //! scored as one and counted under `merged`. Scores are those of tests/truth.rs: clean and typed area shares, and
 //! faces found whole. `counts` is 1 when the groups are exactly the original's faces by number and type, the
@@ -23,6 +24,7 @@ mod shared;
 mod step;
 #[path = "../common/timing.rs"]
 mod timing;
+mod votes;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -37,6 +39,10 @@ use untessellator::surface::{Kind, Surface};
 
 /// Corner distance (x the diagonal) within which a triangle lies on a face's surface.
 const ON_FACE: f64 = 1e-5;
+/// A triangle on no face's surface within ON_FACE (a mesh a little less precise than its STEP) goes on the nearest of
+/// its neighbours' surfaces holding all three corners within this (x the diagonal): it would otherwise cut that face
+/// into pieces scored as faces of their own. (The mesher meshes each face on its own: no triangle spans two.)
+const ON_FACE_GROWN: f64 = 1e-4;
 /// Slack for float noise in shares.
 const SHARE_SLACK: f64 = 1e-3;
 
@@ -45,14 +51,13 @@ const SHARE_SLACK: f64 = 1e-3;
 const DEV_FACTOR: f64 = 2.0;
 const DEV_FLOOR: f64 = 1e-7;
 
-const COLUMNS: [&str; 22] = [
+const COLUMNS: [&str; 21] = [
     "triangles",
     "step_faces",
     "faces",
     "merged",
     "labelled",
     "groups",
-    "supergroups",
     "counts",
     "clean",
     "typed",
@@ -85,6 +90,8 @@ struct Truth {
     step_types: BTreeMap<Option<Kind>, usize>,
     /// STEP faces joined to another on the same surface in the mesh, so scored as one.
     merged: usize,
+    /// Every distinct surface of the STEP's faces, those no triangle lies on included.
+    all: Vec<Surface>,
 }
 
 fn root() -> PathBuf {
@@ -96,7 +103,7 @@ fn cache() -> PathBuf {
 }
 
 fn baseline_path() -> PathBuf {
-    root().join("ci/gallery-baseline.tsv")
+    hints::ci_file("gallery-baseline.tsv")
 }
 
 /// Two STEP surfaces are the same surface (to `tol`).
@@ -139,6 +146,7 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
             step_faces: step.faces.len(),
             step_types: BTreeMap::new(),
             merged: 0,
+            all: Vec::new(),
         });
     }
     // the STEP's length unit against the STL's (the files say metres, the meshes are in millimetres): the factor
@@ -190,6 +198,31 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
             }
         }
     }
+    // a triangle on none goes on the nearest of its neighbours' surfaces holding it within ON_FACE_GROWN, until none
+    // does
+    let grown = ON_FACE_GROWN * mesh.diagonal;
+    loop {
+        let mut any = false;
+        for t in 0..mesh.count {
+            if on[t] != usize::MAX {
+                continue;
+            }
+            let mut best = (grown, usize::MAX);
+            for i in mesh.adjacency[t].iter().map(|e| on[e.neighbor]).filter(|&i| i != usize::MAX) {
+                let d = (0..3).map(|c| surfaces[i].0.distance(mesh.corner(t, c)).abs()).fold(0.0f64, f64::max);
+                if d <= best.0 {
+                    best = (d, i);
+                }
+            }
+            if best.1 != usize::MAX {
+                on[t] = best.1;
+                any = true;
+            }
+        }
+        if !any {
+            break;
+        }
+    }
     // a surface's faces are its triangles' connected pieces
     let mut label = vec![usize::MAX; mesh.count];
     let mut kind = Vec::new();
@@ -219,7 +252,8 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
     for (i, (_, n)) in surfaces.iter().enumerate() {
         merged += n.saturating_sub(pieces[i].max(1));
     }
-    Ok(Truth { label, kind, surface, face_types, step_faces: faces.len(), step_types, merged })
+    let all = surfaces.iter().map(|(s, _)| *s).collect();
+    Ok(Truth { label, kind, surface, face_types, step_faces: faces.len(), step_types, merged, all })
 }
 
 /// tests/truth.rs's score over the labelled triangles, plus the gallery's count criterion.
@@ -270,7 +304,6 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     // + 0.0: an empty sum is -0.0
     row.insert("labelled", labelled / total + 0.0);
     row.insert("groups", painted.groups.len() as f64);
-    row.insert("supergroups", painted.supergroups.len() as f64);
     row.insert("counts", if counts { 1.0 } else { 0.0 });
     row.insert("clean", share(clean));
     row.insert("typed", share(typed));
@@ -292,6 +325,7 @@ fn write_page(
     name: &str,
     mesh: &Mesh,
     painted: &Painted,
+    scaffold: Option<&untessellator::scaffold::Scaffold>,
     dev: &untessellator::deviation::Deviation,
     truth: &Truth,
     step_text: &str,
@@ -304,7 +338,13 @@ fn write_page(
     let report = export::report_json(name, mesh, painted, dev, 0.0);
     let glb = export::glb(mesh, painted, dev);
     let cad = export::reference_json(mesh, painted, &reference);
-    let html = export::viewer_html_with(name, &glb, &report, Some(&cad));
+    let html = match scaffold {
+        Some(s) => {
+            let sc = untessellator::scaffold_viewer::scaffold_json(mesh, painted, s);
+            untessellator::scaffold_viewer::scaffold_html(name, &glb, &report, Some(&cad), &sc)
+        }
+        None => export::viewer_html_with(name, &glb, &report, Some(&cad)),
+    };
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     std::fs::write(dir.join(format!("{name}.html")), html).map_err(|e| e.to_string())
 }
@@ -315,7 +355,7 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<
     hints::apply(hints, &name, &mut mesh);
     let text = std::fs::read_to_string(dir.join("original.step")).map_err(|e| e.to_string())?;
     let truth = label(&mesh, &step::parse(&text)?)?;
-    let painted = hints::paint(&mut mesh, recorded);
+    let (painted, scaffold) = hints::paint_full(&mut mesh, recorded);
     // the validator's bugs fail the part (validate.rs)
     let dev = untessellator::deviation::measure(&mesh, &painted);
     let bugs: Vec<String> = untessellator::validate::validate(&mesh, &painted, &dev)
@@ -328,7 +368,7 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<
     }
     // GALLERY_PAGES=<dir>: each part's viewer, with its CAD view (the true faces against the painting)
     if let Some(pages) = std::env::var_os("GALLERY_PAGES") {
-        write_page(Path::new(&pages), &name, &mesh, &painted, &dev, &truth, &text)?;
+        write_page(Path::new(&pages), &name, &mesh, &painted, scaffold.as_ref(), &dev, &truth, &text)?;
     }
     let mut row = score(&mesh, &painted, &truth);
     // deviation (deviation.rs): the farthest corner and RMS x the diagonal, and the area shares by verdict
@@ -422,12 +462,6 @@ fn compare(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &m
             worse.push(line(k) + " (more area doubtful, likely wrong or with no surface)");
         }
     }
-    // more groups recognised as one surface is better
-    if cur["supergroups"] < base["supergroups"] {
-        worse.push(line("supergroups") + " (fewer supergroups)");
-    } else if cur["supergroups"] > base["supergroups"] {
-        notes.push(line("supergroups") + " (more)");
-    }
     if base["groups"] != cur["groups"] {
         notes.push(line("groups"));
     }
@@ -435,7 +469,7 @@ fn compare(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &m
 
 /// The parts a person has reviewed and accepted (ci/reviewed.tsv): the first word of each line, but comments.
 fn reviewed() -> Vec<String> {
-    let text = std::fs::read_to_string(root().join("ci/reviewed.tsv")).unwrap_or_default();
+    let text = std::fs::read_to_string(hints::ci_file("reviewed.tsv")).unwrap_or_default();
     text.lines()
         .map(|l| l.split('#').next().unwrap().trim())
         .filter(|l| !l.is_empty() && !l.starts_with("part\t"))
@@ -504,7 +538,7 @@ fn gallery_against_the_baseline() {
         .filter(|(_, n)| !hints::skipped(&hints, n))
         .collect();
     assert!(!parts.is_empty(), "no parts in {}", dir.display());
-    let timing_path = root().join("ci/gallery-timing.tsv");
+    let timing_path = hints::ci_file("gallery-timing.tsv");
     let recorded = timing::read(&timing_path);
     let base = read_baseline();
     let tolerances = hints::recorded_tolerances(&baseline_path());

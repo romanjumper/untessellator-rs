@@ -3,10 +3,10 @@
 //!
 //! Every corner's distance from its group's surface is measured, divided by the part's diagonal so parts of any size
 //! compare. A group's verdict is its farthest corner's, on the export check's bars: up to PREFLIGHT_DEV (1e-5) it is on
-//! its surface (or the part's tolerance, Mesh::on_rel); up to DOUBT_DEV (1e-3), or twice the tolerance when that is
+//! its surface (or the part's tolerance, Mesh::on_rel, or the group's own when it has one, Group::tol); up to DOUBT_DEV (1e-3), or twice the tolerance when that is
 //! more, doubtful; past that likely wrong. A group with no surface (freeform) has none.
 
-use super::geom::{V3, cmp_f64};
+use super::geom::cmp_f64;
 use super::mesh::{Mesh, exact_key};
 use super::paint::Painted;
 use std::collections::HashSet;
@@ -95,15 +95,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
     let (mut worst_rel, mut sq, mut sq_area) = (0.0f64, 0.0, 0.0);
     for g in &painted.groups {
         let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
-        let freeform = g.freeform.as_ref().and_then(|f| f.surface.as_ref());
-        let distance = |q: V3| -> f64 {
-            match (&g.fit, freeform) {
-                (Some(fit), _) => fit.surface.distance(q).abs(),
-                (None, Some(s)) => s.distance(q),
-                (None, None) => f64::NAN,
-            }
-        };
-        if g.fit.is_none() && freeform.is_none() {
+        let Some(fit) = g.fit else {
             groups.push(GroupDeviation { max: f64::NAN, rms: f64::NAN, p95: f64::NAN, mean: f64::NAN, max_rel: f64::NAN, verdict: Verdict::None });
             share[3] += area;
             continue;
@@ -114,7 +106,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
             let mut tw = 0.0f64;
             for k in 0..3 {
                 let q = mesh.corner(t, k);
-                let mut dist = distance(q);
+                let mut dist = fit.surface.distance(q).abs();
                 if dist.is_nan() {
                     dist = f64::INFINITY; // a NaN distance counts as far
                 }
@@ -138,7 +130,8 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
             p95: d.get(((0.95 * (d.len().max(1) - 1) as f64).round()) as usize).copied().unwrap_or(0.0),
             mean: d.iter().sum::<f64>() / n,
             max_rel: max / diag,
-            verdict: Verdict::of(max / diag, mesh.on_rel),
+            // judged against the tolerance its surface holds it within (a vote's own), never below the mesh's
+            verdict: Verdict::of(max / diag, g.tol.map_or(mesh.on_rel, |t| (t / diag).max(mesh.on_rel))),
         };
         worst_rel = worst_rel.max(gd.max_rel);
         share[match gd.verdict {

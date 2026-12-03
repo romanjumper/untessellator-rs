@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use untessellator_core::deviation::Deviation;
-use untessellator_core::freeform::{Freeform, FreeformKind, FreeformSurface};
 use untessellator_core::geom::*;
 use untessellator_core::mesh::Mesh;
 use untessellator_core::paint::{Group, Painted};
@@ -28,16 +27,6 @@ pub fn type_rgb(kind: Option<Kind>) -> [f64; 3] {
     }
 }
 
-/// Colour of a freeform form (a patch: the freeform colour).
-pub fn freeform_rgb(kind: FreeformKind) -> [f64; 3] {
-    match kind {
-        FreeformKind::Extrusion => [0.55, 0.72, 0.18],
-        FreeformKind::Revolution => [0.35, 0.42, 0.52],
-        FreeformKind::Ruled => [0.72, 0.18, 0.20],
-        FreeformKind::Patch => type_rgb(None),
-    }
-}
-
 fn hsl(h: f64, s: f64, l: f64) -> [f64; 3] {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
@@ -54,8 +43,7 @@ fn hsl(h: f64, s: f64, l: f64) -> [f64; 3] {
 }
 
 pub fn group_name(g: &Group) -> String {
-    let free = g.freeform.as_ref().map_or("Freeform", |f| f.kind.title());
-    let t = g.kind.map_or(free, |k| match k {
+    let t = g.kind.map_or("Freeform", |k| match k {
         Kind::Plane => "Plane",
         Kind::Cylinder => "Cylinder",
         Kind::Cone => "Cone",
@@ -67,7 +55,7 @@ pub fn group_name(g: &Group) -> String {
 
 // ── JSON ────────────────────────────────────────────────────────────────────
 
-fn num(x: f64) -> String {
+pub(crate) fn num(x: f64) -> String {
     if x.is_finite() {
         // 10 significant digits, written as briefly as they allow
         format!("{:.9e}", x).parse::<f64>().map(|v| format!("{v}")).unwrap_or_else(|_| format!("{x}"))
@@ -75,14 +63,14 @@ fn num(x: f64) -> String {
         "null".into()
     }
 }
-fn v3(a: V3) -> String {
+pub(crate) fn v3(a: V3) -> String {
     format!("[{},{},{}]", num(a[0]), num(a[1]), num(a[2]))
 }
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-fn surface_json(s: &Surface) -> String {
+pub(crate) fn surface_json(s: &Surface) -> String {
     match *s {
         Surface::Plane { origin, normal } => {
             format!("{{\"origin\":{},\"normal\":{}}}", v3(origin), v3(normal))
@@ -100,68 +88,17 @@ fn surface_json(s: &Surface) -> String {
     }
 }
 
-/// A freeform group's form and B-spline surface (an extrusion: its direction and length, and its profile's degree,
-/// knots and control points on its start plane, as STEP's SURFACE_OF_LINEAR_EXTRUSION over a
-/// B_SPLINE_CURVE_WITH_KNOTS; a patch: its degree, knots and grid of control points, as B_SPLINE_SURFACE_WITH_KNOTS);
-/// a stub form has no surface.
-fn freeform_json(f: &Freeform) -> String {
-    match &f.surface {
-        None => format!("{{\"kind\":\"{}\",\"surface\":null}}", f.kind.name()),
-        Some(FreeformSurface::Extrusion(e)) => {
-            let knots: Vec<String> = e.profile.knots.iter().map(|&k| num(k)).collect();
-            let points: Vec<String> = (0..e.profile.points.len()).map(|i| v3(e.control_point(i))).collect();
-            format!(
-                "{{\"kind\":\"extrusion\",\"surface\":{{\"direction\":{},\"length\":{},\"degree\":{},\"knots\":[{}],\"controlPoints\":[{}]}}}}",
-                v3(e.direction),
-                num(e.to - e.from),
-                e.profile.degree,
-                knots.join(","),
-                points.join(",")
-            )
-        }
-        Some(FreeformSurface::Ruled(r)) => {
-            let knots: Vec<String> = r.first.knots.iter().map(|&k| num(k)).collect();
-            let rows: Vec<String> = (0..r.first.points.len()).map(|i| format!("[{},{}]", v3(r.first.points[i]), v3(r.second.points[i]))).collect();
-            format!(
-                "{{\"kind\":\"ruled\",\"surface\":{{\"degree\":{},\"knotsU\":[{}],\"knotsV\":[0,0,1,1],\"controlPoints\":[{}]}}}}",
-                r.first.degree,
-                knots.join(","),
-                rows.join(",")
-            )
-        }
-        Some(FreeformSurface::Patch(p)) => {
-            let k = |v: &[f64]| v.iter().map(|&x| num(x)).collect::<Vec<_>>().join(",");
-            let rows: Vec<String> = (0..p.nu)
-                .map(|i| {
-                    let row: Vec<String> = (0..p.nv).map(|j| v3(p.control_point(i, j))).collect();
-                    format!("[{}]", row.join(","))
-                })
-                .collect();
-            format!(
-                "{{\"kind\":\"patch\",\"surface\":{{\"degree\":{},\"knotsU\":[{}],\"knotsV\":[{}],\"controlPoints\":[{}]}}}}",
-                p.degree,
-                k(&p.knots_u),
-                k(&p.knots_v),
-                rows.join(",")
-            )
-        }
-    }
-}
-
 pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, secs: f64) -> String {
     let counts = untessellator_core::paint::type_counts(&painted.groups);
     let mut s = String::new();
     let _ = write!(
         s,
-        "{{\n  \"input\": \"{}\",\n  \"triangles\": {},\n  \"diagonal\": {},\n  \"seconds\": {},\n  \"fills\": {},\n  \"secondOpinions\": {},\n  \"absorbed\": {},\n  \"joined\": {},\n  \"unpainted\": {},\n",
+        "{{\n  \"input\": \"{}\",\n  \"triangles\": {},\n  \"diagonal\": {},\n  \"seconds\": {},\n  \"fills\": {},\n  \"unpainted\": {},\n",
         esc(name),
         mesh.count,
         num(mesh.diagonal),
         num((secs * 1000.0).round() / 1000.0),
         painted.fills,
-        painted.second_opinions,
-        painted.absorbed,
-        painted.joined,
         painted.unpainted
     );
     let _ = writeln!(
@@ -172,8 +109,6 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
     // how smooth the groups' outlines are: total turning, in turns, and their length (the perimeter)
     let o = untessellator_core::smooth::outline(mesh, &painted.owner);
     let _ = writeln!(s, "  \"outline\": {{\"turns\":{},\"perimeter\":{}}},", num(o.turns), num(o.length));
-    let free = untessellator_core::freeform::kind_counts(&painted.groups);
-    let _ = writeln!(s, "  \"freeformKinds\": {{\"extrusion\":{},\"revolution\":{},\"ruled\":{},\"patch\":{}}},", free[0], free[1], free[2], free[3]);
     // the part's deviation: area shares by verdict, its farthest corner and RMS, x the diagonal, and the bars
     let _ = write!(
         s,
@@ -191,7 +126,7 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
         let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
         let _ = writeln!(
             s,
-            "    {{\"id\":{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{},\"supergroup\":{},\"freeform\":{}}}{}",
+            "    {{\"id\":{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{}}}{}",
             g.id,
             esc(&group_name(g)),
             g.kind.map_or("null".to_string(), |k| format!("\"{}\"", k.name())),
@@ -200,25 +135,8 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
             num(area),
             g.fit.map_or("null".to_string(), |f| surface_json(&f.surface)),
             g.fit.map_or("null".to_string(), |f| num(f.residual)),
-            group_deviation_json(&dev.groups[i]),
-            g.supergroup.map_or("null".to_string(), |id| id.to_string()),
-            g.freeform.as_ref().map_or("null".to_string(), freeform_json),
+            group_deviation_json(&dev.groups[i], g.tol),
             if i + 1 < painted.groups.len() { "," } else { "" }
-        );
-    }
-    // groups on one surface, which an export would write once
-    s.push_str("  ],\n  \"supergroups\": [\n");
-    for (i, sg) in painted.supergroups.iter().enumerate() {
-        let members: Vec<String> = sg.members.iter().map(|m| m.to_string()).collect();
-        let _ = writeln!(
-            s,
-            "    {{\"id\":{},\"type\":\"{}\",\"surface\":{},\"maxDeviation\":{},\"members\":[{}]}}{}",
-            sg.id,
-            sg.kind().name(),
-            surface_json(&sg.surface),
-            num(sg.max_deviation),
-            members.join(","),
-            if i + 1 < painted.supergroups.len() { "," } else { "" }
         );
     }
     // the fillet guide: each run of rounds as its spine (guide.rs)
@@ -249,15 +167,17 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
     s
 }
 
-fn group_deviation_json(d: &untessellator_core::deviation::GroupDeviation) -> String {
+/// `tol`: the group's own tolerance (a vote's), written as "tol" only when it has one.
+fn group_deviation_json(d: &untessellator_core::deviation::GroupDeviation, tol: Option<f64>) -> String {
     format!(
-        "{{\"verdict\":\"{}\",\"max\":{},\"rms\":{},\"p95\":{},\"mean\":{},\"maxRel\":{}}}",
+        "{{\"verdict\":\"{}\",\"max\":{},\"rms\":{},\"p95\":{},\"mean\":{},\"maxRel\":{}{}}}",
         d.verdict.name(),
         num(d.max),
         num(d.rms),
         num(d.p95),
         num(d.mean),
-        num(d.max_rel)
+        num(d.max_rel),
+        tol.map_or(String::new(), |t| format!(",\"tol\":{}", num(t)))
     )
 }
 
@@ -274,11 +194,7 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
             let extras = format!(
                 "{{\"group\":{},\"type\":{},\"triangles\":{}}}",
                 g.id,
-                match (g.kind, &g.freeform) {
-                    (Some(k), _) => format!("\"{}\"", k.name()),
-                    (None, Some(f)) => format!("\"{}\"", f.kind.name()),
-                    (None, None) => "null".into(),
-                },
+                g.kind.map_or("null".to_string(), |k| format!("\"{}\"", k.name())),
                 g.tris.len()
             );
             (group_name(g), extras, group_rgb(g.id), g.tris.clone())
@@ -409,8 +325,8 @@ pub fn base64(data: &[u8]) -> String {
     s
 }
 
-/// A page that shows the part, its groups coloured by group, type, fit, deviation or supergroup, and the group (or
-/// supergroup) list with each surface.
+/// A page that shows the part, its groups coloured by group, type, fit or deviation, and the group list with each
+/// surface.
 /// The original CAD's faces, to compare a painting with: each face's surface, each facet's face (usize::MAX on
 /// none), how many faces of each surface type the original has (a B-spline's included), and the original STEP
 /// itself, for the viewer's original CAD view to draw and take apart.
@@ -599,15 +515,39 @@ pub fn viewer_html(title: &str, glb: &[u8], report: &str) -> String {
 
 /// The viewer, with the CAD view when a reference (reference_json) is given.
 pub fn viewer_html_with(title: &str, glb: &[u8], report: &str, reference: Option<&str>) -> String {
+    viewer_html_extra(title, glb, report, reference, &ViewerExtra::default())
+}
+
+/// What another viewer adds to this one (scaffold_viewer.rs): HTML for the view buttons and the panel, and JavaScript
+/// run inside the viewer's module: `vertex_views`, a condition (starting `||`) for views coloured per corner; `attr`,
+/// an expression (ending `: `) choosing their colour attribute; `legend`, statements at the top of drawLegend; and
+/// `script`, before the viewer opens.
+#[derive(Default)]
+pub struct ViewerExtra<'a> {
+    pub buttons: &'a str,
+    pub panel: &'a str,
+    pub vertex_views: &'a str,
+    pub attr: &'a str,
+    pub legend: &'a str,
+    pub script: &'a str,
+}
+
+/// The viewer with `extra` added.
+pub fn viewer_html_extra(title: &str, glb: &[u8], report: &str, reference: Option<&str>, extra: &ViewerExtra) -> String {
     let type_colors: Vec<String> = Kind::ALL
         .iter()
         .map(|&k| Some(k))
         .chain([None])
         .map(|k| (k.map_or("freeform", |k| k.name()), type_rgb(k)))
-        .chain(FreeformKind::ALL.into_iter().map(|k| (k.name(), freeform_rgb(k))))
         .map(|(n, c)| format!("\"{n}\":[{:.3},{:.3},{:.3}]", c[0], c[1], c[2]))
         .collect();
     VIEWER
+        .replace("__X_BUTTONS__", extra.buttons)
+        .replace("__X_PANEL__", extra.panel)
+        .replace("__X_VC__", extra.vertex_views)
+        .replace("__X_ATTR__", extra.attr)
+        .replace("__X_LEGEND__", extra.legend)
+        .replace("__X_SCRIPT__", extra.script)
         .replace("__TITLE__", &esc_html(title))
         .replace("__GLB__", &base64(glb))
         .replace("__REPORT__", &report.replace("</", "<\\/"))
@@ -676,19 +616,19 @@ const VIEWER: &str = r##"<!doctype html>
 </head>
 <body>
 <div class="app">
-  <div id="view"><div class="hint">Drag: orbit about the point under the cursor · Right-drag: pan · Wheel: zoom · Click a face: select its group (its supergroup in that view)</div></div>
+  <div id="view"><div class="hint">Drag: orbit about the point under the cursor · Right-drag: pan · Wheel: zoom · Click a face: select its group</div></div>
   <aside>
     <header>
       <h1>__TITLE__</h1>
       <div class="meta" id="meta"></div>
-      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="super" aria-pressed="false">Supergroups</button><button data-by="cad" aria-pressed="false" hidden>CAD</button><button data-by="original" aria-pressed="false" hidden>Original CAD</button></div>
+      <div class="seg"><button data-by="group" aria-pressed="true">Groups</button><button data-by="type" aria-pressed="false">Type</button><button data-by="fit" aria-pressed="false">Fit</button><button data-by="deviation" aria-pressed="false">Deviation</button><button data-by="surface" aria-pressed="false">Surface</button><button data-by="cad" aria-pressed="false" hidden>CAD</button><button data-by="original" aria-pressed="false" hidden>Original CAD</button>__X_BUTTONS__</div>
       <label class="guide"><input type="checkbox" id="showMesh"> Show mesh, every facet's edges</label>
       <div class="guidebox" id="guide" hidden>
         <label class="guide"><input type="checkbox" id="guideAligned" checked> Fillet guide, aligned <span class="num" id="guideCount"></span></label>
         <label class="guide"><input type="checkbox" id="guideRaw"> Raw spines, as fitted</label>
         <details class="runs"><summary>Runs <span class="num" id="guideFlagged"></span></summary><div id="guideRuns"></div></details>
       </div>
-      <div class="legend" id="legend" hidden></div>
+__X_PANEL__      <div class="legend" id="legend" hidden></div>
     </header>
     <ul id="list"></ul>
   </aside>
@@ -737,21 +677,12 @@ const heat = (level, out) => {
   return out.copy(HEAT_RGB[i]).lerp(HEAT_RGB[i + 1], x - i);
 };
 const verdictOf = new Map(report.groups.map((g) => [g.id, g.deviation.verdict]));
-// supergroups: groups lying on one surface, which an export would write once
-const supers = report.supergroups ?? [];
-const superOf = new Map();
-for (const s of supers) for (const m of s.members) superOf.set(m, s);
-const superColor = (id) => new THREE.Color().setHSL((id * 0.618034 + 0.08) % 1, 0.7, 0.55, THREE.SRGBColorSpace);
-const NOT_SUPER = new THREE.Color('#5a5560');
 const PLURAL = { plane: 'planes', cylinder: 'cylinders', cone: 'cones', sphere: 'spheres', torus: 'tori' };
-const superName = (s) => `One ${s.type} · ${s.members.length} groups`;
 
 const byGroup = new Map();
-// the selection: a group, or a supergroup ({ super: id }) in the supergroup view
+// the selection: a group
 let selected = null, colorBy = 'group';
-const isSuperSel = () => selected !== null && typeof selected === 'object';
-const highlighted = () => colorBy === 'cad' && cadHi ? cadHi : selected === null ? new Set()
-  : isSuperSel() ? new Set(supers[selected.super].members) : new Set([selected]);
+const highlighted = () => colorBy === 'cad' && cadHi ? cadHi : selected === null ? new Set() : new Set([selected]);
 const gltf = await new GLTFLoader().parseAsync(glb, '');
 const root = gltf.scene;
 root.traverse((o) => {
@@ -878,11 +809,89 @@ function colorOf(o) {
   const g = o.userData.group;
   return colorBy === 'type' && t !== 'unpainted' ? typeColor(t)
     : colorBy === 'fit' ? new THREE.Color(VERDICTS[g === null || g === undefined ? 'none' : verdictOf.get(g)][0])
-    : colorBy === 'deviation' || colorBy === 'cad' ? new THREE.Color(0xffffff)
-    : colorBy === 'super' ? (superOf.has(g) ? superColor(superOf.get(g).id) : NOT_SUPER)
+    : colorBy === 'deviation' || colorBy === 'cad'__X_VC__ ? new THREE.Color(0xffffff)
     : o.userData.groupColor;
 }
+// the surface view: the selected group's whole surface, half transparent
+const surfaceShow = new THREE.Group();
+scene.add(surfaceShow);
+const SURFACE_MAT = new THREE.MeshStandardMaterial({ color: 0xffc685, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false, roughness: 0.6 });
+// a grid of nu x nv quads over (u, v) in [0, 1]^2, its points f(u, v)
+function gridGeometry(nu, nv, f) {
+  const pos = [], idx = [];
+  for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) pos.push(...f(i / nu, j / nv).toArray());
+  for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
+    const a = i * (nv + 1) + j, b = a + nv + 1;
+    idx.push(a, b, a + 1, b, b + 1, a + 1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+// two unit vectors across `a`
+function across(a) {
+  const u = new THREE.Vector3().crossVectors(a, Math.abs(a.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0)).normalize();
+  return [u, new THREE.Vector3().crossVectors(a, u)];
+}
+// the part's extent along `a` from `o`: [min, max], a little more
+function spanAlong(o, a) {
+  let lo = Infinity, hi = -Infinity;
+  for (let k = 0; k < 8; k++) {
+    const c = new THREE.Vector3(k & 1 ? box.max.x : box.min.x, k & 2 ? box.max.y : box.min.y, k & 4 ? box.max.z : box.min.z);
+    const t = c.sub(o).dot(a);
+    lo = Math.min(lo, t); hi = Math.max(hi, t);
+  }
+  const pad = 0.05 * (hi - lo);
+  return [lo - pad, hi + pad];
+}
+function surfaceGeometryOf(g) {
+  const s = g.surface;
+  if (!s || !g.type) return null;
+  const V = (x) => new THREE.Vector3(...x);
+  const at = (o, a, u, v, x, y, z) => o.clone().addScaledVector(u, x).addScaledVector(v, y).addScaledVector(a, z);
+  const TAU = 2 * Math.PI;
+  const mid = new THREE.Box3().setFromObject(byGroup.get(g.id) ?? root).getCenter(new THREE.Vector3());
+  if (g.type === 'plane') {
+    const n = V(s.normal).normalize(), [u, v] = across(n);
+    const c = mid.clone().addScaledVector(n, -mid.clone().sub(V(s.origin)).dot(n));
+    return gridGeometry(1, 1, (x, y) => at(c, n, u, v, (x - 0.5) * size, (y - 0.5) * size, 0));
+  }
+  if (g.type === 'cylinder') {
+    const a = V(s.axis).normalize(), [u, v] = across(a), o = V(s.point), [lo, hi] = spanAlong(o, a);
+    return gridGeometry(96, 1, (x, y) => at(o, a, u, v, s.radius * Math.cos(TAU * x), s.radius * Math.sin(TAU * x), lo + (hi - lo) * y));
+  }
+  if (g.type === 'cone') {
+    const a = V(s.axis).normalize(), [u, v] = across(a), o = V(s.apex), tan = Math.tan(THREE.MathUtils.degToRad(s.halfAngleDeg));
+    const [lo, hi] = spanAlong(o, a);
+    // the nappe the group is on, from the apex
+    const side = mid.clone().sub(o).dot(a) >= 0;
+    const t0 = side ? Math.max(0, lo) : Math.min(0, hi), t1 = side ? Math.max(0, hi) : Math.min(0, lo);
+    return gridGeometry(96, 24, (x, y) => { const t = t0 + (t1 - t0) * y, r = Math.abs(t) * tan; return at(o, a, u, v, r * Math.cos(TAU * x), r * Math.sin(TAU * x), t); });
+  }
+  if (g.type === 'sphere') {
+    const o = V(s.center), a = new THREE.Vector3(0, 0, 1), [u, v] = across(a);
+    return gridGeometry(96, 48, (x, y) => { const p = Math.PI * y; return at(o, a, u, v, s.radius * Math.sin(p) * Math.cos(TAU * x), s.radius * Math.sin(p) * Math.sin(TAU * x), s.radius * Math.cos(p)); });
+  }
+  if (g.type === 'torus') {
+    const a = V(s.axis).normalize(), [u, v] = across(a), o = V(s.center), R = s.majorRadius, r = s.minorRadius;
+    return gridGeometry(128, 48, (x, y) => { const w = R + r * Math.cos(TAU * y); return at(o, a, u, v, w * Math.cos(TAU * x), w * Math.sin(TAU * x), r * Math.sin(TAU * y)); });
+  }
+  return null;
+}
+let surfaceOf = null;
+function showSurface() {
+  const want = colorBy === 'surface' && selected !== null ? selected : null;
+  if (want === surfaceOf) return;
+  surfaceOf = want;
+  for (const c of surfaceShow.children) c.geometry.dispose();
+  surfaceShow.clear();
+  const geo = want === null ? null : surfaceGeometryOf(groupById.get(want));
+  if (geo) surfaceShow.add(Object.assign(new THREE.Mesh(geo, SURFACE_MAT), { renderOrder: 5, raycast: () => {} }));
+}
 function paint() {
+  showSurface();
   const hi = highlighted();
   // the original CAD view shows the original STEP instead of the painting
   root.visible = colorBy !== 'original';
@@ -890,14 +899,14 @@ function paint() {
   root.traverse((o) => {
     if (!o.isMesh) return;
     const base = colorOf(o);
-    const vc = colorBy === 'deviation' || colorBy === 'cad';
-    const attr = colorBy === 'cad' ? o.userData.cad : o.userData.heat;
+    const vc = colorBy === 'deviation' || colorBy === 'cad'__X_VC__;
+    const attr = colorBy === 'cad' ? o.userData.cad : __X_ATTR__o.userData.heat;
     if (vc && attr && o.geometry.getAttribute('color') !== attr) o.geometry.setAttribute('color', attr);
     if (o.material.vertexColors !== vc) { o.material.vertexColors = vc; o.material.needsUpdate = true; }
     o.material.color.copy(base);
     o.material.emissive.setHex(hi.has(o.userData.group) ? 0x553311 : 0x000000);
-    // a selected supergroup shows through the rest of the part, which fades to a ghost
-    const ghost = ((colorBy === 'super' && isSuperSel()) || (colorBy === 'cad' && cadHi !== null)) && !hi.has(o.userData.group);
+    // a CAD object looked at shows through the rest of the part, which fades to a ghost
+    const ghost = colorBy === 'cad' && cadHi !== null && !hi.has(o.userData.group);
     if (o.material.transparent !== ghost) { o.material.transparent = ghost; o.material.needsUpdate = true; }
     o.material.opacity = ghost ? 0.12 : 1;
     o.material.depthWrite = !ghost;
@@ -1251,19 +1260,14 @@ function stepLegend() {
 function drawLegend() {
   const d = report.deviation;
   legend.hidden = colorBy === 'group';
-  if (colorBy === 'type') {
-    const fk = report.freeformKinds;
-    const row = (k) => `<span class="sw" style="background:#${typeColor(k).getHexString(THREE.SRGBColorSpace)}"></span><span>${k}</span><span class="num">${report.types[k] ?? fk[k]}</span>`;
+__X_LEGEND__  if (colorBy === 'type') {
+    const row = (k) => `<span class="sw" style="background:#${typeColor(k).getHexString(THREE.SRGBColorSpace)}"></span><span>${k}</span><span class="num">${report.types[k]}</span>`;
     legend.innerHTML = `Each group in its type's colour; number of groups` +
-      `<div class="key">${['plane', 'cylinder', 'cone', 'sphere', 'torus'].map(row).join('')}</div>` +
-      `<div style="margin-top:6px">Freeform, as B-spline surfaces (revolution not fitted yet)</div>` +
-      `<div class="key">${['extrusion', 'revolution', 'ruled', 'patch'].map(row).join('')}</div>`;
-  } else if (colorBy === 'super') {
-    const members = supers.reduce((n, s) => n + s.members.length, 0);
-    legend.innerHTML = supers.length
-      ? `${members} groups lie on ${supers.length} shared surfaces: an export would write each surface once. ` +
-        `Each in its own colour, grey: on a surface of its own. Select one to see its surface and members.`
-      : 'No supergroups: every group has a surface of its own.';
+      `<div class="key">${['plane', 'cylinder', 'cone', 'sphere', 'torus'].map(row).join('')}</div>`;
+  } else if (colorBy === 'surface') {
+    legend.innerHTML = 'Select a group, on the part or in the list: its whole fitted surface is drawn at 50%, a plane ' +
+      'as a square the size of the part, a cylinder or cone across the part along its axis (a cone from its apex), a ' +
+      'sphere or torus whole. A group with no surface has none drawn.';
   } else if (colorBy === 'deviation') {
     const stops = HEAT.stops.map((h, i) => `${h} ${(100 * i / (HEAT.stops.length - 1)).toFixed(0)}%`).join(', ');
     const ticks = HEAT.stops.map((_, i) => `<span>1e${HEAT.from + i}</span>`).join('');
@@ -1312,21 +1316,7 @@ const mm = (x) => round(x, 0.001);
 const describe = (g) => {
   const v = (a) => '(' + a.map(mm).join(', ') + ')';
   const dir = (a) => '(' + a.map((x) => round(x, 1e-6)).join(', ') + ')';
-  if (!g.surface) {
-    const f = g.freeform, d = g.deviation;
-    if (!f || !f.surface) return `${f ? f.kind : 'freeform'}: no B-spline fitted yet (a stub)`;
-    const e = f.surface;
-    if (f.kind === 'ruled') {
-      return `Ruled B-spline surface: lines between two curves of ${e.controlPoints.length} control points (degree ${e.degree})` +
-        (d && d.verdict !== 'none' ? `\n${VERDICTS[d.verdict][1]}: worst ${d.max.toExponential(1)} (${d.maxRel.toExponential(1)} × diagonal)\nRMS ${d.rms.toExponential(1)} · typed by ${g.typedBy}` : '');
-    }
-    if (f.kind === 'patch') {
-      return `B-spline surface: ${e.controlPoints.length} × ${e.controlPoints[0].length} control points (degree ${e.degree})` +
-        (d && d.verdict !== 'none' ? `\n${VERDICTS[d.verdict][1]}: worst ${d.max.toExponential(1)} (${d.maxRel.toExponential(1)} × diagonal)\nRMS ${d.rms.toExponential(1)} · typed by ${g.typedBy}` : '');
-    }
-    return `B-spline extrusion: a profile of ${e.controlPoints.length} control points (degree ${e.degree})\nswept along ${dir(e.direction)} over ${mm(e.length)}` +
-      (d && d.verdict !== 'none' ? `\n${VERDICTS[d.verdict][1]}: worst ${d.max.toExponential(1)} (${d.maxRel.toExponential(1)} × diagonal)\nRMS ${d.rms.toExponential(1)} · typed by ${g.typedBy}` : '');
-  }
+  if (!g.surface) return 'no surface';
   const s = g.surface;
   const lines = { plane: () => `normal ${dir(s.normal)}\norigin ${v(s.origin)}`,
     cylinder: () => `radius ${mm(s.radius)}\naxis ${dir(s.axis)} through ${v(s.point)}`,
@@ -1335,29 +1325,15 @@ const describe = (g) => {
     torus: () => `radii ${mm(s.majorRadius)} / ${mm(s.minorRadius)}\ncentre ${v(s.center)}, axis ${dir(s.axis)}` };
   const d = g.deviation;
   if (!d) return lines[g.type]();
-  const sg = superOf.get(g.id);
   return lines[g.type]() + `\n${VERDICTS[d.verdict][1]}: worst ${d.max.toExponential(1)} (${d.maxRel.toExponential(1)} × diagonal)` +
-    `\nRMS ${d.rms.toExponential(1)} · p95 ${d.p95.toExponential(1)} · mean ${d.mean.toExponential(1)} · typed by ${g.typedBy}` +
-    (sg ? `\nsupergroup ${sg.id}: on one ${sg.type} with ${sg.members.length - 1} other group${sg.members.length > 2 ? 's' : ''}` : '');
+    `\nRMS ${d.rms.toExponential(1)} · p95 ${d.p95.toExponential(1)} · mean ${d.mean.toExponential(1)} · typed by ${g.typedBy}`;
 };
 const groupById = new Map(report.groups.map((g) => [g.id, g]));
-const describeSuper = (s) => {
-  const tris = s.members.reduce((n, m) => n + groupById.get(m).triangles, 0);
-  const types = {};
-  for (const m of s.members) { const t = groupById.get(m).type ?? 'freeform'; types[t] = (types[t] ?? 0) + 1; }
-  const painted = Object.entries(types).map(([t, n]) => `${n} ${n === 1 ? t : PLURAL[t] ?? t}`).join(', ');
-  const names = s.members.map((m) => groupById.get(m).name);
-  const surface = describe({ surface: s.surface, type: s.type, deviation: null }).split('\n').slice(0, 2).join('\n');
-  return `${surface}\nevery member within ${s.maxDeviation.toExponential(1)} (${(s.maxDeviation / report.diagonal).toExponential(1)} × diagonal)` +
-    `\n${tris.toLocaleString()} triangles; painted as ${painted}` +
-    `\nmembers: ${names.length > 12 ? names.slice(0, 12).join(', ') + `, … (${names.length})` : names.join(', ')}`;
-};
 
 const list = document.getElementById('list');
 const t = report.types;
 document.getElementById('meta').textContent =
   `${report.triangles.toLocaleString()} triangles · ${report.groups.length} groups · ${t.plane} planes, ${t.cylinder} cylinders, ${t.cone} cones, ${t.sphere} spheres, ${t.torus} tori, ${t.freeform} freeform` +
-  (t.freeform ? ` (${report.freeformKinds.extrusion} extrusions, ${report.freeformKinds.patch} patches)` : '') +
   (report.unpainted ? ` · ${report.unpainted} unpainted` : '');
 function groupRows() {
   for (const g of report.groups) {
@@ -1370,48 +1346,23 @@ function groupRows() {
     list.append(li);
   }
 }
-function superRows() {
-  for (const s of supers) {
-    const li = document.createElement('li');
-    li.dataset.super = s.id;
-    li.innerHTML = `<span class="sw" style="background:#${superColor(s.id).getHexString(THREE.SRGBColorSpace)}"></span><span>${superName(s)}</span><span class="num">${s.members.length}</span><span class="detail"></span>`;
-    li.querySelector('.detail').textContent = describeSuper(s);
-    li.addEventListener('click', () => select(isSuperSel() && selected.super === s.id ? null : { super: s.id }));
-    list.append(li);
-  }
-}
-let listOf = null;
-function buildList() {
-  const want = colorBy === 'super' ? 'super' : 'group';
-  if (listOf === want) return;
-  listOf = want;
-  list.replaceChildren();
-  (want === 'super' ? superRows : groupRows)();
-}
-buildList();
+groupRows();
 buildCadItems();
 function select(id) {
   selected = id;
   // a group picked on the part or in the list leaves the CAD object being looked at
   if (id !== null) { cadHi = null; cadIndex = -1; cadMark(); }
   for (const li of list.children) {
-    li.classList.toggle('on', isSuperSel() ? Number(li.dataset.super) === selected.super : li.dataset.group !== undefined && Number(li.dataset.group) === id);
+    li.classList.toggle('on', li.dataset.group !== undefined && Number(li.dataset.group) === id);
   }
   list.querySelector('li.on')?.scrollIntoView({ block: 'nearest' });
   paint();
 }
 for (const b of document.querySelectorAll('.seg button')) {
   b.addEventListener('click', () => {
-    const was = colorBy;
     colorBy = b.dataset.by;
     for (const o of document.querySelectorAll('.seg button')) o.setAttribute('aria-pressed', String(o === b));
     drawLegend();
-    buildList();
-    // a group selection becomes its supergroup's in the supergroup view, and back
-    if ((was === 'super') !== (colorBy === 'super')) {
-      if (colorBy === 'super') select(selected !== null && superOf.has(selected) ? { super: superOf.get(selected).id } : null);
-      else select(isSuperSel() ? supers[selected.super].members[0] : selected);
-    }
     paint();
   });
 }
@@ -1477,12 +1428,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     if (step) stepPick(!f || f.index === stepHi ? null : f.index, false);
     return;
   }
-  if (colorBy === 'super') {
-    const sg = id === undefined || id === null ? null : superOf.get(id);
-    select(!sg || (isSuperSel() && selected.super === sg.id) ? null : { super: sg.id });
-  } else {
-    select(id === undefined || id === null || id === selected ? null : id);
-  }
+  select(id === undefined || id === null || id === selected ? null : id);
 });
 function resize() {
   const w = view.clientWidth, h = view.clientHeight;
@@ -1490,7 +1436,7 @@ function resize() {
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
 }
-// open in a mode by URL: viewer.html#deviation, #fit, #type, #super, #cad, #original (#original/face=N: face N picked)
+__X_SCRIPT__// open in a mode by URL: viewer.html#deviation, #fit, #type, #surface, #cad, #original (#original/face=N: face N picked)
 document.querySelector(`.seg button[data-by="${location.hash.slice(1).split('/')[0]}"]`)?.click();
 new ResizeObserver(resize).observe(view);
 resize();

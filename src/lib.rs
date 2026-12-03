@@ -7,6 +7,7 @@
 
 pub use untessellator_core::*;
 pub use untessellator_export::report as export;
+pub use untessellator_export::scaffold_viewer;
 pub use untessellator_export::step;
 pub use untessellator_export::stl;
 pub use untessellator_solidcraft as solidcraft;

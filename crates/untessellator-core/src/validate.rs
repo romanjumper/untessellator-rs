@@ -4,22 +4,20 @@
 //!
 //! Bugs:
 //! - `owner`: a facet's owner and its group's facet list disagree, or a facet is in two groups.
-//! - `same-surface-edge`: two groups of one supergroup share an edge. They lie on one surface and touch, so they are
-//!   one face: joining them was missed.
 //!
 //! Warnings:
 //! - `unpainted`: facets in no group.
 //! - `split`: a group in pieces that share no edge (a CAD face is one piece).
 //! - `sliver`: a group of at most SLIVER facets.
-//! - `same-surface-neighbour`: two touching groups, not one supergroup, where one's surface holds the other within
-//!   the tolerance (Mesh::exact): probably one face.
+//! - `same-surface-neighbour`: two touching groups where one's surface holds the other within the tolerance
+//!   (Mesh::exact): probably one face.
 //! - `likely-wrong`: a group further than DOUBT_DEV x the diagonal from its surface, or twice the tolerance when
 //!   that is more (deviation::doubt_rel).
 
 use super::deviation::{Deviation, Verdict};
 use super::mesh::Mesh;
+use super::on_surface::holds;
 use super::paint::Painted;
-use super::supergroup::holds;
 use std::collections::BTreeMap;
 
 /// Groups of at most this many facets are slivers.
@@ -88,29 +86,15 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
     let tol = mesh.exact();
     for (&(a, b), &(edges, steepest)) in &touch {
         let (ga, gb) = (&p.groups[a], &p.groups[b]);
-        match (ga.supergroup, gb.supergroup) {
-            (Some(x), Some(y)) if x == y => issue(
-                Severity::Bug,
-                "same-surface-edge",
+        let on =
+            |g: &super::paint::Group, h: &super::paint::Group| g.fit.is_some_and(|f| g.max_deviation <= tol && holds(&h.tris, mesh, &f.surface, tol));
+        if on(ga, gb) || on(gb, ga) {
+            issue(
+                Severity::Warning,
+                "same-surface-neighbour",
                 vec![a, b],
-                format!(
-                    "groups {a} and {b} of supergroup {x} ({}) share {edges} edges (steepest {steepest:.1} deg): one surface, one face",
-                    p.supergroups[x].kind().name()
-                ),
-            ),
-            _ => {
-                let on = |g: &super::paint::Group, h: &super::paint::Group| {
-                    g.fit.is_some_and(|f| g.max_deviation <= tol && holds(&h.tris, mesh, &f.surface, tol))
-                };
-                if on(ga, gb) || on(gb, ga) {
-                    issue(
-                        Severity::Warning,
-                        "same-surface-neighbour",
-                        vec![a, b],
-                        format!("groups {a} and {b} share {edges} edges (steepest {steepest:.1} deg) and one surface holds both exactly"),
-                    );
-                }
-            }
+                format!("groups {a} and {b} share {edges} edges (steepest {steepest:.1} deg) and one surface holds both exactly"),
+            );
         }
     }
 

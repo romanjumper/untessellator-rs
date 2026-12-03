@@ -1,4 +1,4 @@
-//! untessellator: auto-paint an STL into face groups and fit each an analytic surface.
+//! untessellator: paint an STL into face groups by the surfaces its facets vote for, each on an analytic surface.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use untessellator::solidcraft::bodies;
 use untessellator::watch::{Error, Stage, Watch};
-use untessellator::{deviation, export, mesh::Mesh, paint, precision, solidcraft, stl};
+use untessellator::{deviation, export, mesh::Mesh, scaffold_viewer, solidcraft, stl, vote};
 
 /// SIGINT, SIGTERM and SIGHUP received: the first cancels the painting (it stops at its next check and the run ends
 /// with CANCELLED), a second ends the process at once.
@@ -15,13 +15,14 @@ static SIGNALS: AtomicUsize = AtomicUsize::new(0);
 const CANCELLED: u8 = 130;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>|auto] [--freeform <kinds>] [--solid] [--threads <n>] [--no-html]
-                     [-q]
+Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--solid] [--threads <n>] [--no-html] [-q]
 
-Auto-paints the mesh into face groups (planes, cylinders, cones, spheres, tori; the rest freeform) and writes:
+Paints the mesh into face groups by the surfaces its facets vote for (planes, cylinders, cones, spheres, tori;
+the rest no surface), each vote widening its own tolerance up to twice --tol where its face goes on just past it,
+and writes:
   <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
   <dir>/<name>.json   every group's type, surface parameters and fit quality
-  <dir>/<name>.html   a self-contained viewer of both (open it in a browser)
+  <dir>/<name>.html   a self-contained viewer of both, the votes drawn over the part (open it in a browser)
 
 Options:
   -o, --out <dir>   where to write (default: the input's directory)
@@ -29,14 +30,6 @@ Options:
                     1e-5 x the part's diagonal. Raise it for a part whose mesh is known to be that coarse: groups
                     within it join, and are counted on their surface. At most 1e-2 x the diagonal; past 1e-3
                     (a scan, a very coarse mesh) a group is likely wrong only past twice the tolerance.
-                    auto: paint, then again at the precision the mesh's slivers show (small groups lying a few
-                    micrometres off a neighbour's surface, as a coarse mesher leaves them), keeping that paint only
-                    when its outline is better; costs a second pass on a part that has such slivers.
-  --freeform <kinds>
-                    the freeform forms a face no primitive holds may take, comma-separated: extrusion (a profile
-                    swept along a direction), revolution, ruled (lines between two curves), patch (a B-spline
-                    surface), or all. Default none: every face is a primitive or has no surface, so freeform
-                    surfaces never stand in for primitives on a part that has none.
   --solid           also write <dir>/<name>.step, the part as a solid: each group on its surface a face, its edges
                     where the surfaces meet (facets with no trusted surface stay planar facets), and, when
                     solidcraft-cli is found (on the PATH, or $SOLIDCRAFT_CLI), build it there into <dir>/<name>.sc
@@ -56,9 +49,8 @@ fn main() -> ExitCode {
         })
         .collect();
     let (mut input, mut out_dir, mut html, mut quiet, mut solid) = (None::<PathBuf>, None::<PathBuf>, true, false, false);
-    let (mut tol, mut auto_tol): (Option<f64>, bool) = (None, false);
+    let mut tol: Option<f64> = None;
     let mut threads: Option<usize> = None;
-    let mut freeform = untessellator::freeform::FreeformKinds::NONE;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -76,11 +68,10 @@ fn main() -> ExitCode {
             }
             "--tol" => {
                 i += 1;
-                match args.get(i).map(|v| (v.as_str(), v.parse::<f64>().ok())) {
-                    Some(("auto", _)) => auto_tol = true,
-                    Some((_, Some(v))) if v > 0.0 => tol = Some(v),
+                match args.get(i).and_then(|v| v.parse::<f64>().ok()) {
+                    Some(v) if v > 0.0 => tol = Some(v),
                     _ => {
-                        eprint!("--tol needs a positive length in model units, or auto\n\n{USAGE}");
+                        eprint!("--tol needs a positive length in model units\n\n{USAGE}");
                         return ExitCode::from(2);
                     }
                 }
@@ -91,20 +82,6 @@ fn main() -> ExitCode {
                     Some(n) if n > 0 => threads = Some(n),
                     _ => {
                         eprint!("--threads needs a positive whole number\n\n{USAGE}");
-                        return ExitCode::from(2);
-                    }
-                }
-            }
-            "--freeform" => {
-                i += 1;
-                match args
-                    .get(i)
-                    .ok_or_else(|| "--freeform needs a list of kinds".to_string())
-                    .and_then(|v| untessellator::freeform::FreeformKinds::parse(v))
-                {
-                    Ok(k) => freeform = k,
-                    Err(e) => {
-                        eprint!("{e}\n\n{USAGE}");
                         return ExitCode::from(2);
                     }
                 }
@@ -140,7 +117,7 @@ fn main() -> ExitCode {
             std::process::exit(i32::from(CANCELLED));
         }
     });
-    let work = || run(&input, out_dir.as_deref(), tol, auto_tol, freeform, html, solid, quiet);
+    let work = || run(&input, out_dir.as_deref(), tol, html, solid, quiet);
     // the painting runs on the pool it is called in: one of --threads threads, else rayon's global pool
     let result = match threads {
         Some(n) => match rayon::ThreadPoolBuilder::new().num_threads(n).build() {
@@ -162,16 +139,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(
-    input: &Path,
-    out_dir: Option<&Path>,
-    tol: Option<f64>,
-    auto_tol: bool,
-    freeform: untessellator::freeform::FreeformKinds,
-    html: bool,
-    solid: bool,
-    quiet: bool,
-) -> Result<(), String> {
+fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, html: bool, solid: bool, quiet: bool) -> Result<(), String> {
     let started = Instant::now();
     let positions = stl::load(input)?;
     if positions.is_empty() {
@@ -181,16 +149,8 @@ fn run(
     if let Some(t) = tol {
         mesh.set_tolerance(t)?;
     }
-    mesh.freeform = freeform;
     if !quiet {
-        eprintln!(
-            "{}: {} triangles, tolerance {:.3e} ({:.1e} x the diagonal), freeform {}",
-            input.display(),
-            mesh.count,
-            mesh.exact(),
-            mesh.on_rel,
-            mesh.freeform
-        );
+        eprintln!("{}: {} triangles, tolerance {:.3e} ({:.1e} x the diagonal)", input.display(), mesh.count, mesh.exact(), mesh.on_rel);
     }
     // the watch: cancelled by a signal; its progress, by stage, on a terminal at most twice a second
     let last = Mutex::new(Instant::now());
@@ -205,25 +165,17 @@ fn run(
                 Stage::Joining => "joining",
                 Stage::Building => "building the solid",
             };
-            eprint!("\r\x1b[Kauto-paint: {what} {:>5.1}% ({done} of {of})", 100.0 * done as f64 / of.max(1) as f64);
+            eprint!("\r\x1b[Kvotes: {what} {:>5.1}% ({done} of {of})", 100.0 * done as f64 / of.max(1) as f64);
             *last = Instant::now();
         }
     };
     let watch = Watch::new(&cancelled, &progress);
     let why = |e: Error| e.to_string();
-    let (painted, raised) = if auto_tol {
-        precision::auto_paint_calibrated_watched(&mut mesh, &watch).map_err(why)?
-    } else {
-        (paint::auto_paint_watched(&mesh, &watch).map_err(why)?, None)
-    };
+    let votes = vote::surfaces(&mesh, &watch).map_err(why)?;
+    let painted = vote::painted(&mesh, &votes, &watch).map_err(why)?;
     let secs = started.elapsed().as_secs_f64();
     if !quiet && tty {
         eprint!("\r\x1b[K");
-    }
-    // --tol auto: the tolerance it painted with, always (also with -q: it is what was asked for)
-    if auto_tol {
-        let why = if raised.is_some() { "raised: the mesh's slivers show it is that coarse" } else { "kept: no slivers call for more" };
-        eprintln!("{}: tolerance {:.3e} ({:.2e} x the diagonal), {why}", input.display(), mesh.exact(), mesh.on_rel);
     }
 
     let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("part");
@@ -240,7 +192,9 @@ fn run(
     };
     let mut written = vec![write("glb", &glb)?, write("json", report.as_bytes())?];
     if html {
-        written.push(write("html", export::viewer_html(name, &glb, &report).as_bytes())?);
+        let helpers = scaffold_viewer::votes_scaffold(&mesh, &painted, &votes, &[]);
+        let sc = scaffold_viewer::scaffold_json(&mesh, &painted, &helpers);
+        written.push(write("html", scaffold_viewer::scaffold_html(name, &glb, &report, None, &sc).as_bytes())?);
     }
     // the solid: an error (an open mesh) is reported after the rest is written, and fails the run
     let mut built = None;
@@ -264,26 +218,17 @@ fn run(
     if !quiet {
         let counts = untessellator::paint::type_counts(&painted.groups);
         eprintln!(
-            "{} groups in {:.2} s: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} freeform ({}){}",
+            "{} groups in {:.2} s from {} votes: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} with no surface{}",
             painted.groups.len(),
             secs,
+            votes.len(),
             counts[0],
             counts[1],
             counts[2],
             counts[3],
             counts[4],
             counts[5],
-            {
-                let f = untessellator::freeform::kind_counts(&painted.groups);
-                format!("{} extrusions, {} revolutions, {} ruled, {} patches", f[0], f[1], f[2], f[3])
-            },
             if painted.unpainted > 0 { format!("; {} triangles unpainted", painted.unpainted) } else { String::new() }
-        );
-        eprintln!(
-            "{} supergroups: {} groups on {} shared surfaces",
-            painted.supergroups.len(),
-            painted.supergroups.iter().map(|s| s.members.len()).sum::<usize>(),
-            painted.supergroups.len()
         );
         eprintln!(
             "deviation (x diagonal): worst {:.1e}, RMS {:.1e}; area on its surface {:.1}%, doubtful {:.1}%, likely wrong {:.1}%, no surface {:.1}%",

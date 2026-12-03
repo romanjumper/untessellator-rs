@@ -3,7 +3,7 @@
 # from <commit> and as built from the working tree, and the files compared byte for byte (the report's "seconds"
 # aside), with the CPU each took. The parts: testdata/*.stl, the extended set (stls_collection/unannotated/) and
 # the gallery's parts as ci/deep-check.sh extracts them (target/gallery; run that once first), each with its hints
-# (ci/hints.tsv: tol=, freeform=; skipped parts left out). One thread per part, as many parts at once as cores.
+# (ci/hints.tsv: tol=; skipped parts left out). One thread per part, as many parts at once as cores.
 #
 #   ci/equivalence.sh HEAD          the working tree against the last commit
 #   ci/equivalence.sh 7a5ec66       ... against any commit
@@ -32,7 +32,7 @@ git worktree remove --force "$tree"
 step "the parts"
 hint() { # the CLI flags a part's hints give
   awk -F'\t' -v p="$1" '$1 == p { sub(/#.*/, "", $2); print $2 }' ci/hints.tsv |
-    tr ' ' '\n' | sed -n -e 's/^tol=\(.*\)/--tol \1/p' -e 's/^freeform=\(.*\)/--freeform \1/p' | tr '\n' ' '
+    tr ' ' '\n' | sed -n -e 's/^tol=\(.*\)/--tol \1/p' | tr '\n' ' '
 }
 skipped() { awk -F'\t' -v p="$1" '$1 == p { sub(/#.*/, "", $2); print $2 }' ci/hints.tsv | grep -qw skip; }
 list="$out/parts.txt"

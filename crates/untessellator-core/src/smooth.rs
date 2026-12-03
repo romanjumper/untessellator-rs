@@ -224,7 +224,7 @@ pub(crate) const WATCH_EVERY: usize = 4096;
 /// boundary edges), and the group it leaves stays connected and not empty. Repeats until no
 /// move helps. The groups' deviations are refitted on their own surfaces; returns how many facets moved.
 pub fn smooth_outlines(mesh: &Mesh, groups: &mut [super::paint::Group], owner: &mut [i64], watch: &super::watch::Watch) -> usize {
-    use super::supergroup::{fit_on, holds};
+    use super::on_surface::{fit_on, holds};
     let topo = Topo::new(mesh);
     let exact = mesh.exact();
     let mut size: Vec<usize> = groups.iter().map(|g| g.tris.len()).collect();

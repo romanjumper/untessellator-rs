@@ -1,7 +1,7 @@
-//! Untessellator's geometry in Rust, math only (no files, no processes): auto-paint a triangle mesh into face groups,
-//! fit each group an analytic surface (plane, cylinder, cone, sphere, torus) or a freeform one, and rebuild the part
-//! as a solid ([`reconstruct`] does all of it for a mesh given as points and triangles). A port of the studio's JavaScript (js/meshCore.js, js/gaussMap.js, js/regionGrow.js, js/autoPaint.js,
-//! js/paintCore.js) without its learned models.
+//! Untessellator's geometry in Rust, math only (no files, no processes): paint a triangle mesh into face groups by
+//! the surfaces its facets vote for (vote.rs), each group on an analytic surface (plane, cylinder, cone, sphere,
+//! torus), and rebuild the part as a solid ([`reconstruct`] does all of it for a mesh given as points and triangles).
+//! Its fitters and mesh model are a port of the studio's JavaScript (js/meshCore.js, js/gaussMap.js, js/regionGrow.js).
 //!
 //! It never panics on purpose: no unwrap, expect, panic, assert or unreachable outside the tests; what can fail
 //! returns its error to the caller (`reconstruct`, `Mesh::new`, `brep::build`, `Mesh::set_tolerance`). `ci/check.sh` enforces it
@@ -29,15 +29,16 @@ pub mod freeform;
 pub mod geom;
 pub mod grow;
 pub mod guide;
+pub mod join;
 pub mod mesh;
+pub mod on_surface;
 pub mod paint;
 mod par;
-pub mod precision;
-pub mod refine;
+pub mod scaffold;
 pub mod smooth;
-pub mod supergroup;
 pub mod surface;
 pub mod validate;
+pub mod vote;
 pub mod watch;
 
 /// What [`reconstruct`] made of a mesh: the part as faces on fitted surfaces, with their edges and
@@ -48,8 +49,8 @@ pub struct Reconstruction {
     pub tolerance: f64,
 }
 
-/// `triangles` over `positions` (mm) painted into face groups, each fitted a plane, cylinder,
-/// cone, sphere or torus that holds its vertices within `tolerance` (or, for a fit that is only
+/// `triangles` over `positions` (mm) painted into face groups by the votes (vote.rs), each on a plane, cylinder,
+/// cone, sphere or torus that holds its vertices within `tolerance` (or a vote's own, up to twice it) (or, for a fit that is only
 /// doubtful, within the doubt band of [`deviation`]), and described as one closed solid on those
 /// surfaces. Freeform forms are not fitted: a face no primitive holds stays the mesh's planar
 /// facets. The tolerance is kept at most 1e-2 of the mesh's diagonal (beyond that a surface holds
@@ -99,7 +100,8 @@ pub fn reconstruct_watched(
     }
     mesh.set_tolerance(tolerance.min(deviation::MAX_TOL * mesh.diagonal))?;
     mesh.freeform = freeform::FreeformKinds::NONE;
-    let painted = paint::auto_paint_watched(&mesh, watch)?;
+    let votes = vote::surfaces(&mesh, watch)?;
+    let painted = vote::painted(&mesh, &votes, watch)?;
     let brep = brep::build_watched(&mesh, &painted, watch)?;
     if brep.bodies != 1 {
         return Err(format!("the mesh is {} separate bodies: reconstruct rebuilds one", brep.bodies).into());

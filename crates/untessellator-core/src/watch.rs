@@ -15,11 +15,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// What the work is doing, in the order it does it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stage {
-    /// Facets painted into groups, of the mesh's facets.
+    /// Facets seeding votes (vote.rs), of the mesh's facets.
     Painting,
-    /// Groups typed and fitted a surface, of the groups painted.
+    /// The votes' competition and the passes after it, of all those passes.
     Fitting,
-    /// The passes joining, refining and checking groups (supergroups among them), of all the passes.
+    /// The votes made groups and their outlines smoothed, of those steps.
     Joining,
     /// The steps building the solid's faces, edges and vertices, of all the steps.
     Building,

@@ -29,7 +29,7 @@ const PARTS: [&str; 8] = [
 ];
 
 /// Columns of ci/baseline.tsv after the part name.
-const COLUMNS: [&str; 24] = [
+const COLUMNS: [&str; 23] = [
     "triangles",
     "groups",
     "plane",
@@ -39,7 +39,6 @@ const COLUMNS: [&str; 24] = [
     "torus",
     "freeform",
     "unpainted",
-    "supergroups",
     "worst_rel",
     "rms_rel",
     "on",
@@ -78,7 +77,6 @@ fn measure(name: &str, path: &Path, recorded: Option<f64>) -> (Row, Mesh, Painte
         row.insert(k, counts[i] as f64);
     }
     row.insert("unpainted", painted.unpainted as f64);
-    row.insert("supergroups", painted.supergroups.len() as f64);
     row.insert("tol_rel", mesh.on_rel);
     row.insert("worst_rel", dev.worst_rel);
     row.insert("rms_rel", dev.rms_rel);
@@ -134,27 +132,6 @@ fn check_outputs(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation) ->
     if owned.iter().any(|&c| c > 1) {
         bad.push(format!("{name}: a triangle is in two groups"));
     }
-    let mut in_super = vec![None; painted.groups.len()];
-    for (i, s) in painted.supergroups.iter().enumerate() {
-        if s.id != i || s.members.len() < 2 || !s.members.windows(2).all(|w| w[0] < w[1]) {
-            bad.push(format!("{name}: supergroup {i} is malformed"));
-        }
-        for &m in &s.members {
-            if m >= painted.groups.len() || in_super[m].replace(i).is_some() {
-                bad.push(format!("{name}: supergroup {i} member {m} is missing or shared"));
-                continue;
-            }
-            // the shared surface holds every member's vertices
-            let tol = s.max_deviation * (1.0 + 1e-9) + 1e-12 * mesh.diagonal;
-            let tris = &painted.groups[m].tris;
-            if tris.iter().any(|&t| (0..3).any(|k| s.surface.distance(mesh.corner(t, k)).abs() > tol)) {
-                bad.push(format!("{name}: supergroup {i} does not hold member {m}"));
-            }
-        }
-    }
-    if painted.groups.iter().zip(&in_super).any(|(g, s)| g.supergroup != *s) {
-        bad.push(format!("{name}: groups' supergroups disagree with the supergroups"));
-    }
     if dev.levels.len() != mesh.count * 3 || dev.groups.len() != painted.groups.len() {
         bad.push(format!("{name}: deviation sizes do not match the mesh"));
     }
@@ -185,7 +162,7 @@ fn root() -> PathBuf {
 }
 
 fn baseline_path() -> PathBuf {
-    root().join("ci/baseline.tsv")
+    hints::ci_file("baseline.tsv")
 }
 
 fn read_baseline(path: &Path) -> BTreeMap<String, Row> {
@@ -243,10 +220,6 @@ fn compare(name: &str, base: &Row, cur: &Row) -> Vec<String> {
             flag(k, "the truth changed");
         }
     }
-    // more sets of groups found on one surface is better
-    if cur["supergroups"] < base["supergroups"] {
-        flag("supergroups", "fewer supergroups");
-    }
     if cur["whole"] < base["whole"] {
         flag("whole", "fewer faces found whole");
     }
@@ -257,7 +230,7 @@ fn compare(name: &str, base: &Row, cur: &Row) -> Vec<String> {
 fn no_regression_against_the_baseline() {
     let mut rows = Vec::new();
     let mut problems = Vec::new();
-    let timing_path = root().join("ci/timing.tsv");
+    let timing_path = hints::ci_file("timing.tsv");
     let recorded = timing::read(&timing_path);
     let base = if std::env::var_os("UPDATE_BASELINE").is_some() { BTreeMap::new() } else { read_baseline(&baseline_path()) };
     let tolerances = hints::recorded_tolerances(&baseline_path());
@@ -363,9 +336,9 @@ fn extended_against_the_baseline() {
     let hints = hints::read(&root().join("ci/hints.tsv"));
     parts.retain(|(_, n)| !hints::skipped(&hints, n));
     assert!(!parts.is_empty(), "no parts in stls_collection/unannotated/");
-    let timing_path = root().join("ci/extended-timing.tsv");
+    let timing_path = hints::ci_file("extended-timing.tsv");
     let recorded = timing::read(&timing_path);
-    let path = root().join("ci/extended-baseline.tsv");
+    let path = hints::ci_file("extended-baseline.tsv");
     let base = if std::env::var_os("UPDATE_BASELINE").is_some() { BTreeMap::new() } else { read_baseline(&path) };
     let tolerances = hints::recorded_tolerances(&path);
     // shortest first, so a problem shows up early; each part's regressions are printed when it is done

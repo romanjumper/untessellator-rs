@@ -19,8 +19,6 @@
 
 use super::geom::*;
 use super::mesh::Mesh;
-use super::paint::Group;
-use super::par::par_map;
 use std::collections::HashMap;
 
 /// A facet belongs to an extrusion along d only when its normal is this square to d (|n . d|, about 1 degree).
@@ -428,7 +426,7 @@ impl FreeformSurface {
     pub fn faces_along(&self, n: V3, sin_tol: f64) -> bool {
         match self {
             FreeformSurface::Extrusion(e) => dot(n, e.direction).abs() <= sin_tol,
-            // a ruled surface or a patch takes no facets from its neighbours (refine.rs): its own fit is all it holds
+            // a ruled surface or a patch takes no facets from its neighbours: its own fit is all it holds
             FreeformSurface::Ruled(_) | FreeformSurface::Patch(_) => false,
         }
     }
@@ -1135,7 +1133,7 @@ fn fit_patch(tris: &[usize], mesh: &Mesh) -> Option<(Patch, f64)> {
     None
 }
 
-/// The group as an extrusion only, with its largest vertex distance (refine.rs: does a neighbour take facets and
+/// The group as an extrusion only, with its largest vertex distance (does a neighbour take facets and
 /// stay one).
 pub fn extrusion(tris: &[usize], mesh: &Mesh) -> Option<(Freeform, f64)> {
     if !mesh.freeform.allows(FreeformKind::Extrusion) {
@@ -1170,53 +1168,4 @@ pub fn describe(tris: &[usize], mesh: &Mesh) -> (Freeform, f64) {
     }
     let f = Freeform { kind: FreeformKind::Patch, surface: None };
     (f, f64::NAN)
-}
-
-/// How many groups take each freeform form, in FreeformKind::ALL order.
-pub fn kind_counts(groups: &[Group]) -> [usize; 4] {
-    let mut out = [0; 4];
-    for g in groups {
-        if let Some(f) = &g.freeform {
-            out[f.kind.rank()] += 1;
-        }
-    }
-    out
-}
-
-/// How a group with a fitted freeform surface of this kind was typed.
-pub fn typed_by(kind: FreeformKind) -> &'static str {
-    match kind {
-        FreeformKind::Extrusion => "freeform: a B-spline profile swept along a direction",
-        FreeformKind::Revolution => "freeform: a B-spline profile spun round an axis",
-        FreeformKind::Ruled => "freeform: lines between two B-spline curves",
-        FreeformKind::Patch => "freeform: a B-spline patch",
-    }
-}
-
-/// Describes every group without an analytic surface; returns how many were given a freeform surface. A group
-/// whose analytic surface is only doubtful (past the on bar, PREFLIGHT_DEV) and is on no supergroup takes a fitted
-/// freeform surface instead, when one holds it: identical faces then get one form, however each was painted.
-pub fn describe_freeform(mesh: &Mesh, groups: &mut [Group]) -> usize {
-    let bar = mesh.exact();
-    let doubtful = |g: &Group| g.fit.is_some() && g.supergroup.is_none() && !(g.max_deviation <= bar);
-    let free: Vec<usize> = (0..groups.len()).filter(|&g| (groups[g].fit.is_none() || doubtful(&groups[g])) && !groups[g].tris.is_empty()).collect();
-    let found = par_map(free.len(), |i| describe(&groups[free[i]].tris, mesh));
-    let mut fitted = 0;
-    for (i, (f, worst)) in found.into_iter().enumerate() {
-        let g = &mut groups[free[i]];
-        if g.fit.is_some() {
-            if f.surface.is_none() {
-                continue;
-            }
-            g.fit = None;
-            g.kind = None;
-        }
-        if f.surface.is_some() {
-            g.max_deviation = worst;
-            g.typed_by = typed_by(f.kind);
-            fitted += 1;
-        }
-        g.freeform = Some(f);
-    }
-    fitted
 }
