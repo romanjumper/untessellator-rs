@@ -13,9 +13,12 @@ use super::surface::{Kind, Surface};
 use super::watch::{Error, Watch};
 use std::collections::{HashMap, HashSet};
 
-/// A plane holding at least this many facets is a face, its outline followed; fewer (a quad's two triangles: a
-/// chord of a curved face as often as a face) is only held.
-const PLANE_FACETS: usize = 3;
+/// The first pass's own tolerance, x the diagonal, whatever the votes' (`Mesh::exact`, `--tol`): the planes, the
+/// curves read from their outlines and the axes those turn round are judged against it. Fixed for now.
+const SKETCH_TOL: f64 = 1e-5;
+/// A plane through at least this many distinct points is a face, its outline followed; fewer (a quad's four corners: a
+/// chord of a curved face as often as a face) is rejected.
+const PLANE_POINTS: usize = 5;
 /// The most an arc turns at one vertex (degrees): a sharper turn is a corner.
 const ARC_TURN: f64 = 46.0;
 /// An arc runs through at least this many vertices: three fix any circle, so a fourth is the first evidence.
@@ -67,7 +70,7 @@ struct Curve {
 /// # Errors
 /// Error::Cancelled once `watch` says so.
 pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Error> {
-    let tol = mesh.exact();
+    let tol = sketch_tol(mesh);
     let cos_tol = super::grow::tolerances(mesh).1;
     let mut order: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
     order.sort_by(|&a, &b| mesh.areas[b].total_cmp(&mesh.areas[a]).then(a.cmp(&b)));
@@ -84,7 +87,7 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Er
         let own = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
         let mut plane = own;
         let mut region = grown(&[t], mesh, &own, &taken, tol, cos_tol);
-        if region.len() >= PLANE_FACETS
+        if points(&region, mesh) >= PLANE_POINTS
             && let Some(f) = fit_region_as(Kind::Plane, &region, mesh)
             && region.iter().all(|&u| holds_facet(u, mesh, &f.surface, tol, cos_tol))
         {
@@ -95,24 +98,15 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Er
         for &u in &region {
             taken[u] = true;
         }
-        if region.len() < 2 {
+        // fewer points: rejected, not recorded
+        if points(&region, mesh) < PLANE_POINTS {
             continue;
         }
-        let face = region.len() >= PLANE_FACETS;
         let id = faces;
-        trace.record(|| {
-            let what = if face {
-                format!("plane {id}, of {} facets", region.len())
-            } else {
-                format!("a plane of {} facets, a chord or a face", region.len())
-            };
-            drawn(Step::Planes, Figure::Surface(plane), &region, what, if face { Outcome::Taken } else { Outcome::Held })
-        });
-        if face {
-            faces += 1;
-            let normal = plane.normal(mesh.centroids[t]);
-            curves.extend(outlines(mesh, &region, id, normal, tol, trace));
-        }
+        faces += 1;
+        trace.record(|| drawn(Step::Planes, Figure::Surface(plane), &region, format!("plane {id}, of {} facets", region.len()), Outcome::Taken));
+        let normal = plane.normal(mesh.centroids[t]);
+        curves.extend(outlines(mesh, &region, id, normal, tol, trace));
     }
     Ok(axes(mesh, &curves, trace))
 }
@@ -123,7 +117,7 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Er
 /// rim): one arc alone is too little, as any smooth curve reads as arcs piece by piece. Each kept axis recorded with
 /// the facets along its curves.
 fn axes(mesh: &Mesh, curves: &[Curve], trace: &Trace) -> Vec<Axis> {
-    let slack = AXIS_SLACK * mesh.exact();
+    let slack = AXIS_SLACK * sketch_tol(mesh);
     let angle = slack / mesh.diagonal.max(1e-300);
     let mut out: Vec<Axis> = Vec::new();
     let mut facets: Vec<Vec<usize>> = Vec::new();
@@ -177,7 +171,7 @@ pub(crate) fn axis_described(s: &Surface, mesh: &Mesh, axes: &[Axis]) -> usize {
     if axes.is_empty() {
         return 0;
     }
-    let slack = AXIS_SLACK * mesh.exact();
+    let slack = AXIS_SLACK * sketch_tol(mesh);
     let angle = slack / mesh.diagonal.max(1e-300);
     let across = |a: &Axis, p: V3| {
         let d = sub(p, a.point);
@@ -201,6 +195,16 @@ pub(crate) fn axis_described(s: &Surface, mesh: &Mesh, axes: &[Axis]) -> usize {
 /// The axes near any of `seed`'s facets (AXIS_REACH), as indices into `axes`.
 pub(crate) fn axes_near(seed: &[usize], mesh: &Mesh, axes: &[Axis]) -> Vec<usize> {
     (0..axes.len()).filter(|&a| seed.iter().any(|&t| axes[a].near(mesh.centroids[t]))).collect()
+}
+
+/// The first pass's tolerance in model units (SKETCH_TOL x the diagonal).
+fn sketch_tol(mesh: &Mesh) -> f64 {
+    SKETCH_TOL * mesh.diagonal
+}
+
+/// The distinct corners of `tris`.
+fn points(tris: &[usize], mesh: &Mesh) -> usize {
+    tris.iter().flat_map(|&t| (0..3).map(move |k| exact_key(mesh.corner(t, k)))).collect::<HashSet<_>>().len()
 }
 
 /// A surface of revolution of `kind` about `axis`, fitted on the distinct corners of `tris` in (height, radius)
