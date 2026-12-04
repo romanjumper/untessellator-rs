@@ -245,6 +245,10 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, html: bool, solid
         );
         let o = untessellator::smooth::outline(&mesh, &painted.owner);
         eprintln!("outline: {:.2} turns, perimeter {:.1} (lower is better)", o.turns, o.length);
+        // a non-planar group of one facet: no face, a sign of a vote gone astray (validate.rs, single-facet)
+        for i in untessellator::validate::validate(&mesh, &painted, &dev).iter().filter(|i| i.check == "single-facet") {
+            eprintln!("warning: {}", i.message);
+        }
         if let Some((b, sc)) = built {
             let curves = b.curve_counts();
             eprintln!(

@@ -141,6 +141,11 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
     // and grown: votes before any patch, so a patch across a crease between two of them is not read as one surface
     for p in &sketched.profiles {
         watch.check()?;
+        // a piece holding fewer facets than a curved seed is left to the patches (a ring's sliver across a fillet,
+        // or a face's last row, would take facets from the surface they belong to)
+        if p.tris.len() < CURVED_SEED {
+            continue;
+        }
         let Some(axis) = axes.get(p.axis) else { continue };
         let support = grow_held(&p.tris, mesh, &p.surface, tol, cos_tol);
         work += support.len();

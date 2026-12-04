@@ -9,6 +9,8 @@
 //! - `unpainted`: facets in no group.
 //! - `split`: a group in pieces that share no edge (a CAD face is one piece).
 //! - `sliver`: a group of at most SLIVER facets.
+//! - `single-facet`: a group of one facet on a curved surface or none (one facet shows no curvature); the
+//!   command line prints these.
 //! - `same-surface-neighbour`: two touching groups where one's surface holds the other within the tolerance
 //!   (Mesh::exact): probably one face.
 //! - `likely-wrong`: a group further than DOUBT_DEV x the diagonal from its surface, or twice the tolerance when
@@ -101,6 +103,17 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
     for g in &p.groups {
         if g.tris.len() <= SLIVER {
             issue(Severity::Warning, "sliver", vec![g.id], format!("group {} has {} facets", g.id, g.tris.len()));
+        }
+        // a curved surface (or none) on one facet: one facet shows no curvature, so it is no face of its own
+        if g.tris.len() == 1 && g.kind != Some(super::surface::Kind::Plane) {
+            // named as the report and the viewer name it (report.rs, group_name): its kind, numbered from 1
+            let kind = g.kind.map_or("freeform", |k| k.name());
+            let mut name: Vec<char> = kind.chars().collect();
+            if let Some(c) = name.first_mut() {
+                *c = c.to_ascii_uppercase();
+            }
+            let name: String = name.into_iter().collect();
+            issue(Severity::Warning, "single-facet", vec![g.id], format!("{name} {} (group {}) is on a single facet", g.id + 1, g.id));
         }
         let pieces = mesh.parts(&g.tris).len();
         if pieces > 1 {
