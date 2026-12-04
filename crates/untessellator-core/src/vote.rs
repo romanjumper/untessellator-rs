@@ -21,14 +21,16 @@ use super::surface::{Kind, Surface};
 use super::watch::{Error, Stage, Watch};
 use std::collections::HashSet;
 
-/// A surface the facets voted for: the facets it holds (sorted), the evidence for it (certainty 1 - e^-evidence), and
-/// the tolerance (model units) it holds them within.
+/// A surface the facets voted for: the facets it holds (sorted), the evidence for it (certainty 1 - e^-evidence), the
+/// tolerance (model units) it holds them within, and whether it is kept as the sketch read it (a fillet meshed in one
+/// chord: a plane holds its corners as well, with fewer parameters, so no pass fits it again).
 #[derive(Clone, Debug)]
 pub struct Vote {
     pub surface: Surface,
     pub support: Vec<usize>,
     pub evidence: f64,
     pub tol: f64,
+    pub kept: bool,
 }
 
 impl Vote {
@@ -137,6 +139,31 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
     order.sort_by(|&a, &b| mesh.areas[b].total_cmp(&mesh.areas[a]).then(a.cmp(&b)));
     let mut held = vec![false; mesh.count];
     let mut votes = Vec::new();
+    // the fillets meshed in one chord the sketch read (a strip between two planes), each kept as read: votes before
+    // any other, on the strip's facets and those beside them it holds
+    for f in &sketched.fillets {
+        // and the facets beside it the cylinder holds too (a fan where two fillets meet)
+        let grown = grow_held(&f.tris, mesh, &f.surface, tol, cos_tol);
+        work += grown.len();
+        let support: Vec<usize> = grown.into_iter().filter(|&t| !held[t]).collect();
+        if support.is_empty() {
+            continue;
+        }
+        for &t in &support {
+            held[t] = true;
+        }
+        trace.record(|| {
+            built(
+                Step::Seeding,
+                f.surface,
+                &support,
+                format!("cylinder read from a fillet's chord strip, on its {} facets", support.len()),
+                Outcome::Taken,
+            )
+        });
+        let evidence = evidence_given(&support, mesh, &f.surface, tol, &axes);
+        votes.push(Vote { surface: f.surface, support, evidence, tol, kept: true });
+    }
     // the surfaces the profiles round the axes read (sketch.rs), each fitted again about its axis on the facets it holds
     // and grown: votes before any patch, so a patch across a crease between two of them is not read as one surface
     for p in &sketched.profiles {
@@ -169,7 +196,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
             held[f] = true;
         }
         let evidence = evidence_given(&support, mesh, &surface, tol, &axes);
-        votes.push(Vote { surface, support, evidence, tol: own });
+        votes.push(Vote { surface, support, evidence, tol: own, kept: false });
     }
     for (k, &t) in order.iter().enumerate() {
         if k % WATCH_EVERY == 0 {
@@ -193,7 +220,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
                 held[f] = true;
             }
             let evidence = evidence_given(&support, mesh, &surface, tol, &axes);
-            votes.push(Vote { surface, support, evidence, tol: own });
+            votes.push(Vote { surface, support, evidence, tol: own, kept: false });
         }
     }
     watch.progress(Stage::Painting, order.len(), order.len());
@@ -239,7 +266,7 @@ fn islands_joined(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis]) -> Vec<Vote>
             }
         }
     }
-    let small = |votes: &[Vote], o: usize| o != usize::MAX && votes[o].support.len() <= CURVED_SEED && !votes[o].support.is_empty();
+    let small = |votes: &[Vote], o: usize| o != usize::MAX && !votes[o].kept && votes[o].support.len() <= CURVED_SEED && !votes[o].support.is_empty();
     let mut seen = vec![false; mesh.count];
     for start in 0..mesh.count {
         if seen[start] || !small(&votes, owner[start]) {
@@ -317,6 +344,9 @@ fn islands_joined(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis]) -> Vec<Vote>
 /// about each axis near the vote (sketch.rs). Returns the votes, the most evidence first.
 fn simplest_kinds(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], tol: f64, cos_tol: f64, trace: &Trace) -> Vec<Vote> {
     for v in votes.iter_mut() {
+        if v.kept {
+            continue;
+        }
         let own = v.surface.kind();
         let Some(at) = KINDS.iter().position(|&k| k == own) else { continue };
         // at the mesh's tolerance: a vote's own, widened, would let a cylinder stand in for a slightly drafted cone
@@ -371,11 +401,12 @@ fn pieces_refitted(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], tol: f64, c
         }
     }
     for s in 0..votes.len() {
-        if !votes[s].surface.kind().curved() || votes[s].support.is_empty() {
+        if !votes[s].surface.kind().curved() || votes[s].support.is_empty() || votes[s].kept {
             continue;
         }
         // the small votes beside it, and beside those (the rest of a face round the sphere's piece)
-        let is_small = |n: usize| n != usize::MAX && n != s && !votes[n].support.is_empty() && votes[n].support.len() <= CURVED_SEED;
+        let is_small =
+            |n: usize| n != usize::MAX && n != s && !votes[n].kept && !votes[n].support.is_empty() && votes[n].support.len() <= CURVED_SEED;
         let mut small: Vec<usize> = Vec::new();
         let mut seen: HashSet<usize> = HashSet::new();
         let mut frontier: Vec<usize> = votes[s].support.clone();
@@ -454,7 +485,7 @@ fn pieces_refitted(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], tol: f64, c
                     }
                     votes[n].support.clear();
                 }
-                votes[s] = Vote { surface: f, evidence: e, support: all, tol };
+                votes[s] = Vote { surface: f, evidence: e, support: all, tol, kept: false };
                 break;
             }
             let far = |n: usize| {
@@ -486,6 +517,9 @@ fn undetermined_pieces(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis]) -> Vec<
     // each loose facet with the vote it came from
     let mut loose: Vec<(usize, usize)> = Vec::new();
     for (i, v) in votes.iter_mut().enumerate() {
+        if v.kept {
+            continue;
+        }
         let parts = mesh.parts(&v.support);
         let (kept, gone): (Vec<Vec<usize>>, Vec<Vec<usize>>) = parts.into_iter().partition(|p| evidence_given(p, mesh, &v.surface, tol, axes) > 0.0);
         if gone.is_empty() {
@@ -650,7 +684,7 @@ fn shorten_joints(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], tol: f64, co
         }
         let Some((p, n, s, t, mut all)) = joined else { break };
         all.sort_unstable();
-        votes[n] = Vote { surface: s, evidence: evidence_given(&all, mesh, &s, tol, axes), support: all, tol: t };
+        votes[n] = Vote { surface: s, evidence: evidence_given(&all, mesh, &s, tol, axes), support: all, tol: t, kept: false };
         // left empty, not removed: the indices in `failed` stay
         votes[p].support.clear();
     }

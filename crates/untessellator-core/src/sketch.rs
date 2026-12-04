@@ -44,6 +44,9 @@ const PROFILE_FACING: f64 = 0.35;
 /// A ring of a profile holds at least this many vertices: a vertex or two at one height and radius is no ring (a mesh
 /// of a surface of revolution in no rows has its vertices at heights of their own).
 const PROFILE_RING_POINTS: usize = 3;
+/// The fewest distinct vertices of a rail beside a straight edge: two joined along it (a straight face is meshed
+/// in long facets from end to end).
+const RAIL_POINTS: usize = 2;
 /// A profile's path stops rather than turn back by more than this (degrees): a profile does not fold on itself.
 const PROFILE_FOLD: f64 = 45.0;
 /// How many vertices each way a boundary between two pieces of an outline is moved to where they fit best.
@@ -147,6 +150,9 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
     let mut is_marked = vec![false; mesh.count];
     let mut faces = 0;
     let mut curves = Vec::new();
+    let mut lines = Vec::new();
+    // each facet's plane, by number
+    let mut owner: Vec<Option<usize>> = vec![None; mesh.count];
     // a face taken: recorded, its outline followed, the facets across it put off or marked
     let mut take = |plane: Surface, region: &[usize], closed: &mut Vec<bool>, off: &mut Vec<bool>, marked: &mut Vec<usize>| {
         let id = faces;
@@ -154,10 +160,14 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
         trace.record(|| drawn(Step::Planes, Figure::Surface(plane), region, format!("plane {id}, of {} facets", region.len()), Outcome::Taken));
         for &u in region {
             closed[u] = true;
+            if let Some(o) = owner.get_mut(u) {
+                *o = Some(id);
+            }
         }
         let normal = facing(&plane, region, mesh);
-        let (found, on_curves, on_lines) = outlines(mesh, region, id, normal, tol, trace);
+        let (found, on_curves, on_lines, straight) = outlines(mesh, region, id, normal, tol, trace);
         curves.extend(found);
+        lines.extend(straight);
         for u in on_curves {
             if !closed[u] {
                 off[u] = true;
@@ -217,7 +227,17 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
         watch.check()?;
         found.extend(profiles(mesh, i, a, &in_plane, tol, trace));
     }
-    Ok(Sketch { axes, profiles: found })
+    // the narrow planes between two others that are a fillet or a chamfer meshed in one chord
+    let fillets = strips(mesh, &lines, &owner, tol, trace);
+    // the rails beside the outlines' straight edges: drawn for the viewer only, they paint nothing yet
+    if trace.is_on() {
+        let mut drawn_paths = HashSet::new();
+        for (i, e) in lines.iter().enumerate() {
+            watch.check()?;
+            rails(mesh, i, e, &in_plane, tol, trace, &mut drawn_paths);
+        }
+    }
+    Ok(Sketch { axes, profiles: found, fillets })
 }
 
 /// The turns round an axis through `center` of `points` (from `u` toward `n`, both across it), sorted (the same
@@ -244,6 +264,14 @@ fn gaps_round(points: impl Iterator<Item = V3>, center: V3, u: V3, n: V3, distin
 pub struct Sketch {
     pub axes: Vec<Axis>,
     pub profiles: Vec<Profile>,
+    pub fillets: Vec<Fillet>,
+}
+
+/// A fillet meshed in one chord (strips): its cylinder, and the facets of the chord's strip it holds (sorted).
+#[derive(Clone, Debug)]
+pub struct Fillet {
+    pub surface: Surface,
+    pub tris: Vec<usize>,
 }
 
 /// A piece of a profile round an axis (`axis`, its index) as a surface, and the profile's facets it holds (sorted).
@@ -292,32 +320,25 @@ fn swept(figure: &Figure, a: &Axis, hr: &dyn Fn(V3) -> (f64, f64), tol: f64) -> 
 /// radius along and round it, within `tol`, PROFILE_RING_POINTS corners at least), the rings chained along the facets'
 /// edges into paths, and each path read as lines and arcs (pieces) in a half-plane through the axis: a line a
 /// cylinder, a cone or a flat ring, an arc a torus or a sphere. Each path, piece and ring between pieces recorded.
-fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace: &Trace) -> Vec<Profile> {
+/// A path of rings (ring_paths): each ring's place in the cross-section, in order along it; the facets with every corner
+/// on its rings or the bridges between them; and whether it closes.
+struct RingPath {
+    rings: Vec<(f64, f64)>,
+    /// Between each two rings in order, the one place of the vertices bridging them, when they are all at one (a
+    /// coarse curve meshed with a vertex between two rings, a fan round it).
+    middles: Vec<Option<(f64, f64)>>,
+    tris: Vec<usize>,
+    closed: bool,
+}
+
+/// The paths of rings through `tris`, a cross-section's `cs` giving each corner its place in it (height and radius
+/// round an axis, or across and up beside an edge): the corners gathered into rings (one place within `tol`, at least
+/// `min_vertices` distinct vertices joined along them by the facets' edges), the rings joined by edges and through
+/// vertices that are no ring, and walked into paths from their ends, along the neighbour that turns least, never
+/// folding back (PROFILE_FOLD).
+fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f64, min_vertices: usize) -> Vec<RingPath> {
+    let hr = cs;
     let mut out = Vec::new();
-    let cos_tol = super::grow::tolerances(mesh).1;
-    let dir = a.direction;
-    let hr = |p: V3| {
-        let d = sub(p, a.point);
-        let h = dot(d, dir);
-        (h, norm(sub(d, scale(dir, h))))
-    };
-    // the facets of surfaces round the axis: from its curves' planes' facets across their edges, facet to facet
-    let round = |t: usize| {
-        if mesh.degenerate[t] || in_plane[t] || !(0..3).all(|k| a.near(mesh.corner(t, k))) {
-            return false;
-        }
-        let radial = sub(mesh.centroids[t], add(a.point, scale(dir, dot(sub(mesh.centroids[t], a.point), dir))));
-        norm(radial) > tol && dot(mesh.normals[t], normalize(cross(dir, radial))).abs() <= PROFILE_FACING
-    };
-    let mut reached = HashSet::new();
-    let mut stack: Vec<usize> = a.facets.iter().flat_map(|&f| mesh.adjacency[f].iter().map(|e| e.neighbor)).filter(|&t| round(t)).collect();
-    while let Some(t) = stack.pop() {
-        if reached.insert(t) {
-            stack.extend(mesh.adjacency[t].iter().map(|e| e.neighbor).filter(|&u| !reached.contains(&u) && round(u)));
-        }
-    }
-    let mut tris: Vec<usize> = reached.into_iter().collect();
-    tris.sort_unstable();
     // the rings: each corner to the first ring within tol of its height and radius
     let mut rings: Vec<(f64, f64, usize)> = Vec::new();
     // each ring in the cells of a grid of `tol` in height and radius, looked up in its cell and the 8 round it
@@ -345,11 +366,11 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
         }
     };
     let corners: Vec<[usize; 3]> = tris.iter().map(|&t| [0, 1, 2].map(|k| ring_of(mesh.corner(t, k)))).collect();
-    // a ring holds PROFILE_RING_POINTS distinct vertices, joined round it by the facets' edges (each vertex but one
+    // a ring holds `min_vertices` distinct vertices, joined round it by the facets' edges (each vertex but one
     // starts one): vertices at one height and radius by chance, in a mesh in no rows, are no ring
     let mut vertices: Vec<HashSet<[u64; 3]>> = vec![HashSet::new(); rings.len()];
     let mut along: Vec<HashSet<([u64; 3], [u64; 3])>> = vec![HashSet::new(); rings.len()];
-    for (c, &t) in corners.iter().zip(&tris) {
+    for (c, &t) in corners.iter().zip(tris) {
         for k in 0..3 {
             let (p, q) = (exact_key(mesh.corner(t, k)), exact_key(mesh.corner(t, (k + 1) % 3)));
             if let Some(v) = vertices.get_mut(c[k]) {
@@ -363,7 +384,7 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
             }
         }
     }
-    let keep: Vec<bool> = vertices.iter().zip(&along).map(|(v, e)| v.len() >= PROFILE_RING_POINTS && e.len() + 1 >= v.len()).collect();
+    let keep: Vec<bool> = vertices.iter().zip(&along).map(|(v, e)| v.len() >= min_vertices && e.len() + 1 >= v.len()).collect();
     // neighbouring rings: joined by a facet's edge, or through vertices between them that are no ring (a surface
     // meshed in no rows between two rings): the rings that are not kept, joined by edges, each a bridge between the
     // kept rings next to it
@@ -430,17 +451,6 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
         }
     }
     let bridge_of: Vec<usize> = (0..rings.len()).map(|i| root(&mut bridge, i)).collect();
-    // each path drawn in the half-plane through the axis in the middle of the turn its own facets cover (the widest
-    // gap between their corners round it left out): two features round one axis may lie at different turns
-    let (u0, n0) = (perp(dir), normalize(cross(perp(dir), dir)));
-    let middle = |of: &[usize]| {
-        let points = of.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k)));
-        let (_, between, wrap) = gaps_round(points, a.point, u0, n0, false);
-        // the widest gap, the one across the turn's start on a tie
-        let gap = between.into_iter().fold(wrap, |g, x| if x.0 > g.0 { x } else { g });
-        let mid = gap.1 + (std::f64::consts::TAU - gap.0) / 2.0;
-        add(scale(u0, mid.cos()), scale(n0, mid.sin()))
-    };
     // the step from ring i to ring j, in height and radius, as a unit
     let step = |i: usize, j: usize| match (rings.get(i), rings.get(j)) {
         (Some(&(h1, r1, _)), Some(&(h2, r2, _))) => {
@@ -452,7 +462,6 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
     let mut seen = vec![false; rings.len()];
     let mut order: Vec<usize> = (0..rings.len()).filter(|&i| keep[i]).collect();
     order.sort_by_key(|&i| (next[i].len() != 1, i));
-    let mut path_id = 0;
     for start in order {
         if seen[start] || next[start].is_empty() {
             continue;
@@ -489,15 +498,67 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
                 || (!keep[r] && bridge_of.get(r).and_then(|b| between.get(b)).is_some_and(|(i, j)| on_path.contains(i) && on_path.contains(j)))
         };
         let path_tris: Vec<usize> = tris.iter().zip(&corners).filter(|(_, c)| c.iter().all(|&r| on(r))).map(|(&t, _)| t).collect();
+        let closed = path.len() > 2 && path.last().is_some_and(|&l| next[l].contains(&start));
+        let middles = path
+            .windows(2)
+            .map(|w| {
+                let (i, j) = (w[0].min(w[1]), w[0].max(w[1]));
+                let (&b, _) = between.iter().find(|&(_, &x)| x == (i, j))?;
+                let mut on = (0..rings.len()).filter(|&r| !keep[r] && bridge_of.get(r) == Some(&b));
+                let only = on.next()?;
+                on.next().is_none().then(|| rings.get(only).map(|&(h, r, _)| (h, r))).flatten()
+            })
+            .collect();
+        out.push(RingPath { rings: path.iter().filter_map(|&i| rings.get(i).map(|&(h, r, _)| (h, r))).collect(), middles, tris: path_tris, closed });
+    }
+    out
+}
+
+fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace: &Trace) -> Vec<Profile> {
+    let mut out = Vec::new();
+    let cos_tol = super::grow::tolerances(mesh).1;
+    let dir = a.direction;
+    let hr = |p: V3| {
+        let d = sub(p, a.point);
+        let h = dot(d, dir);
+        (h, norm(sub(d, scale(dir, h))))
+    };
+    // the facets of surfaces round the axis: from its curves' planes' facets across their edges, facet to facet
+    let round = |t: usize| {
+        if mesh.degenerate[t] || in_plane[t] || !(0..3).all(|k| a.near(mesh.corner(t, k))) {
+            return false;
+        }
+        let radial = sub(mesh.centroids[t], add(a.point, scale(dir, dot(sub(mesh.centroids[t], a.point), dir))));
+        norm(radial) > tol && dot(mesh.normals[t], normalize(cross(dir, radial))).abs() <= PROFILE_FACING
+    };
+    let mut reached = HashSet::new();
+    let mut stack: Vec<usize> = a.facets.iter().flat_map(|&f| mesh.adjacency[f].iter().map(|e| e.neighbor)).filter(|&t| round(t)).collect();
+    while let Some(t) = stack.pop() {
+        if reached.insert(t) {
+            stack.extend(mesh.adjacency[t].iter().map(|e| e.neighbor).filter(|&u| !reached.contains(&u) && round(u)));
+        }
+    }
+    let mut tris: Vec<usize> = reached.into_iter().collect();
+    tris.sort_unstable();
+    // each path drawn in the half-plane through the axis in the middle of the turn its own facets cover (the widest
+    // gap between their corners round it left out): two features round one axis may lie at different turns
+    let (u0, n0) = (perp(dir), normalize(cross(perp(dir), dir)));
+    let middle = |of: &[usize]| {
+        let points = of.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k)));
+        let (_, between, wrap) = gaps_round(points, a.point, u0, n0, false);
+        // the widest gap, the one across the turn's start on a tie
+        let gap = between.into_iter().fold(wrap, |g, x| if x.0 > g.0 { x } else { g });
+        let mid = gap.1 + (std::f64::consts::TAU - gap.0) / 2.0;
+        add(scale(u0, mid.cos()), scale(n0, mid.sin()))
+    };
+    for (pid, path) in ring_paths(mesh, &tris, &hr, tol, PROFILE_RING_POINTS).into_iter().enumerate() {
+        let (path_tris, closed) = (path.tris, path.closed);
         let u = middle(&path_tris);
         let normal = normalize(cross(u, dir));
-        let at = |i: usize| rings.get(i).map_or(a.point, |&(h, r, _)| add(a.point, add(scale(dir, h), scale(u, r))));
-        let closed = path.len() > 2 && path.last().is_some_and(|&l| next[l].contains(&start));
-        let points: Vec<V3> = path.iter().map(|&i| at(i)).collect();
-        let pid = path_id;
-        path_id += 1;
+        let at = |(h, r): (f64, f64)| add(a.point, add(scale(dir, h), scale(u, r)));
+        let points: Vec<V3> = path.rings.iter().map(|&x| at(x)).collect();
         trace.record(|| {
-            let what = format!("axis {id}'s profile {pid}: {} rings{}", path.len(), if closed { ", closed" } else { "" });
+            let what = format!("axis {id}'s profile {pid}: {} rings{}", path.rings.len(), if closed { ", closed" } else { "" });
             drawn(Step::Profiles, Figure::Polyline { points: points.clone(), closed }, &path_tris, what, Outcome::Taken)
         });
         let mut ends: Vec<V3> = Vec::new();
@@ -819,6 +880,274 @@ fn weld_key(p: V3, mesh: &Mesh) -> [i64; 3] {
 }
 
 /// A boundary edge of a region, as its facet runs it: from `a` to `b`, and the facet.
+/// A straight piece of a plane's outline: its ends, the plane's normal, and the plane's facets along it.
+struct Edge {
+    from: V3,
+    to: V3,
+    up: V3,
+    /// The plane's number (sketch's order).
+    plane: usize,
+    facets: Vec<usize>,
+}
+
+/// The rails beside straight edge `e` (number `id`): the profile of the surfaces swept along it, as profiles reads
+/// those round an axis. The facets reached from the edge's own, never through a plane, each beside the edge (its
+/// corners within its length) and facing across it within growth's angle; each corner placed in the cross-section across
+/// the edge (across the plane, and up its normal); its rails, joined and walked as rings are (ring_paths), and read
+/// as lines and arcs (pieces): a line sweeps a plane along the edge, an arc a cylinder. Only the pieces holding facets
+/// of their own are drawn, and only on a path where one of them bends: an arc, or a line oblique to the edge's plane. Recorded in `trace`, a path
+/// once (`drawn_paths`: two edges of one fillet reach the same).
+#[allow(clippy::too_many_arguments)] // the edge, the planes' facets and the trace, as profiles takes them
+fn rails(mesh: &Mesh, id: usize, e: &Edge, in_plane: &[bool], tol: f64, trace: &Trace, drawn_paths: &mut HashSet<Vec<usize>>) {
+    let length = norm(sub(e.to, e.from));
+    if length <= tol {
+        return;
+    }
+    let dir = scale(sub(e.to, e.from), 1.0 / length);
+    let up = normalize(sub(e.up, scale(dir, dot(e.up, dir))));
+    let side = cross(dir, up);
+    let cs = |p: V3| {
+        let d = sub(p, e.from);
+        (dot(d, side), dot(d, up))
+    };
+    let along = |p: V3| dot(sub(p, e.from), dir);
+    // a surface swept along a straight edge has every chord across it: its facets face across the edge within
+    // growth's angle (a chord round an axis tilts, one along an edge does not)
+    let cos_tol = super::grow::tolerances(mesh).1;
+    let across = (1.0 - cos_tol * cos_tol).max(0.0).sqrt();
+    let beside = |t: usize| {
+        !mesh.degenerate[t]
+            && !in_plane[t]
+            && (0..3).all(|k| (-tol..=length + tol).contains(&along(mesh.corner(t, k))))
+            && dot(mesh.normals[t], dir).abs() <= across
+    };
+    let mut reached = HashSet::new();
+    let mut stack: Vec<usize> = e.facets.iter().flat_map(|&f| mesh.adjacency[f].iter().map(|x| x.neighbor)).filter(|&t| beside(t)).collect();
+    while let Some(t) = stack.pop() {
+        if reached.insert(t) {
+            stack.extend(mesh.adjacency[t].iter().map(|x| x.neighbor).filter(|&u| !reached.contains(&u) && beside(u)));
+        }
+    }
+    let mut tris: Vec<usize> = reached.into_iter().collect();
+    tris.sort_unstable();
+    for (pid, path) in ring_paths(mesh, &tris, &cs, tol, RAIL_POINTS).into_iter().enumerate() {
+        if path.tris.is_empty() || drawn_paths.contains(&path.tris) {
+            continue;
+        }
+        // drawn across the edge at the middle of its facets' run along it
+        let (lo, hi) = path
+            .tris
+            .iter()
+            .flat_map(|&t| (0..3).map(move |k| along(mesh.corner(t, k))))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        let mid = if lo <= hi { (lo + hi) / 2.0 } else { length / 2.0 };
+        let base = add(e.from, scale(dir, mid));
+        let at = |(x, y): (f64, f64)| add(base, add(scale(side, x), scale(up, y)));
+        // the rails, and between two of them the one place of the vertices bridging them
+        let mut points: Vec<V3> = Vec::new();
+        for (k, &x) in path.rings.iter().enumerate() {
+            points.push(at(x));
+            if let Some(Some(m)) = path.middles.get(k) {
+                points.push(at(*m));
+            }
+        }
+        let closed = path.closed;
+        // three points at even steps, off one line: a fillet meshed with two chords, one arc through them
+        let coarse = match points[..] {
+            [p, q, r] if !closed && even_steps([norm(sub(q, p)), norm(sub(r, q))].into_iter()) => {
+                arc_on(&points, tol).filter(|_| line_dev(&points, dir, tol).is_none()).map(|(f, _)| vec![(f, vec![0, 1])])
+            }
+            _ => None,
+        };
+        // each piece as the surface it sweeps along the edge, with the path's facets it holds
+        let mut swept_pieces = Vec::new();
+        for (figure, edges_of) in coarse.unwrap_or_else(|| pieces(&points, closed, dir, tol)) {
+            let n = edges_of.len();
+            let (surface, bends, kind) = match &figure {
+                Figure::Line { from, to } => {
+                    let d = normalize(sub(*to, *from));
+                    (
+                        Surface::Plane { origin: *from, normal: normalize(cross(d, dir)) },
+                        dot(d, up).abs() < cos_tol && dot(d, side).abs() < cos_tol,
+                        format!("a plane along it, {:.4} wide, {n} steps", norm(sub(*to, *from))),
+                    )
+                }
+                Figure::Arc { center, radius, sweep, .. } => (
+                    Surface::Cylinder { axis: dir, point: *center, radius: *radius },
+                    true,
+                    format!("a cylinder along it, radius {radius:.4} through {:.1} degrees, {n} steps", sweep.to_degrees()),
+                ),
+                Figure::Circle { center, radius, .. } => {
+                    (Surface::Cylinder { axis: dir, point: *center, radius: *radius }, true, format!("a whole cylinder along it, radius {radius:.4}"))
+                }
+                _ => continue,
+            };
+            let held: Vec<usize> = path.tris.iter().copied().filter(|&t| holds_facet(t, mesh, &surface, tol, cos_tol)).collect();
+            if !held.is_empty() {
+                swept_pieces.push((figure, held, bends, kind));
+            }
+        }
+        // only a path that bends across the edge is a swept surface of its own: a piece holding its facets that is an
+        // arc (a fillet, a round) or a line oblique to the plane (a chamfer); lines square to it or along it are walls
+        // and steps, planes found anyway, and a piece holding none is a step across a gap
+        if !swept_pieces.iter().any(|p| p.2) {
+            continue;
+        }
+        drawn_paths.insert(path.tris.clone());
+        for (figure, held, _, kind) in swept_pieces {
+            let what = format!("edge {id}, rails {pid}: {kind}, holds {} facets", held.len());
+            trace.record(|| drawn(Step::Rails, figure, &held, what, Outcome::Taken));
+        }
+    }
+}
+
+/// The narrowest a strip is against its edges' length, at most (strips).
+const STRIP_NARROW: f64 = 0.25;
+/// How far (degrees) a strip may be off the bisector of the planes beside it, and its corner off square, and still
+/// be read as a fillet's chord, or a chamfer's square end.
+const STRIP_SLACK: f64 = 5.0;
+
+/// The narrow planes between two others, each one chord across a fillet or a chamfer along its long edges (`lines`,
+/// each facet's plane in `owner`): a plane whose outline has two long straight edges facing each other, a plane across
+/// each, the strip turning from one to the other under a right angle each way. A chamfer ends square (each corner of its long edges 90 degrees); a strip with a sharper corner (one mitred
+/// or fanned into a neighbour's blend) that bisects the planes beside it is a fillet's chord: the arc tangent to both
+/// planes at the strip's edges, of radius w / (2 sin(theta / 2)) for its width w and the turn theta between the
+/// planes. Each recorded in `trace`; returns the fillets, each with the strip's facets its cylinder holds.
+fn strips(mesh: &Mesh, lines: &[Edge], owner: &[Option<usize>], tol: f64, trace: &Trace) -> Vec<Fillet> {
+    let mut out = Vec::new();
+    let cos_tol = super::grow::tolerances(mesh).1;
+    let mut regions: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (t, o) in owner.iter().enumerate() {
+        if let Some(o) = o {
+            regions.entry(*o).or_default().push(t);
+        }
+    }
+    let mut by_plane: HashMap<usize, Vec<&Edge>> = HashMap::new();
+    for e in lines {
+        by_plane.entry(e.plane).or_default().push(e);
+    }
+    let normal_of: HashMap<usize, V3> = lines.iter().map(|e| (e.plane, e.up)).collect();
+    // the plane across an edge: the one holding most of the facets beside its own
+    let across = |e: &Edge| {
+        let mut count: HashMap<usize, usize> = HashMap::new();
+        for &f in &e.facets {
+            for x in &mesh.adjacency[f] {
+                if let Some(Some(o)) = owner.get(x.neighbor)
+                    && *o != e.plane
+                {
+                    *count.entry(*o).or_default() += 1;
+                }
+            }
+        }
+        count.into_iter().max_by_key(|&(o, c)| (c, std::cmp::Reverse(o))).map(|(o, _)| o)
+    };
+    let slack = STRIP_SLACK.to_radians();
+    let mut ids: Vec<usize> = by_plane.keys().copied().collect();
+    ids.sort_unstable();
+    for q in ids {
+        let Some(edges) = by_plane.get(&q) else { continue };
+        let len = |e: &Edge| norm(sub(e.to, e.from));
+        // its two longest straight edges, facing each other (antiparallel round the loop), and the gap between them
+        let mut best: Option<(f64, usize, usize)> = None;
+        for i in 0..edges.len() {
+            for j in i + 1..edges.len() {
+                let (a, b) = (edges[i], edges[j]);
+                let (da, db) = (normalize(sub(a.to, a.from)), normalize(sub(b.to, b.from)));
+                if dot(da, db) > -(slack.cos()) {
+                    continue;
+                }
+                let shorter = len(a).min(len(b));
+                if best.is_none_or(|x| shorter > x.0) {
+                    best = Some((shorter, i, j));
+                }
+            }
+        }
+        let Some((shorter, i, j)) = best else { continue };
+        let (a, b) = (edges[i], edges[j]);
+        let dir = normalize(sub(a.to, a.from));
+        let gap = sub(b.from, a.from);
+        let width = norm(sub(gap, scale(dir, dot(gap, dir))));
+        if width <= tol || width > STRIP_NARROW * shorter {
+            continue;
+        }
+        let (Some(pa), Some(pb)) = (across(a), across(b)) else { continue };
+        let (Some(&na), Some(&nb), Some(&nq)) = (normal_of.get(&pa), normal_of.get(&pb), normal_of.get(&q)) else { continue };
+        if pa == pb {
+            continue;
+        }
+        // the corners of its long edges: the angle at each end to the outline's piece leaving the same point
+        let at_end = |p: V3, away: V3| {
+            edges
+                .iter()
+                .filter_map(|c| {
+                    let other = if norm(sub(c.from, p)) <= tol {
+                        c.to
+                    } else if norm(sub(c.to, p)) <= tol {
+                        c.from
+                    } else {
+                        return None;
+                    };
+                    let d = normalize(sub(other, p));
+                    (dot(d, away) < 1.0 - 1e-9).then(|| dot(d, away).clamp(-1.0, 1.0).acos())
+                })
+                .reduce(f64::min)
+        };
+        let corners: Vec<f64> =
+            [(a.from, a.to), (a.to, a.from), (b.from, b.to), (b.to, b.from)].iter().filter_map(|&(p, o)| at_end(p, normalize(sub(o, p)))).collect();
+        let sharp = corners.iter().any(|&c| c < std::f64::consts::FRAC_PI_2 - slack);
+        let theta = dot(na, nb).clamp(-1.0, 1.0).acos();
+        let (to_a, to_b) = (dot(nq, na).clamp(-1.0, 1.0).acos(), dot(nq, nb).clamp(-1.0, 1.0).acos());
+        // between two planes that meet: turning from one to the other through it, each turn under a right angle (a
+        // wall between two parallel planes is a step)
+        let between = theta > slack
+            && theta < std::f64::consts::PI - slack
+            && (to_a + to_b - theta).abs() <= slack
+            && to_a.max(to_b) < std::f64::consts::FRAC_PI_2;
+        if !between {
+            continue;
+        }
+        let bisects = (to_a - to_b).abs() <= slack;
+        let corner_list = corners.iter().map(|c| format!("{:.0}", c.to_degrees())).collect::<Vec<_>>().join(", ");
+        // drawn across the strip at the middle of its long edge
+        let mid = add(a.from, scale(sub(a.to, a.from), 0.5));
+        let other = add(mid, sub(gap, scale(dir, dot(gap, dir))));
+        let tris: Vec<usize> = edges.iter().flat_map(|e| e.facets.iter().copied()).collect();
+        if sharp && bisects {
+            let r = width / (2.0 * (theta / 2.0).sin());
+            // the centre r from both tangent points, on the normal of a's plane at mid: inward or outward, whichever
+            // is r from the other side too
+            let center = [sub(mid, scale(na, r)), add(mid, scale(na, r))]
+                .into_iter()
+                .min_by(|c1, c2| (norm(sub(*c1, other)) - r).abs().total_cmp(&(norm(sub(*c2, other)) - r).abs()));
+            let Some(center) = center else { continue };
+            let normal = normalize(cross(sub(mid, center), sub(other, center)));
+            let what = format!(
+                "plane {q}: a fillet's chord, radius {r:.4} along {:.4}, {:.1} degrees between planes {pa} and {pb} (corners {corner_list})",
+                shorter,
+                theta.to_degrees()
+            );
+            let surface = Surface::Cylinder { axis: dir, point: center, radius: r };
+            let held: Vec<usize> = regions
+                .get(&q)
+                .map(|region| region.iter().copied().filter(|&t| holds_facet(t, mesh, &surface, tol, cos_tol)).collect())
+                .unwrap_or_default();
+            let what = format!("{what}, holds {} of the strip's facets", held.len());
+            trace.record(|| drawn(Step::Rails, Figure::Arc { center, normal, radius: r, from: mid, sweep: theta }, &held, what, Outcome::Taken));
+            if !held.is_empty() && surface_plausible(&surface, mesh) {
+                out.push(Fillet { surface, tris: held });
+            }
+        } else {
+            let what = format!(
+                "plane {q}: a chamfer, {width:.4} wide along {shorter:.4} (corners {corner_list}), {:.1} and {:.1} degrees to planes {pa} and {pb}",
+                to_a.to_degrees(),
+                to_b.to_degrees()
+            );
+            trace.record(|| drawn(Step::Rails, Figure::Line { from: mid, to: other }, &tris, what, Outcome::Held));
+        }
+    }
+    out
+}
+
 struct BoundaryEdge {
     from: [i64; 3],
     to: [i64; 3],
@@ -830,8 +1159,9 @@ struct BoundaryEdge {
 /// Plane `id`'s outline: the loops of its boundary edges (each edge of a facet of `region` that no other of its
 /// facets shares), each recorded, then read as lines, arcs and circles, each recorded with the facets along it.
 /// Returns its circles and arcs, the facets across them (beyond their edges), and the facets across its lines.
-fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trace: &Trace) -> (Vec<Curve>, Vec<usize>, Vec<usize>) {
+fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trace: &Trace) -> (Vec<Curve>, Vec<usize>, Vec<usize>, Vec<Edge>) {
     let mut curves = Vec::new();
+    let mut lines = Vec::new();
     let mut across = Vec::new();
     let mut across_lines = Vec::new();
     let mut count: HashMap<([i64; 3], [i64; 3]), usize> = HashMap::new();
@@ -899,7 +1229,8 @@ fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trac
                 let sweep = if let Figure::Arc { sweep, .. } = figure { sweep.abs() } else { std::f64::consts::TAU };
                 curves.push(Curve { center, normal, radius, whole: matches!(figure, Figure::Circle { .. }), sweep, facets: along.clone() });
                 across.extend(edges_of.iter().filter_map(|&e| chain.get(e).and_then(|&c| beyond(mesh, &edges[c], tol))));
-            } else if let Figure::Line { .. } = figure {
+            } else if let Figure::Line { from, to } = figure {
+                lines.push(Edge { from, to, up: normal, plane: id, facets: along.clone() });
                 across_lines.extend(edges_of.iter().filter_map(|&e| chain.get(e).and_then(|&c| beyond(mesh, &edges[c], tol))));
             }
             trace.record(|| {
@@ -915,7 +1246,7 @@ fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trac
             });
         }
     }
-    (curves, across, across_lines)
+    (curves, across, across_lines, lines)
 }
 
 /// The facet across boundary edge `e`: the neighbour of its facet with both its ends among its corners.
