@@ -730,6 +730,28 @@ document.getElementById('showMesh').addEventListener('change', (e) => {
 
 const box = new THREE.Box3().setFromObject(root);
 const size = box.getSize(new THREE.Vector3()).length() || 1;
+// the corner farthest from its group's surface (the deviation view's worst), and a marker drawn there on demand
+const worst = { level: -Infinity, at: null };
+root.updateMatrixWorld(true);
+root.traverse((o) => {
+  const lv = o.isMesh && o.geometry.getAttribute('_level');
+  if (!lv) return;
+  const pos = o.geometry.getAttribute('position');
+  for (let i = 0; i < lv.count; i++) {
+    const x = lv.getX(i);
+    if (x > -99 && x > worst.level) { worst.level = x; worst.at = o.localToWorld(new THREE.Vector3().fromBufferAttribute(pos, i)); }
+  }
+});
+const worstMark = new THREE.Mesh(new THREE.SphereGeometry(size * 0.004, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff00ff, depthTest: false, transparent: true, opacity: 0.8 }));
+worstMark.renderOrder = 10;
+worstMark.visible = false;
+if (worst.at) { worstMark.position.copy(worst.at); scene.add(worstMark); }
+const zoomWorst = () => {
+  if (!worst.at) return;
+  const p = worst.at.toArray();
+  worstMark.visible = true;
+  zoomTo([p, p]);
+};
 const centre = box.getCenter(new THREE.Vector3());
 controls.target.copy(centre);
 camera.position.copy(centre).add(new THREE.Vector3(0.6, -0.9, 0.7).multiplyScalar(size));
@@ -968,6 +990,11 @@ function zoomTo(b) {
 }
 addEventListener('keydown', (e) => {
   if (colorBy === 'original' && e.key === 'Escape' && stepHi !== null) { stepPick(null, true); e.preventDefault(); return; }
+  if (colorBy === 'deviation' && !e.target.closest?.('input, textarea')) {
+    if (e.key === 'w' || e.key === 'W') zoomWorst();
+    else if (e.key === 'Escape') { worstMark.visible = false; zoomTo(null); }
+    return;
+  }
   if (colorBy !== 'cad' || e.target.closest?.('input, textarea')) return;
   if (e.key === 'ArrowRight' || e.key === 'n') cadStep(1);
   else if (e.key === 'ArrowLeft' || e.key === 'p') cadStep(-1);
@@ -1257,6 +1284,7 @@ function stepLegend() {
 function drawLegend() {
   const d = report.deviation;
   legend.hidden = colorBy === 'group';
+  if (colorBy !== 'deviation') worstMark.visible = false;
 __X_LEGEND__  if (colorBy === 'type') {
     const row = (k) => `<span class="sw" style="background:#${typeColor(k).getHexString(THREE.SRGBColorSpace)}"></span><span>${k}</span><span class="num">${report.types[k]}</span>`;
     legend.innerHTML = `Each group in its type's colour; number of groups` +
@@ -1270,7 +1298,11 @@ __X_LEGEND__  if (colorBy === 'type') {
     const ticks = HEAT.stops.map((_, i) => `<span>1e${HEAT.from + i}</span>`).join('');
     legend.innerHTML = `Distance of each corner from its group's surface, × the diagonal (${fmt(report.diagonal)})` +
       `<div class="ramp" style="background:linear-gradient(90deg, ${stops})"></div><div class="ticks">${ticks}</div>` +
-      `<div style="margin-top:6px">Worst <span class="v">${d.worstRel.toExponential(1)}</span> · RMS <span class="v">${d.rmsRel === null ? '–' : d.rmsRel.toExponential(1)}</span> × diagonal · grey: no surface</div>`;
+      `<div style="margin-top:6px">Worst <span class="v">${d.worstRel.toExponential(1)}</span> · RMS <span class="v">${d.rmsRel === null ? '–' : d.rmsRel.toExponential(1)}</span> × diagonal · grey: no surface</div>` +
+      `<div class="nav"><button id="devWorst" title="Zoom to the corner farthest from its surface, marked in magenta (W)"${worst.at ? '' : ' disabled'}>Zoom to worst</button>` +
+      `<button id="devAll" title="The whole part (Esc)">Whole part</button></div>`;
+    document.getElementById('devWorst').addEventListener('click', zoomWorst);
+    document.getElementById('devAll').addEventListener('click', () => { worstMark.visible = false; zoomTo(null); });
   } else if (colorBy === 'original') {
     if (stepState === 'idle') loadStep();
     else stepLegend();
