@@ -19,7 +19,7 @@ const USAGE: &str = "\
 Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--solid] [--threads <n>] [--no-html] [-q]
 
 Paints the mesh into face groups by the surfaces its facets vote for (planes, cylinders, cones, spheres, tori;
-the rest no surface), each vote widening its own tolerance up to twice --tol where its face goes on just past it,
+the rest no surface), each vote widening its own tolerance up to 2.5x --tol where its face goes on just past it,
 and writes:
   <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
   <dir>/<name>.json   every group's type, surface parameters and fit quality

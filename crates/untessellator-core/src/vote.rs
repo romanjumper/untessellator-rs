@@ -101,8 +101,8 @@ fn evidence_given(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64, axes: &[Ax
 }
 
 /// The surfaces the facets vote for, after they compete for the facets, the most evidence first. Each vote holds its
-/// facets within a tolerance of its own: grown at the mesh's, then, while facets that go on from it (across edges
-/// bending at most GOES_ON) lie a little beyond (up to SHORT_REACH times the mesh's tolerance), its surface fitted on
+/// facets within a tolerance of its own: grown at the mesh's, then, while facets that go on from it (facing along
+/// its surface within GOES_ON) lie a little beyond (up to SHORT_REACH times the mesh's tolerance), its surface fitted on
 /// part of the face falls short of the rest: WIDEN_MARGIN past the farthest of them, grown and fitted again, up to
 /// ADAPT_ROUNDS times. Its evidence is counted at the mesh's tolerance.
 ///
@@ -904,13 +904,16 @@ fn outcome(taken: bool, held: bool) -> Outcome {
 /// little beyond it, `s` grown and fitted again at each. Returns the surface, its facets and its tolerance.
 fn widen(mut s: Surface, mut support: Vec<usize>, mesh: &Mesh, tol: f64, cos_tol: f64, trace: &Trace) -> (Surface, Vec<usize>, f64) {
     let mut own = tol;
+    let goes_on = GOES_ON.to_radians().cos();
     for _ in 0..ADAPT_ROUNDS {
         let inside: HashSet<usize> = support.iter().copied().collect();
         let mut far = 0.0f64;
         for &f in &support {
             for e in &mesh.adjacency[f] {
                 let u = e.neighbor;
-                if e.angle > GOES_ON || inside.contains(&u) || mesh.degenerate[u] {
+                // going on along the surface: facing along it within GOES_ON (on a curved surface the facets' own
+                // bend is its curvature)
+                if inside.contains(&u) || mesh.degenerate[u] || dot(mesh.normals[u], s.normal(mesh.centroids[u])).abs() < goes_on {
                     continue;
                 }
                 let d = (0..3).map(|k| s.distance(mesh.corner(u, k)).abs()).fold(0.0f64, f64::max);
@@ -941,10 +944,10 @@ fn widen(mut s: Surface, mut support: Vec<usize>, mesh: &Mesh, tol: f64, cos_tol
 
 /// See [`widen`]: a vote's tolerance is raised to this much above the farthest facet going on from it.
 const WIDEN_MARGIN: f64 = 1.05;
-/// See [`widen`]: facets going on from a vote cross edges bending at most GOES_ON degrees and lie within SHORT_REACH
+/// See [`widen`]: facets going on from a vote face along its surface within GOES_ON degrees and lie within SHORT_REACH
 /// times the mesh's tolerance; at most ADAPT_ROUNDS raises.
 const GOES_ON: f64 = 1.0;
-const SHORT_REACH: f64 = 2.0;
+const SHORT_REACH: f64 = 2.5;
 const ADAPT_ROUNDS: usize = 2;
 
 /// The facets [`surfaces`] fits in all, per facet of the mesh, before it stops fitting.

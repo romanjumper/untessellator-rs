@@ -54,7 +54,7 @@ decides). Raise it for a part whose mesh you know is that coarse: groups within 
 and count as on their surface (gallery part 00006241_002 at `--tol 0.01`: its 20 faces exactly, where the default
 leaves 16 slivers a mesher added at the fillets' seams, 7.6 µm off them). A group is likely wrong past 1e-3 × the
 diagonal, or past twice the tolerance when that is more (from 5e-4 ×, for a scan or a very coarse mesh), so a
-doubtful band stays above it. Each vote widens its own tolerance, up to twice this one, where its face goes on just
+doubtful band stays above it. Each vote widens its own tolerance, up to 2.5 times this one, where its face goes on just
 past it (a mesher's slivers along a seam), and its group is judged against that.
 
 `--solid` also writes `<name>.step`, the part as a closed solid, and builds it in SolidCraft when it is installed;
@@ -121,7 +121,7 @@ painting is not face for face, and p-00003357_004, a 0.0099 mm spike over 0.0017
 
 The painter (`vote.rs`): from the largest facet down, each facet no vote holds yet seeds a patch round it, each kind
 is fitted to it and grown, and the fit with the most evidence (corners held against the parameters it costs) is a
-vote; each vote widens its own tolerance, up to twice the mesh's, where its face goes on just past it. The votes
+vote; each vote widens its own tolerance, up to 2.5 times the mesh's, where its face goes on just past it. The votes
 then compete for the facets, and a few passes follow: pieces whose surface the evidence cannot fix go to the vote
 beside them, joints are shortened, small votes are refitted with their curved neighbours, islands inside one vote
 join it, and each curved vote takes the simplest kind that holds it. `vote::painted` makes each vote's connected

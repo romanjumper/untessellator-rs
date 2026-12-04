@@ -51,7 +51,7 @@ pub struct Reconstruction {
 }
 
 /// `triangles` over `positions` (mm) painted into face groups by the votes (vote.rs), each on a plane, cylinder,
-/// cone, sphere or torus that holds its vertices within `tolerance` (or a vote's own, up to twice it) (or, for a fit that is only
+/// cone, sphere or torus that holds its vertices within `tolerance` (or a vote's own, up to 2.5 times it) (or, for a fit that is only
 /// doubtful, within the doubt band of [`deviation`]), and described as one closed solid on those
 /// surfaces. Freeform forms are not fitted: a face no primitive holds stays the mesh's planar
 /// facets. The tolerance is kept at most 1e-2 of the mesh's diagonal (beyond that a surface holds
