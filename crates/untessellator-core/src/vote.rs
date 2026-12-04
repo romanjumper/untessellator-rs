@@ -41,6 +41,9 @@ impl Vote {
 
 /// ln(1e5): one corner beyond a plane's three on a plane 1e5 tolerances across is evidence 1.
 const LN_SCALE: f64 = 11.512925464970229;
+/// See [`compete`]: a facet is on a vote's surface, to the mesher's precision, with every corner within this share of
+/// the mesh's tolerance.
+const EXACT_SHARE: f64 = 0.01;
 /// The most rounds of the competition for the facets (it ends sooner when nothing moves).
 const COMPETE_ROUNDS: usize = 8;
 /// Facets between two cancel checks.
@@ -702,6 +705,28 @@ fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], watch: &Watch) -> Resul
     // each round, the facets go to the votes by the evidence of what they kept the round before (a vote that wins a
     // facet but loses the rest of its own to stronger ones has little left to win it with), until nothing moves
     let mut evidence_now: Vec<f64> = votes.iter().map(|v| v.evidence).collect();
+    // a facet a vote holds only past the mesh's tolerance (its own widened): none of those goes to it while another
+    // vote, more than a seed's patch (CURVED_SEED facets: three corners are always on some plane), has it on its
+    // surface, every corner within EXACT_SHARE of the tolerance (a seam facet a widened plane reaches, on the
+    // cylinder beside it to the mesher's precision)
+    let exact = EXACT_SHARE * tol;
+    let on_it = |v: &Vote, t: usize| (0..3).all(|k| v.surface.distance(mesh.corner(t, k)).abs() <= exact);
+    let within = |v: &Vote, t: usize| (0..3).all(|k| v.surface.distance(mesh.corner(t, k)).abs() <= tol);
+    let mut held_exactly = vec![false; mesh.count];
+    let mut widened_only: HashSet<(usize, usize)> = HashSet::new();
+    for (i, v) in votes.iter().enumerate() {
+        for &t in &v.support {
+            if v.support.len() > CURVED_SEED
+                && on_it(v, t)
+                && let Some(h) = held_exactly.get_mut(t)
+            {
+                *h = true;
+            }
+            if !within(v, t) {
+                widened_only.insert((i, t));
+            }
+        }
+    }
     let mut owner = vec![usize::MAX; mesh.count];
     for _ in 0..COMPETE_ROUNDS {
         watch.check()?;
@@ -712,6 +737,9 @@ fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], watch: &Watch) -> Resul
         let mut next = vec![usize::MAX; mesh.count];
         for &i in &order {
             for &t in &votes[i].support {
+                if held_exactly.get(t) == Some(&true) && widened_only.contains(&(i, t)) {
+                    continue;
+                }
                 if let Some(o) = next.get_mut(t)
                     && *o == usize::MAX
                 {
