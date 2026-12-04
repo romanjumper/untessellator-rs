@@ -1009,10 +1009,12 @@ const STRIP_SLACK: f64 = 5.0;
 
 /// The narrow planes between two others, each one chord across a fillet or a chamfer along its long edges (`lines`,
 /// each facet's plane in `owner`): a plane whose outline has two long straight edges facing each other, a plane across
-/// each, the strip turning from one to the other under a right angle each way. A chamfer ends square (each corner of its long edges 90 degrees); a strip with a sharper corner (one mitred
-/// or fanned into a neighbour's blend) that bisects the planes beside it is a fillet's chord: the arc tangent to both
-/// planes at the strip's edges, of radius w / (2 sin(theta / 2)) for its width w and the turn theta between the
-/// planes. Each recorded in `trace`; returns the fillets, each with the strip's facets its cylinder holds.
+/// each, the strip turning from one to the other under a right angle each way. Meshed in one chord, the two look the
+/// same: a strip that bisects the planes beside it is read as a fillet's chord (the arc tangent to both planes at its
+/// edges, of radius w / (2 sin(theta / 2)) for its width w and the turn theta between the planes) only where the mesh
+/// shows the curve: facets beside the strip that the arc holds, with a corner off the strip's plane (a fan where two
+/// fillets meet). Otherwise a chamfer, whatever its ends (a chamfer is mitred where two meet, or cut by a slanted
+/// face). Each recorded in `trace`; returns the fillets, each with the strip's facets its cylinder holds.
 fn strips(mesh: &Mesh, lines: &[Edge], owner: &[Option<usize>], tol: f64, trace: &Trace) -> Vec<Fillet> {
     let mut out = Vec::new();
     let cos_tol = super::grow::tolerances(mesh).1;
@@ -1094,7 +1096,6 @@ fn strips(mesh: &Mesh, lines: &[Edge], owner: &[Option<usize>], tol: f64, trace:
         };
         let corners: Vec<f64> =
             [(a.from, a.to), (a.to, a.from), (b.from, b.to), (b.to, b.from)].iter().filter_map(|&(p, o)| at_end(p, normalize(sub(o, p)))).collect();
-        let sharp = corners.iter().any(|&c| c < std::f64::consts::FRAC_PI_2 - slack);
         let theta = dot(na, nb).clamp(-1.0, 1.0).acos();
         let (to_a, to_b) = (dot(nq, na).clamp(-1.0, 1.0).acos(), dot(nq, nb).clamp(-1.0, 1.0).acos());
         // between two planes that meet: turning from one to the other through it, each turn under a right angle (a
@@ -1112,37 +1113,66 @@ fn strips(mesh: &Mesh, lines: &[Edge], owner: &[Option<usize>], tol: f64, trace:
         let mid = add(a.from, scale(sub(a.to, a.from), 0.5));
         let other = add(mid, sub(gap, scale(dir, dot(gap, dir))));
         let tris: Vec<usize> = edges.iter().flat_map(|e| e.facets.iter().copied()).collect();
-        if sharp && bisects {
+        // a fillet's chord: tangent to both planes at its edges, the arc r = w / (2 sin(theta / 2)) through them
+        let fillet = bisects.then(|| {
             let r = width / (2.0 * (theta / 2.0).sin());
             // the centre r from both tangent points, on the normal of a's plane at mid: inward or outward, whichever
             // is r from the other side too
             let center = [sub(mid, scale(na, r)), add(mid, scale(na, r))]
                 .into_iter()
-                .min_by(|c1, c2| (norm(sub(*c1, other)) - r).abs().total_cmp(&(norm(sub(*c2, other)) - r).abs()));
-            let Some(center) = center else { continue };
-            let normal = normalize(cross(sub(mid, center), sub(other, center)));
-            let what = format!(
-                "plane {q}: a fillet's chord, radius {r:.4} along {:.4}, {:.1} degrees between planes {pa} and {pb} (corners {corner_list})",
-                shorter,
-                theta.to_degrees()
-            );
+                .min_by(|c1, c2| (norm(sub(*c1, other)) - r).abs().total_cmp(&(norm(sub(*c2, other)) - r).abs()))?;
             let surface = Surface::Cylinder { axis: dir, point: center, radius: r };
-            let held: Vec<usize> = regions
-                .get(&q)
-                .map(|region| region.iter().copied().filter(|&t| holds_facet(t, mesh, &surface, tol, cos_tol)).collect())
-                .unwrap_or_default();
-            let what = format!("{what}, holds {} of the strip's facets", held.len());
-            trace.record(|| drawn(Step::Rails, Figure::Arc { center, normal, radius: r, from: mid, sweep: theta }, &held, what, Outcome::Taken));
-            if !held.is_empty() && surface_plausible(&surface, mesh) {
-                out.push(Fillet { surface, tris: held });
+            surface_plausible(&surface, mesh).then_some((r, center, surface))
+        });
+        let fillet = fillet.flatten();
+        // what the mesh shows of the curve: facets beside the strip the arc holds, with a corner off the strip's plane
+        // (a fan where two fillets meet); a chamfer's are flat, wherever it ends
+        let region = regions.get(&q).map(Vec::as_slice).unwrap_or_default();
+        let curved = fillet.map_or(0, |(_, _, surface)| {
+            let in_strip: HashSet<usize> = region.iter().copied().collect();
+            let off = |t: usize| (0..3).any(|k| dot(sub(mesh.corner(t, k), a.from), nq).abs() > tol);
+            let mut seen: HashSet<usize> = HashSet::new();
+            let mut stack: Vec<usize> = region.to_vec();
+            let mut count = 0;
+            while let Some(t) = stack.pop() {
+                for x in &mesh.adjacency[t] {
+                    let u = x.neighbor;
+                    if in_strip.contains(&u) || mesh.degenerate[u] || !holds_facet(u, mesh, &surface, tol, cos_tol) || !seen.insert(u) {
+                        continue;
+                    }
+                    if off(u) {
+                        count += 1;
+                    }
+                    stack.push(u);
+                }
             }
-        } else {
-            let what = format!(
-                "plane {q}: a chamfer, {width:.4} wide along {shorter:.4} (corners {corner_list}), {:.1} and {:.1} degrees to planes {pa} and {pb}",
-                to_a.to_degrees(),
-                to_b.to_degrees()
-            );
-            trace.record(|| drawn(Step::Rails, Figure::Line { from: mid, to: other }, &tris, what, Outcome::Held));
+            count
+        });
+        match fillet {
+            Some((r, center, surface)) if curved > 0 => {
+                let held: Vec<usize> = region.iter().copied().filter(|&t| holds_facet(t, mesh, &surface, tol, cos_tol)).collect();
+                let normal = normalize(cross(sub(mid, center), sub(other, center)));
+                let what = format!(
+                    "plane {q}: a fillet's chord, radius {r:.4} along {shorter:.4}, {:.1} degrees between planes {pa} and {pb}, holds {} of \
+                     the strip's facets and {curved} curving beside it (corners {corner_list})",
+                    theta.to_degrees(),
+                    held.len()
+                );
+                trace.record(|| drawn(Step::Rails, Figure::Arc { center, normal, radius: r, from: mid, sweep: theta }, &held, what, Outcome::Taken));
+                if !held.is_empty() {
+                    out.push(Fillet { surface, tris: held });
+                }
+            }
+            _ => {
+                let why = if bisects { "no facet beside it curves" } else { "not bisecting the planes beside it" };
+                let what = format!(
+                    "plane {q}: a chamfer, {width:.4} wide along {shorter:.4}, {:.1} and {:.1} degrees to planes {pa} and {pb}: {why} \
+                     (corners {corner_list})",
+                    to_a.to_degrees(),
+                    to_b.to_degrees()
+                );
+                trace.record(|| drawn(Step::Rails, Figure::Line { from: mid, to: other }, &tris, what, Outcome::Held));
+            }
         }
     }
     out
