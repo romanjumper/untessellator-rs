@@ -14,6 +14,19 @@ use untessellator_core::vote::Vote;
 
 /// Points round a circle.
 const CIRCLE_STEPS: usize = 48;
+/// The most a drawn arc's or circle's chords may sag off it, x the part's diagonal: a large radius gets more steps.
+const DRAWN_SAG: f64 = 1e-4;
+/// The most steps one arc or circle is drawn with.
+const MAX_STEPS: usize = 4096;
+
+/// How many steps draw `sweep` radians of a circle of `radius`: CIRCLE_STEPS a turn at least, and enough that no chord
+/// sags more than DRAWN_SAG of `diagonal` off it.
+fn steps_for(sweep: f64, radius: f64, diagonal: f64) -> usize {
+    let sag = DRAWN_SAG * diagonal;
+    let per_turn = if radius > sag { std::f64::consts::TAU / (2.0 * (1.0 - sag / radius).acos()) } else { 0.0 };
+    let per_turn = per_turn.max(CIRCLE_STEPS as f64);
+    ((sweep.abs() / std::f64::consts::TAU * per_turn).ceil() as usize).clamp(2, MAX_STEPS)
+}
 
 /// A circle as points.
 fn circle(center: V3, normal: V3, radius: f64) -> Vec<V3> {
@@ -217,12 +230,13 @@ fn construction_json(mesh: &Mesh, painted: &Painted, built: &[Built]) -> String 
                 continue;
             }
             Figure::Arc { center, normal, radius, from, sweep } => {
-                let steps = ((sweep.abs() / std::f64::consts::TAU * CIRCLE_STEPS as f64).ceil() as usize).clamp(2, CIRCLE_STEPS);
+                let steps = steps_for(*sweep, *radius, mesh.diagonal);
                 out.push(piece(b, painted, &path(&swept(*center, *normal, *radius, *from, *sweep, steps), false)));
                 continue;
             }
             Figure::Circle { center, normal, radius } => {
-                let mut pts = swept(*center, *normal, *radius, add(*center, scale(perp(*normal), *radius)), std::f64::consts::TAU, CIRCLE_STEPS);
+                let steps = steps_for(std::f64::consts::TAU, *radius, mesh.diagonal);
+                let mut pts = swept(*center, *normal, *radius, add(*center, scale(perp(*normal), *radius)), std::f64::consts::TAU, steps);
                 pts.pop();
                 out.push(piece(b, painted, &path(&pts, true)));
                 continue;

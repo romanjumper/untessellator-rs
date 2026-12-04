@@ -13,8 +13,9 @@ use super::surface::{Kind, Surface};
 use super::watch::{Error, Watch};
 use std::collections::{HashMap, HashSet};
 
-/// The first pass's own tolerance, x the diagonal, whatever the votes' (`Mesh::exact`, `--tol`): the planes, the
-/// curves read from their outlines and the axes those turn round are judged against it. Fixed for now.
+/// The planes' own tolerance, x the diagonal, whatever the votes' (`Mesh::exact`, `--tol`): a plane is grown over the
+/// facets within it, strictly, so no chord of a curved face joins a face. Its outline is read as lines, arcs and
+/// circles at the votes' tolerance, and the axes are found at it too. Fixed for now.
 const SKETCH_TOL: f64 = 1e-5;
 /// A plane through more than this many distinct points is a face whatever is beside it: the big planes, taken the
 /// most points first, their outlines followed.
@@ -30,10 +31,22 @@ const SHARP_ANGLE: f64 = 30.0;
 const SMALL_PLANE_TURN: f64 = 10.0;
 /// The most an arc turns at one vertex (degrees): a sharper turn is a corner.
 const ARC_TURN: f64 = 46.0;
+/// The most an outline's point may be off the line, arc or circle it is read as, as a share of that piece's size (a
+/// line's length, an arc's radius), as well as within the tolerance: a tolerance as large as a small plane would let any
+/// line cross it and any arc bulge past its border.
+const PIECE_SHARE: f64 = 0.01;
+/// The longest edge of an arc or a circle, as a multiple of its median edge: a curve is meshed in small, even steps,
+/// and a long edge reaches a point far away that the circle only happens to pass near.
+const ARC_STEP_SPREAD: f64 = 2.5;
+/// How many vertices each way a boundary between two pieces of an outline is moved to where they fit best.
+const BOUNDARY_REACH: usize = 8;
 /// An arc runs through at least this many vertices: three fix any circle, so a fourth is the first evidence.
 const ARC_POINTS: usize = 4;
 /// Facets between two cancel checks.
 const WATCH_EVERY: usize = 4096;
+/// One arc turning at least this far (degrees) is an axis of its own, as a rounded corner's is; a shorter one alone is
+/// not (a smooth curve reads as short arcs piece by piece).
+const AXIS_ARC_TURN: f64 = 45.0;
 /// Two curves turn round one axis when their lines are within this many tolerances of each other across the part.
 const AXIS_SLACK: f64 = 10.0;
 /// A seed is near an axis within this many times the largest radius round it (a fillet round a hole reaches past
@@ -87,7 +100,8 @@ struct Curve {
 /// # Errors
 /// Error::Cancelled once `watch` says so.
 pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Error> {
-    let tol = sketch_tol(mesh);
+    let strict = sketch_tol(mesh);
+    let tol = mesh.exact();
     let cos_tol = super::grow::tolerances(mesh).1;
     let cos_sharp = SHARP_ANGLE.to_radians().cos();
     let mut order: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
@@ -102,7 +116,7 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Er
         if taken[t] {
             continue;
         }
-        let (plane, region) = plane_from(t, mesh, &taken, tol, cos_tol);
+        let (plane, region) = plane_from(t, mesh, &taken, strict, cos_tol);
         taken[t] = true;
         for &u in &region {
             taken[u] = true;
@@ -171,7 +185,7 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Er
         if closed[t] {
             continue;
         }
-        let (plane, region) = plane_from(t, mesh, &closed, tol, cos_tol);
+        let (plane, region) = plane_from(t, mesh, &closed, strict, cos_tol);
         let n = points(&region, mesh);
         // a small face's outline has an arc or a circle (a boss's flat, a slot's floor): one of lines only is as
         // often the first chord of a curved face leaving a face sharply
@@ -211,11 +225,12 @@ fn plane_from(t: usize, mesh: &Mesh, closed: &[bool], tol: f64, cos_tol: f64) ->
 
 /// The axes `curves` turn round: each curve's line (through its centre along its normal) joins the first axis it lies
 /// on (parallel, and within AXIS_SLACK tolerances of it across the part), else starts one. An axis is kept with two
-/// curves round it at least (a hole's two rims, a boss's corners at both ends) or one whole circle (a blind hole's
-/// rim): one arc alone is too little, as any smooth curve reads as arcs piece by piece. Each kept axis recorded with
+/// curves round it at least (a hole's two rims, a boss's corners at both ends), one whole circle (a blind hole's rim) or
+/// one arc of AXIS_ARC_TURN or more (a rounded corner): a shorter arc alone is too little, as any smooth curve reads as
+/// arcs piece by piece. Each kept axis recorded with
 /// the facets along its curves.
 fn axes(mesh: &Mesh, curves: &[Curve], trace: &Trace) -> Vec<Axis> {
-    let slack = AXIS_SLACK * sketch_tol(mesh);
+    let slack = AXIS_SLACK * mesh.exact();
     let angle = slack / mesh.diagonal.max(1e-300);
     let mut out: Vec<Axis> = Vec::new();
     let mut facets: Vec<Vec<usize>> = Vec::new();
@@ -236,13 +251,13 @@ fn axes(mesh: &Mesh, curves: &[Curve], trace: &Trace) -> Vec<Axis> {
                 a.to = a.to.max(h);
                 a.radius = a.radius.max(c.radius);
                 a.curves += 1;
-                whole[i] |= c.whole;
+                whole[i] |= c.whole || c.sweep >= AXIS_ARC_TURN.to_radians();
                 facets[i].extend(&c.facets);
             }
             None => {
                 out.push(Axis { point: c.center, direction: dir, from: 0.0, to: 0.0, radius: c.radius, curves: 1 });
                 facets.push(c.facets.clone());
-                whole.push(c.whole);
+                whole.push(c.whole || c.sweep >= AXIS_ARC_TURN.to_radians());
             }
         }
     }
@@ -269,7 +284,7 @@ pub(crate) fn axis_described(s: &Surface, mesh: &Mesh, axes: &[Axis]) -> usize {
     if axes.is_empty() {
         return 0;
     }
-    let slack = AXIS_SLACK * sketch_tol(mesh);
+    let slack = AXIS_SLACK * mesh.exact();
     let angle = slack / mesh.diagonal.max(1e-300);
     let across = |a: &Axis, p: V3| {
         let d = sub(p, a.point);
@@ -295,14 +310,14 @@ pub(crate) fn axes_near(seed: &[usize], mesh: &Mesh, axes: &[Axis]) -> Vec<usize
     (0..axes.len()).filter(|&a| seed.iter().any(|&t| axes[a].near(mesh.centroids[t]))).collect()
 }
 
-/// The first pass's tolerance in model units (SKETCH_TOL x the diagonal).
+/// The planes' tolerance in model units (SKETCH_TOL x the diagonal).
 fn sketch_tol(mesh: &Mesh) -> f64 {
     SKETCH_TOL * mesh.diagonal
 }
 
 /// The distinct corners of `tris`.
 fn points(tris: &[usize], mesh: &Mesh) -> usize {
-    tris.iter().flat_map(|&t| (0..3).map(move |k| exact_key(mesh.corner(t, k)))).collect::<HashSet<_>>().len()
+    tris.iter().flat_map(|&t| (0..3).map(move |k| weld_key(mesh.corner(t, k), mesh))).collect::<HashSet<_>>().len()
 }
 
 /// A surface of revolution of `kind` about `axis`, fitted on the distinct corners of `tris` in (height, radius)
@@ -413,10 +428,17 @@ fn grown(seeds: &[usize], mesh: &Mesh, s: &Surface, taken: &[bool], tol: f64, co
     out
 }
 
+/// A corner's place welded as the mesh's neighbours are (mesh.rs, build_adjacency): to 1e-6 of the diagonal, so a
+/// seam whose two sides differ in their last bits is no outline.
+fn weld_key(p: V3, mesh: &Mesh) -> [i64; 3] {
+    let quant = if mesh.diagonal > 0.0 && mesh.diagonal.is_finite() { 1e6 / mesh.diagonal } else { 1e4 };
+    p.map(|x| (x * quant + 0.5).floor() as i64)
+}
+
 /// A boundary edge of a region, as its facet runs it: from `a` to `b`, and the facet.
 struct BoundaryEdge {
-    from: [u64; 3],
-    to: [u64; 3],
+    from: [i64; 3],
+    to: [i64; 3],
     a: V3,
     b: V3,
     facet: usize,
@@ -429,19 +451,22 @@ fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trac
     let mut curves = Vec::new();
     let mut across = Vec::new();
     let mut across_lines = Vec::new();
-    let mut count: HashMap<([u64; 3], [u64; 3]), usize> = HashMap::new();
+    let mut count: HashMap<([i64; 3], [i64; 3]), usize> = HashMap::new();
     let mut edges = Vec::new();
     for &t in region {
         for k in 0..3 {
             let (a, b) = (mesh.corner(t, k), mesh.corner(t, (k + 1) % 3));
-            let (ka, kb) = (exact_key(a), exact_key(b));
+            let (ka, kb) = (weld_key(a, mesh), weld_key(b, mesh));
+            if ka == kb {
+                continue;
+            }
             *count.entry(if ka < kb { (ka, kb) } else { (kb, ka) }).or_default() += 1;
             edges.push(BoundaryEdge { from: ka, to: kb, a, b, facet: t });
         }
     }
     edges.retain(|e| count.get(&if e.from < e.to { (e.from, e.to) } else { (e.to, e.from) }) == Some(&1));
     // each vertex's edges leaving it, in order
-    let mut leaving: HashMap<[u64; 3], Vec<usize>> = HashMap::new();
+    let mut leaving: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
     for (i, e) in edges.iter().enumerate() {
         leaving.entry(e.from).or_default().push(i);
     }
@@ -456,7 +481,17 @@ fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trac
         let start = edges[first].from;
         let mut at = edges[first].to;
         while at != start {
-            let Some(&n) = leaving.get(&at).and_then(|v| v.iter().find(|&&i| !used[i])) else { break };
+            // where outlines touch, the edge turning most to the plane's side: the plane stays on the same side
+            let Some(&last) = chain.last() else { break };
+            let d_in = sub(edges[last].b, edges[last].a);
+            let Some(n) = leaving.get(&at).and_then(|v| {
+                v.iter().copied().filter(|&i| !used[i]).max_by(|&i, &j| {
+                    let t = |e: usize| turn(d_in, sub(edges[e].b, edges[e].a), normal);
+                    t(i).total_cmp(&t(j)).then(j.cmp(&i))
+                })
+            }) else {
+                break;
+            };
             used[n] = true;
             chain.push(n);
             at = edges[n].to;
@@ -523,22 +558,35 @@ fn circle3(a: V3, b: V3, c: V3) -> Option<(V3, V3, f64)> {
     Some((add(a, off), scale(n, 1.0 / nn.sqrt()), norm(off)))
 }
 
-/// Every point of `q` within `tol` of the segment from its first to its last, in order along it.
-fn line_fits(q: &[V3], tol: f64) -> bool {
-    let (Some(&a), Some(&b)) = (q.first(), q.last()) else { return false };
+/// Every point of `q` within `tol` of the segment from its first to its last, in order along it, and no corner between
+/// (a turn past ARC_TURN): a quad narrower than the tolerance has its far corner within it of its diagonal.
+/// Returns the farthest a point is off it, when it fits.
+fn line_dev(q: &[V3], normal: V3, tol: f64) -> Option<f64> {
+    let (Some(&a), Some(&b)) = (q.first(), q.last()) else { return None };
     let d = sub(b, a);
     let len = norm(d);
-    len > tol
-        && q.iter().all(|&p| {
-            let along = dot(sub(p, a), d) / len;
-            norm(cross(sub(p, a), d)) / len <= tol && along >= -tol && along <= len + tol
-        })
+    let limit = ARC_TURN.to_radians();
+    let tol = tol.min(PIECE_SHARE * len);
+    if !(len > 0.0) || q.windows(3).any(|w| turn(sub(w[1], w[0]), sub(w[2], w[1]), normal).abs() > limit) {
+        return None;
+    }
+    let mut worst: f64 = 0.0;
+    for &p in q {
+        let along = dot(sub(p, a), d) / len;
+        let off = norm(cross(sub(p, a), d)) / len;
+        if off > tol || along < -tol || along > len + tol {
+            return None;
+        }
+        worst = worst.max(off);
+    }
+    Some(worst)
 }
 
 /// The arc through `q` (ARC_POINTS of them at least), when there is one within `tol`: every point on the circle
-/// through its first, middle and last, every turn between them one way and at most ARC_TURN.
-fn arc_through(q: &[V3], normal: V3, tol: f64) -> Option<Figure> {
-    if q.len() < ARC_POINTS {
+/// through its first, middle and last, every turn between them one way and at most ARC_TURN. With the farthest a point
+/// is off it.
+fn arc_through(q: &[V3], normal: V3, tol: f64) -> Option<(Figure, f64)> {
+    if q.len() < ARC_POINTS || !even_steps(q.windows(2).map(|w| norm(sub(w[1], w[0])))) {
         return None;
     }
     let turns: Vec<f64> = q.windows(3).map(|w| turn(sub(w[1], w[0]), sub(w[2], w[1]), normal)).collect();
@@ -548,7 +596,10 @@ fn arc_through(q: &[V3], normal: V3, tol: f64) -> Option<Figure> {
         return None;
     }
     let (c, mut n, r) = circle3(q[0], q[q.len() / 2], q[q.len() - 1])?;
-    if !q.iter().all(|&p| (norm(sub(p, c)) - r).abs() <= tol && dot(sub(p, c), n).abs() <= tol) {
+    let tol = tol.min(PIECE_SHARE * r);
+    let off = |p: V3| (norm(sub(p, c)) - r).abs().max(dot(sub(p, c), n).abs());
+    let worst = q.iter().map(|&p| off(p)).fold(0.0, f64::max);
+    if worst > tol {
         return None;
     }
     let mut sweep: f64 = q.windows(2).map(|w| turn(sub(w[0], c), sub(w[1], c), n)).sum();
@@ -556,7 +607,15 @@ fn arc_through(q: &[V3], normal: V3, tol: f64) -> Option<Figure> {
         n = neg(n);
         sweep = -sweep;
     }
-    Some(Figure::Arc { center: c, normal: n, radius: r, from: q[0], sweep })
+    Some((Figure::Arc { center: c, normal: n, radius: r, from: q[0], sweep }, worst))
+}
+
+/// No step longer than ARC_STEP_SPREAD times the median step.
+fn even_steps(steps: impl Iterator<Item = f64>) -> bool {
+    let mut s: Vec<f64> = steps.collect();
+    s.sort_by(f64::total_cmp);
+    let (Some(&median), Some(&longest)) = (s.get(s.len() / 2), s.last()) else { return false };
+    longest <= ARC_STEP_SPREAD * median
 }
 
 /// A loop of points (each edge from a point to the next, the last back to the first when `closed`) read as lines,
@@ -574,10 +633,13 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec
         let limit = ARC_TURN.to_radians();
         let one_way = turns.iter().all(|&t| t > 0.0) || turns.iter().all(|&t| t < 0.0);
         if n >= ARC_POINTS
+            && even_steps((0..n).map(|i| norm(sub(at(i + 1), at(i)))))
             && one_way
             && turns.iter().all(|t| t.abs() <= limit)
             && let Some((c, nrm, r)) = circle3(at(0), at(n / 3), at(2 * n / 3))
-            && points.iter().all(|&p| (norm(sub(p, c)) - r).abs() <= tol && dot(sub(p, c), nrm).abs() <= tol)
+            && points
+                .iter()
+                .all(|&p| (norm(sub(p, c)) - r).abs() <= tol.min(PIECE_SHARE * r) && dot(sub(p, c), nrm).abs() <= tol.min(PIECE_SHARE * r))
         {
             return vec![(Figure::Circle { center: c, normal: nrm, radius: r }, (0..n).collect())];
         }
@@ -587,28 +649,56 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec
         (points.to_vec(), (0..n - 1).collect())
     };
     let m = path.len();
-    let mut out = Vec::new();
+    // each piece's first and last point on the path, and whether an arc: each as long as it goes, an arc where it goes
+    // further than a line
+    let mut spans: Vec<(usize, usize, bool)> = Vec::new();
     let mut i = 0;
     while i + 1 < m {
         let mut line_end = i + 1;
-        while line_end + 1 < m && line_fits(&path[i..=line_end + 1], tol) {
+        while line_end + 1 < m && line_dev(&path[i..=line_end + 1], normal, tol).is_some() {
             line_end += 1;
         }
-        let mut arc: Option<(usize, Figure)> = None;
+        let mut arc_end = None;
         let mut j = i + ARC_POINTS - 1;
-        while j < m {
-            match arc_through(&path[i..=j], normal, tol) {
-                Some(f) => arc = Some((j, f)),
-                None => break,
-            }
+        while j < m && arc_through(&path[i..=j], normal, tol).is_some() {
+            arc_end = Some(j);
             j += 1;
         }
-        let (end, figure) = match arc {
-            Some((end, f)) if end > line_end => (end, f),
-            _ => (line_end, Figure::Line { from: path[i], to: path[line_end] }),
+        let span = match arc_end {
+            Some(end) if end > line_end => (i, end, true),
+            _ => (i, line_end, false),
         };
-        out.push((figure, edge_of.get(i..end).map(<[usize]>::to_vec).unwrap_or_default()));
-        i = end;
+        spans.push(span);
+        i = span.1;
     }
-    out
+    // each boundary between two pieces moved, within BOUNDARY_REACH, to where the two fit best: a line runs on over an
+    // arc's first chords within the tolerance, an arc over a line's first edges, but at the tangent point both hold
+    // their points exactly
+    let dev = |q: &[V3], arc: bool| if arc { arc_through(q, normal, tol).map(|(_, d)| d) } else { line_dev(q, normal, tol) };
+    for k in 1..spans.len() {
+        let ((a, b, arc_a), (_, c, arc_b)) = (spans[k - 1], spans[k]);
+        let score = |at: usize| Some(dev(path.get(a..=at)?, arc_a)? + dev(path.get(at..=c)?, arc_b)?);
+        let Some(mut best) = score(b) else { continue };
+        let mut at = b;
+        for nb in b.saturating_sub(BOUNDARY_REACH).max(a + 1)..=(b + BOUNDARY_REACH).min(c.saturating_sub(1)) {
+            if let Some(sc) = score(nb)
+                && sc < best
+            {
+                best = sc;
+                at = nb;
+            }
+        }
+        spans[k - 1].1 = at;
+        spans[k].0 = at;
+    }
+    spans
+        .into_iter()
+        .map(|(a, b, arc)| {
+            let figure = match arc.then(|| path.get(a..=b).and_then(|q| arc_through(q, normal, tol))).flatten() {
+                Some((f, _)) => f,
+                None => Figure::Line { from: path[a], to: path[b] },
+            };
+            (figure, edge_of.get(a..b).map(<[usize]>::to_vec).unwrap_or_default())
+        })
+        .collect()
 }
