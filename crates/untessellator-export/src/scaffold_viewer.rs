@@ -493,7 +493,7 @@ const CG_OUTCOMES = { taken: '#3cb44b', held: '#f2a900', missed: '#e0453a' };
 const cgRoot = new THREE.Group();
 cgRoot.visible = false;
 scene.add(cgRoot);
-const cgSteps = new Set(CG_STEPS), cgOutcomes = new Set(Object.keys(CG_OUTCOMES));
+const cgSteps = new Set(), cgOutcomes = new Set(Object.keys(CG_OUTCOMES));
 const cgMats = Object.fromEntries(Object.entries(CG_OUTCOMES).map(([k, c]) =>
   [k, new THREE.LineBasicMaterial({ color: new THREE.Color(c), depthTest: false, transparent: true, opacity: k === 'missed' ? 0.35 : 0.8 })]));
 const cgPickMat = new THREE.LineBasicMaterial({ color: pickColor, depthTest: false });
@@ -580,7 +580,7 @@ function cgVisible() {
   construction.forEach((b, i) => { (byStep[b.step] ??= []).push(i); byOutcome[b.outcome] = (byOutcome[b.outcome] ?? 0) + 1; });
   document.getElementById('cgN').textContent = `· ${construction.length}`;
   const stepsBox = document.getElementById('cgSteps');
-  stepsBox.innerHTML = CG_STEPS.filter((k) => byStep[k]).map((k) => `<label><input type="checkbox" data-step="${k}" checked> ${k} ${byStep[k].length}</label>`).join(' ');
+  stepsBox.innerHTML = CG_STEPS.filter((k) => byStep[k]).map((k) => `<label><input type="checkbox" data-step="${k}"> ${k} ${byStep[k].length}</label>`).join(' ');
   for (const c of stepsBox.querySelectorAll('input')) c.addEventListener('change', () => { c.checked ? cgSteps.add(c.dataset.step) : cgSteps.delete(c.dataset.step); cgVisible(); });
   const outBox = document.getElementById('cgOutcomes');
   outBox.innerHTML = Object.keys(CG_OUTCOMES).map((k) => `<label><input type="checkbox" data-outcome="${k}" checked> <span style="color:${CG_OUTCOMES[k]}">●</span> ${k} ${byOutcome[k] ?? 0}</label>`).join(' ');
