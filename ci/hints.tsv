@@ -41,3 +41,4 @@ gears/stlhardwareparts_gear40mm	skip	# too slow for now: 233 s and 1936 groups w
 gears/stlhardwareparts_pinion	skip	# too slow for now: still painting after 30 min with the votes, 19 s with auto-paint; skipped until the votes' work is bounded (the user's call, 2026-12-03)
 gears/stlhardwareparts_worm	skip	# too slow for now: not run: the extended set stopped at pinion (28 s with auto-paint); skipped until the votes' work is bounded (the user's call, 2026-12-03)
 gears/stlhardwareparts_gear90	skip	# too slow for now: not run: the extended set stopped at pinion (84 s with auto-paint); skipped until the votes' work is bounded (the user's call, 2026-12-03)
+00000181_011	skip	# its STEP has freeform faces this port does not support (90 b_spline_surface; the STEP a mesh otherwise, not annotated): 56 groups, all on their surfaces; skipped (the user's call, 2026-12-04)
