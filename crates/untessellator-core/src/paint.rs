@@ -28,6 +28,18 @@ pub struct Painted {
     pub unpainted: usize,
 }
 
+/// A group's name as the report and the viewer show it: its kind, numbered from 1.
+pub fn group_name(g: &Group) -> String {
+    let t = g.kind.map_or("Freeform", |k| match k {
+        Kind::Plane => "Plane",
+        Kind::Cylinder => "Cylinder",
+        Kind::Cone => "Cone",
+        Kind::Sphere => "Sphere",
+        Kind::Torus => "Torus",
+    });
+    format!("{t} {}", g.id + 1)
+}
+
 /// How many groups of each type: plane, cylinder, cone, sphere, torus, then untyped.
 pub fn type_counts(groups: &[Group]) -> [usize; 6] {
     let mut counts = [0usize; 6];

@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use untessellator_core::deviation::Deviation;
 use untessellator_core::geom::*;
 use untessellator_core::mesh::Mesh;
-use untessellator_core::paint::{Group, Painted};
+use untessellator_core::paint::Painted;
 use untessellator_core::surface::{Kind, Surface};
 
 /// Colour of a group: hues spread by the golden angle, so neighbours differ.
@@ -42,16 +42,7 @@ fn hsl(h: f64, s: f64, l: f64) -> [f64; 3] {
     [r + m, g + m, b + m]
 }
 
-pub fn group_name(g: &Group) -> String {
-    let t = g.kind.map_or("Freeform", |k| match k {
-        Kind::Plane => "Plane",
-        Kind::Cylinder => "Cylinder",
-        Kind::Cone => "Cone",
-        Kind::Sphere => "Sphere",
-        Kind::Torus => "Torus",
-    });
-    format!("{t} {}", g.id + 1)
-}
+pub use untessellator_core::paint::group_name;
 
 // ── JSON ────────────────────────────────────────────────────────────────────
 

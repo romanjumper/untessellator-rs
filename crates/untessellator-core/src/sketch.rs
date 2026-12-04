@@ -220,6 +220,25 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
     Ok(Sketch { axes, profiles: found })
 }
 
+/// The turns round an axis through `center` of `points` (from `u` toward `n`, both across it), sorted (the same
+/// within 1e-9 one, when `distinct`): the first turn, and the gaps between them, each as its width and the turn it ends
+/// at, those between neighbours in order and the one across the full turn's start (from the last back to the first).
+fn gaps_round(points: impl Iterator<Item = V3>, center: V3, u: V3, n: V3, distinct: bool) -> (f64, Vec<(f64, f64)>, (f64, f64)) {
+    let mut turns: Vec<f64> = points
+        .map(|p| {
+            let d = sub(p, center);
+            dot(d, n).atan2(dot(d, u))
+        })
+        .collect();
+    turns.sort_by(f64::total_cmp);
+    if distinct {
+        turns.dedup_by(|x, y| (*x - *y).abs() <= 1e-9);
+    }
+    let (first, last) = (turns.first().copied().unwrap_or(0.0), turns.last().copied().unwrap_or(0.0));
+    let between = turns.windows(2).map(|w| (w[1] - w[0], w[1])).collect();
+    (first, between, (std::f64::consts::TAU - (last - first), first))
+}
+
 /// What the first pass found: the axes, and the surfaces the profiles round them read.
 #[derive(Clone, Debug, Default)]
 pub struct Sketch {
@@ -415,24 +434,20 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
     // gap between their corners round it left out): two features round one axis may lie at different turns
     let (u0, n0) = (perp(dir), normalize(cross(perp(dir), dir)));
     let middle = |of: &[usize]| {
-        let mut turns: Vec<f64> = of
-            .iter()
-            .flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k)))
-            .map(|p| {
-                let d = sub(p, a.point);
-                dot(d, n0).atan2(dot(d, u0))
-            })
-            .collect();
-        turns.sort_by(f64::total_cmp);
-        let (first, last) = (turns.first().copied().unwrap_or(0.0), turns.last().copied().unwrap_or(0.0));
-        let mut gap = (std::f64::consts::TAU - (last - first), first);
-        for w in turns.windows(2) {
-            if w[1] - w[0] > gap.0 {
-                gap = (w[1] - w[0], w[1]);
-            }
-        }
+        let points = of.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k)));
+        let (_, between, wrap) = gaps_round(points, a.point, u0, n0, false);
+        // the widest gap, the one across the turn's start on a tie
+        let gap = between.into_iter().fold(wrap, |g, x| if x.0 > g.0 { x } else { g });
         let mid = gap.1 + (std::f64::consts::TAU - gap.0) / 2.0;
         add(scale(u0, mid.cos()), scale(n0, mid.sin()))
+    };
+    // the step from ring i to ring j, in height and radius, as a unit
+    let step = |i: usize, j: usize| match (rings.get(i), rings.get(j)) {
+        (Some(&(h1, r1, _)), Some(&(h2, r2, _))) => {
+            let l = (h2 - h1).hypot(r2 - r1).max(1e-300);
+            ((h2 - h1) / l, (r2 - r1) / l)
+        }
+        _ => (0.0, 0.0),
     };
     let mut seen = vec![false; rings.len()];
     let mut order: Vec<usize> = (0..rings.len()).filter(|&i| keep[i]).collect();
@@ -445,14 +460,6 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
         let mut path = vec![start];
         seen[start] = true;
         let mut at_ring = start;
-        // the step from ring i to ring j, in height and radius, as a unit
-        let step = |i: usize, j: usize| match (rings.get(i), rings.get(j)) {
-            (Some(&(h1, r1, _)), Some(&(h2, r2, _))) => {
-                let l = (h2 - h1).hypot(r2 - r1).max(1e-300);
-                ((h2 - h1) / l, (r2 - r1) / l)
-            }
-            _ => (0.0, 0.0),
-        };
         // on along the neighbour that turns least, never folding back (PROFILE_FOLD)
         loop {
             let came = path.len().checked_sub(2).and_then(|k| path.get(k)).map(|&p| step(p, at_ring));
@@ -542,22 +549,13 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
         // them round the axis left out; all the way round when that gap is a step as even as the rest, ARC_STEP_SPREAD)
         let corners_all: Vec<V3> = path_tris.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k))).collect();
         let turn_of = |h: f64, r: f64| {
-            let mut turns: Vec<f64> = corners_all
-                .iter()
-                .filter(|&&p| {
-                    let (h2, r2) = hr(p);
-                    (h - h2).abs() <= tol && (r - r2).abs() <= tol
-                })
-                .map(|&p| {
-                    let d = sub(p, a.point);
-                    dot(d, normal).atan2(dot(d, u))
-                })
-                .collect();
-            turns.sort_by(f64::total_cmp);
-            turns.dedup_by(|x, y| (*x - *y).abs() <= 1e-9);
-            let (first, last) = (turns.first().copied().unwrap_or(0.0), turns.last().copied().unwrap_or(0.0));
-            let mut gaps: Vec<(f64, f64)> = turns.windows(2).map(|w| (w[1] - w[0], w[1])).collect();
-            gaps.push((std::f64::consts::TAU - (last - first), first));
+            let on_ring = corners_all.iter().copied().filter(|&p| {
+                let (h2, r2) = hr(p);
+                (h - h2).abs() <= tol && (r - r2).abs() <= tol
+            });
+            let (first, mut gaps, wrap) = gaps_round(on_ring, a.point, u, normal, true);
+            gaps.push(wrap);
+            // the widest gap, the first of them on a tie
             let gap = gaps.iter().copied().fold((0.0, first), |g, x| if x.0 > g.0 { x } else { g });
             (gaps.len() > 2 && even_steps(gaps.iter().map(|g| g.0)), std::f64::consts::TAU - gap.0, gap.1)
         };
@@ -1133,49 +1131,11 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec
         spans[k - 1].1 = at;
         spans[k].0 = at;
     }
-    // runs of single-edge lines between two lines that are a coarse tangent arc (tangent_arc), each one arc
-    let single = |sp: &(usize, usize, bool)| !sp.2 && sp.1 == sp.0 + 1;
-    let dir = |sp: &(usize, usize, bool)| sub(path[sp.1], path[sp.0]);
-    let count = spans.len();
-    let mut read: Vec<(usize, usize, bool, bool)> = Vec::new();
-    let mut k = 0;
-    while k < count {
-        // the longest run of single edges from k (two at least) that is a tangent arc between the lines round it (round
-        // the loop's start when closed)
-        let prev = if k > 0 {
-            spans.get(k - 1)
-        } else if closed {
-            spans.last()
-        } else {
-            None
-        };
-        let mut most = k;
-        while most < count && single(&spans[most]) {
-            most += 1;
-        }
-        let found = (k + 2..=most).rev().find(|&end| {
-            let next = if end < count {
-                spans.get(end)
-            } else if closed {
-                spans.first()
-            } else {
-                None
-            };
-            matches!((prev, next), (Some(p), Some(nx)) if !p.2 && !nx.2
-                && tangent_arc(&path, spans[k].0, spans[end - 1].1, dir(p), dir(nx), normal))
-        });
-        if let Some(end) = found {
-            read.push((spans[k].0, spans[end - 1].1, true, true));
-            k = end;
-            continue;
-        }
-        let (a, b, arc) = spans[k];
-        read.push((a, b, arc, starts.get(&a) == Some(&b)));
-        k += 1;
-    }
-    read.into_iter()
-        .map(|(a, b, arc, tangent)| {
+    spans
+        .into_iter()
+        .map(|(a, b, arc)| {
             let q = path.get(a..=b);
+            let tangent = starts.get(&a) == Some(&b);
             let figure = match arc.then(|| q.and_then(|q| if tangent { arc_on(q, tol) } else { arc_through(q, normal, tol) })).flatten() {
                 Some((f, _)) => f,
                 None => Figure::Line { from: path[a], to: path[b] },
