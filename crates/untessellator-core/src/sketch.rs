@@ -38,6 +38,11 @@ const PIECE_SHARE: f64 = 0.01;
 /// The longest edge of an arc or a circle, as a multiple of its median edge: a curve is meshed in small, even steps,
 /// and a long edge reaches a point far away that the circle only happens to pass near.
 const ARC_STEP_SPREAD: f64 = 2.5;
+/// A facet is of a surface turning round an axis when its normal is this far from the axis's plane through it at most
+/// (the sine of the angle): a coarse mesh's facets tilt round it by half a step.
+const PROFILE_FACING: f64 = 0.35;
+/// A ring of a profile holds at least this many corners: a few stray corners near an axis are no ring.
+const PROFILE_RING_POINTS: usize = 3;
 /// How many vertices each way a boundary between two pieces of an outline is moved to where they fit best.
 const BOUNDARY_REACH: usize = 8;
 /// An arc runs through at least this many vertices: three fix any circle, so a fourth is the first evidence.
@@ -54,8 +59,8 @@ const AXIS_SLACK: f64 = 10.0;
 const AXIS_REACH: f64 = 2.0;
 
 /// An axis the outlines' circles and arcs turn round: the line through `point` along `direction` (unit), the
-/// heights along it (from `point`) between which its curves' centres lie, the largest radius round it, and how many
-/// curves.
+/// heights along it (from `point`) between which its curves' centres lie, the largest radius round it, how many
+/// curves, and the planes' facets along them.
 #[derive(Clone, Debug)]
 pub struct Axis {
     pub point: V3,
@@ -64,6 +69,7 @@ pub struct Axis {
     pub to: f64,
     pub radius: f64,
     pub curves: usize,
+    pub facets: Vec<usize>,
 }
 
 impl Axis {
@@ -197,7 +203,180 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Er
             take(plane, &region, &mut closed, &mut off, &mut marked);
         }
     }
-    Ok(axes(mesh, &curves, trace))
+    let axes = axes(mesh, &curves, trace);
+    let in_plane: Vec<bool> = closed.iter().zip(&off).map(|(&c, &o)| c && !o).collect();
+    for (i, a) in axes.iter().enumerate() {
+        watch.check()?;
+        profiles(mesh, i, a, &in_plane, tol, trace);
+    }
+    Ok(axes)
+}
+
+/// The profile of the surfaces turning round axis `id` (`a`): the facets off the planes reached from its curves (across
+/// their edges, then facet to facet) near it that face across it (their normals in a plane through it, within
+/// PROFILE_FACING), their corners gathered into rings (one height and
+/// radius along and round it, within `tol`, PROFILE_RING_POINTS corners at least), the rings chained along the facets'
+/// edges into paths, and each path read as lines and arcs (pieces) in a half-plane through the axis: a line a
+/// cylinder, a cone or a flat ring, an arc a torus or a sphere. Each path, piece and ring between pieces recorded.
+fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace: &Trace) {
+    if !trace.is_on() {
+        return;
+    }
+    let dir = a.direction;
+    let hr = |p: V3| {
+        let d = sub(p, a.point);
+        let h = dot(d, dir);
+        (h, norm(sub(d, scale(dir, h))))
+    };
+    // the facets of surfaces round the axis: from its curves' planes' facets across their edges, facet to facet
+    let round = |t: usize| {
+        if mesh.degenerate[t] || in_plane[t] || !(0..3).all(|k| a.near(mesh.corner(t, k))) {
+            return false;
+        }
+        let radial = sub(mesh.centroids[t], add(a.point, scale(dir, dot(sub(mesh.centroids[t], a.point), dir))));
+        norm(radial) > tol && dot(mesh.normals[t], normalize(cross(dir, radial))).abs() <= PROFILE_FACING
+    };
+    let mut reached = HashSet::new();
+    let mut stack: Vec<usize> = a.facets.iter().flat_map(|&f| mesh.adjacency[f].iter().map(|e| e.neighbor)).filter(|&t| round(t)).collect();
+    while let Some(t) = stack.pop() {
+        if reached.insert(t) {
+            stack.extend(mesh.adjacency[t].iter().map(|e| e.neighbor).filter(|&u| !reached.contains(&u) && round(u)));
+        }
+    }
+    let mut tris: Vec<usize> = reached.into_iter().collect();
+    tris.sort_unstable();
+    // the rings: each corner to the first ring within tol of its height and radius
+    let mut rings: Vec<(f64, f64, usize)> = Vec::new();
+    let mut ring_of = |p: V3| -> usize {
+        let (h, r) = hr(p);
+        if let Some(i) = rings.iter().position(|&(h2, r2, _)| (h - h2).abs() <= tol && (r - r2).abs() <= tol) {
+            if let Some(x) = rings.get_mut(i) {
+                x.2 += 1;
+            }
+            i
+        } else {
+            rings.push((h, r, 1));
+            rings.len() - 1
+        }
+    };
+    let corners: Vec<[usize; 3]> = tris.iter().map(|&t| [0, 1, 2].map(|k| ring_of(mesh.corner(t, k)))).collect();
+    let keep: Vec<bool> = rings.iter().map(|x| x.2 >= PROFILE_RING_POINTS).collect();
+    // neighbouring rings: joined by a facet's edge
+    let mut next: Vec<Vec<usize>> = vec![Vec::new(); rings.len()];
+    for c in &corners {
+        for k in 0..3 {
+            let (i, j) = (c[k], c[(k + 1) % 3]);
+            if i != j && keep[i] && keep[j] && !next[i].contains(&j) {
+                next[i].push(j);
+                next[j].push(i);
+            }
+        }
+    }
+    // the paths: from an end (a ring with one neighbour) where there is one, along unvisited neighbours
+    let u = perp(dir);
+    let at = |i: usize| rings.get(i).map_or(a.point, |&(h, r, _)| add(a.point, add(scale(dir, h), scale(u, r))));
+    let normal = normalize(cross(u, dir));
+    let mut seen = vec![false; rings.len()];
+    let mut order: Vec<usize> = (0..rings.len()).filter(|&i| keep[i]).collect();
+    order.sort_by_key(|&i| (next[i].len() != 1, i));
+    let mut path_id = 0;
+    for start in order {
+        if seen[start] || next[start].is_empty() {
+            continue;
+        }
+        let mut path = vec![start];
+        seen[start] = true;
+        let mut at_ring = start;
+        while let Some(&n) = next[at_ring].iter().find(|&&n| !seen[n]) {
+            seen[n] = true;
+            path.push(n);
+            at_ring = n;
+        }
+        if path.len() < 2 {
+            continue;
+        }
+        let closed = path.len() > 2 && path.last().is_some_and(|&l| next[l].contains(&start));
+        let points: Vec<V3> = path.iter().map(|&i| at(i)).collect();
+        let pid = path_id;
+        path_id += 1;
+        trace.record(|| {
+            let what = format!("axis {id}'s profile {pid}: {} rings{}", path.len(), if closed { ", closed" } else { "" });
+            drawn(Step::Profiles, Figure::Polyline { points: points.clone(), closed }, &tris, what, Outcome::Taken)
+        });
+        let mut ends: Vec<V3> = Vec::new();
+        for (figure, edges_of) in pieces(&points, closed, normal, tol) {
+            let what = match &figure {
+                Figure::Line { from, to } => {
+                    let ((h1, r1), (h2, r2)) = (hr(*from), hr(*to));
+                    let kind = if (r1 - r2).abs() <= tol {
+                        format!("a cylinder of radius {:.4}", (r1 + r2) / 2.0)
+                    } else if (h1 - h2).abs() <= tol {
+                        format!("a flat ring from radius {:.4} to {:.4}", r1.min(r2), r1.max(r2))
+                    } else {
+                        format!("a cone, half angle {:.2} degrees", (r2 - r1).abs().atan2((h2 - h1).abs()).to_degrees())
+                    };
+                    format!("axis {id}, profile {pid}: {kind}, {:.4} long, {} steps", norm(sub(*to, *from)), edges_of.len())
+                }
+                Figure::Arc { center, radius, sweep, .. } => {
+                    let kind = if hr(*center).1 <= tol { "a sphere" } else { "a torus" };
+                    format!(
+                        "axis {id}, profile {pid}: {kind}, profile radius {radius:.4} through {:.1} degrees, {} steps",
+                        sweep.to_degrees(),
+                        edges_of.len()
+                    )
+                }
+                Figure::Circle { radius, .. } => format!("axis {id}, profile {pid}: a whole torus, profile radius {radius:.4}"),
+                _ => format!("axis {id}, profile {pid}"),
+            };
+            if let Some(&e) = edges_of.first() {
+                ends.push(points[e % points.len()]);
+            }
+            if let Some(&e) = edges_of.last() {
+                ends.push(points[(e + 1) % points.len()]);
+            }
+            trace.record(|| drawn(Step::Profiles, figure, &tris, what, Outcome::Taken));
+        }
+        // the rings where its pieces meet and end, each over the turn its own corners cover (the widest gap between
+        // them round the axis left out; all the way round when that gap is a step as even as the rest, ARC_STEP_SPREAD)
+        let corners_all: Vec<V3> = tris.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k))).collect();
+        let turn_of = |h: f64, r: f64| {
+            let mut turns: Vec<f64> = corners_all
+                .iter()
+                .filter(|&&p| {
+                    let (h2, r2) = hr(p);
+                    (h - h2).abs() <= tol && (r - r2).abs() <= tol
+                })
+                .map(|&p| {
+                    let d = sub(p, a.point);
+                    dot(d, normal).atan2(dot(d, u))
+                })
+                .collect();
+            turns.sort_by(f64::total_cmp);
+            turns.dedup_by(|x, y| (*x - *y).abs() <= 1e-9);
+            let (first, last) = (turns.first().copied().unwrap_or(0.0), turns.last().copied().unwrap_or(0.0));
+            let mut gaps: Vec<(f64, f64)> = turns.windows(2).map(|w| (w[1] - w[0], w[1])).collect();
+            gaps.push((std::f64::consts::TAU - (last - first), first));
+            let gap = gaps.iter().copied().fold((0.0, first), |g, x| if x.0 > g.0 { x } else { g });
+            (gaps.len() > 2 && even_steps(gaps.iter().map(|g| g.0)), std::f64::consts::TAU - gap.0, gap.1)
+        };
+        ends.sort_by(|p, q| hr(*p).0.total_cmp(&hr(*q).0).then(hr(*p).1.total_cmp(&hr(*q).1)));
+        ends.dedup_by(|p, q| norm(sub(*p, *q)) <= tol);
+        for p in ends {
+            let (h, r) = hr(p);
+            let (whole, sweep, from_turn) = turn_of(h, r);
+            trace.record(|| {
+                let what = format!("axis {id}, profile {pid}: a ring of radius {r:.4} at {h:.4} along the axis");
+                let center = add(a.point, scale(dir, h));
+                let figure = if whole {
+                    Figure::Circle { center, normal: dir, radius: r }
+                } else {
+                    let from = add(center, scale(add(scale(u, from_turn.cos()), scale(normal, from_turn.sin())), r));
+                    Figure::Arc { center, normal: cross(u, normal), radius: r, from, sweep }
+                };
+                drawn(Step::Profiles, figure, &[], what, Outcome::Taken)
+            });
+        }
+    }
 }
 
 /// `plane`'s normal, turned the way `region`'s facets face.
@@ -255,7 +434,7 @@ fn axes(mesh: &Mesh, curves: &[Curve], trace: &Trace) -> Vec<Axis> {
                 facets[i].extend(&c.facets);
             }
             None => {
-                out.push(Axis { point: c.center, direction: dir, from: 0.0, to: 0.0, radius: c.radius, curves: 1 });
+                out.push(Axis { point: c.center, direction: dir, from: 0.0, to: 0.0, radius: c.radius, curves: 1, facets: Vec::new() });
                 facets.push(c.facets.clone());
                 whole.push(c.whole || c.sweep >= AXIS_ARC_TURN.to_radians());
             }
@@ -266,6 +445,9 @@ fn axes(mesh: &Mesh, curves: &[Curve], trace: &Trace) -> Vec<Axis> {
     out.retain(|_| k.next().copied().unwrap_or(false));
     let mut k = keep.iter();
     facets.retain(|_| k.next().copied().unwrap_or(false));
+    for (a, f) in out.iter_mut().zip(&facets) {
+        a.facets = f.clone();
+    }
     for (i, (a, f)) in out.iter().zip(&facets).enumerate() {
         trace.record(|| {
             let what = format!("axis {i}: round {} curve{}, radius up to {:.4}", a.curves, if a.curves == 1 { "" } else { "s" }, a.radius);

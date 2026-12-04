@@ -105,6 +105,8 @@ pub enum Step {
     Outlines,
     /// An axis the outlines' circles and arcs turn round (sketch.rs).
     Axes,
+    /// The profile of the surfaces round an axis: its rings, read as lines and arcs (sketch.rs).
+    Profiles,
     /// A patch round a facet no vote holds yet, fitted as each kind, grown and fitted again (vote.rs, best_fit).
     Seeding,
     /// A vote fitted again at its own, wider tolerance (vote.rs, widen).
@@ -121,10 +123,11 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 9] = [
+    pub const ALL: [Step; 10] = [
         Step::Planes,
         Step::Outlines,
         Step::Axes,
+        Step::Profiles,
         Step::Seeding,
         Step::Widening,
         Step::JointsShortened,
@@ -138,6 +141,7 @@ impl Step {
             Step::Planes => "planes",
             Step::Outlines => "outlines",
             Step::Axes => "axes",
+            Step::Profiles => "profiles",
             Step::Seeding => "seeding",
             Step::Widening => "widening",
             Step::JointsShortened => "joints shortened",
