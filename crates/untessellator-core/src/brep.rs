@@ -178,8 +178,9 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
     // the welded facets, held while the solid is built
     let mut held = watch.charge("the solid's facets");
     held.set(vec_bytes(&verts) + vec_bytes(&tv) + vec_bytes(&src) + vec_bytes(&at) + src.len() * size_of::<usize>());
+    let tol = mesh.exact().max(1e-9 * mesh.diagonal);
     // stopped, orient may fail for want of what it did not reach: the watch says why first
-    let oriented = orient(&verts, &mut tv, watch);
+    let oriented = orient(&verts, &mut tv, tol, watch);
     step(2)?;
     let (body, twin) = oriented?;
     let bodies = watch.watched(&body).max().map_or(0, |b| b + 1);
@@ -200,7 +201,6 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         }
     }
     watch.check()?;
-    let tol = mesh.exact().max(1e-9 * mesh.diagonal);
 
     // the faces that may keep a surface: each group on one it holds, one per connected part
     let mut cands = Vec::new();
@@ -214,7 +214,13 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         }
         for part in watch.watched(mesh.parts(&g.tris, watch)) {
             let tris: Vec<usize> = watch.watched(part.iter()).flat_map(|&t| at[t].iter().copied()).collect();
-            if !tris.is_empty() {
+            // a face is one body's: bodies touching face to face (a ring on a rod) have their faces on one surface,
+            // painted as one group
+            let mut by_body: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+            for &t in watch.watched(&tris) {
+                by_body.entry(body.get(t).copied().unwrap_or(NONE)).or_default().push(t);
+            }
+            for tris in watch.watched(by_body.into_values()) {
                 cands.push(Candidate { surface: fit.surface, doubtful: verdict == Verdict::Maybe, tris });
             }
         }
@@ -641,8 +647,10 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
 
 /// Each half-edge's twin (half-edge t * 3 + k runs from corner k to k + 1), for a closed mesh. Where more than two
 /// facets share an edge (bodies that touch along it), each pairs with the next facet the other way round the edge,
-/// turning through its own material (behind its outward normal), so touching bodies come apart.
-fn twins(verts: &[V3], tv: &[[u32; 3]], watch: &Watch) -> Result<Vec<usize>, String> {
+/// turning through its own material (behind its outward normal), so touching bodies come apart. A facet within `tol`
+/// of another's angle round the edge where they reach (a body touching this one face to face, the two faces meshed
+/// apart) lies on it.
+fn twins(verts: &[V3], tv: &[[u32; 3]], tol: f64, watch: &Watch) -> Result<Vec<usize>, String> {
     let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(tv.len() * 3 / 2);
     // the edges' lists of two half-edges or so, charged as they fill
     let mut held = watch.charge("the solid's edges");
@@ -675,22 +683,27 @@ fn twins(verts: &[V3], tv: &[[u32; 3]], watch: &Watch) -> Result<Vec<usize>, Str
         let (pa, pb) = (verts[a as usize], verts[b as usize]);
         let e = normalize(sub(pb, pa));
         let (x, y) = (perp(e), cross(e, perp(e)));
-        let fan: Vec<(usize, f64, V3, V3)> = hs
+        // each facet: its half-edge, its angle round the edge, the way the angle grows there, its normal, and how far
+        // it reaches from the edge
+        let fan: Vec<(usize, f64, V3, V3, f64)> = hs
             .iter()
             .map(|&h| {
                 let c = verts[tv[h / 3][(h % 3 + 2) % 3] as usize];
                 let w = sub(c, pa);
-                let w = normalize(sub(w, scale(e, dot(w, e))));
+                let w = sub(w, scale(e, dot(w, e)));
+                let width = norm(w);
+                let w = normalize(w);
                 let n = normal_of(tv[h / 3].map(|i| verts[i as usize]));
-                (h, dot(w, y).atan2(dot(w, x)), cross(e, w), n)
+                (h, dot(w, y).atan2(dot(w, x)), cross(e, w), n, width)
             })
             .collect();
-        for &(h, ang, turn, n) in &fan {
+        for &(h, ang, turn, n, width) in &fan {
             // turning from this facet towards -n, through its material: the way `sense` says about e
             let sense = -dot(n, turn).signum();
-            // a facet at this one's own angle (a body lying on it) is a whole turn away, not none
-            let into = |g: &(usize, f64, V3, V3)| match ((g.1 - ang) * sense).rem_euclid(std::f64::consts::TAU) {
-                t if t <= 1e-12 => std::f64::consts::TAU,
+            // a facet at this one's own angle, within the tolerance where the two reach (a body lying on it), is a
+            // whole turn away, not none
+            let into = |g: &(usize, f64, V3, V3, f64)| match ((g.1 - ang) * sense).rem_euclid(std::f64::consts::TAU) {
+                t if t <= 1e-12 || t.min(std::f64::consts::TAU - t) * width.min(g.4) <= tol => std::f64::consts::TAU,
                 t => t,
             };
             // the facet that ends the material faces on along the turn (a facet lying on another, of a body
@@ -723,7 +736,7 @@ fn normal_of([a, b, c]: [V3; 3]) -> V3 {
 /// an edge that bodies share needs the bodies outward first, so they are first found and turned by the edges with
 /// two facets alone, then paired and turned again until none turns.
 /// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
-fn orient(verts: &[V3], tv: &mut [[u32; 3]], watch: &Watch) -> Result<(Vec<usize>, Vec<usize>), String> {
+fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<(Vec<usize>, Vec<usize>), String> {
     let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(tv.len() * 3 / 2);
     let mut held = watch.charge("the solid's edges");
     for (t, v) in watch.watched(tv.iter().enumerate()) {
@@ -743,7 +756,7 @@ fn orient(verts: &[V3], tv: &mut [[u32; 3]], watch: &Watch) -> Result<(Vec<usize
     }
     turn_outward(verts, tv, &plain, watch);
     for _ in 0..4 {
-        let twin = twins(verts, tv, watch)?;
+        let twin = twins(verts, tv, tol, watch)?;
         let (body, turned) = turn_outward(verts, tv, &twin, watch);
         if watch.stopped() {
             return Err(String::from("stopped"));
