@@ -50,6 +50,8 @@ const PROFILE_FOLD: f64 = 45.0;
 const BOUNDARY_REACH: usize = 8;
 /// An arc runs through at least this many vertices: three fix any circle, so a fourth is the first evidence.
 const ARC_POINTS: usize = 4;
+/// The most edges of a short tangent arc, read before the rest of an outline (pieces).
+const SHORT_TANGENT: usize = 3;
 /// A coarse tangent arc's turns may be off its step, and its ends off half a step, by this share of the step.
 const TANGENT_SLACK: f64 = 0.1;
 /// Facets between two cancel checks.
@@ -1062,16 +1064,41 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec
     let m = path.len();
     // each piece's first and last point on the path, and whether an arc: each as long as it goes, an arc where it goes
     // further than a line
+    // first the short tangent arcs (2 to SHORT_TANGENT edges, tangent_arc against the edges before and after them):
+    // too few points for an arc read on its own, a longer reading would take them into its line or arc
+    let mut short: Vec<(usize, usize)> = Vec::new();
+    let mut s = 1;
+    while s + 2 < m {
+        let found = (2..=SHORT_TANGENT).find(|&len| {
+            let e = s + len;
+            e + 1 < m && tangent_arc(&path, s, e, sub(path[s], path[s - 1]), sub(path[e + 1], path[e]), normal)
+        });
+        match found {
+            Some(len) => {
+                short.push((s, s + len));
+                s += len;
+            }
+            None => s += 1,
+        }
+    }
+    let starts: HashMap<usize, usize> = short.iter().copied().collect();
     let mut spans: Vec<(usize, usize, bool)> = Vec::new();
     let mut i = 0;
     while i + 1 < m {
+        if let Some(&e) = starts.get(&i) {
+            spans.push((i, e, true));
+            i = e;
+            continue;
+        }
+        // no reading runs into the next short arc
+        let limit = short.iter().map(|&(a, _)| a).find(|&a| a > i).unwrap_or(m - 1);
         let mut line_end = i + 1;
-        while line_end + 1 < m && line_dev(&path[i..=line_end + 1], normal, tol).is_some() {
+        while line_end < limit && line_dev(&path[i..=line_end + 1], normal, tol).is_some() {
             line_end += 1;
         }
         let mut arc_end = None;
         let mut j = i + ARC_POINTS - 1;
-        while j < m && arc_through(&path[i..=j], normal, tol).is_some() {
+        while j <= limit && arc_through(&path[i..=j], normal, tol).is_some() {
             arc_end = Some(j);
             j += 1;
         }
@@ -1088,6 +1115,10 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec
     let dev = |q: &[V3], arc: bool| if arc { arc_through(q, normal, tol).map(|(_, d)| d) } else { line_dev(q, normal, tol) };
     for k in 1..spans.len() {
         let ((a, b, arc_a), (_, c, arc_b)) = (spans[k - 1], spans[k]);
+        // a short arc's ends are where its turns say
+        if starts.contains_key(&a) || starts.contains_key(&b) {
+            continue;
+        }
         let score = |at: usize| Some(dev(path.get(a..=at)?, arc_a)? + dev(path.get(at..=c)?, arc_b)?);
         let Some(mut best) = score(b) else { continue };
         let mut at = b;
@@ -1139,7 +1170,7 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec
             continue;
         }
         let (a, b, arc) = spans[k];
-        read.push((a, b, arc, false));
+        read.push((a, b, arc, starts.get(&a) == Some(&b)));
         k += 1;
     }
     read.into_iter()
