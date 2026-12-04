@@ -209,6 +209,17 @@ In `crates/untessellator-core/src/` unless said:
   `parallel` feature (`default-features = false`), the core always does, and depends on nothing. In the browser, a
   web app that sets rayon up on Web Workers (`wasm-bindgen-rayon`) paints in parallel with no change to the core.
 
+## To do
+
+- **Separate plane and curve tolerances.** One tolerance (1e-5 x the diagonal, or `--tol`) serves every kind, but
+  a mesher puts a plane's vertices on it exactly (residuals of 0 to a few µm) while a curved face's lie on it only
+  as well as its source allows. Estimate a plane tolerance and a curve tolerance from the mesh (the first pass's
+  big planes' residuals; its confident curved votes'), each between a float floor and today's tolerance as a
+  ceiling, and use each for its kind everywhere a tolerance is used: growing, holding, widening, the competition,
+  joining, smoothing, and each group's verdict; report both, and keep `--tol` and the `tol=` hints as the ceiling.
+  A widened plane would then no longer reach a seam facet that lies on the cylinder beside it (00007195_000, now
+  kept off by the competition's EXACT_SHARE rule instead).
+
 ## CI
 
 `ci/check.sh` is the gate to run before every push. It checks the test data checksums, formatting, a build with
