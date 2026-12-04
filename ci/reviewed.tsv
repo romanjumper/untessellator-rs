@@ -17,3 +17,4 @@ p-00008688_009	2026-12-02	# the mesh is coarse (53908 triangles for its 45 faces
 00002618_000	2026-12-04	# passes: all 6 faces found whole, one group each; the mesh is not perfect, so 17% of its area is doubtful (a small deviation off its surfaces); accepted as painted (the user's call)
 p-00002618_000	2026-12-04	# the same mesh as 00002618_000 (6 faces found whole, 17% doubtful from the imperfect mesh); accepted as painted (the user's call)
 00006241_002	2026-12-04	# passes: all 20 faces found whole, one group each; the mesh is not perfect, so 11% of its area is doubtful (a small deviation off its surfaces); accepted as painted (the user's call)
+00002138_008	2026-12-04	# passes: all 5 faces found whole, one group each; the mesh is not perfect, so 7.9% of its area is doubtful (a small deviation off its surfaces); accepted as painted (the user's call)
