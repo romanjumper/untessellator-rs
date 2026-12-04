@@ -340,7 +340,7 @@ fn islands_joined(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis]) -> Vec<Vote>
 /// what the simpler cannot (a patch reaching into the face beside it); once the competition has settled what it
 /// holds, a simpler kind (earlier in KINDS) may hold all of it as well, with more evidence: a torus of a large ring
 /// that is a cylinder. Each curved vote is fitted again as each simpler kind and takes the one with the most evidence
-/// that holds every facet of it within the mesh's tolerance, if any has more than its own; each fitted freely and
+/// that holds every facet of it within the mesh's tolerance, if any has as much as its own or more; each fitted freely and
 /// about each axis near the vote (sketch.rs). Returns the votes, the most evidence first.
 fn simplest_kinds(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], tol: f64, cos_tol: f64, trace: &Trace) -> Vec<Vote> {
     for v in votes.iter_mut() {
@@ -364,7 +364,9 @@ fn simplest_kinds(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], tol: f64, co
             .collect();
         let best =
             tried.iter().filter(|(_, ok)| *ok).map(|(f, _)| (*f, evidence_given(&v.support, mesh, f, tol, axes))).max_by(|a, b| a.1.total_cmp(&b.1));
-        let taken = best.filter(|(_, e)| *e > v.evidence);
+        // a simpler kind wins a tie: on a single facet every kind has no evidence, and the simplest says least that
+        // the facets do not show
+        let taken = best.filter(|(_, e)| *e >= v.evidence);
         for (f, ok) in &tried {
             trace.record(|| {
                 let what = format!("{}, simpler than its {}, fitted on the vote's {} facets", f.kind().name(), own.name(), v.support.len());
