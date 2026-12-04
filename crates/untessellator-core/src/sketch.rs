@@ -8,7 +8,7 @@
 use super::fit::fit_region_as;
 use super::geom::*;
 use super::mesh::{Mesh, exact_key};
-use super::scaffold::{Figure, Outcome, Step, Trace, drawn, holds_facet};
+use super::scaffold::{Figure, Outcome, Step, Trace, drawn, holds_facet, surface_plausible};
 use super::surface::{Kind, Surface};
 use super::watch::{Error, Watch};
 use std::collections::{HashMap, HashSet};
@@ -41,8 +41,11 @@ const ARC_STEP_SPREAD: f64 = 2.5;
 /// A facet is of a surface turning round an axis when its normal is this far from the axis's plane through it at most
 /// (the sine of the angle): a coarse mesh's facets tilt round it by half a step.
 const PROFILE_FACING: f64 = 0.35;
-/// A ring of a profile holds at least this many corners: a few stray corners near an axis are no ring.
+/// A ring of a profile holds at least this many vertices: a vertex or two at one height and radius is no ring (a mesh
+/// of a surface of revolution in no rows has its vertices at heights of their own).
 const PROFILE_RING_POINTS: usize = 3;
+/// A profile's path stops rather than turn back by more than this (degrees): a profile does not fold on itself.
+const PROFILE_FOLD: f64 = 45.0;
 /// How many vertices each way a boundary between two pieces of an outline is moved to where they fit best.
 const BOUNDARY_REACH: usize = 8;
 /// An arc runs through at least this many vertices: three fix any circle, so a fourth is the first evidence.
@@ -105,7 +108,7 @@ struct Curve {
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
-pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Error> {
+pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error> {
     let strict = sketch_tol(mesh);
     let tol = mesh.exact();
     let cos_tol = super::grow::tolerances(mesh).1;
@@ -205,11 +208,59 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Er
     }
     let axes = axes(mesh, &curves, trace);
     let in_plane: Vec<bool> = closed.iter().zip(&off).map(|(&c, &o)| c && !o).collect();
+    let mut found = Vec::new();
     for (i, a) in axes.iter().enumerate() {
         watch.check()?;
-        profiles(mesh, i, a, &in_plane, tol, trace);
+        found.extend(profiles(mesh, i, a, &in_plane, tol, trace));
     }
-    Ok(axes)
+    Ok(Sketch { axes, profiles: found })
+}
+
+/// What the first pass found: the axes, and the surfaces the profiles round them read.
+#[derive(Clone, Debug, Default)]
+pub struct Sketch {
+    pub axes: Vec<Axis>,
+    pub profiles: Vec<Profile>,
+}
+
+/// A piece of a profile round an axis (`axis`, its index) as a surface, and the profile's facets it holds (sorted).
+#[derive(Clone, Debug)]
+pub struct Profile {
+    pub surface: Surface,
+    pub tris: Vec<usize>,
+    pub axis: usize,
+}
+
+/// The surface of revolution a profile's piece sweeps round axis `a`, `hr` a point's height along it and radius round
+/// it: a line a cylinder (one radius), a plane (one height) or a cone; an arc a sphere (centred on the axis) or a torus.
+fn swept(figure: &Figure, a: &Axis, hr: &dyn Fn(V3) -> (f64, f64), tol: f64) -> Option<Surface> {
+    let dir = a.direction;
+    let on_axis = |h: f64| add(a.point, scale(dir, h));
+    match *figure {
+        Figure::Line { from, to } => {
+            let ((h1, r1), (h2, r2)) = (hr(from), hr(to));
+            if (r1 - r2).abs() <= tol {
+                Some(Surface::Cylinder { axis: dir, point: a.point, radius: (r1 + r2) / 2.0 })
+            } else if (h1 - h2).abs() <= tol {
+                Some(Surface::Plane { origin: on_axis((h1 + h2) / 2.0), normal: dir })
+            } else {
+                // the apex where the radius reaches 0; the axis from it toward the wider end
+                let slope = (r2 - r1) / (h2 - h1);
+                let apex = on_axis(h1 - r1 / slope);
+                let axis = if slope > 0.0 { dir } else { neg(dir) };
+                Some(Surface::Cone { axis, apex, half_angle: slope.abs().atan() })
+            }
+        }
+        Figure::Arc { center, radius, .. } | Figure::Circle { center, radius, .. } => {
+            let (h, r) = hr(center);
+            if r <= tol {
+                Some(Surface::Sphere { center: on_axis(h), radius })
+            } else {
+                Some(Surface::Torus { axis: dir, center: on_axis(h), major: r, minor: radius })
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The profile of the surfaces turning round axis `id` (`a`): the facets off the planes reached from its curves (across
@@ -218,10 +269,9 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Axis>, Er
 /// radius along and round it, within `tol`, PROFILE_RING_POINTS corners at least), the rings chained along the facets'
 /// edges into paths, and each path read as lines and arcs (pieces) in a half-plane through the axis: a line a
 /// cylinder, a cone or a flat ring, an arc a torus or a sphere. Each path, piece and ring between pieces recorded.
-fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace: &Trace) {
-    if !trace.is_on() {
-        return;
-    }
+fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace: &Trace) -> Vec<Profile> {
+    let mut out = Vec::new();
+    let cos_tol = super::grow::tolerances(mesh).1;
     let dir = a.direction;
     let hr = |p: V3| {
         let d = sub(p, a.point);
@@ -247,35 +297,139 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
     tris.sort_unstable();
     // the rings: each corner to the first ring within tol of its height and radius
     let mut rings: Vec<(f64, f64, usize)> = Vec::new();
+    // each ring in the cells of a grid of `tol` in height and radius, looked up in its cell and the 8 round it
+    let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let cell = |x: f64| (x / tol.max(1e-300)).floor() as i64;
     let mut ring_of = |p: V3| -> usize {
         let (h, r) = hr(p);
-        if let Some(i) = rings.iter().position(|&(h2, r2, _)| (h - h2).abs() <= tol && (r - r2).abs() <= tol) {
+        let (ch, cr) = (cell(h), cell(r));
+        let found = (-1..=1)
+            .flat_map(|dh| (-1..=1).map(move |dr| (ch + dh, cr + dr)))
+            .filter_map(|c| cells.get(&c))
+            .flatten()
+            .copied()
+            .filter(|&i| rings.get(i).is_some_and(|&(h2, r2, _)| (h - h2).abs() <= tol && (r - r2).abs() <= tol))
+            .min();
+        if let Some(i) = found {
             if let Some(x) = rings.get_mut(i) {
                 x.2 += 1;
             }
             i
         } else {
             rings.push((h, r, 1));
+            cells.entry((ch, cr)).or_default().push(rings.len() - 1);
             rings.len() - 1
         }
     };
     let corners: Vec<[usize; 3]> = tris.iter().map(|&t| [0, 1, 2].map(|k| ring_of(mesh.corner(t, k)))).collect();
-    let keep: Vec<bool> = rings.iter().map(|x| x.2 >= PROFILE_RING_POINTS).collect();
-    // neighbouring rings: joined by a facet's edge
-    let mut next: Vec<Vec<usize>> = vec![Vec::new(); rings.len()];
-    for c in &corners {
+    // a ring holds PROFILE_RING_POINTS distinct vertices, joined round it by the facets' edges (each vertex but one
+    // starts one): vertices at one height and radius by chance, in a mesh in no rows, are no ring
+    let mut vertices: Vec<HashSet<[u64; 3]>> = vec![HashSet::new(); rings.len()];
+    let mut along: Vec<HashSet<([u64; 3], [u64; 3])>> = vec![HashSet::new(); rings.len()];
+    for (c, &t) in corners.iter().zip(&tris) {
         for k in 0..3 {
-            let (i, j) = (c[k], c[(k + 1) % 3]);
-            if i != j && keep[i] && keep[j] && !next[i].contains(&j) {
-                next[i].push(j);
-                next[j].push(i);
+            let (p, q) = (exact_key(mesh.corner(t, k)), exact_key(mesh.corner(t, (k + 1) % 3)));
+            if let Some(v) = vertices.get_mut(c[k]) {
+                v.insert(p);
+            }
+            if c[k] == c[(k + 1) % 3]
+                && p != q
+                && let Some(e) = along.get_mut(c[k])
+            {
+                e.insert(if p < q { (p, q) } else { (q, p) });
             }
         }
     }
-    // the paths: from an end (a ring with one neighbour) where there is one, along unvisited neighbours
-    let u = perp(dir);
-    let at = |i: usize| rings.get(i).map_or(a.point, |&(h, r, _)| add(a.point, add(scale(dir, h), scale(u, r))));
-    let normal = normalize(cross(u, dir));
+    let keep: Vec<bool> = vertices.iter().zip(&along).map(|(v, e)| v.len() >= PROFILE_RING_POINTS && e.len() + 1 >= v.len()).collect();
+    // neighbouring rings: joined by a facet's edge, or through vertices between them that are no ring (a surface
+    // meshed in no rows between two rings): the rings that are not kept, joined by edges, each a bridge between the
+    // kept rings next to it
+    let mut bridge: Vec<usize> = (0..rings.len()).collect();
+    fn root(b: &mut [usize], mut i: usize) -> usize {
+        while let Some(&p) = b.get(i) {
+            if p == i {
+                break;
+            }
+            let up = b.get(p).copied().unwrap_or(p);
+            if let Some(x) = b.get_mut(i) {
+                *x = up;
+            }
+            i = p;
+        }
+        i
+    }
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for c in &corners {
+        for k in 0..3 {
+            let (i, j) = (c[k], c[(k + 1) % 3]);
+            if i != j {
+                edges.push((i.min(j), i.max(j)));
+            }
+        }
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    for &(i, j) in &edges {
+        if !keep[i] && !keep[j] {
+            let (ri, rj) = (root(&mut bridge, i), root(&mut bridge, j));
+            if let Some(x) = bridge.get_mut(ri) {
+                *x = rj;
+            }
+        }
+    }
+    let mut beside: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut next: Vec<Vec<usize>> = vec![Vec::new(); rings.len()];
+    let join = |next: &mut Vec<Vec<usize>>, i: usize, j: usize| {
+        if i != j && !next[i].contains(&j) {
+            next[i].push(j);
+            next[j].push(i);
+        }
+    };
+    for &(i, j) in &edges {
+        match (keep[i], keep[j]) {
+            (true, true) => join(&mut next, i, j),
+            (true, false) => beside.entry(root(&mut bridge, j)).or_default().push(i),
+            (false, true) => beside.entry(root(&mut bridge, i)).or_default().push(j),
+            _ => {}
+        }
+    }
+    let mut bridges: Vec<(usize, Vec<usize>)> = beside.into_iter().collect();
+    bridges.sort_unstable();
+    // each bridge's two kept rings
+    let mut between: HashMap<usize, (usize, usize)> = HashMap::new();
+    for (b, mut by) in bridges {
+        by.sort_unstable();
+        by.dedup();
+        // a bridge between two kept rings only: one touching more is a patch of no rows, not a band between rings
+        if let [i, j] = by[..] {
+            join(&mut next, i, j);
+            between.insert(b, (i, j));
+        }
+    }
+    let bridge_of: Vec<usize> = (0..rings.len()).map(|i| root(&mut bridge, i)).collect();
+    // each path drawn in the half-plane through the axis in the middle of the turn its own facets cover (the widest
+    // gap between their corners round it left out): two features round one axis may lie at different turns
+    let (u0, n0) = (perp(dir), normalize(cross(perp(dir), dir)));
+    let middle = |of: &[usize]| {
+        let mut turns: Vec<f64> = of
+            .iter()
+            .flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k)))
+            .map(|p| {
+                let d = sub(p, a.point);
+                dot(d, n0).atan2(dot(d, u0))
+            })
+            .collect();
+        turns.sort_by(f64::total_cmp);
+        let (first, last) = (turns.first().copied().unwrap_or(0.0), turns.last().copied().unwrap_or(0.0));
+        let mut gap = (std::f64::consts::TAU - (last - first), first);
+        for w in turns.windows(2) {
+            if w[1] - w[0] > gap.0 {
+                gap = (w[1] - w[0], w[1]);
+            }
+        }
+        let mid = gap.1 + (std::f64::consts::TAU - gap.0) / 2.0;
+        add(scale(u0, mid.cos()), scale(n0, mid.sin()))
+    };
     let mut seen = vec![false; rings.len()];
     let mut order: Vec<usize> = (0..rings.len()).filter(|&i| keep[i]).collect();
     order.sort_by_key(|&i| (next[i].len() != 1, i));
@@ -287,7 +441,29 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
         let mut path = vec![start];
         seen[start] = true;
         let mut at_ring = start;
-        while let Some(&n) = next[at_ring].iter().find(|&&n| !seen[n]) {
+        // the step from ring i to ring j, in height and radius, as a unit
+        let step = |i: usize, j: usize| match (rings.get(i), rings.get(j)) {
+            (Some(&(h1, r1, _)), Some(&(h2, r2, _))) => {
+                let l = (h2 - h1).hypot(r2 - r1).max(1e-300);
+                ((h2 - h1) / l, (r2 - r1) / l)
+            }
+            _ => (0.0, 0.0),
+        };
+        // on along the neighbour that turns least, never folding back (PROFILE_FOLD)
+        loop {
+            let came = path.len().checked_sub(2).and_then(|k| path.get(k)).map(|&p| step(p, at_ring));
+            let turn = |n: usize| {
+                came.map_or(1.0, |c| {
+                    let d = step(at_ring, n);
+                    c.0 * d.0 + c.1 * d.1
+                })
+            };
+            let Some(n) = next[at_ring].iter().copied().filter(|&n| !seen[n]).max_by(|&x, &y| turn(x).total_cmp(&turn(y)).then(y.cmp(&x))) else {
+                break;
+            };
+            if turn(n) < -PROFILE_FOLD.to_radians().cos() {
+                break;
+            }
             seen[n] = true;
             path.push(n);
             at_ring = n;
@@ -295,16 +471,35 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
         if path.len() < 2 {
             continue;
         }
+        // its facets: those with every corner on one of its rings, or on a bridge between two of them
+        let on_path: HashSet<usize> = path.iter().copied().collect();
+        let on = |r: usize| {
+            on_path.contains(&r)
+                || (!keep[r] && bridge_of.get(r).and_then(|b| between.get(b)).is_some_and(|(i, j)| on_path.contains(i) && on_path.contains(j)))
+        };
+        let path_tris: Vec<usize> = tris.iter().zip(&corners).filter(|(_, c)| c.iter().all(|&r| on(r))).map(|(&t, _)| t).collect();
+        let u = middle(&path_tris);
+        let normal = normalize(cross(u, dir));
+        let at = |i: usize| rings.get(i).map_or(a.point, |&(h, r, _)| add(a.point, add(scale(dir, h), scale(u, r))));
         let closed = path.len() > 2 && path.last().is_some_and(|&l| next[l].contains(&start));
         let points: Vec<V3> = path.iter().map(|&i| at(i)).collect();
         let pid = path_id;
         path_id += 1;
         trace.record(|| {
             let what = format!("axis {id}'s profile {pid}: {} rings{}", path.len(), if closed { ", closed" } else { "" });
-            drawn(Step::Profiles, Figure::Polyline { points: points.clone(), closed }, &tris, what, Outcome::Taken)
+            drawn(Step::Profiles, Figure::Polyline { points: points.clone(), closed }, &path_tris, what, Outcome::Taken)
         });
         let mut ends: Vec<V3> = Vec::new();
         for (figure, edges_of) in pieces(&points, closed, normal, tol) {
+            if let Some(surface) = swept(&figure, a, &hr, tol).filter(|s| surface_plausible(s, mesh)) {
+                let held: Vec<usize> = path_tris.iter().copied().filter(|&t| holds_facet(t, mesh, &surface, tol, cos_tol)).collect();
+                if !held.is_empty() {
+                    out.push(Profile { surface, tris: held, axis: id });
+                }
+            }
+            if !trace.is_on() {
+                continue;
+            }
             let what = match &figure {
                 Figure::Line { from, to } => {
                     let ((h1, r1), (h2, r2)) = (hr(*from), hr(*to));
@@ -334,11 +529,14 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
             if let Some(&e) = edges_of.last() {
                 ends.push(points[(e + 1) % points.len()]);
             }
-            trace.record(|| drawn(Step::Profiles, figure, &tris, what, Outcome::Taken));
+            trace.record(|| drawn(Step::Profiles, figure, &path_tris, what, Outcome::Taken));
+        }
+        if !trace.is_on() {
+            continue;
         }
         // the rings where its pieces meet and end, each over the turn its own corners cover (the widest gap between
         // them round the axis left out; all the way round when that gap is a step as even as the rest, ARC_STEP_SPREAD)
-        let corners_all: Vec<V3> = tris.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k))).collect();
+        let corners_all: Vec<V3> = path_tris.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k))).collect();
         let turn_of = |h: f64, r: f64| {
             let mut turns: Vec<f64> = corners_all
                 .iter()
@@ -377,6 +575,7 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
             });
         }
     }
+    out
 }
 
 /// `plane`'s normal, turned the way `region`'s facets face.

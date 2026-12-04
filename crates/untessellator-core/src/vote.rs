@@ -127,7 +127,8 @@ pub fn surfaces_traced(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<
 pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &Trace) -> Result<(Vec<Vote>, f64), Error> {
     // the planes, their outlines and the axes their circles and arcs turn round: each seed is fitted about the axes
     // near it too
-    let axes = super::sketch::sketch(mesh, watch, trace)?;
+    let sketched = super::sketch::sketch(mesh, watch, trace)?;
+    let axes = sketched.axes;
     let budget = work_per_facet * mesh.count as f64;
     let mut work = 0usize;
     let tol = mesh.exact();
@@ -136,6 +137,35 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
     order.sort_by(|&a, &b| mesh.areas[b].total_cmp(&mesh.areas[a]).then(a.cmp(&b)));
     let mut held = vec![false; mesh.count];
     let mut votes = Vec::new();
+    // the surfaces the profiles round the axes read (sketch.rs), each fitted again about its axis on the facets it holds
+    // and grown: votes before any patch, so a patch across a crease between two of them is not read as one surface
+    for p in &sketched.profiles {
+        watch.check()?;
+        let Some(axis) = axes.get(p.axis) else { continue };
+        let support = grow_held(&p.tris, mesh, &p.surface, tol, cos_tol);
+        work += support.len();
+        let refit = about(p.surface.kind(), &support, mesh, axis)
+            .filter(|s| surface_plausible(s, mesh) && support.iter().all(|&t| holds_facet(t, mesh, s, tol, cos_tol)));
+        let what = |s: &Surface, n: usize| format!("{} read from axis {}'s profile, on the {n} facets it holds", s.kind().name(), p.axis);
+        trace.record(|| built(Step::Seeding, p.surface, &support, what(&p.surface, support.len()), outcome(refit.is_none(), true)));
+        let (surface, support) = match refit {
+            Some(s) => {
+                let grown = grow_held(&support, mesh, &s, tol, cos_tol);
+                trace.record(|| built(Step::Seeding, s, &grown, format!("{}, fitted again about the axis", what(&s, grown.len())), Outcome::Taken));
+                (s, grown)
+            }
+            None => (p.surface, support),
+        };
+        if support.is_empty() {
+            continue;
+        }
+        let (surface, support, own) = widen(surface, support, mesh, tol, cos_tol, trace);
+        for &f in &support {
+            held[f] = true;
+        }
+        let evidence = evidence_given(&support, mesh, &surface, tol, &axes);
+        votes.push(Vote { surface, support, evidence, tol: own });
+    }
     for (k, &t) in order.iter().enumerate() {
         if k % WATCH_EVERY == 0 {
             watch.check()?;
