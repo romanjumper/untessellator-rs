@@ -50,6 +50,8 @@ const PROFILE_FOLD: f64 = 45.0;
 const BOUNDARY_REACH: usize = 8;
 /// An arc runs through at least this many vertices: three fix any circle, so a fourth is the first evidence.
 const ARC_POINTS: usize = 4;
+/// A coarse tangent arc's turns may be off its step, and its ends off half a step, by this share of the step.
+const TANGENT_SLACK: f64 = 0.1;
 /// Facets between two cancel checks.
 const WATCH_EVERY: usize = 4096;
 /// One arc turning at least this far (degrees) is an axis of its own, as a rounded corner's is; a shorter one alone is
@@ -976,7 +978,13 @@ fn arc_through(q: &[V3], normal: V3, tol: f64) -> Option<(Figure, f64)> {
     if !one_way || turns.iter().any(|t| t.abs() > limit) {
         return None;
     }
-    let (c, mut n, r) = circle3(q[0], q[q.len() / 2], q[q.len() - 1])?;
+    arc_on(q, tol)
+}
+
+/// The arc through `q` (3 points at least) on the circle through its first, middle and last, when every point is
+/// within `tol` of it (and PIECE_SHARE of its radius). With the farthest a point is off it.
+fn arc_on(q: &[V3], tol: f64) -> Option<(Figure, f64)> {
+    let (c, mut n, r) = circle3(*q.first()?, *q.get(q.len() / 2)?, *q.last()?)?;
     let tol = tol.min(PIECE_SHARE * r);
     let off = |p: V3| (norm(sub(p, c)) - r).abs().max(dot(sub(p, c), n).abs());
     let worst = q.iter().map(|&p| off(p)).fold(0.0, f64::max);
@@ -988,7 +996,29 @@ fn arc_through(q: &[V3], normal: V3, tol: f64) -> Option<(Figure, f64)> {
         n = neg(n);
         sweep = -sweep;
     }
-    Some((Figure::Arc { center: c, normal: n, radius: r, from: q[0], sweep }, worst))
+    Some((Figure::Arc { center: c, normal: n, radius: r, from: *q.first()?, sweep }, worst))
+}
+
+/// Whether the edges of `path` from `a` to `b` (two at least, each its own piece) are a tangent arc between the lines
+/// before and after them, sampled coarsely (a fillet's few chords): the edges even, each turning the same way by
+/// the same step (within TANGENT_SLACK of it, at most ARC_TURN), and the turns from the line before and onto the line
+/// after half a step (an arc tangent to both turns half a step at its ends). `before` and `after` are those lines'
+/// directions.
+fn tangent_arc(path: &[V3], a: usize, b: usize, before: V3, after: V3, normal: V3) -> bool {
+    let Some(q) = path.get(a..=b) else { return false };
+    if q.len() < 3 || !even_steps(q.windows(2).map(|w| norm(sub(w[1], w[0])))) {
+        return false;
+    }
+    let edges: Vec<V3> = q.windows(2).map(|w| sub(w[1], w[0])).collect();
+    let inner: Vec<f64> = edges.windows(2).map(|w| turn(w[0], w[1], normal)).collect();
+    let step = inner.iter().sum::<f64>() / inner.len().max(1) as f64;
+    let (Some(&first), Some(&last)) = (edges.first(), edges.last()) else { return false };
+    let near = |t: f64, want: f64| (t - want).abs() <= TANGENT_SLACK * step.abs();
+    step.abs() > 0.0
+        && step.abs() <= ARC_TURN.to_radians()
+        && inner.iter().all(|&t| near(t, step))
+        && near(turn(before, first, normal), step / 2.0)
+        && near(turn(last, after, normal), step / 2.0)
 }
 
 /// No step longer than ARC_STEP_SPREAD times the median step.
@@ -1072,10 +1102,50 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec
         spans[k - 1].1 = at;
         spans[k].0 = at;
     }
-    spans
-        .into_iter()
-        .map(|(a, b, arc)| {
-            let figure = match arc.then(|| path.get(a..=b).and_then(|q| arc_through(q, normal, tol))).flatten() {
+    // runs of single-edge lines between two lines that are a coarse tangent arc (tangent_arc), each one arc
+    let single = |sp: &(usize, usize, bool)| !sp.2 && sp.1 == sp.0 + 1;
+    let dir = |sp: &(usize, usize, bool)| sub(path[sp.1], path[sp.0]);
+    let count = spans.len();
+    let mut read: Vec<(usize, usize, bool, bool)> = Vec::new();
+    let mut k = 0;
+    while k < count {
+        // the longest run of single edges from k (two at least) that is a tangent arc between the lines round it (round
+        // the loop's start when closed)
+        let prev = if k > 0 {
+            spans.get(k - 1)
+        } else if closed {
+            spans.last()
+        } else {
+            None
+        };
+        let mut most = k;
+        while most < count && single(&spans[most]) {
+            most += 1;
+        }
+        let found = (k + 2..=most).rev().find(|&end| {
+            let next = if end < count {
+                spans.get(end)
+            } else if closed {
+                spans.first()
+            } else {
+                None
+            };
+            matches!((prev, next), (Some(p), Some(nx)) if !p.2 && !nx.2
+                && tangent_arc(&path, spans[k].0, spans[end - 1].1, dir(p), dir(nx), normal))
+        });
+        if let Some(end) = found {
+            read.push((spans[k].0, spans[end - 1].1, true, true));
+            k = end;
+            continue;
+        }
+        let (a, b, arc) = spans[k];
+        read.push((a, b, arc, false));
+        k += 1;
+    }
+    read.into_iter()
+        .map(|(a, b, arc, tangent)| {
+            let q = path.get(a..=b);
+            let figure = match arc.then(|| q.and_then(|q| if tangent { arc_on(q, tol) } else { arc_through(q, normal, tol) })).flatten() {
                 Some((f, _)) => f,
                 None => Figure::Line { from: path[a], to: path[b] },
             };
