@@ -80,18 +80,21 @@ pub(crate) fn surface_json(s: &Surface) -> String {
 }
 
 /// The report: `secs` the time it took, `memory` the most memory its work held at once (bytes; the watch's ledger,
-/// Watch::peak; 0: not measured).
-pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, secs: f64, memory: usize) -> String {
+/// Watch::peak; 0: not measured), and `quota` the most it was allowed (Watch::quota; none: no quota, and `quota` and
+/// `used`, the peak's share of it, are null).
+pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, secs: f64, memory: usize, quota: Option<usize>) -> String {
     let counts = untessellator_core::paint::type_counts(&painted.groups);
     let mut s = String::new();
     let _ = write!(
         s,
-        "{{\n  \"input\": \"{}\",\n  \"triangles\": {},\n  \"diagonal\": {},\n  \"seconds\": {},\n  \"memory\": {{\"peak\":{},\"perTriangle\":{}}},\n  \"fills\": {},\n  \"unpainted\": {},\n",
+        "{{\n  \"input\": \"{}\",\n  \"triangles\": {},\n  \"diagonal\": {},\n  \"seconds\": {},\n  \"memory\": {{\"peak\":{},\"quota\":{},\"used\":{},\"perTriangle\":{}}},\n  \"fills\": {},\n  \"unpainted\": {},\n",
         esc(name),
         mesh.count,
         num(mesh.diagonal),
         num((secs * 1000.0).round() / 1000.0),
         memory,
+        quota.map_or("null".to_string(), |q| q.to_string()),
+        quota.filter(|&q| q > 0).map_or("null".to_string(), |q| num((memory as f64 / q as f64 * 1e4).round() / 1e4)),
         num((memory as f64 / mesh.count.max(1) as f64).round()),
         painted.fills,
         painted.unpainted

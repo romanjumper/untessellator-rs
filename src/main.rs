@@ -212,7 +212,7 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, memory: Option<us
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dev = deviation::measure(&mesh, &painted, &watch);
     watch.check()?;
-    let report = export::report_json(name, &mesh, &painted, &dev, secs, watch.peak());
+    let report = export::report_json(name, &mesh, &painted, &dev, secs, watch.peak(), watch.quota());
     let glb = export::glb(&mesh, &painted, &dev);
     let write = |ext: &str, data: &[u8]| {
         let p = dir.join(format!("{stem}.{ext}"));

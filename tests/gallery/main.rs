@@ -336,7 +336,7 @@ fn write_page(
     step_types.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let reference =
         export::Reference { surfaces: truth.surface.clone(), label: truth.label.clone(), step_types, step_text: Some(step_text.to_string()) };
-    let report = export::report_json(name, mesh, painted, dev, 0.0, 0);
+    let report = export::report_json(name, mesh, painted, dev, 0.0, 0, None);
     let glb = export::glb(mesh, painted, dev);
     let cad = export::reference_json(mesh, painted, &reference);
     let html = match scaffold {
