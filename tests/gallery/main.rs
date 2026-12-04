@@ -51,7 +51,7 @@ const SHARE_SLACK: f64 = 1e-3;
 const DEV_FACTOR: f64 = 2.0;
 const DEV_FLOOR: f64 = 1e-7;
 
-const COLUMNS: [&str; 21] = [
+const COLUMNS: [&str; 22] = [
     "triangles",
     "step_faces",
     "faces",
@@ -73,6 +73,7 @@ const COLUMNS: [&str; 21] = [
     "off",
     "none",
     "tol_rel",
+    "memory",
 ];
 
 type Row = BTreeMap<&'static str, f64>;
@@ -309,11 +310,11 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     row.insert("typed", share(typed));
     row.insert("whole", best_cover.iter().filter(|c| **c >= 0.9).count() as f64);
     // how smooth the outlines are (in turns, lower is better), and the true faces' (facets on no face border nothing)
-    let o = untessellator::smooth::outline(mesh, &painted.owner);
+    let o = untessellator::smooth::outline(mesh, &painted.owner, &untessellator::watch::Watch::none());
     row.insert("turns", o.turns);
     row.insert("perimeter", o.length);
     let owner: Vec<i64> = truth.label.iter().map(|&f| if f == usize::MAX { -1 } else { f as i64 }).collect();
-    let t = untessellator::smooth::outline(mesh, &owner);
+    let t = untessellator::smooth::outline(mesh, &owner, &untessellator::watch::Watch::none());
     row.insert("turns_truth", t.turns);
     row.insert("perimeter_truth", t.length);
     row
@@ -335,7 +336,7 @@ fn write_page(
     step_types.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let reference =
         export::Reference { surfaces: truth.surface.clone(), label: truth.label.clone(), step_types, step_text: Some(step_text.to_string()) };
-    let report = export::report_json(name, mesh, painted, dev, 0.0);
+    let report = export::report_json(name, mesh, painted, dev, 0.0, 0);
     let glb = export::glb(mesh, painted, dev);
     let cad = export::reference_json(mesh, painted, &reference);
     let html = match scaffold {
@@ -355,10 +356,10 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<
     hints::apply(hints, &name, &mut mesh);
     let text = std::fs::read_to_string(dir.join("original.step")).map_err(|e| e.to_string())?;
     let truth = label(&mesh, &step::parse(&text)?)?;
-    let (painted, scaffold) = hints::paint_full(&mut mesh, recorded);
+    let (painted, scaffold, memory) = hints::paint_full(&mut mesh, recorded)?;
     // the validator's bugs fail the part (validate.rs)
-    let dev = untessellator::deviation::measure(&mesh, &painted);
-    let bugs: Vec<String> = untessellator::validate::validate(&mesh, &painted, &dev)
+    let dev = untessellator::deviation::measure(&mesh, &painted, &untessellator::watch::Watch::none());
+    let bugs: Vec<String> = untessellator::validate::validate(&mesh, &painted, &dev, &untessellator::watch::Watch::none())
         .into_iter()
         .filter(|i| i.severity == untessellator::validate::Severity::Bug)
         .map(|i| format!("bug ({}): {}", i.check, i.message))
@@ -378,6 +379,8 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<
         row.insert(k, dev.share[i]);
     }
     row.insert("tol_rel", mesh.on_rel);
+    // the most memory held at once, in bytes a triangle (watch.rs, the ledger)
+    row.insert("memory", (memory as f64 / mesh.count.max(1) as f64).round());
     Ok(row)
 }
 
@@ -464,6 +467,11 @@ fn compare(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &m
     }
     if base["groups"] != cur["groups"] {
         notes.push(line("groups"));
+    }
+    if shared::more_memory(base["memory"], cur["memory"]) {
+        worse.push(line("memory") + " (more memory a triangle)");
+    } else if cur["memory"] < base["memory"] / shared::MEMORY_FACTOR - shared::MEMORY_SLACK {
+        notes.push(line("memory") + " (less memory)");
     }
 }
 

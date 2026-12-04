@@ -17,8 +17,9 @@ fn part(name: &str) -> (Mesh, paint::Painted) {
 #[test]
 fn clean_part_has_no_bugs() {
     let (mesh, painted) = part("strip-fillet-A");
-    let dev = deviation::measure(&mesh, &painted);
-    let bugs: Vec<_> = validate(&mesh, &painted, &dev).into_iter().filter(|i| i.severity == Severity::Bug).collect();
+    let dev = deviation::measure(&mesh, &painted, &untessellator::watch::Watch::none());
+    let bugs: Vec<_> =
+        validate(&mesh, &painted, &dev, &untessellator::watch::Watch::none()).into_iter().filter(|i| i.severity == Severity::Bug).collect();
     assert!(bugs.is_empty(), "{bugs:?}");
 }
 
@@ -30,7 +31,7 @@ fn a_facet_in_two_groups_is_a_bug() {
     let other = painted.groups.len() - 1;
     assert_ne!(other, 0, "one group only");
     painted.groups[other].tris.push(t);
-    let dev = deviation::measure(&mesh, &painted);
-    let issues = validate(&mesh, &painted, &dev);
+    let dev = deviation::measure(&mesh, &painted, &untessellator::watch::Watch::none());
+    let issues = validate(&mesh, &painted, &dev, &untessellator::watch::Watch::none());
     assert!(issues.iter().any(|i| i.severity == Severity::Bug && i.check == "owner" && i.groups == vec![0, other]), "{issues:?}");
 }

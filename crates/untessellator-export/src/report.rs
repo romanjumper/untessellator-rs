@@ -79,16 +79,20 @@ pub(crate) fn surface_json(s: &Surface) -> String {
     }
 }
 
-pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, secs: f64) -> String {
+/// The report: `secs` the time it took, `memory` the most memory its work held at once (bytes; the watch's ledger,
+/// Watch::peak; 0: not measured).
+pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, secs: f64, memory: usize) -> String {
     let counts = untessellator_core::paint::type_counts(&painted.groups);
     let mut s = String::new();
     let _ = write!(
         s,
-        "{{\n  \"input\": \"{}\",\n  \"triangles\": {},\n  \"diagonal\": {},\n  \"seconds\": {},\n  \"fills\": {},\n  \"unpainted\": {},\n",
+        "{{\n  \"input\": \"{}\",\n  \"triangles\": {},\n  \"diagonal\": {},\n  \"seconds\": {},\n  \"memory\": {{\"peak\":{},\"perTriangle\":{}}},\n  \"fills\": {},\n  \"unpainted\": {},\n",
         esc(name),
         mesh.count,
         num(mesh.diagonal),
         num((secs * 1000.0).round() / 1000.0),
+        memory,
+        num((memory as f64 / mesh.count.max(1) as f64).round()),
         painted.fills,
         painted.unpainted
     );
@@ -98,7 +102,7 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
         counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]
     );
     // how smooth the groups' outlines are: total turning, in turns, and their length (the perimeter)
-    let o = untessellator_core::smooth::outline(mesh, &painted.owner);
+    let o = untessellator_core::smooth::outline(mesh, &painted.owner, &untessellator_core::watch::Watch::none());
     let _ = writeln!(s, "  \"outline\": {{\"turns\":{},\"perimeter\":{}}},", num(o.turns), num(o.length));
     // the part's deviation: area shares by verdict, its farthest corner and RMS, x the diagonal, and the bars
     let _ = write!(
@@ -132,7 +136,7 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
     }
     // the fillet guide: each run of rounds as its spine (guide.rs)
     s.push_str("  ],\n  \"spines\": [\n");
-    let spines = untessellator_core::guide::fillet_spines(mesh, &painted.groups, &painted.owner);
+    let spines = untessellator_core::guide::fillet_spines(mesh, &painted.groups, &painted.owner, &untessellator_core::watch::Watch::none());
     let line = |pts: &[[f64; 3]]| pts.iter().map(|p| format!("[{},{},{}]", num(p[0]), num(p[1]), num(p[2]))).collect::<Vec<_>>().join(",");
     for (i, sp) in spines.iter().enumerate() {
         let members: Vec<String> = sp.groups.iter().map(|&g| painted.groups[g].id.to_string()).collect();

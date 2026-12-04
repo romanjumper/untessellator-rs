@@ -83,7 +83,7 @@ pub fn reconstruct_watched(
         return Err(String::from("the tolerance must be a positive length").into());
     }
     let mut flat = Vec::with_capacity(triangles.len() * 9);
-    for tri in triangles {
+    for tri in watch.watched(triangles) {
         for &i in tri {
             let p = usize::try_from(i)
                 .ok()
@@ -95,7 +95,8 @@ pub fn reconstruct_watched(
             flat.extend(p);
         }
     }
-    let mut mesh = mesh::Mesh::new(flat)?;
+    watch.check()?;
+    let mut mesh = mesh::Mesh::new_watched(flat, watch)?;
     if !(mesh.diagonal.is_finite() && mesh.diagonal > 0.0) {
         return Err(String::from("the mesh has no extent").into());
     }

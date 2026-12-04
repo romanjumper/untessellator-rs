@@ -20,6 +20,7 @@ use super::deviation::{Deviation, Verdict};
 use super::mesh::Mesh;
 use super::on_surface::holds;
 use super::paint::Painted;
+use super::watch::Watch;
 use std::collections::BTreeMap;
 
 /// Groups of at most this many facets are slivers.
@@ -51,14 +52,15 @@ pub struct Issue {
 }
 
 /// Every issue of the painted part: bugs first, then by check and groups.
-pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
+/// Stopped by `watch`, it reports what it reached.
+pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation, watch: &Watch) -> Vec<Issue> {
     let mut out = Vec::new();
     let mut issue = |severity, check, groups: Vec<usize>, message: String| out.push(Issue { severity, check, groups, message });
 
     // owner and the groups' facet lists agree, every facet once
     let mut seen = vec![usize::MAX; mesh.count];
-    for g in &p.groups {
-        for &t in &g.tris {
+    for g in watch.watched(&p.groups) {
+        for &t in watch.watched(&g.tris) {
             if seen[t] != usize::MAX {
                 issue(Severity::Bug, "owner", vec![seen[t], g.id], format!("facet {t} is in groups {} and {}", seen[t], g.id));
             }
@@ -68,14 +70,17 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
             }
         }
     }
-    let unpainted: Vec<usize> = (0..mesh.count).filter(|&t| seen[t] == usize::MAX).collect();
+    let unpainted: Vec<usize> = watch.indices(mesh.count).filter(|&t| seen[t] == usize::MAX).collect();
+    if watch.stopped() {
+        return out;
+    }
     if !unpainted.is_empty() {
         issue(Severity::Warning, "unpainted", vec![], format!("{} facets in no group", unpainted.len()));
     }
 
     // touching pairs of groups and the edges they share
     let mut touch: BTreeMap<(usize, usize), (usize, f64)> = BTreeMap::new();
-    for t in 0..mesh.count {
+    for t in watch.indices(mesh.count) {
         for e in &mesh.adjacency[t] {
             let (a, b) = (seen[t], seen[e.neighbor]);
             if e.neighbor > t && a != b && a != usize::MAX && b != usize::MAX {
@@ -86,10 +91,11 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
         }
     }
     let tol = mesh.exact();
-    for (&(a, b), &(edges, steepest)) in &touch {
+    for (&(a, b), &(edges, steepest)) in watch.watched(&touch) {
         let (ga, gb) = (&p.groups[a], &p.groups[b]);
-        let on =
-            |g: &super::paint::Group, h: &super::paint::Group| g.fit.is_some_and(|f| g.max_deviation <= tol && holds(&h.tris, mesh, &f.surface, tol));
+        let on = |g: &super::paint::Group, h: &super::paint::Group| {
+            g.fit.is_some_and(|f| g.max_deviation <= tol && holds(&h.tris, mesh, &f.surface, tol, watch))
+        };
         if on(ga, gb) || on(gb, ga) {
             issue(
                 Severity::Warning,
@@ -100,7 +106,7 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
         }
     }
 
-    for g in &p.groups {
+    for g in watch.watched(&p.groups) {
         if g.tris.len() <= SLIVER {
             issue(Severity::Warning, "sliver", vec![g.id], format!("group {} has {} facets", g.id, g.tris.len()));
         }
@@ -109,7 +115,7 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation) -> Vec<Issue> {
             let name = super::paint::group_name(g);
             issue(Severity::Warning, "single-facet", vec![g.id], format!("{name} (group {}) is on a single facet", g.id));
         }
-        let pieces = mesh.parts(&g.tris).len();
+        let pieces = mesh.parts(&g.tris, watch).len();
         if pieces > 1 {
             issue(Severity::Warning, "split", vec![g.id], format!("group {} is in {pieces} pieces", g.id));
         }

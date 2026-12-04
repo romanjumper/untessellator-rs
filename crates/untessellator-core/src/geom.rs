@@ -1,5 +1,7 @@
 //! Small 3-vector and dense linear algebra helpers (js/meshCore.js, js/gaussMap.js).
 
+use super::watch::Watch;
+
 pub type V3 = [f64; 3];
 
 #[inline]
@@ -244,40 +246,44 @@ pub fn cmp_f64(a: f64, b: f64) -> std::cmp::Ordering {
     (a + 0.0).total_cmp(&(b + 0.0))
 }
 
-/// Weighted mean of points.
-pub fn wmean(p: &[V3], w: &[f64], wsum: f64) -> V3 {
-    wmean_by(|i| p[i], w, wsum)
+/// Weighted mean of points (the loop watched: see watch.rs).
+pub fn wmean(watch: &Watch, p: &[V3], w: &[f64], wsum: f64) -> V3 {
+    wmean_by(watch, |i| p[i], w, wsum)
 }
 
 /// wmean of the points q(0), q(1), ... (one per weight), never stored.
-pub fn wmean_by(q: impl Fn(usize) -> V3, w: &[f64], wsum: f64) -> V3 {
+pub fn wmean_by(watch: &Watch, q: impl Fn(usize) -> V3, w: &[f64], wsum: f64) -> V3 {
     let mut s = [0.0; 3];
-    for (i, &wi) in w.iter().enumerate() {
-        let q = q(i);
-        s[0] += wi * q[0];
-        s[1] += wi * q[1];
-        s[2] += wi * q[2];
+    for span in watch.spans(w.len()) {
+        for i in span {
+            let (q, wi) = (q(i), w[i]);
+            s[0] += wi * q[0];
+            s[1] += wi * q[1];
+            s[2] += wi * q[2];
+        }
     }
     [s[0] / wsum, s[1] / wsum, s[2] / wsum]
 }
 
 /// Weighted covariance about `mean`, as [c00, c01, c02, c11, c12, c22].
-pub fn wcov(p: &[V3], w: &[f64], wsum: f64, mean: V3) -> [f64; 6] {
-    wcov_by(|i| p[i], w, wsum, mean)
+pub fn wcov(watch: &Watch, p: &[V3], w: &[f64], wsum: f64, mean: V3) -> [f64; 6] {
+    wcov_by(watch, |i| p[i], w, wsum, mean)
 }
 
 /// wcov of the points q(0), q(1), ... (one per weight), never stored.
-pub fn wcov_by(q: impl Fn(usize) -> V3, w: &[f64], wsum: f64, mean: V3) -> [f64; 6] {
+pub fn wcov_by(watch: &Watch, q: impl Fn(usize) -> V3, w: &[f64], wsum: f64, mean: V3) -> [f64; 6] {
     let mut c = [0.0; 6];
-    for (i, &wi) in w.iter().enumerate() {
-        let q = q(i);
-        let (x, y, z) = (q[0] - mean[0], q[1] - mean[1], q[2] - mean[2]);
-        c[0] += wi * x * x;
-        c[1] += wi * x * y;
-        c[2] += wi * x * z;
-        c[3] += wi * y * y;
-        c[4] += wi * y * z;
-        c[5] += wi * z * z;
+    for span in watch.spans(w.len()) {
+        for i in span {
+            let (q, wi) = (q(i), w[i]);
+            let (x, y, z) = (q[0] - mean[0], q[1] - mean[1], q[2] - mean[2]);
+            c[0] += wi * x * x;
+            c[1] += wi * x * y;
+            c[2] += wi * x * z;
+            c[3] += wi * y * y;
+            c[4] += wi * y * z;
+            c[5] += wi * z * z;
+        }
     }
     let s = 1.0 / wsum;
     c.map(|v| v * s)

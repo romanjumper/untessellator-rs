@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A change that should change no output (a refactor, a speed-up), checked: every part painted by the CLI as built
 # from <commit> and as built from the working tree, and the files compared byte for byte (the report's "seconds"
-# aside), with the CPU each took. The parts: testdata/*.stl, the extended set (stls_collection/unannotated/) and
+# and "memory" aside), with the CPU each took. The parts: testdata/*.stl, the extended set (stls_collection/unannotated/) and
 # the gallery's parts as ci/deep-check.sh extracts them (target/gallery; run that once first), each with its hints
 # (ci/hints.tsv: tol=; skipped parts left out). One thread per part, as many parts at once as cores.
 #
@@ -74,7 +74,8 @@ run base
 run work
 
 step "compare"
-strip() { if [[ "$1" == *.json ]]; then sed -E 's/"seconds": *[0-9.eE+-]+//' "$1"; else cat "$1"; fi; }
+# the report's time and memory are measured, not painted: left out
+strip() { if [[ "$1" == *.json ]]; then sed -E -e 's/"seconds": *[0-9.eE+-]+//' -e '/^  "memory": /d' "$1"; else cat "$1"; fi; }
 differ=()
 while IFS='|' read -r _ n _; do
   for f in "$out/base/$n"/* "$out/work/$n"/*; do

@@ -1,6 +1,7 @@
 //! Facets, adjacency and curvature of a triangle soup (js/meshCore.js, js/bodies.js pairEdges, js/curvature.js).
 
 use super::geom::*;
+use super::watch::{Error, Holder, Watch, map_bytes, vec_bytes};
 use std::collections::HashMap;
 
 /// One edge to a neighbouring facet and the dihedral angle across it, in degrees.
@@ -39,20 +40,42 @@ pub struct Mesh {
     pub on_rel: f64,
     /// The freeform forms this run may fit (none by default; `untessellator --freeform`).
     pub freeform: super::freeform::FreeformKinds,
+    /// The bytes its own tables hold (bytes, without the fits), counted once as it is built.
+    tables: usize,
 }
 
 impl Mesh {
+    /// The bytes it holds (see watch.rs, the ledger): its facets' corners, centroids, normals, areas, curvature and
+    /// neighbours, and the fits made on it so far.
+    pub fn bytes(&self) -> usize {
+        self.tables + self.fits.bytes()
+    }
+
     /// The mesh of `positions`, nine coordinates per facet (three corners); an error when they are not whole facets.
     pub fn new(positions: Vec<f64>) -> Result<Mesh, String> {
+        Mesh::new_watched(positions, &Watch::none()).map_err(|e| e.to_string())
+    }
+
+    /// [`Mesh::new`], watched: it stops when `watch` says to.
+    ///
+    /// # Errors
+    /// [`Error::Cancelled`] when the watch said to stop; [`Error::Refused`] for coordinates that are not whole facets.
+    pub fn new_watched(positions: Vec<f64>, watch: &Watch) -> Result<Mesh, Error> {
         if !positions.len().is_multiple_of(9) {
-            return Err(format!("{} coordinates are not whole facets (nine each)", positions.len()));
+            return Err(format!("{} coordinates are not whole facets (nine each)", positions.len()).into());
         }
         let count = positions.len() / 9;
+        let per_facet = 9 * size_of::<f64>() + 2 * size_of::<V3>() + 3 * size_of::<f64>() + 2 * size_of::<bool>() + size_of::<Vec<Edge>>();
+        // its tables, in the ledger before they are made (the neighbours' lists are charged as they fill)
+        let mut held = watch.charge("the mesh");
+        if held.set(count.saturating_mul(per_facet)) {
+            watch.check()?;
+        }
         let mut centroids = vec![[0.0; 3]; count];
         let mut normals = vec![[0.0; 3]; count];
         let mut areas = vec![0.0; count];
         let mut degenerate = vec![false; count];
-        for t in 0..count {
+        for t in watch.indices(count) {
             let p = &positions[t * 9..t * 9 + 9];
             let u = [p[3] - p[0], p[4] - p[1], p[5] - p[2]];
             let v = [p[6] - p[0], p[7] - p[1], p[8] - p[2]];
@@ -66,9 +89,10 @@ impl Mesh {
             }
             centroids[t] = [(p[0] + p[3] + p[6]) / 3.0, (p[1] + p[4] + p[7]) / 3.0, (p[2] + p[5] + p[8]) / 3.0];
         }
-        let (lo, hi) = bounds(&positions);
+        let (lo, hi) = bounds(&positions, watch);
         let diagonal = hypot3(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
-        let mut sizes: Vec<f64> = areas.iter().map(|a| a.max(0.0).sqrt()).collect();
+        let mut sizes: Vec<f64> = watch.watched(&areas).map(|a| a.max(0.0).sqrt()).collect();
+        watch.check()?;
         sizes.sort_by(|a, b| cmp_f64(*a, *b));
         let median_size = sizes.get(count / 2).copied().filter(|v| *v > 0.0).unwrap_or(1.0);
         let mut mesh = Mesh {
@@ -86,10 +110,19 @@ impl Mesh {
             fits: Default::default(),
             on_rel: super::deviation::PREFLIGHT_DEV,
             freeform: super::freeform::FreeformKinds::NONE,
+            tables: 0,
         };
-        mesh.adjacency = build_adjacency(&mesh);
-        mesh.step_angle = step_angle(&mesh.adjacency);
-        mesh.curvature = facet_curvature(&mesh);
+        mesh.adjacency = build_adjacency(&mesh, watch);
+        watch.check()?;
+        mesh.step_angle = step_angle(&mesh.adjacency, watch);
+        mesh.curvature = facet_curvature(&mesh, watch);
+        watch.check()?;
+        let edges: usize = watch.watched(&mesh.adjacency).map(|a| a.capacity() * size_of::<Edge>()).sum();
+        mesh.tables = count * per_facet + edges;
+        // held from here as the mesh, which painting holds again with its fits
+        drop(held);
+        watch.hold(Holder::Mesh, mesh.bytes())?;
+        watch.check()?;
         Ok(mesh)
     }
 
@@ -118,18 +151,18 @@ impl Mesh {
         Ok(())
     }
 
-    /// The connected parts of a set of facets, each sorted.
-    pub fn parts(&self, tris: &[usize]) -> Vec<Vec<usize>> {
-        let set: std::collections::HashSet<usize> = tris.iter().copied().collect();
+    /// The connected parts of a set of facets, each sorted (its loops counted to `watch`: stopped, those found so far).
+    pub fn parts(&self, tris: &[usize], watch: &Watch) -> Vec<Vec<usize>> {
+        let set: std::collections::HashSet<usize> = watch.watched(tris).copied().collect();
         let mut seen = std::collections::HashSet::new();
         let mut parts = Vec::new();
-        for &s in tris {
+        for &s in watch.watched(tris) {
             if !seen.insert(s) {
                 continue;
             }
             let mut part = vec![s];
             let mut i = 0;
-            while i < part.len() {
+            while i < part.len() && !watch.ticks(1) {
                 for e in &self.adjacency[part[i]] {
                     if set.contains(&e.neighbor) && seen.insert(e.neighbor) {
                         part.push(e.neighbor);
@@ -143,11 +176,11 @@ impl Mesh {
         parts
     }
 
-    /// `f` of each distinct vertex of `tris`, in order of first appearance.
-    pub fn vertex_values(&self, tris: &[usize], f: impl Fn(V3) -> f64) -> Vec<f64> {
+    /// `f` of each distinct vertex of `tris`, in order of first appearance (its loop counted to `watch`).
+    pub fn vertex_values(&self, tris: &[usize], f: impl Fn(V3) -> f64, watch: &Watch) -> Vec<f64> {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
-        for &t in tris {
+        for &t in watch.watched(tris) {
             for k in 0..3 {
                 let q = self.corner(t, k);
                 if seen.insert(exact_key(q)) {
@@ -165,10 +198,10 @@ impl Mesh {
     }
 }
 
-fn bounds(p: &[f64]) -> (V3, V3) {
+fn bounds(p: &[f64], watch: &Watch) -> (V3, V3) {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
-    for i in (0..p.len()).step_by(3) {
+    for i in watch.watched((0..p.len()).step_by(3)) {
         for a in 0..3 {
             lo[a] = lo[a].min(p[i + a]);
             hi[a] = hi[a].max(p[i + a]);
@@ -184,13 +217,16 @@ pub fn exact_key(p: V3) -> [u64; 3] {
 
 /// Facets across each edge, with the dihedral angle: corners welded to 1e-6 of the diagonal, and edges with more than
 /// two facets paired by their angular order round the edge (each facet to its neighbour in the same solid).
-fn build_adjacency(mesh: &Mesh) -> Vec<Vec<Edge>> {
+/// Stopped by `watch`, its lists may be short: the caller checks the watch.
+fn build_adjacency(mesh: &Mesh, watch: &Watch) -> Vec<Vec<Edge>> {
     let n = mesh.count;
     let quant = if mesh.diagonal > 0.0 && mesh.diagonal.is_finite() { 1e6 / mesh.diagonal } else { 1e4 };
     let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
     let mut verts: Vec<V3> = Vec::new();
     let mut idx = vec![0u32; n * 3];
-    for t in 0..n {
+    let mut held = watch.charge("the mesh's vertices");
+    for t in watch.indices(n) {
+        held.at(t, || vec_bytes(&idx) + map_bytes(&ids) + vec_bytes(&verts));
         for k in 0..3 {
             let p = mesh.corner(t, k);
             // Math.round: halves round up
@@ -206,9 +242,16 @@ fn build_adjacency(mesh: &Mesh) -> Vec<Vec<Edge>> {
             idx[t * 3 + 2] = idx[t * 3];
         }
     }
-    let across = pair_edges(&idx, &verts);
+    let across = pair_edges(&idx, &verts, watch);
     let mut adjacency = vec![Vec::new(); n];
-    for a in 0..n {
+    // stopped: across may be short
+    if watch.stopped() {
+        return adjacency;
+    }
+    let mut lists = watch.charge("the mesh's neighbours");
+    for a in watch.indices(n) {
+        // each facet's list two edges at most, as a rule: charged as made
+        lists.at(a, || a.saturating_mul(2 * size_of::<Edge>() + size_of::<Vec<Edge>>()));
         for k in 0..3 {
             let b = across[a * 3 + k];
             if b < 0 || (b as usize) <= a {
@@ -225,12 +268,16 @@ fn build_adjacency(mesh: &Mesh) -> Vec<Vec<Edge>> {
 }
 
 /// The triangle across edge k (corner k to k + 1) of each triangle; -1 if none (bodies.pairEdges).
-pub fn pair_edges(idx: &[u32], v: &[V3]) -> Vec<i64> {
+/// Stopped by `watch`, it pairs what it reached.
+pub fn pair_edges(idx: &[u32], v: &[V3], watch: &Watch) -> Vec<i64> {
     let nt = idx.len() / 3;
     let mut across = vec![-1i64; nt * 3];
     let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
     let mut order: Vec<(u32, u32)> = Vec::new();
-    for t in 0..nt {
+    let mut held = watch.charge("the mesh's edges");
+    for t in watch.indices(nt) {
+        // each edge's list of one or two corners as well
+        held.at(t, || vec_bytes(&across) + map_bytes(&edges) + vec_bytes(&order) + edges.len() * 2 * size_of::<usize>());
         let (a, b, c) = (idx[t * 3], idx[t * 3 + 1], idx[t * 3 + 2]);
         if a == b || b == c || a == c {
             continue;
@@ -247,8 +294,8 @@ pub fn pair_edges(idx: &[u32], v: &[V3]) -> Vec<i64> {
                 .push(t * 3 + k);
         }
     }
-    for key in order {
-        let list = &edges[&key];
+    for key in watch.watched(order) {
+        let Some(list) = edges.get(&key) else { continue };
         if list.len() < 2 {
             continue;
         }
@@ -264,8 +311,8 @@ pub fn pair_edges(idx: &[u32], v: &[V3]) -> Vec<i64> {
         let reference = if e[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
         let b1 = normalize(cross(e, reference));
         let b2 = cross(e, b1);
-        let mut items: Vec<(f64, i32, usize, usize)> = list
-            .iter()
+        let mut items: Vec<(f64, i32, usize, usize)> = watch
+            .watched(list)
             .map(|&corner| {
                 let (t, k) = (corner / 3, corner % 3);
                 let u = idx[t * 3 + k] as usize;
@@ -278,7 +325,7 @@ pub fn pair_edges(idx: &[u32], v: &[V3]) -> Vec<i64> {
             .collect();
         items.sort_by(|x, y| cmp_f64(x.0, y.0).then(((x.1 != 1) as i32).cmp(&((y.1 != 1) as i32))).then(x.2.cmp(&y.2)));
         let n = items.len();
-        for i in 0..n {
+        for i in watch.indices(n) {
             if items[i].1 != -1 {
                 continue;
             }
@@ -293,9 +340,9 @@ pub fn pair_edges(idx: &[u32], v: &[V3]) -> Vec<i64> {
 }
 
 /// Median dihedral of the edges bending 1-60 degrees (regionGrow.meshStepAngle).
-fn step_angle(adjacency: &[Vec<Edge>]) -> f64 {
+fn step_angle(adjacency: &[Vec<Edge>], watch: &Watch) -> f64 {
     let mut angles: Vec<f64> = Vec::new();
-    for (a, edges) in adjacency.iter().enumerate() {
+    for (a, edges) in watch.watched(adjacency.iter().enumerate()) {
         for e in edges {
             if e.neighbor > a && e.angle >= 1.0 && e.angle < 60.0 {
                 angles.push(e.angle);
@@ -307,13 +354,16 @@ fn step_angle(adjacency: &[Vec<Edge>]) -> f64 {
 }
 
 /// Principal curvatures per facet from the change of area-weighted vertex normals across it (curvature.js).
-fn facet_curvature(mesh: &Mesh) -> Curvature {
+/// Stopped by `watch`, its tables may be incomplete: the caller checks the watch.
+fn facet_curvature(mesh: &Mesh, watch: &Watch) -> Curvature {
     let n = mesh.count;
     // vertex normals keyed by exact position
     let mut acc: HashMap<[u64; 3], usize> = HashMap::new();
     let mut list: Vec<V3> = Vec::new();
     let mut ids = vec![usize::MAX; n * 3];
-    for t in 0..n {
+    let mut held = watch.charge("the mesh's curvature");
+    for t in watch.indices(n) {
+        held.at(t, || vec_bytes(&ids) + map_bytes(&acc) + vec_bytes(&list));
         if mesh.degenerate[t] {
             continue;
         }
@@ -328,8 +378,8 @@ fn facet_curvature(mesh: &Mesh) -> Curvature {
             ids[t * 3 + k] = e;
         }
     }
-    let vn: Vec<V3> = list
-        .iter()
+    let vn: Vec<V3> = watch
+        .watched(&list)
         .map(|v| {
             let l = norm(*v);
             if l > 1e-20 { scale(*v, 1.0 / l) } else { [0.0; 3] }
@@ -339,7 +389,11 @@ fn facet_curvature(mesh: &Mesh) -> Curvature {
     let mut k1 = vec![0.0; n];
     let mut k2 = vec![0.0; n];
     let mut valid = vec![false; n];
-    for t in 0..n {
+    // stopped: vn may be short
+    if watch.stopped() {
+        return Curvature { k1, k2, valid };
+    }
+    for t in watch.indices(n) {
         if mesh.degenerate[t] {
             continue;
         }

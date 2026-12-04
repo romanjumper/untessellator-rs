@@ -6,6 +6,7 @@
 use untessellator::freeform::{FreeformKind, FreeformKinds, FreeformSurface, describe};
 use untessellator::geom::*;
 use untessellator::mesh::Mesh;
+use untessellator::watch::Watch;
 
 /// The involute of a circle of radius r at roll angle a.
 fn involute(r: f64, a: f64) -> [f64; 2] {
@@ -44,7 +45,7 @@ fn flank(n: usize, rows: usize, h: f64, twist: f64) -> Mesh {
 fn an_extruded_involute_is_an_extrusion() {
     let mesh = flank(24, 3, 8.0, 0.0);
     let tris: Vec<usize> = (0..mesh.count).collect();
-    let (f, worst) = describe(&tris, &mesh);
+    let (f, worst) = describe(&tris, &mesh, &Watch::none());
     assert_eq!(f.kind, FreeformKind::Extrusion);
     let Some(FreeformSurface::Extrusion(e)) = &f.surface else { panic!("no surface") };
     assert!(worst <= 1e-5 * mesh.diagonal, "worst {worst}");
@@ -61,7 +62,7 @@ fn an_extruded_involute_is_an_extrusion() {
 fn a_helical_flank_is_not_an_extrusion() {
     let mesh = flank(24, 3, 8.0, 0.3);
     let tris: Vec<usize> = (0..mesh.count).collect();
-    let (f, worst) = describe(&tris, &mesh);
+    let (f, worst) = describe(&tris, &mesh, &Watch::none());
     assert_eq!(f.kind, FreeformKind::Patch);
     assert!(f.surface.is_none() && worst.is_nan());
 }
@@ -70,7 +71,7 @@ fn a_helical_flank_is_not_an_extrusion() {
 fn a_twisted_strip_is_ruled() {
     let mesh = flank(24, 1, 8.0, 0.3);
     let tris: Vec<usize> = (0..mesh.count).collect();
-    let (f, worst) = describe(&tris, &mesh);
+    let (f, worst) = describe(&tris, &mesh, &Watch::none());
     assert_eq!(f.kind, FreeformKind::Ruled);
     let Some(FreeformSurface::Ruled(r)) = &f.surface else { panic!("no surface") };
     assert!(worst <= 1e-5 * mesh.diagonal, "worst {worst}");
@@ -101,7 +102,7 @@ fn a_smooth_bump_is_a_patch() {
     let mut mesh = Mesh::new(pos).unwrap();
     mesh.freeform = FreeformKinds::ALL;
     let tris: Vec<usize> = (0..mesh.count).collect();
-    let (f, worst) = describe(&tris, &mesh);
+    let (f, worst) = describe(&tris, &mesh, &Watch::none());
     assert_eq!(f.kind, FreeformKind::Patch);
     let Some(FreeformSurface::Patch(p)) = &f.surface else { panic!("no surface") };
     assert!(worst <= 1e-5 * mesh.diagonal, "worst {worst}");
@@ -118,14 +119,14 @@ fn freeform_forms_are_off_by_default() {
     let mut mesh = flank(24, 3, 8.0, 0.0);
     mesh.freeform = FreeformKinds::NONE;
     let tris: Vec<usize> = (0..mesh.count).collect();
-    let (f, worst) = describe(&tris, &mesh);
+    let (f, worst) = describe(&tris, &mesh, &Watch::none());
     assert_eq!(f.kind, FreeformKind::Patch);
     assert!(f.surface.is_none() && worst.is_nan());
     assert_eq!(Mesh::new(vec![0.0; 9]).unwrap().freeform, FreeformKinds::NONE);
     // only the forms allowed: the twisted strip is ruled only when ruled surfaces are
     let mut mesh = flank(24, 1, 8.0, 0.3);
     mesh.freeform = FreeformKinds::parse("extrusion,patch").unwrap();
-    let (f, _) = describe(&tris[..mesh.count], &mesh);
+    let (f, _) = describe(&tris[..mesh.count], &mesh, &Watch::none());
     assert_ne!(f.kind, FreeformKind::Ruled);
     assert_eq!(FreeformKinds::parse("ruled,extrusion").unwrap().to_string(), "extrusion,ruled");
     assert!(FreeformKinds::parse("spline").is_err());

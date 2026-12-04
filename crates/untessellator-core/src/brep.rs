@@ -10,7 +10,7 @@ use super::geom::*;
 use super::mesh::Mesh;
 use super::paint::Painted;
 use super::surface::Surface;
-use super::watch::{Error, Stage, Watch};
+use super::watch::{Error, Stage, Watch, map_bytes, vec_bytes};
 use std::collections::HashMap;
 
 /// The solid: its bodies' faces, their edges and those edges' end vertices, every curve and surface with its
@@ -172,33 +172,39 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
     }
     // each mesh facet's facets here (a facet a sliver was split into is two)
     let mut at: Vec<Vec<usize>> = vec![Vec::new(); mesh.count];
-    for (t, &m) in src.iter().enumerate() {
+    for (t, &m) in watch.watched(src.iter().enumerate()) {
         at[m].push(t);
     }
-    let (body, twin) = orient(&verts, &mut tv)?;
+    // the welded facets, held while the solid is built
+    let mut held = watch.charge("the solid's facets");
+    held.set(vec_bytes(&verts) + vec_bytes(&tv) + vec_bytes(&src) + vec_bytes(&at) + src.len() * size_of::<usize>());
+    // stopped, orient may fail for want of what it did not reach: the watch says why first
+    let oriented = orient(&verts, &mut tv, watch);
     step(2)?;
-    let bodies = body.iter().max().map_or(0, |b| b + 1);
+    let (body, twin) = oriented?;
+    let bodies = watch.watched(&body).max().map_or(0, |b| b + 1);
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); bodies];
-    for (t, &b) in body.iter().enumerate() {
+    for (t, &b) in watch.watched(body.iter().enumerate()) {
         members[b].push(t);
     }
-    for m in &members {
-        let area: f64 = m
-            .iter()
+    for m in watch.watched(&members) {
+        let area: f64 = watch
+            .watched(m)
             .map(|&t| {
                 let [a, b, c] = tv[t].map(|i| verts[i as usize]);
                 0.5 * norm(cross(sub(b, a), sub(c, a)))
             })
             .sum();
-        if !(volume(&verts, &tv, m) / 6.0 > 1e-9 * area.powf(1.5)) {
+        if !(volume(&verts, &tv, m, watch) / 6.0 > 1e-9 * area.powf(1.5)) && !watch.stopped() {
             return Err(String::from("a body encloses no volume (its facets lie flat on each other)").into());
         }
     }
+    watch.check()?;
     let tol = mesh.exact().max(1e-9 * mesh.diagonal);
 
     // the faces that may keep a surface: each group on one it holds, one per connected part
     let mut cands = Vec::new();
-    for g in &painted.groups {
+    for g in watch.watched(&painted.groups) {
         let Some(fit) = g.fit.filter(|_| g.kind.is_some()) else {
             continue;
         };
@@ -206,8 +212,8 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         if verdict == Verdict::Off {
             continue;
         }
-        for part in mesh.parts(&g.tris) {
-            let tris: Vec<usize> = part.iter().flat_map(|&t| at[t].iter().copied()).collect();
+        for part in watch.watched(mesh.parts(&g.tris, watch)) {
+            let tris: Vec<usize> = watch.watched(part.iter()).flat_map(|&t| at[t].iter().copied()).collect();
             if !tris.is_empty() {
                 cands.push(Candidate { surface: fit.surface, doubtful: verdict == Verdict::Maybe, tris });
             }
@@ -220,23 +226,26 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         let mut tri_face = vec![NONE; tv.len()];
         let mut surfaces = Vec::new();
         let mut cand_of = Vec::new();
-        for (c, cand) in cands.iter().enumerate().filter(|(c, _)| keep[*c]) {
-            for &t in &cand.tris {
+        for (c, cand) in watch.watched(cands.iter().enumerate()).filter(|(c, _)| keep[*c]) {
+            for &t in watch.watched(&cand.tris) {
                 tri_face[t] = surfaces.len();
             }
             surfaces.push(Some(cand.surface));
             cand_of.push(c);
         }
-        for f in tri_face.iter_mut().filter(|f| **f == NONE) {
+        for f in watch.watched(tri_face.iter_mut()).filter(|f| **f == NONE) {
             *f = surfaces.len();
             surfaces.push(None);
             cand_of.push(NONE);
         }
-        match lay_out(&verts, &tv, &twin, &body, tri_face, surfaces, tol)? {
+        // stopped, the layout may fail for want of what it did not reach: the watch says why first
+        let laid = lay_out(&verts, &tv, &twin, &body, tri_face, surfaces, tol, watch);
+        watch.check()?;
+        match laid? {
             Ok(l) => break l,
             Err(faces) => {
                 let weakest = |&c: &usize| (!cands[c].doubtful, cands[c].tris.len());
-                let mut out: Vec<usize> = faces.iter().map(|&f| cand_of[f]).filter(|&c| c != NONE).collect();
+                let mut out: Vec<usize> = watch.watched(&faces).map(|&f| cand_of[f]).filter(|&c| c != NONE).collect();
                 out.sort_by_key(weakest);
                 match out.first() {
                     Some(&c) => keep[c] = false,
@@ -246,14 +255,16 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         }
     };
     step(3)?;
-    let brep = assemble(tol, &tv, &body, bodies, layout, keep.iter().filter(|k| !**k).count());
+    let demoted = watch.watched(&keep).filter(|k| !**k).count();
+    let brep = assemble(tol, &tv, &body, bodies, layout, demoted, watch);
     step(4)?;
-    Ok(brep)
+    brep.ok_or(Error::Cancelled)
 }
 
 /// The faces' topology and geometry; Ok(Err(faces)) when some corner or edge cannot lie on all its faces'
 /// surfaces near the mesh (the faces concerned, one of which should become facets).
-#[allow(clippy::type_complexity)]
+/// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // the welded mesh, its faces, the tolerance and the watch
 fn lay_out(
     verts: &[V3],
     tv: &[[u32; 3]],
@@ -262,7 +273,9 @@ fn lay_out(
     tri_face: Vec<usize>,
     surfaces: Vec<Option<Surface>>,
     tol: f64,
+    watch: &Watch,
 ) -> Result<Result<Layout, Vec<usize>>, String> {
+    let stopped = || String::from("stopped");
     let he_from = |h: usize| tv[h / 3][h % 3] as usize;
     let he_to = |h: usize| tv[h / 3][(h % 3 + 1) % 3] as usize;
     let face = |h: usize| tri_face[h / 3];
@@ -272,7 +285,7 @@ fn lay_out(
     // that touch at a vertex share it, each with its own corners)
     let nv = verts.len();
     let mut faces_at: Vec<Vec<usize>> = vec![Vec::new(); nv];
-    for (t, v) in tv.iter().enumerate() {
+    for (t, v) in watch.watched(tv.iter().enumerate()) {
         for &i in v {
             let f = &mut faces_at[i as usize];
             if !f.contains(&tri_face[t]) {
@@ -281,14 +294,22 @@ fn lay_out(
         }
     }
     let mut out: Vec<Vec<usize>> = vec![Vec::new(); nv];
-    for h in (0..tv.len() * 3).filter(|&h| boundary(h)) {
+    // its tables by vertex (faces, boundary, corner, place) and by half-edge (edge), the lists two or so: charged
+    // once made, as they are made the same size each time
+    let mut held = watch.charge("the solid's layout");
+    let per_vertex = 2 * size_of::<Vec<usize>>() + 4 * size_of::<usize>() + size_of::<bool>() + size_of::<V3>();
+    if held.set(nv.saturating_mul(per_vertex) + tv.len() * 3 * size_of::<usize>()) {
+        return Err(stopped());
+    }
+    for h in watch.indices(tv.len() * 3).filter(|&h| boundary(h)) {
         out[he_from(h)].push(h);
     }
     let mut face_body = vec![NONE; surfaces.len()];
-    for (t, &f) in tri_face.iter().enumerate() {
+    for (t, &f) in watch.watched(tri_face.iter().enumerate()) {
         face_body[f] = body[t];
     }
-    let mut corner: Vec<bool> = (0..nv)
+    let mut corner: Vec<bool> = watch
+        .indices(nv)
         .map(|v| {
             let mut bodies: Vec<usize> = faces_at[v].iter().map(|&f| face_body[f]).collect();
             bodies.sort_unstable();
@@ -301,10 +322,14 @@ fn lay_out(
                 })
         })
         .collect();
+    // stopped: corner may be short
+    if watch.stopped() {
+        return Err(stopped());
+    }
 
     // vertices moved onto every surface they lie on
     let mut pos = verts.to_vec();
-    for v in (0..nv).filter(|&v| !out[v].is_empty()) {
+    for v in watch.indices(nv).filter(|&v| !out[v].is_empty()) {
         let on: Vec<Surface> = faces_at[v].iter().filter_map(|&f| surfaces[f]).collect();
         match snap(verts[v], &on, tol, 100.0 * tol) {
             Some(p) => pos[v] = p,
@@ -315,7 +340,7 @@ fn lay_out(
     // each face's surface for its edges: a facet's own plane through its corners where they now are, so an edge
     // between a facet and a curved face follows where they meet, not the chord between its ends
     let mut geo = surfaces.clone();
-    for (t, &f) in tri_face.iter().enumerate() {
+    for (t, &f) in watch.watched(tri_face.iter().enumerate()) {
         if surfaces[f].is_none() {
             let [a, b, c] = tv[t].map(|i| pos[i as usize]);
             let n = cross(sub(b, a), sub(c, a));
@@ -333,7 +358,7 @@ fn lay_out(
         let f = face(h0);
         let mut pts = vec![he_from(h0), he_to(h0)];
         let mut h = h0;
-        loop {
+        while !watch.ticks(1) {
             he_edge[h] = chains.len();
             he_edge[twin[h]] = chains.len();
             let v = he_to(h);
@@ -347,12 +372,12 @@ fn lay_out(
         sides.push((f, face(twin[h0])));
         Ok(())
     };
-    for h in 0..tv.len() * 3 {
+    for h in watch.indices(tv.len() * 3) {
         if boundary(h) && corner[he_from(h)] && he_edge[h] == NONE {
             chain_from(h, &corner, &mut he_edge)?;
         }
     }
-    for h in 0..tv.len() * 3 {
+    for h in watch.indices(tv.len() * 3) {
         if boundary(h) && he_edge[h] == NONE {
             corner[he_from(h)] = true; // a loop without corners: one of its vertices starts it
             chain_from(h, &corner, &mut he_edge)?;
@@ -363,10 +388,10 @@ fn lay_out(
     // corners stay where their surfaces put them, and a tangent curve, which is only known to the band where the two
     // surfaces are within the tolerance of each other, is moved through them; a loop's own vertex moves onto it
     let mut known: Vec<Option<Curve>> = Vec::with_capacity(chains.len());
-    for (c, &(fa, fb)) in chains.iter().zip(&sides) {
+    for (c, &(fa, fb)) in watch.watched(chains.iter().zip(&sides)) {
         let (va, vb) = (c[0], c[c.len() - 1]);
-        let p: Vec<V3> = c.iter().map(|&v| pos[v]).collect();
-        let Some(k) = geo[fa].zip(geo[fb]).and_then(|(a, b)| Curve::meeting(&a, &b, &p, tol)) else {
+        let p: Vec<V3> = watch.watched(c).map(|&v| pos[v]).collect();
+        let Some(k) = geo[fa].zip(geo[fb]).and_then(|(a, b)| Curve::meeting(&a, &b, &p, tol, watch)) else {
             known.push(None);
             continue;
         };
@@ -378,17 +403,21 @@ fn lay_out(
 
     // each edge's points on both its surfaces
     let mut edges = Vec::with_capacity(chains.len());
-    for ((c, &(fa, fb)), k) in chains.iter().zip(&sides).zip(&known) {
-        let mut p: Vec<V3> = c.iter().map(|&v| pos[v]).collect();
+    for ((c, &(fa, fb)), k) in watch.watched(chains.iter().zip(&sides).zip(&known)) {
+        let mut p: Vec<V3> = watch.watched(c).map(|&v| pos[v]).collect();
+        // stopped: p may be short
+        if watch.stopped() {
+            return Err(stopped());
+        }
         let last = p.len() - 1;
         match (geo[fa], geo[fb], k) {
             (_, _, Some(k)) => {
-                for q in &mut p[1..last] {
+                for q in watch.watched(&mut p[1..last]) {
                     *q = k.project(*q);
                 }
                 edges.push(p)
             }
-            (Some(a), Some(b), None) => match refine(&p, &[a, b], tol) {
+            (Some(a), Some(b), None) => match refine(&p, &[a, b], tol, watch) {
                 Some(q) => edges.push(q),
                 None => return Ok(Err(vec![fa, fb])),
             },
@@ -399,18 +428,22 @@ fn lay_out(
     // loops: each face's chains, end to start (a chain runs forward on its first side, backward on its second)
     let nf = surfaces.len();
     let mut by_face: Vec<Vec<(usize, bool)>> = vec![Vec::new(); nf];
-    for (e, &(fa, fb)) in sides.iter().enumerate() {
+    for (e, &(fa, fb)) in watch.watched(sides.iter().enumerate()) {
         by_face[fa].push((e, true));
         by_face[fb].push((e, false));
     }
-    let ends: Vec<(usize, usize)> = chains.iter().map(|c| (c[0], c[c.len() - 1])).collect();
+    let ends: Vec<(usize, usize)> = watch.watched(&chains).map(|c| (c[0], c[c.len() - 1])).collect();
+    // stopped: ends may be short
+    if watch.stopped() {
+        return Err(stopped());
+    }
     let start = |(e, fw): (usize, bool)| if fw { ends[e].0 } else { ends[e].1 };
     let end = |(e, fw): (usize, bool)| if fw { ends[e].1 } else { ends[e].0 };
     let mut loops: Vec<Vec<Vec<(usize, bool)>>> = vec![Vec::new(); nf];
-    for f in 0..nf {
+    for f in watch.indices(nf) {
         let mine = &by_face[f];
         let mut used = vec![false; mine.len()];
-        for s in 0..mine.len() {
+        for s in watch.indices(mine.len()) {
             if used[s] {
                 continue;
             }
@@ -418,7 +451,10 @@ fn lay_out(
             let mut lp = vec![mine[s]];
             let mut at = end(mine[s]);
             while at != start(mine[s]) {
-                let n = (0..mine.len()).find(|&i| !used[i] && start(mine[i]) == at).ok_or_else(|| format!("face {f}: a loop that does not close"))?;
+                let n = watch
+                    .indices(mine.len())
+                    .find(|&i| !used[i] && start(mine[i]) == at)
+                    .ok_or_else(|| format!("face {f}: a loop that does not close"))?;
                 used[n] = true;
                 lp.push(mine[n]);
                 at = end(mine[n]);
@@ -426,17 +462,18 @@ fn lay_out(
             loops[f].push(lp);
         }
     }
-    let on = sides.iter().map(|&(fa, fb)| Some([geo[fa]?, geo[fb]?])).collect();
+    let on = watch.watched(&sides).map(|&(fa, fb)| Some([geo[fa]?, geo[fb]?])).collect();
     Ok(Ok(Layout { surfaces, tri_face, pos, edges, known, on, ends, loops }))
 }
 
 /// The solid from its layout: each edge's curve and each face's surface placed, the vertices numbered as the edges
-/// first reach them.
-fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, l: Layout, demoted: usize) -> Brep {
+/// first reach them. None when `watch` stopped it.
+#[allow(clippy::too_many_arguments)] // the layout, what it was laid out from and the watch
+fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, l: Layout, demoted: usize, watch: &Watch) -> Option<Brep> {
     let mut vertex_of = HashMap::new();
     let mut vertices = Vec::new();
     let mut edges = Vec::with_capacity(l.edges.len());
-    for (((p, &(va, vb)), k), on) in l.edges.iter().zip(&l.ends).zip(&l.known).zip(&l.on) {
+    for (((p, &(va, vb)), k), on) in watch.watched(l.edges.iter().zip(&l.ends).zip(&l.known).zip(&l.on)) {
         let mut vx = |v: usize| {
             *vertex_of.entry(v).or_insert_with(|| {
                 vertices.push(l.pos[v]);
@@ -445,30 +482,34 @@ fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, l: Layout,
         };
         let (start, end) = (vx(va), vx(vb));
         let curve = match k {
-            Some(k) => known_curve(k, p),
-            None => curve_through(p, on.as_ref(), tol),
+            Some(k) => known_curve(k, p, watch),
+            None => curve_through(p, on.as_ref(), tol, watch),
         };
         edges.push(Edge { start, end, curve });
     }
     let nf = l.surfaces.len();
     let mut tris_of: Vec<Vec<usize>> = vec![Vec::new(); nf];
-    for (t, &f) in l.tri_face.iter().enumerate() {
+    for (t, &f) in watch.watched(l.tri_face.iter().enumerate()) {
         tris_of[f].push(t);
+    }
+    // stopped: a face's facets may be missing
+    if watch.stopped() {
+        return None;
     }
     let corners = |t: usize| tv[t].map(|i| l.pos[i as usize]);
     let mut faces = Vec::with_capacity(nf);
-    for f in 0..nf {
+    for f in watch.indices(nf) {
         let (surface, same_sense) = match l.surfaces[f] {
             Some(s) => {
-                let along: f64 = tris_of[f]
-                    .iter()
+                let along: f64 = watch
+                    .watched(&tris_of[f])
                     .map(|&t| {
                         let [a, b, c] = corners(t);
                         dot(cross(sub(b, a), sub(c, a)), s.normal(scale(add(add(a, b), c), 1.0 / 3.0)))
                     })
                     .sum();
-                let pts: Vec<V3> = tris_of[f].iter().flat_map(|&t| corners(t)).collect();
-                (placed(&s, &pts), along >= 0.0)
+                let pts: Vec<V3> = watch.watched(&tris_of[f]).flat_map(|&t| corners(t)).collect();
+                (placed(&s, &pts, watch), along >= 0.0)
             }
             None => {
                 let [a, b, c] = corners(tris_of[f][0]);
@@ -478,7 +519,7 @@ fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, l: Layout,
         };
         faces.push(Face { surface, same_sense, loops: l.loops[f].clone(), body: body[tris_of[f][0]], fit: l.surfaces[f] });
     }
-    Brep { tolerance: tol, bodies, vertices, edges, faces, demoted }
+    (!watch.stopped()).then_some(Brep { tolerance: tol, bodies, vertices, edges, faces, demoted })
 }
 
 /// Distinct vertices (as the mesh pairs them, to 1e-6 of the diagonal), each facet with three of them, and the mesh
@@ -489,7 +530,10 @@ fn weld(mesh: &Mesh, watch: &Watch) -> (Vec<V3>, Vec<[u32; 3]>, Vec<usize>) {
     let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
     let mut verts = Vec::new();
     let (mut tv, mut src) = (Vec::new(), Vec::new());
-    for t in 0..mesh.count {
+    // charged as they fill (build_watched holds what they come to)
+    let mut held = watch.charge("the solid's vertices");
+    for t in watch.indices(mesh.count) {
+        held.at(t, || map_bytes(&ids) + vec_bytes(&verts) + vec_bytes(&tv) + vec_bytes(&src));
         let v = [0, 1, 2].map(|k| {
             let p = mesh.corner(t, k);
             let key = p.map(|c| (c / grid + 0.5).floor() as i64);
@@ -532,15 +576,15 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
             let e = sub(b, a);
             (norm(cross(sub(c, a), e)) <= flat * norm(e)).then_some(k)
         };
-        let slivers: Vec<(usize, usize)> = (0..tv.len()).filter_map(|t| sliver(&tv[t]).map(|k| (t, k))).collect();
-        if slivers.is_empty() {
+        let slivers: Vec<(usize, usize)> = watch.indices(tv.len()).filter_map(|t| sliver(&tv[t]).map(|k| (t, k))).collect();
+        if slivers.is_empty() || watch.stopped() {
             return false;
         }
         if slivers.len() == tv.len() {
             return true;
         }
         let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
-        for (t, v) in tv.iter().enumerate() {
+        for (t, v) in watch.watched(tv.iter().enumerate()) {
             for k in 0..3 {
                 by_edge.entry((v[k], v[(k + 1) % 3])).or_default().push(t);
             }
@@ -549,7 +593,7 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
         let mut split = false;
         // edges the splits so far made: two splits must not make one edge twice
         let mut made: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
-        for (t, k) in slivers {
+        for (t, k) in watch.watched(slivers) {
             let v = tv[t];
             let (a, b, c) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3]);
             let across = by_edge.get(&(b, a)).map_or(&[][..], |n| &n[..]);
@@ -579,7 +623,11 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
             touched.push(true);
             split = true;
         }
-        let keep: Vec<bool> = dead.iter().map(|d| !d).collect();
+        let keep: Vec<bool> = watch.watched(&dead).map(|d| !d).collect();
+        // stopped: keep may be short (the caller asks again and returns Cancelled)
+        if watch.stopped() {
+            return false;
+        }
         let mut i = 0;
         tv.retain(|_| (keep[i], i += 1).0);
         let mut i = 0;
@@ -594,18 +642,22 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
 /// Each half-edge's twin (half-edge t * 3 + k runs from corner k to k + 1), for a closed mesh. Where more than two
 /// facets share an edge (bodies that touch along it), each pairs with the next facet the other way round the edge,
 /// turning through its own material (behind its outward normal), so touching bodies come apart.
-fn twins(verts: &[V3], tv: &[[u32; 3]]) -> Result<Vec<usize>, String> {
+fn twins(verts: &[V3], tv: &[[u32; 3]], watch: &Watch) -> Result<Vec<usize>, String> {
     let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(tv.len() * 3 / 2);
-    for (t, v) in tv.iter().enumerate() {
+    // the edges' lists of two half-edges or so, charged as they fill
+    let mut held = watch.charge("the solid's edges");
+    for (t, v) in watch.watched(tv.iter().enumerate()) {
+        held.at(t, || map_bytes(&by_edge) + 2 * by_edge.len() * size_of::<usize>());
         for k in 0..3 {
             let (a, b) = (v[k], v[(k + 1) % 3]);
             by_edge.entry((a.min(b), a.max(b))).or_default().push(t * 3 + k);
         }
     }
+    held.set(map_bytes(&by_edge) + 2 * by_edge.len() * size_of::<usize>() + tv.len() * 3 * size_of::<usize>());
     let from = |h: usize| tv[h / 3][h % 3];
     let mut twin = vec![NONE; tv.len() * 3];
     let mut open = 0;
-    for (&(a, b), hs) in &by_edge {
+    for (&(a, b), hs) in watch.watched(&by_edge) {
         let (fwd, back): (Vec<usize>, Vec<usize>) = hs.iter().partition(|&&h| from(h) == a);
         if fwd.len() != back.len() {
             if fwd.len() + back.len() == 1 {
@@ -670,25 +722,32 @@ fn normal_of([a, b, c]: [V3; 3]) -> V3 {
 /// Each facet's body and each half-edge's twin, every body turned outward (positive volume). Pairing facets round
 /// an edge that bodies share needs the bodies outward first, so they are first found and turned by the edges with
 /// two facets alone, then paired and turned again until none turns.
-fn orient(verts: &[V3], tv: &mut [[u32; 3]]) -> Result<(Vec<usize>, Vec<usize>), String> {
+/// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
+fn orient(verts: &[V3], tv: &mut [[u32; 3]], watch: &Watch) -> Result<(Vec<usize>, Vec<usize>), String> {
     let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(tv.len() * 3 / 2);
-    for (t, v) in tv.iter().enumerate() {
+    let mut held = watch.charge("the solid's edges");
+    for (t, v) in watch.watched(tv.iter().enumerate()) {
+        held.at(t, || map_bytes(&by_edge) + 2 * by_edge.len() * size_of::<usize>());
         for k in 0..3 {
             let (a, b) = (v[k], v[(k + 1) % 3]);
             by_edge.entry((a.min(b), a.max(b))).or_default().push(t * 3 + k);
         }
     }
+    held.set(map_bytes(&by_edge) + 2 * by_edge.len() * size_of::<usize>() + tv.len() * 3 * size_of::<usize>());
     let mut plain = vec![NONE; tv.len() * 3];
-    for hs in by_edge.values() {
+    for hs in watch.watched(by_edge.values()) {
         if let [h, g] = hs[..] {
             plain[h] = g;
             plain[g] = h;
         }
     }
-    turn_outward(verts, tv, &plain);
+    turn_outward(verts, tv, &plain, watch);
     for _ in 0..4 {
-        let twin = twins(verts, tv)?;
-        let (body, turned) = turn_outward(verts, tv, &twin);
+        let twin = twins(verts, tv, watch)?;
+        let (body, turned) = turn_outward(verts, tv, &twin, watch);
+        if watch.stopped() {
+            return Err(String::from("stopped"));
+        }
         if !turned {
             return Ok((body, twin));
         }
@@ -697,16 +756,19 @@ fn orient(verts: &[V3], tv: &mut [[u32; 3]]) -> Result<(Vec<usize>, Vec<usize>),
 }
 
 /// Each facet's connected part over `twin` (NONE: no neighbour there), each turned outward; whether any turned.
-fn turn_outward(verts: &[V3], tv: &mut [[u32; 3]], twin: &[usize]) -> (Vec<usize>, bool) {
+fn turn_outward(verts: &[V3], tv: &mut [[u32; 3]], twin: &[usize], watch: &Watch) -> (Vec<usize>, bool) {
     let mut body = vec![NONE; tv.len()];
     let (mut bodies, mut turned) = (0, false);
-    for s in 0..tv.len() {
+    for s in watch.indices(tv.len()) {
         if body[s] != NONE {
             continue;
         }
         let (mut stack, mut members) = (vec![s], vec![]);
         body[s] = bodies;
         while let Some(t) = stack.pop() {
+            if watch.ticks(1) {
+                break;
+            }
             members.push(t);
             for k in 0..3 {
                 let h = twin[t * 3 + k];
@@ -716,8 +778,8 @@ fn turn_outward(verts: &[V3], tv: &mut [[u32; 3]], twin: &[usize]) -> (Vec<usize
                 }
             }
         }
-        if volume(verts, tv, &members) < 0.0 {
-            for &t in &members {
+        if volume(verts, tv, &members, watch) < 0.0 {
+            for &t in watch.watched(&members) {
                 tv[t].swap(1, 2);
             }
             turned = true;
@@ -728,9 +790,11 @@ fn turn_outward(verts: &[V3], tv: &mut [[u32; 3]], twin: &[usize]) -> (Vec<usize
 }
 
 /// Six times the volume the facets enclose (about their first vertex, for precision).
-fn volume(verts: &[V3], tv: &[[u32; 3]], tris: &[usize]) -> f64 {
-    let o = verts[tv[tris[0]][0] as usize];
-    tris.iter()
+fn volume(verts: &[V3], tv: &[[u32; 3]], tris: &[usize], watch: &Watch) -> f64 {
+    let Some(&first) = tris.first() else { return 0.0 };
+    let o = verts[tv[first][0] as usize];
+    watch
+        .watched(tris)
         .map(|&t| {
             let [a, b, c] = tv[t].map(|i| sub(verts[i as usize], o));
             dot(a, cross(b, c))
@@ -791,8 +855,12 @@ fn snap(x0: V3, on: &[Surface], tol: f64, reach: f64) -> Option<V3> {
 /// Points along an edge on both surfaces: between each two, while the chord's middle strays from either by more
 /// than `tol`, the middle moved onto both (at most a quarter of the chord away: a curve farther off is not this
 /// boundary). None when that fails.
-fn refine(p: &[V3], on: &[Surface; 2], tol: f64) -> Option<Vec<V3>> {
-    fn split(a: V3, b: V3, on: &[Surface; 2], tol: f64, depth: u32, out: &mut Vec<V3>) -> Option<()> {
+fn refine(p: &[V3], on: &[Surface; 2], tol: f64, watch: &Watch) -> Option<Vec<V3>> {
+    // each split a tick: a recursion as long as the edge is
+    fn split(a: V3, b: V3, on: &[Surface; 2], tol: f64, depth: u32, out: &mut Vec<V3>, watch: &Watch) -> Option<()> {
+        if watch.ticks(1) {
+            return None;
+        }
         let m = scale(add(a, b), 0.5);
         if on.iter().all(|f| f.distance(m).abs() <= tol) {
             out.push(b);
@@ -804,24 +872,24 @@ fn refine(p: &[V3], on: &[Surface; 2], tol: f64) -> Option<Vec<V3>> {
         } else {
             return None;
         };
-        split(a, m, on, tol, depth - 1, out)?;
-        split(m, b, on, tol, depth - 1, out)
+        split(a, m, on, tol, depth - 1, out, watch)?;
+        split(m, b, on, tol, depth - 1, out, watch)
     }
-    let mut out = vec![p[0]];
+    let mut out = vec![*p.first()?];
     for w in p.windows(2) {
-        split(w[0], w[1], on, tol, 12, &mut out)?;
+        split(w[0], w[1], on, tol, 12, &mut out, watch)?;
     }
     Some(out)
 }
 
 /// A fitted surface placed: a cone at the face's mean height above its apex (`pts`: the face's points), where its
 /// radius is.
-fn placed(s: &Surface, pts: &[V3]) -> FaceSurface {
+fn placed(s: &Surface, pts: &[V3], watch: &Watch) -> FaceSurface {
     match *s {
         Surface::Plane { origin, normal } => FaceSurface::Plane { frame: Frame::new(origin, normal, perp(normal)) },
         Surface::Cylinder { axis, point, radius } => FaceSurface::Cylinder { frame: Frame::new(point, axis, perp(axis)), radius },
         Surface::Cone { axis, apex, half_angle } => {
-            let h = pts.iter().map(|&p| dot(sub(p, apex), axis)).sum::<f64>() / pts.len().max(1) as f64;
+            let h = watch.watched(pts).map(|&p| dot(sub(p, apex), axis)).sum::<f64>() / pts.len().max(1) as f64;
             FaceSurface::Cone { frame: Frame::new(add(apex, scale(axis, h)), axis, perp(axis)), radius: h * half_angle.tan(), half_angle }
         }
         Surface::Sphere { center, radius } => FaceSurface::Sphere { frame: Frame::new(center, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), radius },
@@ -831,7 +899,7 @@ fn placed(s: &Surface, pts: &[V3]) -> FaceSurface {
 
 /// A known line or circle, run the way `p` goes along it, through both its end vertices exactly (they are on it to
 /// the tolerance; a reader checks a vertex's gap to its edge against its own, smaller one).
-fn known_curve(k: &Curve, p: &[V3]) -> EdgeCurve {
+fn known_curve(k: &Curve, p: &[V3], watch: &Watch) -> EdgeCurve {
     let (a, z) = (p[0], p[p.len() - 1]);
     match *k {
         Curve::Line { dir, .. } => {
@@ -846,7 +914,7 @@ fn known_curve(k: &Curve, p: &[V3]) -> EdgeCurve {
                 Some((c, n, r)) if a != z && dot(n, axis).abs() > 0.5 => (c, if dot(n, axis) >= 0.0 { n } else { neg(n) }, r),
                 _ => (centre, axis, radius),
             };
-            let turn: f64 = p.windows(2).map(|w| dot(cross(sub(w[0], centre), sub(w[1], centre)), axis)).sum();
+            let turn: f64 = watch.watched(p.windows(2)).map(|w| dot(cross(sub(w[0], centre), sub(w[1], centre)), axis)).sum();
             let ax = if turn >= 0.0 { axis } else { neg(axis) };
             EdgeCurve::Circle { frame: Frame::new(centre, ax, sub(p[0], centre)), radius }
         }
@@ -855,11 +923,11 @@ fn known_curve(k: &Curve, p: &[V3]) -> EdgeCurve {
 
 /// The curve through `p` in order: a line or a circle when every point is within `tol` of one, else a cubic
 /// B-spline through them.
-fn curve_through(p: &[V3], on: Option<&[Surface; 2]>, tol: f64) -> EdgeCurve {
+fn curve_through(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> EdgeCurve {
     let (a, z) = (p[0], p[p.len() - 1]);
     let d = sub(z, a);
     let len = norm(d);
-    if len > tol && p.iter().all(|&q| norm(cross(sub(q, a), d)) / len <= tol) {
+    if len > tol && watch.watched(p).all(|&q| norm(cross(sub(q, a), d)) / len <= tol) {
         return EdgeCurve::Line { origin: a, dir: scale(d, 1.0 / len), length: len };
     }
     if p.len() >= 3 {
@@ -867,30 +935,30 @@ fn curve_through(p: &[V3], on: Option<&[Surface; 2]>, tol: f64) -> EdgeCurve {
         let closed = len <= tol;
         let (i, j) = if closed { (n / 3, 2 * n / 3) } else { (n / 2, n) };
         if let Some((c, ax, rad)) = circle(p[0], p[i], p[j]) {
-            let fits = p.iter().all(|&q| dot(sub(q, c), ax).abs() <= tol && (norm(sub(q, c)) - rad).abs() <= tol);
+            let fits = watch.watched(p).all(|&q| dot(sub(q, c), ax).abs() <= tol && (norm(sub(q, c)) - rad).abs() <= tol);
             // and turns one way: every step goes round the axis the same way
-            let one_way = p.windows(2).all(|w| dot(cross(sub(w[0], c), sub(w[1], c)), ax) > 0.0);
+            let one_way = watch.watched(p.windows(2)).all(|w| dot(cross(sub(w[0], c), sub(w[1], c)), ax) > 0.0);
             if fits && one_way && i > 0 && j > i {
                 return EdgeCurve::Circle { frame: Frame::new(c, ax, sub(p[0], c)), radius: rad };
             }
         }
     }
-    bspline(p, on, tol)
+    bspline(p, on, tol, watch)
 }
 
 /// The cubic (or lower) B-spline through every point, at chord-length parameters with knots by averaging (The NURBS
 /// Book 9.8).
-fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64) -> EdgeCurve {
+fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> EdgeCurve {
     let n = p.len();
     let deg = 3.min(n - 1);
     let mut t = vec![0.0; n];
-    for k in 1..n {
+    for k in watch.watched(1..n) {
         t[k] = t[k - 1] + norm(sub(p[k], p[k - 1])).max(1e-300);
     }
     let total = t[n - 1];
-    t.iter_mut().for_each(|v| *v /= total);
+    watch.watched(t.iter_mut()).for_each(|v| *v /= total);
     let mut knots = vec![0.0; deg + 1];
-    for j in 1..n - deg {
+    for j in watch.watched(1..n - deg) {
         knots.push(t[j..j + deg].iter().sum::<f64>() / deg as f64);
     }
     knots.extend(std::iter::repeat_n(1.0, deg + 1));
@@ -898,9 +966,9 @@ fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64) -> EdgeCurve {
     let ctrl = if deg <= 1 {
         Some(p.to_vec())
     } else {
-        interpolate(&knots, deg, &t, p).filter(|c| {
+        interpolate(&knots, deg, &t, p, watch).filter(|c| {
             on.is_none_or(|on| {
-                t.windows(2).all(|w| {
+                watch.watched(t.windows(2)).all(|w| {
                     let q = eval(&knots, deg, c, 0.5 * (w[0] + w[1]));
                     on.iter().all(|f| f.distance(q).abs() <= tol)
                 })
@@ -922,20 +990,28 @@ fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64) -> EdgeCurve {
 /// The control points of the B-spline through `p` at parameters `t`: the collocation system is banded (a row's
 /// nonzeros are one span's deg + 1 basis functions), solved by elimination within the band without pivoting, which
 /// it needs none of (The NURBS Book 9.2.1).
-fn interpolate(knots: &[f64], deg: usize, t: &[f64], p: &[V3]) -> Option<Vec<V3>> {
+fn interpolate(knots: &[f64], deg: usize, t: &[f64], p: &[V3], watch: &Watch) -> Option<Vec<V3>> {
     let n = p.len();
-    let rows: Vec<(usize, Vec<f64>)> = t.iter().map(|&u| basis(knots, deg, n, u)).collect();
-    let bw = rows.iter().enumerate().map(|(i, (s, _))| (i as isize - *s as isize).unsigned_abs().max((*s + deg).abs_diff(i))).max().unwrap_or(0);
+    let rows: Vec<(usize, Vec<f64>)> = watch.watched(t).map(|&u| basis(knots, deg, n, u)).collect();
+    // stopped: rows may be short
+    if watch.stopped() {
+        return None;
+    }
+    let bw = watch
+        .watched(rows.iter().enumerate())
+        .map(|(i, (s, _))| (i as isize - *s as isize).unsigned_abs().max((*s + deg).abs_diff(i)))
+        .max()
+        .unwrap_or(0);
     let width = 2 * bw + 1;
     let mut a = vec![0.0; n * width];
     let at = |i: usize, k: usize| i * width + k + bw - i;
-    for (i, (s, nb)) in rows.iter().enumerate() {
+    for (i, (s, nb)) in watch.watched(rows.iter().enumerate()) {
         for (j, &v) in nb.iter().enumerate() {
             a[at(i, s + j)] = v;
         }
     }
     let mut x = p.to_vec();
-    for j in 0..n {
+    for j in watch.indices(n) {
         let piv = a[at(j, j)];
         if !(piv.abs() > 1e-14) {
             return None;
@@ -951,14 +1027,14 @@ fn interpolate(knots: &[f64], deg: usize, t: &[f64], p: &[V3]) -> Option<Vec<V3>
             x[i] = sub(x[i], scale(x[j], f));
         }
     }
-    for j in (0..n).rev() {
+    for j in watch.watched((0..n).rev()) {
         let mut v = x[j];
         for k in j + 1..n.min(j + bw + 1) {
             v = sub(v, scale(x[k], a[at(j, k)]));
         }
         x[j] = scale(v, 1.0 / a[at(j, j)]);
     }
-    x.iter().all(|&q| finite3(q)).then_some(x)
+    (!watch.stopped() && watch.watched(&x).all(|&q| finite3(q))).then_some(x)
 }
 
 /// The B-spline's point at u.
@@ -1056,14 +1132,14 @@ impl Curve {
     /// along one direction (planes, cylinders) in lines, where their sections square to it meet. Tangent ones too:
     /// the profiles' meeting is solved in closed form, so a fillet's edge is its tangent circle or line, not points
     /// scattered across the band where the two surfaces are within the tolerance of each other.
-    fn meeting(a: &Surface, b: &Surface, p: &[V3], tol: f64) -> Option<Curve> {
-        let mean = scale(p.iter().fold([0.0; 3], |s, &q| add(s, q)), 1.0 / p.len() as f64);
-        let extent = p.iter().map(|&q| norm(sub(q, mean))).fold(1000.0 * tol, f64::max);
+    fn meeting(a: &Surface, b: &Surface, p: &[V3], tol: f64, watch: &Watch) -> Option<Curve> {
+        let mean = scale(watch.watched(p).fold([0.0; 3], |s, &q| add(s, q)), 1.0 / p.len() as f64);
+        let extent = watch.watched(p).map(|&q| norm(sub(q, mean))).fold(1000.0 * tol, f64::max);
         let parallel = |u: V3, v: V3| norm(cross(u, v)) * extent <= tol;
         let square = |u: V3, v: V3| dot(u, v).abs() * extent <= tol;
         let curve = Self::revolved(a, b, mean, tol, &parallel).or_else(|| Self::extruded(a, b, mean, tol, &parallel, &square))?;
         // it must be this edge: through its points
-        p.iter().all(|&q| norm(sub(curve.project(q), q)) <= 100.0 * tol).then_some(curve)
+        (watch.watched(p).all(|&q| norm(sub(curve.project(q), q)) <= 100.0 * tol) && !watch.stopped()).then_some(curve)
     }
 
     /// Coaxial surfaces of revolution: a circle about the axis, where their profiles (height, radius) meet.

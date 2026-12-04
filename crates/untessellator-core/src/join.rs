@@ -35,9 +35,9 @@ pub const COPY_AXES: usize = 5;
 /// tilt that far, up to MAX_CHORD_TILT (a flat cap triangulated from its rim faces 90 degrees off and stays out).
 /// Only for a group painted as the surface's type, or exactly on it (lies_on): elsewhere, on coarse gears, it lets
 /// wrong surfaces through (a coarse gear's flanks).
-pub(crate) fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface) -> bool {
+pub(crate) fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface, watch: &Watch) -> bool {
     let base = tolerances(mesh).1.acos();
-    tris.iter().all(|&t| {
+    watch.watched(tris).all(|&t| {
         if mesh.degenerate[t] {
             return true;
         }
@@ -132,9 +132,9 @@ fn same_placed(x: &Placed, y: &Placed, len: f64, angle: f64) -> bool {
 }
 
 /// Candidate axes: lines shared by the part's cylinders, cones and tori, largest families by area first.
-fn copy_axes(groups: &[Group], mesh: &Mesh, len: f64, angle: f64) -> Vec<(V3, V3)> {
+fn copy_axes(groups: &[Group], mesh: &Mesh, len: f64, angle: f64, watch: &Watch) -> Vec<(V3, V3)> {
     let mut lines: Vec<(V3, V3, f64)> = Vec::new();
-    for g in groups {
+    for g in watch.watched(groups) {
         let Some(f) = g.fit else { continue };
         let (axis, point) = match f.surface {
             Surface::Cylinder { axis, point, .. } => (axis, point),
@@ -142,8 +142,8 @@ fn copy_axes(groups: &[Group], mesh: &Mesh, len: f64, angle: f64) -> Vec<(V3, V3
             Surface::Torus { axis, center, .. } => (axis, center),
             _ => continue,
         };
-        let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
-        let found = lines.iter_mut().find(|(a, p, _)| {
+        let area: f64 = watch.watched(&g.tris).map(|&t| mesh.areas[t]).sum();
+        let found = watch.watched(lines.iter_mut()).find(|(a, p, _)| {
             let d = sub(point, *p);
             parallel(*a, axis, angle) && norm(sub(d, scale(*a, dot(d, *a)))) <= len
         });
@@ -152,27 +152,31 @@ fn copy_axes(groups: &[Group], mesh: &Mesh, len: f64, angle: f64) -> Vec<(V3, V3
             None => lines.push((normalize(axis), point, area)),
         }
     }
-    let mut order: Vec<usize> = (0..lines.len()).collect();
+    let mut order: Vec<usize> = watch.indices(lines.len()).collect();
     order.sort_by(|&i, &j| cmp_f64(lines[j].2, lines[i].2).then(i.cmp(&j)));
     order.into_iter().take(COPY_AXES).map(|i| (lines[i].0, lines[i].1)).collect()
 }
 
 /// Sets of typed groups that are copies of one surface round one of the part's axes.
-fn copy_sets(groups: &[Group], mesh: &Mesh) -> Vec<Vec<usize>> {
+fn copy_sets(groups: &[Group], mesh: &Mesh, watch: &Watch) -> Vec<Vec<usize>> {
     let (len, angle) = (COPY_LEN * mesh.diagonal, COPY_ANGLE);
     let mut sets = Vec::new();
-    for (a, p) in copy_axes(groups, mesh, len, angle) {
-        let placed: Vec<Option<Placed>> = groups.iter().map(|g| g.fit.and_then(|f| place(&f.surface, p, a, len, angle))).collect();
+    for (a, p) in copy_axes(groups, mesh, len, angle, watch) {
+        let placed: Vec<Option<Placed>> = watch.watched(groups).map(|g| g.fit.and_then(|f| place(&f.surface, p, a, len, angle))).collect();
+        // stopped: placed may be short
+        if watch.stopped() {
+            break;
+        }
         let mut taken = vec![false; groups.len()];
-        for i in 0..groups.len() {
+        for i in watch.indices(groups.len()) {
             let Some(x) = &placed[i] else { continue };
             if taken[i] {
                 continue;
             }
             let copies: Vec<usize> =
-                (i..groups.len()).filter(|&j| !taken[j] && placed[j].as_ref().is_some_and(|y| same_placed(x, y, len, angle))).collect();
+                watch.watched(i..groups.len()).filter(|&j| !taken[j] && placed[j].as_ref().is_some_and(|y| same_placed(x, y, len, angle))).collect();
             if copies.len() >= COPIES_MIN {
-                for &j in &copies {
+                for &j in watch.watched(&copies) {
                     taken[j] = true;
                 }
                 sets.push(copies);
@@ -183,28 +187,28 @@ fn copy_sets(groups: &[Group], mesh: &Mesh) -> Vec<Vec<usize>> {
 }
 
 /// The simplest primitive that holds every vertex of `tris` within the tolerance of members of deviation `own`.
-fn joint_fit(tris: &[usize], mesh: &Mesh, own: f64) -> Option<(Surface, f64)> {
+fn joint_fit(tris: &[usize], mesh: &Mesh, own: f64, watch: &Watch) -> Option<(Surface, f64)> {
     let tol = on_tol(own, mesh);
     Kind::ALL.into_iter().find_map(|k| {
-        let f = fit_region_as(k, tris, mesh)?;
-        let d = worst_distance(tris, mesh, &f.surface, tol);
-        (d <= tol && faces_along(tris, mesh, &f.surface)).then_some((f.surface, d))
+        let f = fit_region_as(k, tris, mesh, watch)?;
+        let d = worst_distance(tris, mesh, &f.surface, tol, watch);
+        (d <= tol && faces_along(tris, mesh, &f.surface, watch)).then_some((f.surface, d))
     })
 }
 
 /// Candidate surfaces: each group's fit, then each set of copies' joint fit.
 fn candidates(mesh: &Mesh, groups: &[Group], watch: &Watch, trace: &Trace) -> Vec<Surface> {
-    let mut out: Vec<Surface> = groups.iter().filter_map(|g| g.fit.map(|f| f.surface)).collect();
-    let sets = copy_sets(groups, mesh);
+    let mut out: Vec<Surface> = watch.watched(groups).filter_map(|g| g.fit.map(|f| f.surface)).collect();
+    let sets = copy_sets(groups, mesh, watch);
     let fits = par_map(sets.len(), |i| {
         if watch.cancelled() {
             return None;
         }
-        let tris: Vec<usize> = sets[i].iter().flat_map(|&m| groups[m].tris.iter().copied()).collect();
-        let own = sets[i].iter().map(|&m| groups[m].max_deviation).fold(0.0, f64::max);
-        joint_fit(&tris, mesh, own).map(|(s, _)| (s, tris))
+        let tris: Vec<usize> = watch.watched(sets[i].iter().flat_map(|&m| groups[m].tris.iter().copied())).collect();
+        let own = watch.watched(&sets[i]).map(|&m| groups[m].max_deviation).fold(0.0, f64::max);
+        joint_fit(&tris, mesh, own, watch).map(|(s, _)| (s, tris))
     });
-    for (i, (s, tris)) in fits.into_iter().enumerate().filter_map(|(i, f)| Some((i, f?))) {
+    for (i, (s, tris)) in watch.watched(fits.into_iter().enumerate()).filter_map(|(i, f)| Some((i, f?))) {
         trace.record(|| {
             let what = format!("{} fitted on {} copies round an axis, a candidate", s.kind().name(), sets[i].len());
             built(Step::Joining, s, &tris, what, Outcome::Held)
@@ -236,12 +240,13 @@ fn sliver_candidates<'a>(
     trace: &Trace,
 ) -> Vec<Surface> {
     let tol = mesh.exact();
-    let pairs: Vec<(usize, usize)> = touching
+    let pairs: Vec<(usize, usize)> = watch
+        .watched(touching)
         .flat_map(|&(a, b)| [(a, b), (b, a)])
         .filter(|&(a, b)| {
             groups[a].tris.len() <= SLIVER_FACETS
                 && groups[a].kind.zip(groups[b].kind).is_some_and(|(ka, kb)| kb != Kind::Plane && ka as usize > kb as usize)
-                && !groups[b].fit.is_some_and(|f| worst_distance(&groups[a].tris, mesh, &f.surface, tol) <= tol)
+                && !groups[b].fit.is_some_and(|f| worst_distance(&groups[a].tris, mesh, &f.surface, tol, watch) <= tol)
         })
         .collect();
     let fits = par_map(pairs.len(), |i| {
@@ -261,12 +266,12 @@ fn sliver_candidates<'a>(
             }
             k += 1;
         }
-        let s = groups[a].kind.and_then(|k| fit_region_as(k, &near, mesh))?.surface;
-        let ok = worst_distance(&groups[a].tris, mesh, &s, tol) <= tol && worst_distance(&groups[b].tris, mesh, &s, tol) <= tol;
+        let s = groups[a].kind.and_then(|k| fit_region_as(k, &near, mesh, watch))?.surface;
+        let ok = worst_distance(&groups[a].tris, mesh, &s, tol, watch) <= tol && worst_distance(&groups[b].tris, mesh, &s, tol, watch) <= tol;
         Some((s, near, ok))
     });
     let mut out = Vec::new();
-    for (i, (s, near, ok)) in fits.into_iter().enumerate().filter_map(|(i, f)| Some((i, f?))) {
+    for (i, (s, near, ok)) in watch.watched(fits.into_iter().enumerate()).filter_map(|(i, f)| Some((i, f?))) {
         trace.record(|| {
             let (a, b) = pairs[i];
             let what = format!(
@@ -290,12 +295,13 @@ fn sliver_candidates<'a>(
 /// tolerance, Mesh::exact), as a piece of a neighbour's face painted with the wrong type does. A group with every
 /// vertex exactly on it may face along it as a coarse mesh does, whatever its type: the pieces of an octagonal hole
 /// painted as tori and planes (00002498_000).
-fn lies_on(g: &Group, s: &Surface, mesh: &Mesh) -> bool {
+fn lies_on(g: &Group, s: &Surface, mesh: &Mesh, watch: &Watch) -> bool {
     let tol = if g.max_deviation > super::deviation::doubt_rel(mesh.on_rel) * mesh.diagonal { mesh.exact() } else { on_tol(g.max_deviation, mesh) };
     !g.tris.is_empty()
-        && worst_distance(&g.tris, mesh, s, tol) <= tol
-        && (faces_along(&g.tris, mesh, s)
-            || ((g.kind == Some(s.kind()) || worst_distance(&g.tris, mesh, s, mesh.exact()) <= mesh.exact()) && faces_along_coarse(&g.tris, mesh, s)))
+        && worst_distance(&g.tris, mesh, s, tol, watch) <= tol
+        && (faces_along(&g.tris, mesh, s, watch)
+            || ((g.kind == Some(s.kind()) || worst_distance(&g.tris, mesh, s, mesh.exact(), watch) <= mesh.exact())
+                && faces_along_coarse(&g.tris, mesh, s, watch)))
 }
 
 /// For each candidate, the groups lying on it.
@@ -304,7 +310,7 @@ fn holdings(mesh: &Mesh, groups: &[Group], candidates: &[Surface], watch: &Watch
         if watch.cancelled() {
             return Vec::new();
         }
-        (0..groups.len()).filter(|&g| lies_on(&groups[g], &candidates[c], mesh)).collect()
+        watch.indices(groups.len()).filter(|&g| lies_on(&groups[g], &candidates[c], mesh, watch)).collect()
     })
 }
 
@@ -321,8 +327,8 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
     let n = groups.len();
     // touching groups, with the steepest edge between them
     let mut steepest: std::collections::BTreeMap<(usize, usize), f64> = Default::default();
-    for (a, g) in groups.iter().enumerate() {
-        for &t in &g.tris {
+    for (a, g) in watch.watched(groups.iter().enumerate()) {
+        for &t in watch.watched(&g.tris) {
             for e in &mesh.adjacency[t] {
                 let o = owner[e.neighbor];
                 if o >= 0 && o as usize != a {
@@ -336,12 +342,16 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
     if steepest.is_empty() {
         return (groups, 0);
     }
-    let area: Vec<f64> = groups.iter().map(|g| g.tris.iter().map(|&t| mesh.areas[t]).sum()).collect();
+    let area: Vec<f64> = watch.watched(&groups).map(|g| watch.watched(&g.tris).map(|&t| mesh.areas[t]).sum()).collect();
+    // stopped: what was gathered may be short
+    if watch.stopped() {
+        return (groups, 0);
+    }
     let mut candidates = candidates(mesh, &groups, watch, trace);
     candidates.extend(sliver_candidates(mesh, &groups, owner, steepest.keys(), watch, trace));
     let holds = holdings(mesh, &groups, &candidates, watch);
     let class = |g: &Group, s: &Surface| {
-        let d = worst_distance(&g.tris, mesh, s, f64::INFINITY) / mesh.diagonal;
+        let d = worst_distance(&g.tris, mesh, s, f64::INFINITY, watch) / mesh.diagonal;
         if d <= mesh.on_rel {
             0u8
         } else if d <= super::deviation::doubt_rel(mesh.on_rel) {
@@ -354,47 +364,45 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
     let pieces = |c: usize, free: &[bool]| -> Vec<Vec<usize>> {
         let s = candidates[c];
         let crease = super::grow::crease_for(mesh, s.kind());
-        let members: Vec<usize> = holds[c].iter().copied().filter(|&g| free[g]).collect();
+        let members: Vec<usize> = watch.watched(&holds[c]).copied().filter(|&g| free[g]).collect();
         if members.len() < 2 {
             return Vec::new();
         }
-        let cls: std::collections::HashMap<usize, u8> = members.iter().map(|&g| (g, class(&groups[g], &s))).collect();
-        let mut rep: Vec<usize> = (0..n).collect();
-        for (i, &a) in members.iter().enumerate() {
-            for &b in &members[i + 1..] {
+        let cls: std::collections::HashMap<usize, u8> = watch.watched(&members).map(|&g| (g, class(&groups[g], &s))).collect();
+        let mut rep: Vec<usize> = watch.indices(n).collect();
+        // stopped: cls and rep may be short
+        if watch.stopped() {
+            return Vec::new();
+        }
+        for (i, &a) in watch.watched(members.iter().enumerate()) {
+            for &b in watch.watched(&members[i + 1..]) {
                 let joins = steepest.get(&(a, b)).is_some_and(|&angle| angle < crease) && cls[&a] == cls[&b];
                 if joins {
-                    let (ra, rb) = (find(&mut rep, a), find(&mut rep, b));
+                    let (ra, rb) = (find(&mut rep, a, watch), find(&mut rep, b, watch));
                     rep[ra.max(rb)] = ra.min(rb);
                 }
             }
         }
         let mut by_root: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-        for &g in &members {
-            by_root.entry(find(&mut rep, g)).or_default().push(g);
+        for &g in watch.watched(&members) {
+            by_root.entry(find(&mut rep, g, watch)).or_default().push(g);
         }
-        by_root.into_values().filter(|p| p.len() >= 2).collect()
+        watch.watched(by_root.into_values()).filter(|p| p.len() >= 2).collect()
     };
     let mut free = vec![true; n];
     let mut joins: Vec<(Vec<usize>, Surface)> = Vec::new();
-    loop {
-        if watch.cancelled() {
-            break;
-        }
+    while !watch.cancelled() {
         let mut best: Option<(f64, usize, Vec<Vec<usize>>)> = None;
-        for c in 0..candidates.len() {
-            if watch.cancelled() {
-                break;
-            }
+        for c in watch.indices(candidates.len()) {
             let p = pieces(c, &free);
-            let a: f64 = p.iter().flatten().map(|&g| area[g]).sum();
+            let a: f64 = watch.watched(p.iter().flatten()).map(|&g| area[g]).sum();
             if a > 0.0 && best.as_ref().is_none_or(|(b, _, _)| a > *b) {
                 best = Some((a, c, p));
             }
         }
         let Some((_, c, p)) = best else { break };
-        for piece in p {
-            for &g in &piece {
+        for piece in watch.watched(p) {
+            for &g in watch.watched(&piece) {
                 free[g] = false;
             }
             joins.push((piece, candidates[c]));
@@ -403,17 +411,21 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
     if joins.is_empty() {
         return (groups, 0);
     }
-    let joined = joins.iter().map(|(p, _)| p.len() - 1).sum();
+    let joined = watch.watched(&joins).map(|(p, _)| p.len() - 1).sum();
     // each group's join (by its piece's first member)
     let mut join_of: Vec<Option<usize>> = vec![None; n];
-    for (j, (piece, _)) in joins.iter().enumerate() {
-        for &g in piece {
+    for (j, (piece, _)) in watch.watched(joins.iter().enumerate()) {
+        for &g in watch.watched(piece) {
             join_of[g] = Some(j);
         }
     }
-    let mut slots: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
+    let mut slots: Vec<Option<Group>> = watch.watched(groups).map(Some).collect();
+    // stopped: slots may be short (the groups are given back empty: the caller checks the watch)
+    if watch.stopped() {
+        return (Vec::new(), 0);
+    }
     let mut out = Vec::new();
-    for r in 0..n {
+    for r in watch.indices(n) {
         let mut g = match join_of[r] {
             None => match slots[r].take() {
                 Some(g) => g,
@@ -422,8 +434,8 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
             Some(j) if joins[j].0[0] != r => continue,
             Some(j) => {
                 let (piece, candidate) = &joins[j];
-                let members: Vec<Group> = piece.iter().filter_map(|&m| slots[m].take()).collect();
-                let mut tris: Vec<usize> = members.iter().flat_map(|m| m.tris.iter().copied()).collect();
+                let members: Vec<Group> = watch.watched(piece).filter_map(|&m| slots[m].take()).collect();
+                let mut tris: Vec<usize> = watch.watched(members.iter().flat_map(|m| m.tris.iter().copied())).collect();
                 tris.sort_unstable();
                 let surface = candidate;
                 trace.record(|| {
@@ -431,7 +443,7 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
                     built(Step::Joining, *surface, &tris, what, Outcome::Taken)
                 });
                 let Some(largest) = members.iter().max_by_key(|m| m.tris.len()) else { continue };
-                let (fit, max_deviation) = fit_on(&tris, mesh, surface);
+                let (fit, max_deviation) = fit_on(&tris, mesh, surface, watch);
                 Group {
                     tol: None,
                     id: 0,
@@ -445,7 +457,7 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
             }
         };
         g.id = out.len();
-        for &t in &g.tris {
+        for &t in watch.watched(&g.tris) {
             owner[t] = g.id as i64;
         }
         out.push(g);
@@ -454,13 +466,13 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
 }
 
 /// Union-find root, with path compression.
-fn find(parent: &mut [usize], i: usize) -> usize {
+fn find(parent: &mut [usize], i: usize, watch: &Watch) -> usize {
     let mut r = i;
-    while parent[r] != r {
+    while parent[r] != r && !watch.ticks(1) {
         r = parent[r];
     }
     let mut j = i;
-    while parent[j] != r {
+    while parent[j] != r && !watch.ticks(1) {
         let n = parent[j];
         parent[j] = r;
         j = n;

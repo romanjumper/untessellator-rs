@@ -22,6 +22,10 @@ fn part(name: &str) -> (Vec<[f64; 3]>, Vec<[u32; 3]>, f64) {
 
 const PARTS: [&str; 3] = ["SampleBracket", "tangent-fillet", "countersunk-plate"];
 
+/// The longest a run may go on once told to stop: a few spans of ASK_EVERY iterations, and the unwinding (generous,
+/// for a loaded machine).
+const STOPS_WITHIN: Duration = Duration::from_millis(250);
+
 #[test]
 fn unwatched_it_is_reconstruct() {
     for name in PARTS {
@@ -45,16 +49,27 @@ fn stopped_after_any_number_of_asks_it_is_cancelled() {
     reconstruct_watched(&p, &t, tol, &Watch::new(&count, &|_, _, _| {})).unwrap();
     let total = asks.load(Ordering::Relaxed);
     assert!(total > 30, "only {total} asks");
-    // stopped at the n-th ask, for n spread over the whole run: always Cancelled, and asked no more than a few times
-    // after (one per thread already past its ask)
+    // stopped at the n-th ask, for n spread over the whole run: always Cancelled, and soon (STOPS_WITHIN of it)
     let mut n = 1;
+    let mut slowest = Duration::ZERO;
     while n <= total {
         let asked = AtomicUsize::new(0);
-        let stop = || asked.fetch_add(1, Ordering::Relaxed) + 1 >= n;
+        let when: Mutex<Option<Instant>> = Mutex::new(None);
+        let stop = || {
+            let yes = asked.fetch_add(1, Ordering::Relaxed) + 1 >= n;
+            if yes {
+                when.lock().unwrap().get_or_insert_with(Instant::now);
+            }
+            yes
+        };
         let got = reconstruct_watched(&p, &t, tol, &Watch::new(&stop, &|_, _, _| {}));
         assert_eq!(got.err(), Some(Error::Cancelled), "stopped at ask {n} of {total}");
+        let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
+        slowest = slowest.max(after);
+        assert!(after <= STOPS_WITHIN, "stopped at ask {n} of {total}: returned {after:?} after");
         n = if n < 50 { n + 1 } else { n * 3 / 2 };
     }
+    println!("{total} asks; returned at most {slowest:?} after the stop");
     // a watch that says stop once and then not again still stops
     let asked = AtomicUsize::new(0);
     let once = || asked.fetch_add(1, Ordering::Relaxed) == total / 2;

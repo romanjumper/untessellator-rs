@@ -219,6 +219,10 @@ In `crates/untessellator-core/src/` unless said:
   joining, smoothing, and each group's verdict; report both, and keep `--tol` and the `tol=` hints as the ceiling.
   A widened plane would then no longer reach a seam facet that lies on the cylinder beside it (00007195_000, now
   kept off by the competition's EXACT_SHARE rule instead).
+- **Set the memory quota from measurements.** `watch::default_quota` (and the CLI's `--memory` default) is still a
+  placeholder, 64 MB + 16 KB a triangle. Measure the ledger's peak per triangle (`memory.perTriangle` in each
+  report) on every test, extended and gallery part with no quota, leaving out the hint-skipped parts, and set the
+  base and per-triangle constants with a margin above the largest; update the usage text with them.
 
 ## CI
 

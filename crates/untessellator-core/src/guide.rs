@@ -11,6 +11,7 @@ use super::geom::*;
 use super::mesh::Mesh;
 use super::paint::Group;
 use super::surface::Surface;
+use super::watch::Watch;
 
 /// One run of rounds. `raw` is each round's own spine as fitted, in order along the run; `points` is the run
 /// aligned (align): one radius, and its rounds' ends met at the midpoints of the gaps between them, so one line.
@@ -51,26 +52,26 @@ const ARC_STEP: f64 = 5.0 * std::f64::consts::PI / 180.0;
 const WHOLE_GAP: f64 = 10.0 * std::f64::consts::PI / 180.0;
 
 /// The part's rounds as spines: `groups` as painted, `owner` each facet's group (-1 none). Groups within the
-/// tolerance (Mesh::exact) of their surface only.
-pub fn fillet_spines(mesh: &Mesh, groups: &[Group], owner: &[i64]) -> Vec<Spine> {
+/// tolerance (Mesh::exact) of their surface only. Stopped by `watch`, the spines found so far.
+pub fn fillet_spines(mesh: &Mesh, groups: &[Group], owner: &[i64], watch: &Watch) -> Vec<Spine> {
     let tol = mesh.exact();
     let mut pieces: Vec<Piece> = Vec::new();
-    for (gi, g) in groups.iter().enumerate() {
+    for (gi, g) in watch.watched(groups.iter().enumerate()) {
         let Some(s) = g.fit.map(|f| f.surface) else { continue };
         if g.max_deviation > tol || g.tris.is_empty() || !matches!(s, Surface::Cylinder { .. } | Surface::Torus { .. }) {
             continue;
         }
-        let turned = match tangent_sides(mesh, groups, owner, gi, &s) {
+        let turned = match tangent_sides(mesh, groups, owner, gi, &s, watch) {
             2 => false,
             1 if matches!(s, Surface::Torus { .. }) => true,
             _ => continue,
         };
-        if let Some((points, closed, radius)) = spine_of(mesh, &g.tris, &s) {
-            let area = g.tris.iter().map(|&t| mesh.areas[t]).sum();
+        if let Some((points, closed, radius)) = spine_of(mesh, &g.tris, &s, watch) {
+            let area = watch.watched(&g.tris).map(|&t| mesh.areas[t]).sum();
             pieces.push(Piece { turned, points, closed, radius, group: gi, area });
         }
     }
-    chain(pieces, tol).into_iter().map(|(run, closed)| align(run, closed)).collect()
+    watch.watched(chain(pieces, tol, watch)).map(|(run, closed)| align(run, closed, watch)).collect()
 }
 
 /// The corners of facet `t`.
@@ -86,11 +87,11 @@ fn corners(mesh: &Mesh, t: usize) -> [V3; 3] {
 }
 
 /// On how many sides of its profile (0, 1 or 2) group `gi` on `s` meets exact neighbours tangentially.
-fn tangent_sides(mesh: &Mesh, groups: &[Group], owner: &[i64], gi: usize, s: &Surface) -> usize {
+fn tangent_sides(mesh: &Mesh, groups: &[Group], owner: &[i64], gi: usize, s: &Surface, watch: &Watch) -> usize {
     let tol = mesh.exact();
     let same = 1e-9 * mesh.diagonal.max(1e-300);
     let mut sides: Vec<f64> = Vec::new();
-    for &t in &groups[gi].tris {
+    for &t in watch.watched(&groups[gi].tris) {
         for e in &mesh.adjacency[t] {
             let Ok(h) = usize::try_from(owner[e.neighbor]) else { continue };
             if h == gi {
@@ -109,7 +110,7 @@ fn tangent_sides(mesh: &Mesh, groups: &[Group], owner: &[i64], gi: usize, s: &Su
             sides.push(profile_angle(s, m, n));
         }
     }
-    let (lo, hi) = sides.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+    let (lo, hi) = watch.watched(&sides).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| (lo.min(x), hi.max(x)));
     if sides.is_empty() {
         0
     } else if hi - lo > SIDES {
@@ -139,8 +140,8 @@ fn profile_angle(s: &Surface, m: V3, n: V3) -> f64 {
 
 /// The spine of `tris` on `s`: a cylinder's axis between its ends, or the arc of a torus's centre circle it covers;
 /// with whether it closes on itself, and its radius.
-fn spine_of(mesh: &Mesh, tris: &[usize], s: &Surface) -> Option<(Vec<V3>, bool, f64)> {
-    let verts = tris.iter().flat_map(|&t| corners(mesh, t));
+fn spine_of(mesh: &Mesh, tris: &[usize], s: &Surface, watch: &Watch) -> Option<(Vec<V3>, bool, f64)> {
+    let verts = watch.watched(tris).flat_map(|&t| corners(mesh, t));
     match *s {
         Surface::Cylinder { axis, point, radius } => {
             let (lo, hi) = verts.map(|v| dot(sub(v, point), axis)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
@@ -162,7 +163,7 @@ fn spine_of(mesh: &Mesh, tris: &[usize], s: &Surface) -> Option<(Vec<V3>, bool, 
             // the widest gap between the angles round the circle: the arc is the rest
             let tau = std::f64::consts::TAU;
             let (mut gap, mut start) = (first + tau - last, first);
-            for p in angles.windows(2) {
+            for p in watch.watched(angles.windows(2)) {
                 if p[1] - p[0] > gap {
                     (gap, start) = (p[1] - p[0], p[1]);
                 }
@@ -180,9 +181,12 @@ fn spine_of(mesh: &Mesh, tris: &[usize], s: &Surface) -> Option<(Vec<V3>, bool, 
 
 /// Spines that meet end to end (within `tol`, and a little of their radius) with one radius, chained into runs: each
 /// run its pieces in order, each piece turned to run along it, and whether it closes on itself.
-fn chain(mut pieces: Vec<Piece>, tol: f64) -> Vec<(Vec<Piece>, bool)> {
+fn chain(mut pieces: Vec<Piece>, tol: f64, watch: &Watch) -> Vec<(Vec<Piece>, bool)> {
     let mut runs: Vec<(Vec<Piece>, bool)> = Vec::new();
     while let Some(first) = pieces.pop() {
+        if watch.ticks(1) {
+            break;
+        }
         let (radius, turned) = (first.radius, first.turned);
         let near = |a: V3, b: V3| norm(sub(a, b)) <= tol.max(1e-3 * radius) * 10.0;
         let mut closed = first.closed;
@@ -192,7 +196,7 @@ fn chain(mut pieces: Vec<Piece>, tol: f64) -> Vec<(Vec<Piece>, bool)> {
             else {
                 break;
             };
-            let found = pieces.iter().position(|p| {
+            let found = watch.watched(&pieces).position(|p| {
                 !p.closed
                     && p.turned == turned
                     && (p.radius - radius).abs() <= tol
@@ -229,11 +233,12 @@ fn chain(mut pieces: Vec<Piece>, tol: f64) -> Vec<(Vec<Piece>, bool)> {
 /// A run aligned: its radius the rounds' radii weighted by their areas; where two rounds meet, both spines' ends moved
 /// to the midpoint of the gap between them, each spine's points shifted along it from its one end's move to the
 /// other's (a cylinder's axis becomes the line between its two meeting points); the spines then one line.
-fn align(run: Vec<Piece>, closed: bool) -> Spine {
+fn align(run: Vec<Piece>, closed: bool, watch: &Watch) -> Spine {
     let n = run.len();
-    let weight: f64 = run.iter().map(|p| p.area).sum();
-    let radius = if weight > 0.0 { run.iter().map(|p| p.radius * p.area).sum::<f64>() / weight } else { run.first().map_or(0.0, |p| p.radius) };
-    let radius_spread = run.iter().map(|p| (p.radius - radius).abs()).fold(0.0, f64::max);
+    let weight: f64 = watch.watched(&run).map(|p| p.area).sum();
+    let radius =
+        if weight > 0.0 { watch.watched(&run).map(|p| p.radius * p.area).sum::<f64>() / weight } else { run.first().map_or(0.0, |p| p.radius) };
+    let radius_spread = watch.watched(&run).map(|p| (p.radius - radius).abs()).fold(0.0, f64::max);
     let start = |p: &Piece| p.points.first().copied().unwrap_or([0.0; 3]);
     let end = |p: &Piece| p.points.last().copied().unwrap_or([0.0; 3]);
     // the direction a spine leaves its start and reaches its end
@@ -249,7 +254,7 @@ fn align(run: Vec<Piece>, closed: bool) -> Spine {
     let joints = if closed && n > 1 { n } else { n.saturating_sub(1) };
     let (mut max_gap, mut max_kink) = (0.0f64, 0.0f64);
     let mut meet: Vec<V3> = Vec::with_capacity(joints);
-    for i in 0..joints {
+    for i in watch.indices(joints) {
         let (a, b) = (&run[i], &run[(i + 1) % n]);
         max_gap = max_gap.max(norm(sub(start(b), end(a))));
         max_kink = max_kink.max(dot(dir_end(a), dir_start(b)).clamp(-1.0, 1.0).acos());
@@ -257,7 +262,7 @@ fn align(run: Vec<Piece>, closed: bool) -> Spine {
     }
     let mut points: Vec<V3> = Vec::new();
     let mut max_move = 0.0f64;
-    for (i, p) in run.iter().enumerate() {
+    for (i, p) in watch.watched(run.iter().enumerate()) {
         let before = if i > 0 {
             meet.get(i - 1)
         } else if closed && n > 1 {
@@ -269,7 +274,7 @@ fn align(run: Vec<Piece>, closed: bool) -> Spine {
         let d1 = meet.get(i).filter(|_| i + 1 < n || (closed && n > 1)).map_or([0.0; 3], |&m| sub(m, end(p)));
         max_move = max_move.max(norm(d0)).max(norm(d1));
         let last = p.points.len().saturating_sub(1).max(1) as f64;
-        let moved = p.points.iter().enumerate().map(|(k, &q)| {
+        let moved = watch.watched(p.points.iter().enumerate()).map(|(k, &q)| {
             let t = k as f64 / last;
             add(q, add(scale(d0, 1.0 - t), scale(d1, t)))
         });
@@ -282,10 +287,10 @@ fn align(run: Vec<Piece>, closed: bool) -> Spine {
     Spine {
         turned: run.first().is_some_and(|p| p.turned),
         points,
-        raw: run.iter().map(|p| p.points.clone()).collect(),
+        raw: watch.watched(&run).map(|p| p.points.clone()).collect(),
         closed,
         radius,
-        groups: run.iter().map(|p| p.group).collect(),
+        groups: watch.watched(&run).map(|p| p.group).collect(),
         radius_spread,
         max_gap,
         max_kink,
@@ -307,7 +312,7 @@ mod tests {
         let a = piece(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], 0.5, 0);
         let b = piece(vec![[2.0, 1.0, 0.0], [1.0, 0.0, 0.0]], 0.5, 1);
         let c = piece(vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]], 0.7, 2);
-        let runs: Vec<Spine> = chain(vec![a, b, c], 1e-6).into_iter().map(|(r, c)| align(r, c)).collect();
+        let runs: Vec<Spine> = chain(vec![a, b, c], 1e-6, &Watch::none()).into_iter().map(|(r, c)| align(r, c, &Watch::none())).collect();
         assert_eq!(runs.len(), 2);
         let run = runs.iter().find(|r| r.groups.len() == 2).unwrap();
         assert_eq!(run.points.len(), 3);
@@ -320,10 +325,10 @@ mod tests {
     fn aligning_meets_the_ends_at_the_gap_midpoint() {
         let a = piece(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], 0.5, 0);
         let b = piece(vec![[1.0, 0.002, 0.0], [2.0, 0.002, 0.0]], 0.502, 1);
-        let runs = chain(vec![a, b], 1e-2);
+        let runs = chain(vec![a, b], 1e-2, &Watch::none());
         assert_eq!(runs.len(), 1);
         let (run, closed) = runs.into_iter().next().unwrap();
-        let s = align(run, closed);
+        let s = align(run, closed, &Watch::none());
         assert_eq!(s.points.len(), 3);
         assert!(norm(sub(s.points[1], [1.0, 0.001, 0.0])) < 1e-12);
         assert!((s.radius - 0.501).abs() < 1e-12 && (s.radius_spread - 0.001).abs() < 1e-12);

@@ -57,8 +57,6 @@ const ARC_POINTS: usize = 4;
 const SHORT_TANGENT: usize = 3;
 /// A coarse tangent arc's turns may be off its step, and its ends off half a step, by this share of the step.
 const TANGENT_SLACK: f64 = 0.1;
-/// Facets between two cancel checks.
-const WATCH_EVERY: usize = 4096;
 /// One arc turning at least this far (degrees) is an axis of its own, as a rounded corner's is; a shorter one alone is
 /// not (a smooth curve reads as short arcs piece by piece).
 const AXIS_ARC_TURN: f64 = 45.0;
@@ -120,28 +118,27 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
     let tol = mesh.exact();
     let cos_tol = super::grow::tolerances(mesh).1;
     let cos_sharp = SHARP_ANGLE.to_radians().cos();
-    let mut order: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
+    let mut order: Vec<usize> = watch.indices(mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
     order.sort_by(|&a, &b| mesh.areas[b].total_cmp(&mesh.areas[a]).then(a.cmp(&b)));
     // the big planes: each grown from the largest facet not yet in one
     let mut taken = vec![false; mesh.count];
     let mut big: Vec<(Surface, Vec<usize>, usize)> = Vec::new();
-    for (k, &t) in order.iter().enumerate() {
-        if k % WATCH_EVERY == 0 {
-            watch.check()?;
-        }
+    watch.check()?;
+    for &t in watch.watched(&order) {
         if taken[t] {
             continue;
         }
-        let (plane, region) = plane_from(t, mesh, &taken, strict, cos_tol);
+        let (plane, region) = plane_from(t, mesh, &taken, strict, cos_tol, watch);
         taken[t] = true;
-        for &u in &region {
+        for &u in watch.watched(&region) {
             taken[u] = true;
         }
-        let n = points(&region, mesh);
+        let n = points(&region, mesh, watch);
         if n > BIG_PLANE_POINTS {
             big.push((plane, region, n));
         }
     }
+    watch.check()?;
     big.sort_by_key(|p| std::cmp::Reverse(p.2));
     // facets in a face (used) or across a curved outline (off), both closed to the planes after
     let mut closed = vec![false; mesh.count];
@@ -158,32 +155,31 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
         let id = faces;
         faces += 1;
         trace.record(|| drawn(Step::Planes, Figure::Surface(plane), region, format!("plane {id}, of {} facets", region.len()), Outcome::Taken));
-        for &u in region {
+        for &u in watch.watched(region) {
             closed[u] = true;
             if let Some(o) = owner.get_mut(u) {
                 *o = Some(id);
             }
         }
         let normal = facing(&plane, region, mesh);
-        let (found, on_curves, on_lines, straight) = outlines(mesh, region, id, normal, tol, trace);
+        let (found, on_curves, on_lines, straight) = outlines(mesh, region, id, normal, tol, trace, watch);
         curves.extend(found);
         lines.extend(straight);
-        for u in on_curves {
+        for u in watch.watched(on_curves) {
             if !closed[u] {
                 off[u] = true;
                 closed[u] = true;
             }
         }
-        for u in on_lines {
+        for u in watch.watched(on_lines) {
             if !closed[u] && !is_marked[u] && dot(normal, mesh.normals[u]) < cos_sharp {
                 is_marked[u] = true;
                 marked.push(u);
             }
         }
     };
-    for (plane, region, _) in &big {
-        watch.check()?;
-        if region.iter().any(|&u| off[u]) {
+    for (plane, region, _) in watch.watched(&big) {
+        if watch.watched(region).any(|&u| off[u]) {
             trace.record(|| {
                 drawn(
                     Step::Planes,
@@ -198,53 +194,54 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
         take(*plane, region, &mut closed, &mut off, &mut marked);
     }
     // the small planes, from the marked facets (a small face's own outline marking more)
+    watch.check()?;
     let mut i = 0;
-    while i < marked.len() {
-        if i % WATCH_EVERY == 0 {
-            watch.check()?;
-        }
+    while i < marked.len() && !watch.ticks(1) {
         let t = marked[i];
         i += 1;
         if closed[t] {
             continue;
         }
-        let (plane, region) = plane_from(t, mesh, &closed, strict, cos_tol);
-        let n = points(&region, mesh);
+        let (plane, region) = plane_from(t, mesh, &closed, strict, cos_tol, watch);
+        let n = points(&region, mesh, watch);
         // a small face's outline has an arc or a circle (a boss's flat, a slot's floor): one of lines only is as
         // often the first chord of a curved face leaving a face sharply
         let curved = || {
-            let found = outlines(mesh, &region, 0, facing(&plane, &region, mesh), tol, &Trace::off()).0;
+            let found = outlines(mesh, &region, 0, facing(&plane, &region, mesh), tol, &Trace::off(), watch).0;
             found.iter().any(|c| c.sweep >= SMALL_PLANE_TURN.to_radians())
         };
         if (SMALL_PLANE_POINTS..=BIG_PLANE_POINTS).contains(&n) && curved() {
             take(plane, &region, &mut closed, &mut off, &mut marked);
         }
     }
-    let axes = axes(mesh, &curves, trace);
-    let in_plane: Vec<bool> = closed.iter().zip(&off).map(|(&c, &o)| c && !o).collect();
+    watch.check()?;
+    let axes = axes(mesh, &curves, trace, watch);
+    let in_plane: Vec<bool> = watch.watched(closed.iter().zip(&off)).map(|(&c, &o)| c && !o).collect();
+    watch.check()?;
     let mut found = Vec::new();
-    for (i, a) in axes.iter().enumerate() {
-        watch.check()?;
-        found.extend(profiles(mesh, i, a, &in_plane, tol, trace));
+    for (i, a) in watch.watched(axes.iter().enumerate()) {
+        found.extend(profiles(mesh, i, a, &in_plane, tol, trace, watch));
     }
+    watch.check()?;
     // the narrow planes between two others that are a fillet or a chamfer meshed in one chord
-    let fillets = strips(mesh, &lines, &owner, tol, trace);
+    let fillets = strips(mesh, &lines, &owner, tol, trace, watch);
     // the rails beside the outlines' straight edges: drawn for the viewer only, they paint nothing yet
     if trace.is_on() {
         let mut drawn_paths = HashSet::new();
-        for (i, e) in lines.iter().enumerate() {
-            watch.check()?;
-            rails(mesh, i, e, &in_plane, tol, trace, &mut drawn_paths);
+        for (i, e) in watch.watched(lines.iter().enumerate()) {
+            rails(mesh, i, e, &in_plane, tol, trace, &mut drawn_paths, watch);
         }
     }
+    watch.check()?;
     Ok(Sketch { axes, profiles: found, fillets })
 }
 
 /// The turns round an axis through `center` of `points` (from `u` toward `n`, both across it), sorted (the same
 /// within 1e-9 one, when `distinct`): the first turn, and the gaps between them, each as its width and the turn it ends
 /// at, those between neighbours in order and the one across the full turn's start (from the last back to the first).
-fn gaps_round(points: impl Iterator<Item = V3>, center: V3, u: V3, n: V3, distinct: bool) -> (f64, Vec<(f64, f64)>, (f64, f64)) {
-    let mut turns: Vec<f64> = points
+fn gaps_round(points: impl Iterator<Item = V3>, center: V3, u: V3, n: V3, distinct: bool, watch: &Watch) -> (f64, Vec<(f64, f64)>, (f64, f64)) {
+    let mut turns: Vec<f64> = watch
+        .watched(points)
         .map(|p| {
             let d = sub(p, center);
             dot(d, n).atan2(dot(d, u))
@@ -255,7 +252,7 @@ fn gaps_round(points: impl Iterator<Item = V3>, center: V3, u: V3, n: V3, distin
         turns.dedup_by(|x, y| (*x - *y).abs() <= 1e-9);
     }
     let (first, last) = (turns.first().copied().unwrap_or(0.0), turns.last().copied().unwrap_or(0.0));
-    let between = turns.windows(2).map(|w| (w[1] - w[0], w[1])).collect();
+    let between = watch.watched(turns.windows(2)).map(|w| (w[1] - w[0], w[1])).collect();
     (first, between, (std::f64::consts::TAU - (last - first), first))
 }
 
@@ -265,6 +262,16 @@ pub struct Sketch {
     pub axes: Vec<Axis>,
     pub profiles: Vec<Profile>,
     pub fillets: Vec<Fillet>,
+}
+
+impl Sketch {
+    /// The bytes it holds (see watch.rs, the ledger): its axes', profiles' and fillets' facets.
+    pub fn bytes(&self, watch: &Watch) -> usize {
+        let w = size_of::<usize>();
+        watch.watched(&self.axes).map(|a| size_of::<Axis>() + a.facets.len() * w).sum::<usize>()
+            + watch.watched(&self.profiles).map(|p| size_of::<Profile>() + p.tris.len() * w).sum::<usize>()
+            + watch.watched(&self.fillets).map(|f| size_of::<Fillet>() + f.tris.len() * w).sum::<usize>()
+    }
 }
 
 /// A fillet meshed in one chord (strips): its cylinder, and the facets of the chord's strip it holds (sorted).
@@ -336,7 +343,7 @@ struct RingPath {
 /// `min_vertices` distinct vertices joined along them by the facets' edges), the rings joined by edges and through
 /// vertices that are no ring, and walked into paths from their ends, along the neighbour that turns least, never
 /// folding back (PROFILE_FOLD).
-fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f64, min_vertices: usize) -> Vec<RingPath> {
+fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f64, min_vertices: usize, watch: &Watch) -> Vec<RingPath> {
     let hr = cs;
     let mut out = Vec::new();
     // the rings: each corner to the first ring within tol of its height and radius
@@ -365,12 +372,16 @@ fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f
             rings.len() - 1
         }
     };
-    let corners: Vec<[usize; 3]> = tris.iter().map(|&t| [0, 1, 2].map(|k| ring_of(mesh.corner(t, k)))).collect();
+    let corners: Vec<[usize; 3]> = watch.watched(tris).map(|&t| [0, 1, 2].map(|k| ring_of(mesh.corner(t, k)))).collect();
+    // stopped: the corners may be short
+    if watch.stopped() {
+        return out;
+    }
     // a ring holds `min_vertices` distinct vertices, joined round it by the facets' edges (each vertex but one
     // starts one): vertices at one height and radius by chance, in a mesh in no rows, are no ring
     let mut vertices: Vec<HashSet<[u64; 3]>> = vec![HashSet::new(); rings.len()];
     let mut along: Vec<HashSet<([u64; 3], [u64; 3])>> = vec![HashSet::new(); rings.len()];
-    for (c, &t) in corners.iter().zip(tris) {
+    for (c, &t) in watch.watched(corners.iter().zip(tris)) {
         for k in 0..3 {
             let (p, q) = (exact_key(mesh.corner(t, k)), exact_key(mesh.corner(t, (k + 1) % 3)));
             if let Some(v) = vertices.get_mut(c[k]) {
@@ -384,14 +395,17 @@ fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f
             }
         }
     }
-    let keep: Vec<bool> = vertices.iter().zip(&along).map(|(v, e)| v.len() >= min_vertices && e.len() + 1 >= v.len()).collect();
+    let keep: Vec<bool> = watch.watched(vertices.iter().zip(&along)).map(|(v, e)| v.len() >= min_vertices && e.len() + 1 >= v.len()).collect();
     // neighbouring rings: joined by a facet's edge, or through vertices between them that are no ring (a surface
     // meshed in no rows between two rings): the rings that are not kept, joined by edges, each a bridge between the
     // kept rings next to it
-    let mut bridge: Vec<usize> = (0..rings.len()).collect();
-    fn root(b: &mut [usize], mut i: usize) -> usize {
+    let mut bridge: Vec<usize> = watch.indices(rings.len()).collect();
+    if watch.stopped() {
+        return out;
+    }
+    fn root(b: &mut [usize], mut i: usize, watch: &Watch) -> usize {
         while let Some(&p) = b.get(i) {
-            if p == i {
+            if p == i || watch.ticks(1) {
                 break;
             }
             let up = b.get(p).copied().unwrap_or(p);
@@ -403,7 +417,7 @@ fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f
         i
     }
     let mut edges: Vec<(usize, usize)> = Vec::new();
-    for c in &corners {
+    for c in watch.watched(&corners) {
         for k in 0..3 {
             let (i, j) = (c[k], c[(k + 1) % 3]);
             if i != j {
@@ -413,9 +427,9 @@ fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f
     }
     edges.sort_unstable();
     edges.dedup();
-    for &(i, j) in &edges {
+    for &(i, j) in watch.watched(&edges) {
         if !keep[i] && !keep[j] {
-            let (ri, rj) = (root(&mut bridge, i), root(&mut bridge, j));
+            let (ri, rj) = (root(&mut bridge, i, watch), root(&mut bridge, j, watch));
             if let Some(x) = bridge.get_mut(ri) {
                 *x = rj;
             }
@@ -429,19 +443,19 @@ fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f
             next[j].push(i);
         }
     };
-    for &(i, j) in &edges {
+    for &(i, j) in watch.watched(&edges) {
         match (keep[i], keep[j]) {
             (true, true) => join(&mut next, i, j),
-            (true, false) => beside.entry(root(&mut bridge, j)).or_default().push(i),
-            (false, true) => beside.entry(root(&mut bridge, i)).or_default().push(j),
+            (true, false) => beside.entry(root(&mut bridge, j, watch)).or_default().push(i),
+            (false, true) => beside.entry(root(&mut bridge, i, watch)).or_default().push(j),
             _ => {}
         }
     }
-    let mut bridges: Vec<(usize, Vec<usize>)> = beside.into_iter().collect();
+    let mut bridges: Vec<(usize, Vec<usize>)> = watch.watched(beside).collect();
     bridges.sort_unstable();
     // each bridge's two kept rings
     let mut between: HashMap<usize, (usize, usize)> = HashMap::new();
-    for (b, mut by) in bridges {
+    for (b, mut by) in watch.watched(bridges) {
         by.sort_unstable();
         by.dedup();
         // a bridge between two kept rings only: one touching more is a patch of no rows, not a band between rings
@@ -450,7 +464,10 @@ fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f
             between.insert(b, (i, j));
         }
     }
-    let bridge_of: Vec<usize> = (0..rings.len()).map(|i| root(&mut bridge, i)).collect();
+    let bridge_of: Vec<usize> = watch.indices(rings.len()).map(|i| root(&mut bridge, i, watch)).collect();
+    if watch.stopped() {
+        return out;
+    }
     // the step from ring i to ring j, in height and radius, as a unit
     let step = |i: usize, j: usize| match (rings.get(i), rings.get(j)) {
         (Some(&(h1, r1, _)), Some(&(h2, r2, _))) => {
@@ -460,9 +477,9 @@ fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f
         _ => (0.0, 0.0),
     };
     let mut seen = vec![false; rings.len()];
-    let mut order: Vec<usize> = (0..rings.len()).filter(|&i| keep[i]).collect();
+    let mut order: Vec<usize> = watch.indices(rings.len()).filter(|&i| keep[i]).collect();
     order.sort_by_key(|&i| (next[i].len() != 1, i));
-    for start in order {
+    for start in watch.watched(order) {
         if seen[start] || next[start].is_empty() {
             continue;
         }
@@ -470,7 +487,7 @@ fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f
         seen[start] = true;
         let mut at_ring = start;
         // on along the neighbour that turns least, never folding back (PROFILE_FOLD)
-        loop {
+        while !watch.ticks(1) {
             let came = path.len().checked_sub(2).and_then(|k| path.get(k)).map(|&p| step(p, at_ring));
             let turn = |n: usize| {
                 came.map_or(1.0, |c| {
@@ -492,29 +509,34 @@ fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f
             continue;
         }
         // its facets: those with every corner on one of its rings, or on a bridge between two of them
-        let on_path: HashSet<usize> = path.iter().copied().collect();
+        let on_path: HashSet<usize> = watch.watched(&path).copied().collect();
         let on = |r: usize| {
             on_path.contains(&r)
                 || (!keep[r] && bridge_of.get(r).and_then(|b| between.get(b)).is_some_and(|(i, j)| on_path.contains(i) && on_path.contains(j)))
         };
-        let path_tris: Vec<usize> = tris.iter().zip(&corners).filter(|(_, c)| c.iter().all(|&r| on(r))).map(|(&t, _)| t).collect();
+        let path_tris: Vec<usize> = watch.watched(tris.iter().zip(&corners)).filter(|(_, c)| c.iter().all(|&r| on(r))).map(|(&t, _)| t).collect();
         let closed = path.len() > 2 && path.last().is_some_and(|&l| next[l].contains(&start));
-        let middles = path
-            .windows(2)
+        let middles = watch
+            .watched(path.windows(2))
             .map(|w| {
                 let (i, j) = (w[0].min(w[1]), w[0].max(w[1]));
-                let (&b, _) = between.iter().find(|&(_, &x)| x == (i, j))?;
-                let mut on = (0..rings.len()).filter(|&r| !keep[r] && bridge_of.get(r) == Some(&b));
+                let (&b, _) = watch.watched(between.iter()).find(|&(_, &x)| x == (i, j))?;
+                let mut on = watch.indices(rings.len()).filter(|&r| !keep[r] && bridge_of.get(r) == Some(&b));
                 let only = on.next()?;
                 on.next().is_none().then(|| rings.get(only).map(|&(h, r, _)| (h, r))).flatten()
             })
             .collect();
-        out.push(RingPath { rings: path.iter().filter_map(|&i| rings.get(i).map(|&(h, r, _)| (h, r))).collect(), middles, tris: path_tris, closed });
+        out.push(RingPath {
+            rings: watch.watched(&path).filter_map(|&i| rings.get(i).map(|&(h, r, _)| (h, r))).collect(),
+            middles,
+            tris: path_tris,
+            closed,
+        });
     }
     out
 }
 
-fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace: &Trace) -> Vec<Profile> {
+fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace: &Trace, watch: &Watch) -> Vec<Profile> {
     let mut out = Vec::new();
     let cos_tol = super::grow::tolerances(mesh).1;
     let dir = a.direction;
@@ -532,39 +554,46 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
         norm(radial) > tol && dot(mesh.normals[t], normalize(cross(dir, radial))).abs() <= PROFILE_FACING
     };
     let mut reached = HashSet::new();
-    let mut stack: Vec<usize> = a.facets.iter().flat_map(|&f| mesh.adjacency[f].iter().map(|e| e.neighbor)).filter(|&t| round(t)).collect();
+    let mut stack: Vec<usize> = watch.watched(&a.facets).flat_map(|&f| mesh.adjacency[f].iter().map(|e| e.neighbor)).filter(|&t| round(t)).collect();
     while let Some(t) = stack.pop() {
+        if watch.ticks(1) {
+            break;
+        }
         if reached.insert(t) {
             stack.extend(mesh.adjacency[t].iter().map(|e| e.neighbor).filter(|&u| !reached.contains(&u) && round(u)));
         }
     }
-    let mut tris: Vec<usize> = reached.into_iter().collect();
+    let mut tris: Vec<usize> = watch.watched(reached).collect();
     tris.sort_unstable();
     // each path drawn in the half-plane through the axis in the middle of the turn its own facets cover (the widest
     // gap between their corners round it left out): two features round one axis may lie at different turns
     let (u0, n0) = (perp(dir), normalize(cross(perp(dir), dir)));
     let middle = |of: &[usize]| {
         let points = of.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k)));
-        let (_, between, wrap) = gaps_round(points, a.point, u0, n0, false);
+        let (_, between, wrap) = gaps_round(points, a.point, u0, n0, false, watch);
         // the widest gap, the one across the turn's start on a tie
-        let gap = between.into_iter().fold(wrap, |g, x| if x.0 > g.0 { x } else { g });
+        let gap = watch.watched(between).fold(wrap, |g, x| if x.0 > g.0 { x } else { g });
         let mid = gap.1 + (std::f64::consts::TAU - gap.0) / 2.0;
         add(scale(u0, mid.cos()), scale(n0, mid.sin()))
     };
-    for (pid, path) in ring_paths(mesh, &tris, &hr, tol, PROFILE_RING_POINTS).into_iter().enumerate() {
+    for (pid, path) in watch.watched(ring_paths(mesh, &tris, &hr, tol, PROFILE_RING_POINTS, watch).into_iter().enumerate()) {
         let (path_tris, closed) = (path.tris, path.closed);
         let u = middle(&path_tris);
         let normal = normalize(cross(u, dir));
         let at = |(h, r): (f64, f64)| add(a.point, add(scale(dir, h), scale(u, r)));
-        let points: Vec<V3> = path.rings.iter().map(|&x| at(x)).collect();
+        let points: Vec<V3> = watch.watched(&path.rings).map(|&x| at(x)).collect();
+        // stopped: the points may be short
+        if watch.stopped() {
+            break;
+        }
         trace.record(|| {
             let what = format!("axis {id}'s profile {pid}: {} rings{}", path.rings.len(), if closed { ", closed" } else { "" });
             drawn(Step::Profiles, Figure::Polyline { points: points.clone(), closed }, &path_tris, what, Outcome::Taken)
         });
         let mut ends: Vec<V3> = Vec::new();
-        for (figure, edges_of) in pieces(&points, closed, normal, tol) {
+        for (figure, edges_of) in watch.watched(pieces(&points, closed, normal, tol, watch)) {
             if let Some(surface) = swept(&figure, a, &hr, tol).filter(|s| surface_plausible(s, mesh)) {
-                let held: Vec<usize> = path_tris.iter().copied().filter(|&t| holds_facet(t, mesh, &surface, tol, cos_tol)).collect();
+                let held: Vec<usize> = watch.watched(&path_tris).copied().filter(|&t| holds_facet(t, mesh, &surface, tol, cos_tol)).collect();
                 if !held.is_empty() {
                     out.push(Profile { surface, tris: held, axis: id });
                 }
@@ -608,21 +637,21 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
         }
         // the rings where its pieces meet and end, each over the turn its own corners cover (the widest gap between
         // them round the axis left out; all the way round when that gap is a step as even as the rest, ARC_STEP_SPREAD)
-        let corners_all: Vec<V3> = path_tris.iter().flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k))).collect();
+        let corners_all: Vec<V3> = watch.watched(&path_tris).flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k))).collect();
         let turn_of = |h: f64, r: f64| {
-            let on_ring = corners_all.iter().copied().filter(|&p| {
+            let on_ring = watch.watched(&corners_all).copied().filter(|&p| {
                 let (h2, r2) = hr(p);
                 (h - h2).abs() <= tol && (r - r2).abs() <= tol
             });
-            let (first, mut gaps, wrap) = gaps_round(on_ring, a.point, u, normal, true);
+            let (first, mut gaps, wrap) = gaps_round(on_ring, a.point, u, normal, true, watch);
             gaps.push(wrap);
             // the widest gap, the first of them on a tie
-            let gap = gaps.iter().copied().fold((0.0, first), |g, x| if x.0 > g.0 { x } else { g });
-            (gaps.len() > 2 && even_steps(gaps.iter().map(|g| g.0)), std::f64::consts::TAU - gap.0, gap.1)
+            let gap = watch.watched(&gaps).copied().fold((0.0, first), |g, x| if x.0 > g.0 { x } else { g });
+            (gaps.len() > 2 && even_steps(gaps.iter().map(|g| g.0), watch), std::f64::consts::TAU - gap.0, gap.1)
         };
         ends.sort_by(|p, q| hr(*p).0.total_cmp(&hr(*q).0).then(hr(*p).1.total_cmp(&hr(*q).1)));
         ends.dedup_by(|p, q| norm(sub(*p, *q)) <= tol);
-        for p in ends {
+        for p in watch.watched(ends) {
             let (h, r) = hr(p);
             let (whole, sweep, from_turn) = turn_of(h, r);
             trace.record(|| {
@@ -651,14 +680,14 @@ fn facing(plane: &Surface, region: &[usize], mesh: &Mesh) -> V3 {
 
 /// The plane grown from facet `t` over the facets not `closed` it holds: its own plane, fitted again once it holds
 /// enough to fit.
-fn plane_from(t: usize, mesh: &Mesh, closed: &[bool], tol: f64, cos_tol: f64) -> (Surface, Vec<usize>) {
+fn plane_from(t: usize, mesh: &Mesh, closed: &[bool], tol: f64, cos_tol: f64, watch: &Watch) -> (Surface, Vec<usize>) {
     let own = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
-    let region = grown(&[t], mesh, &own, closed, tol, cos_tol);
-    if points(&region, mesh) >= SMALL_PLANE_POINTS
-        && let Some(f) = fit_region_as(Kind::Plane, &region, mesh)
-        && region.iter().all(|&u| holds_facet(u, mesh, &f.surface, tol, cos_tol))
+    let region = grown(&[t], mesh, &own, closed, tol, cos_tol, watch);
+    if points(&region, mesh, watch) >= SMALL_PLANE_POINTS
+        && let Some(f) = fit_region_as(Kind::Plane, &region, mesh, watch)
+        && watch.watched(&region).all(|&u| holds_facet(u, mesh, &f.surface, tol, cos_tol))
     {
-        let again = grown(&region, mesh, &f.surface, closed, tol, cos_tol);
+        let again = grown(&region, mesh, &f.surface, closed, tol, cos_tol, watch);
         return (f.surface, again);
     }
     (own, region)
@@ -670,17 +699,17 @@ fn plane_from(t: usize, mesh: &Mesh, closed: &[bool], tol: f64, cos_tol: f64) ->
 /// one arc of AXIS_ARC_TURN or more (a rounded corner): a shorter arc alone is too little, as any smooth curve reads as
 /// arcs piece by piece. Each kept axis recorded with
 /// the facets along its curves.
-fn axes(mesh: &Mesh, curves: &[Curve], trace: &Trace) -> Vec<Axis> {
+fn axes(mesh: &Mesh, curves: &[Curve], trace: &Trace, watch: &Watch) -> Vec<Axis> {
     let slack = AXIS_SLACK * mesh.exact();
     let angle = slack / mesh.diagonal.max(1e-300);
     let mut out: Vec<Axis> = Vec::new();
     let mut facets: Vec<Vec<usize>> = Vec::new();
     let mut whole: Vec<bool> = Vec::new();
-    for c in curves {
+    for c in watch.watched(curves) {
         // one sense for each direction: its largest component positive
         let big = (0..3).max_by(|&a, &b| c.normal[a].abs().total_cmp(&c.normal[b].abs())).unwrap_or(2);
         let dir = if c.normal[big] < 0.0 { neg(c.normal) } else { c.normal };
-        let on = out.iter().position(|a| {
+        let on = watch.watched(&out).position(|a| {
             let d = sub(c.center, a.point);
             norm(cross(dir, a.direction)) <= angle && norm(sub(d, scale(a.direction, dot(d, a.direction)))) <= slack
         });
@@ -702,15 +731,17 @@ fn axes(mesh: &Mesh, curves: &[Curve], trace: &Trace) -> Vec<Axis> {
             }
         }
     }
-    let keep: Vec<bool> = out.iter().zip(&whole).map(|(a, &w)| a.curves >= 2 || w).collect();
+    let keep: Vec<bool> = watch.watched(out.iter().zip(&whole)).map(|(a, &w)| a.curves >= 2 || w).collect();
+    // each axis two ticks (retain runs the loops)
+    watch.ticks(2 * out.len());
     let mut k = keep.iter();
     out.retain(|_| k.next().copied().unwrap_or(false));
     let mut k = keep.iter();
     facets.retain(|_| k.next().copied().unwrap_or(false));
-    for (a, f) in out.iter_mut().zip(&facets) {
+    for (a, f) in watch.watched(out.iter_mut().zip(&facets)) {
         a.facets = f.clone();
     }
-    for (i, (a, f)) in out.iter().zip(&facets).enumerate() {
+    for (i, (a, f)) in watch.watched(out.iter().zip(&facets).enumerate()) {
         trace.record(|| {
             let what = format!("axis {i}: round {} curve{}, radius up to {:.4}", a.curves, if a.curves == 1 { "" } else { "s" }, a.radius);
             let pad = a.radius;
@@ -724,7 +755,7 @@ fn axes(mesh: &Mesh, curves: &[Curve], trace: &Trace) -> Vec<Axis> {
 /// How many of `s`'s parameters a known axis describes: a cylinder's, cone's or torus's own axis on one (its
 /// direction and its place across it: 4), a sphere's centre on one (its place across it: 2); else none. On one: parallel
 /// and within AXIS_SLACK tolerances of it across the part, as the curves round one axis are.
-pub(crate) fn axis_described(s: &Surface, mesh: &Mesh, axes: &[Axis]) -> usize {
+pub(crate) fn axis_described(s: &Surface, mesh: &Mesh, axes: &[Axis], watch: &Watch) -> usize {
     if axes.is_empty() {
         return 0;
     }
@@ -736,10 +767,10 @@ pub(crate) fn axis_described(s: &Surface, mesh: &Mesh, axes: &[Axis]) -> usize {
     };
     match *s {
         Surface::Cylinder { axis, point, .. } | Surface::Cone { axis, apex: point, .. } | Surface::Torus { axis, center: point, .. } => {
-            if axes.iter().any(|a| norm(cross(axis, a.direction)) <= angle && across(a, point) <= slack) { 4 } else { 0 }
+            if watch.watched(axes).any(|a| norm(cross(axis, a.direction)) <= angle && across(a, point) <= slack) { 4 } else { 0 }
         }
         Surface::Sphere { center, .. } => {
-            if axes.iter().any(|a| across(a, center) <= slack) {
+            if watch.watched(axes).any(|a| across(a, center) <= slack) {
                 2
             } else {
                 0
@@ -750,8 +781,8 @@ pub(crate) fn axis_described(s: &Surface, mesh: &Mesh, axes: &[Axis]) -> usize {
 }
 
 /// The axes near any of `seed`'s facets (AXIS_REACH), as indices into `axes`.
-pub(crate) fn axes_near(seed: &[usize], mesh: &Mesh, axes: &[Axis]) -> Vec<usize> {
-    (0..axes.len()).filter(|&a| seed.iter().any(|&t| axes[a].near(mesh.centroids[t]))).collect()
+pub(crate) fn axes_near(seed: &[usize], mesh: &Mesh, axes: &[Axis], watch: &Watch) -> Vec<usize> {
+    watch.indices(axes.len()).filter(|&a| watch.watched(seed).any(|&t| axes[a].near(mesh.centroids[t]))).collect()
 }
 
 /// The planes' tolerance in model units (SKETCH_TOL x the diagonal).
@@ -760,17 +791,17 @@ fn sketch_tol(mesh: &Mesh) -> f64 {
 }
 
 /// The distinct corners of `tris`.
-fn points(tris: &[usize], mesh: &Mesh) -> usize {
-    tris.iter().flat_map(|&t| (0..3).map(move |k| weld_key(mesh.corner(t, k), mesh))).collect::<HashSet<_>>().len()
+fn points(tris: &[usize], mesh: &Mesh, watch: &Watch) -> usize {
+    watch.watched(tris).flat_map(|&t| (0..3).map(move |k| weld_key(mesh.corner(t, k), mesh))).collect::<HashSet<_>>().len()
 }
 
 /// A surface of revolution of `kind` about `axis`, fitted on the distinct corners of `tris` in (height, radius)
 /// about it: a cylinder their mean radius, a cone the line through them, a sphere the circle centred on the axis, a
 /// torus any circle (least squares, algebraic). None for a plane, too few corners or a degenerate fit.
-pub(crate) fn about(kind: Kind, tris: &[usize], mesh: &Mesh, axis: &Axis) -> Option<Surface> {
+pub(crate) fn about(kind: Kind, tris: &[usize], mesh: &Mesh, axis: &Axis, watch: &Watch) -> Option<Surface> {
     let mut seen = HashSet::new();
     let mut hr: Vec<(f64, f64)> = Vec::new();
-    for &t in tris {
+    for &t in watch.watched(tris) {
         for k in 0..3 {
             let q = mesh.corner(t, k);
             if seen.insert(exact_key(q)) {
@@ -788,12 +819,12 @@ pub(crate) fn about(kind: Kind, tris: &[usize], mesh: &Mesh, axis: &Axis) -> Opt
     let at = |h: f64| add(o, scale(a, h));
     let s = match kind {
         Kind::Plane => return None,
-        Kind::Cylinder => Surface::Cylinder { axis: a, point: o, radius: hr.iter().map(|p| p.1).sum::<f64>() / n },
+        Kind::Cylinder => Surface::Cylinder { axis: a, point: o, radius: watch.watched(&hr).map(|p| p.1).sum::<f64>() / n },
         Kind::Cone => {
             // r = c + m h
-            let (sh, sr) = hr.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1));
+            let (sh, sr) = watch.watched(&hr).fold((0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1));
             let (mh, mr) = (sh / n, sr / n);
-            let (shh, shr) = hr.iter().fold((0.0, 0.0), |s, p| (s.0 + (p.0 - mh) * (p.0 - mh), s.1 + (p.0 - mh) * (p.1 - mr)));
+            let (shh, shr) = watch.watched(&hr).fold((0.0, 0.0), |s, p| (s.0 + (p.0 - mh) * (p.0 - mh), s.1 + (p.0 - mh) * (p.1 - mr)));
             if !(shh > 0.0) {
                 return None;
             }
@@ -807,7 +838,7 @@ pub(crate) fn about(kind: Kind, tris: &[usize], mesh: &Mesh, axis: &Axis) -> Opt
         Kind::Sphere => {
             // h^2 + r^2 = 2 h0 h + c
             let (mut m, mut b) = ([[0.0; 2]; 2], [0.0; 2]);
-            for &(h, r) in &hr {
+            for &(h, r) in watch.watched(&hr) {
                 let row = [2.0 * h, 1.0];
                 let y = h * h + r * r;
                 for i in 0..2 {
@@ -832,7 +863,7 @@ pub(crate) fn about(kind: Kind, tris: &[usize], mesh: &Mesh, axis: &Axis) -> Opt
         Kind::Torus => {
             // h^2 + r^2 = 2 hc h + 2 rc r + c
             let (mut m, mut b) = ([[0.0; 3]; 3], [0.0; 3]);
-            for &(h, r) in &hr {
+            for &(h, r) in watch.watched(&hr) {
                 let row = [2.0 * h, 2.0 * r, 1.0];
                 let y = h * h + r * r;
                 for i in 0..3 {
@@ -850,15 +881,20 @@ pub(crate) fn about(kind: Kind, tris: &[usize], mesh: &Mesh, axis: &Axis) -> Opt
             Surface::Torus { axis: a, center: at(x[0]), major: x[1], minor: minor2.sqrt() }
         }
     };
-    Some(s)
+    (!watch.stopped()).then_some(s)
 }
 
 /// The facets joined to `seeds` (through each other), none `taken`, that plane `s` holds.
-fn grown(seeds: &[usize], mesh: &Mesh, s: &Surface, taken: &[bool], tol: f64, cos_tol: f64) -> Vec<usize> {
+#[allow(clippy::too_many_arguments)] // the plane, what is taken and the tolerances, as plane_from has them
+fn grown(seeds: &[usize], mesh: &Mesh, s: &Surface, taken: &[bool], tol: f64, cos_tol: f64, watch: &Watch) -> Vec<usize> {
     let mut seen: HashSet<usize> = HashSet::new();
-    let mut stack: Vec<usize> = seeds.iter().copied().filter(|&t| !taken[t] && holds_facet(t, mesh, s, tol, cos_tol) && seen.insert(t)).collect();
+    let mut stack: Vec<usize> =
+        watch.watched(seeds).copied().filter(|&t| !taken[t] && holds_facet(t, mesh, s, tol, cos_tol) && seen.insert(t)).collect();
     let mut out = Vec::new();
     while let Some(t) = stack.pop() {
+        if watch.ticks(1) {
+            break;
+        }
         out.push(t);
         for e in &mesh.adjacency[t] {
             let u = e.neighbor;
@@ -898,7 +934,7 @@ struct Edge {
 /// of their own are drawn, and only on a path where one of them bends: an arc, or a line oblique to the edge's plane. Recorded in `trace`, a path
 /// once (`drawn_paths`: two edges of one fillet reach the same).
 #[allow(clippy::too_many_arguments)] // the edge, the planes' facets and the trace, as profiles takes them
-fn rails(mesh: &Mesh, id: usize, e: &Edge, in_plane: &[bool], tol: f64, trace: &Trace, drawn_paths: &mut HashSet<Vec<usize>>) {
+fn rails(mesh: &Mesh, id: usize, e: &Edge, in_plane: &[bool], tol: f64, trace: &Trace, drawn_paths: &mut HashSet<Vec<usize>>, watch: &Watch) {
     let length = norm(sub(e.to, e.from));
     if length <= tol {
         return;
@@ -922,22 +958,24 @@ fn rails(mesh: &Mesh, id: usize, e: &Edge, in_plane: &[bool], tol: f64, trace: &
             && dot(mesh.normals[t], dir).abs() <= across
     };
     let mut reached = HashSet::new();
-    let mut stack: Vec<usize> = e.facets.iter().flat_map(|&f| mesh.adjacency[f].iter().map(|x| x.neighbor)).filter(|&t| beside(t)).collect();
+    let mut stack: Vec<usize> = watch.watched(&e.facets).flat_map(|&f| mesh.adjacency[f].iter().map(|x| x.neighbor)).filter(|&t| beside(t)).collect();
     while let Some(t) = stack.pop() {
+        if watch.ticks(1) {
+            break;
+        }
         if reached.insert(t) {
             stack.extend(mesh.adjacency[t].iter().map(|x| x.neighbor).filter(|&u| !reached.contains(&u) && beside(u)));
         }
     }
-    let mut tris: Vec<usize> = reached.into_iter().collect();
+    let mut tris: Vec<usize> = watch.watched(reached).collect();
     tris.sort_unstable();
-    for (pid, path) in ring_paths(mesh, &tris, &cs, tol, RAIL_POINTS).into_iter().enumerate() {
+    for (pid, path) in watch.watched(ring_paths(mesh, &tris, &cs, tol, RAIL_POINTS, watch).into_iter().enumerate()) {
         if path.tris.is_empty() || drawn_paths.contains(&path.tris) {
             continue;
         }
         // drawn across the edge at the middle of its facets' run along it
-        let (lo, hi) = path
-            .tris
-            .iter()
+        let (lo, hi) = watch
+            .watched(&path.tris)
             .flat_map(|&t| (0..3).map(move |k| along(mesh.corner(t, k))))
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
         let mid = if lo <= hi { (lo + hi) / 2.0 } else { length / 2.0 };
@@ -945,7 +983,7 @@ fn rails(mesh: &Mesh, id: usize, e: &Edge, in_plane: &[bool], tol: f64, trace: &
         let at = |(x, y): (f64, f64)| add(base, add(scale(side, x), scale(up, y)));
         // the rails, and between two of them the one place of the vertices bridging them
         let mut points: Vec<V3> = Vec::new();
-        for (k, &x) in path.rings.iter().enumerate() {
+        for (k, &x) in watch.watched(path.rings.iter().enumerate()) {
             points.push(at(x));
             if let Some(Some(m)) = path.middles.get(k) {
                 points.push(at(*m));
@@ -954,14 +992,14 @@ fn rails(mesh: &Mesh, id: usize, e: &Edge, in_plane: &[bool], tol: f64, trace: &
         let closed = path.closed;
         // three points at even steps, off one line: a fillet meshed with two chords, one arc through them
         let coarse = match points[..] {
-            [p, q, r] if !closed && even_steps([norm(sub(q, p)), norm(sub(r, q))].into_iter()) => {
-                arc_on(&points, tol).filter(|_| line_dev(&points, dir, tol).is_none()).map(|(f, _)| vec![(f, vec![0, 1])])
+            [p, q, r] if !closed && even_steps([norm(sub(q, p)), norm(sub(r, q))].into_iter(), watch) => {
+                arc_on(&points, tol, watch).filter(|_| line_dev(&points, dir, tol, watch).is_none()).map(|(f, _)| vec![(f, vec![0, 1])])
             }
             _ => None,
         };
         // each piece as the surface it sweeps along the edge, with the path's facets it holds
         let mut swept_pieces = Vec::new();
-        for (figure, edges_of) in coarse.unwrap_or_else(|| pieces(&points, closed, dir, tol)) {
+        for (figure, edges_of) in watch.watched(coarse.unwrap_or_else(|| pieces(&points, closed, dir, tol, watch))) {
             let n = edges_of.len();
             let (surface, bends, kind) = match &figure {
                 Figure::Line { from, to } => {
@@ -982,7 +1020,7 @@ fn rails(mesh: &Mesh, id: usize, e: &Edge, in_plane: &[bool], tol: f64, trace: &
                 }
                 _ => continue,
             };
-            let held: Vec<usize> = path.tris.iter().copied().filter(|&t| holds_facet(t, mesh, &surface, tol, cos_tol)).collect();
+            let held: Vec<usize> = watch.watched(&path.tris).copied().filter(|&t| holds_facet(t, mesh, &surface, tol, cos_tol)).collect();
             if !held.is_empty() {
                 swept_pieces.push((figure, held, bends, kind));
             }
@@ -990,11 +1028,11 @@ fn rails(mesh: &Mesh, id: usize, e: &Edge, in_plane: &[bool], tol: f64, trace: &
         // only a path that bends across the edge is a swept surface of its own: a piece holding its facets that is an
         // arc (a fillet, a round) or a line oblique to the plane (a chamfer); lines square to it or along it are walls
         // and steps, planes found anyway, and a piece holding none is a step across a gap
-        if !swept_pieces.iter().any(|p| p.2) {
+        if !watch.watched(&swept_pieces).any(|p| p.2) {
             continue;
         }
         drawn_paths.insert(path.tris.clone());
-        for (figure, held, _, kind) in swept_pieces {
+        for (figure, held, _, kind) in watch.watched(swept_pieces) {
             let what = format!("edge {id}, rails {pid}: {kind}, holds {} facets", held.len());
             trace.record(|| drawn(Step::Rails, figure, &held, what, Outcome::Taken));
         }
@@ -1015,24 +1053,24 @@ const STRIP_SLACK: f64 = 5.0;
 /// shows the curve: facets beside the strip that the arc holds, with a corner off the strip's plane (a fan where two
 /// fillets meet). Otherwise a chamfer, whatever its ends (a chamfer is mitred where two meet, or cut by a slanted
 /// face). Each recorded in `trace`; returns the fillets, each with the strip's facets its cylinder holds.
-fn strips(mesh: &Mesh, lines: &[Edge], owner: &[Option<usize>], tol: f64, trace: &Trace) -> Vec<Fillet> {
+fn strips(mesh: &Mesh, lines: &[Edge], owner: &[Option<usize>], tol: f64, trace: &Trace, watch: &Watch) -> Vec<Fillet> {
     let mut out = Vec::new();
     let cos_tol = super::grow::tolerances(mesh).1;
     let mut regions: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (t, o) in owner.iter().enumerate() {
+    for (t, o) in watch.watched(owner.iter().enumerate()) {
         if let Some(o) = o {
             regions.entry(*o).or_default().push(t);
         }
     }
     let mut by_plane: HashMap<usize, Vec<&Edge>> = HashMap::new();
-    for e in lines {
+    for e in watch.watched(lines) {
         by_plane.entry(e.plane).or_default().push(e);
     }
-    let normal_of: HashMap<usize, V3> = lines.iter().map(|e| (e.plane, e.up)).collect();
+    let normal_of: HashMap<usize, V3> = watch.watched(lines).map(|e| (e.plane, e.up)).collect();
     // the plane across an edge: the one holding most of the facets beside its own
     let across = |e: &Edge| {
         let mut count: HashMap<usize, usize> = HashMap::new();
-        for &f in &e.facets {
+        for &f in watch.watched(&e.facets) {
             for x in &mesh.adjacency[f] {
                 if let Some(Some(o)) = owner.get(x.neighbor)
                     && *o != e.plane
@@ -1044,15 +1082,15 @@ fn strips(mesh: &Mesh, lines: &[Edge], owner: &[Option<usize>], tol: f64, trace:
         count.into_iter().max_by_key(|&(o, c)| (c, std::cmp::Reverse(o))).map(|(o, _)| o)
     };
     let slack = STRIP_SLACK.to_radians();
-    let mut ids: Vec<usize> = by_plane.keys().copied().collect();
+    let mut ids: Vec<usize> = watch.watched(by_plane.keys()).copied().collect();
     ids.sort_unstable();
-    for q in ids {
+    for q in watch.watched(ids) {
         let Some(edges) = by_plane.get(&q) else { continue };
         let len = |e: &Edge| norm(sub(e.to, e.from));
         // its two longest straight edges, facing each other (antiparallel round the loop), and the gap between them
         let mut best: Option<(f64, usize, usize)> = None;
-        for i in 0..edges.len() {
-            for j in i + 1..edges.len() {
+        for i in watch.indices(edges.len()) {
+            for j in watch.watched(i + 1..edges.len()) {
                 let (a, b) = (edges[i], edges[j]);
                 let (da, db) = (normalize(sub(a.to, a.from)), normalize(sub(b.to, b.from)));
                 if dot(da, db) > -(slack.cos()) {
@@ -1079,8 +1117,8 @@ fn strips(mesh: &Mesh, lines: &[Edge], owner: &[Option<usize>], tol: f64, trace:
         }
         // the corners of its long edges: the angle at each end to the outline's piece leaving the same point
         let at_end = |p: V3, away: V3| {
-            edges
-                .iter()
+            watch
+                .watched(edges.iter())
                 .filter_map(|c| {
                     let other = if norm(sub(c.from, p)) <= tol {
                         c.to
@@ -1112,7 +1150,7 @@ fn strips(mesh: &Mesh, lines: &[Edge], owner: &[Option<usize>], tol: f64, trace:
         // drawn across the strip at the middle of its long edge
         let mid = add(a.from, scale(sub(a.to, a.from), 0.5));
         let other = add(mid, sub(gap, scale(dir, dot(gap, dir))));
-        let tris: Vec<usize> = edges.iter().flat_map(|e| e.facets.iter().copied()).collect();
+        let tris: Vec<usize> = watch.watched(edges.iter().flat_map(|e| e.facets.iter().copied())).collect();
         // a fillet's chord: tangent to both planes at its edges, the arc r = w / (2 sin(theta / 2)) through them
         let fillet = bisects.then(|| {
             let r = width / (2.0 * (theta / 2.0).sin());
@@ -1129,12 +1167,15 @@ fn strips(mesh: &Mesh, lines: &[Edge], owner: &[Option<usize>], tol: f64, trace:
         // (a fan where two fillets meet); a chamfer's are flat, wherever it ends
         let region = regions.get(&q).map(Vec::as_slice).unwrap_or_default();
         let curved = fillet.map_or(0, |(_, _, surface)| {
-            let in_strip: HashSet<usize> = region.iter().copied().collect();
+            let in_strip: HashSet<usize> = watch.watched(region).copied().collect();
             let off = |t: usize| (0..3).any(|k| dot(sub(mesh.corner(t, k), a.from), nq).abs() > tol);
             let mut seen: HashSet<usize> = HashSet::new();
             let mut stack: Vec<usize> = region.to_vec();
             let mut count = 0;
             while let Some(t) = stack.pop() {
+                if watch.ticks(1) {
+                    break;
+                }
                 for x in &mesh.adjacency[t] {
                     let u = x.neighbor;
                     if in_strip.contains(&u) || mesh.degenerate[u] || !holds_facet(u, mesh, &surface, tol, cos_tol) || !seen.insert(u) {
@@ -1150,7 +1191,7 @@ fn strips(mesh: &Mesh, lines: &[Edge], owner: &[Option<usize>], tol: f64, trace:
         });
         match fillet {
             Some((r, center, surface)) if curved > 0 => {
-                let held: Vec<usize> = region.iter().copied().filter(|&t| holds_facet(t, mesh, &surface, tol, cos_tol)).collect();
+                let held: Vec<usize> = watch.watched(region).copied().filter(|&t| holds_facet(t, mesh, &surface, tol, cos_tol)).collect();
                 let normal = normalize(cross(sub(mid, center), sub(other, center)));
                 let what = format!(
                     "plane {q}: a fillet's chord, radius {r:.4} along {shorter:.4}, {:.1} degrees between planes {pa} and {pb}, holds {} of \
@@ -1189,14 +1230,23 @@ struct BoundaryEdge {
 /// Plane `id`'s outline: the loops of its boundary edges (each edge of a facet of `region` that no other of its
 /// facets shares), each recorded, then read as lines, arcs and circles, each recorded with the facets along it.
 /// Returns its circles and arcs, the facets across them (beyond their edges), and the facets across its lines.
-fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trace: &Trace) -> (Vec<Curve>, Vec<usize>, Vec<usize>, Vec<Edge>) {
+#[allow(clippy::type_complexity)] // its curves, the facets across them and its lines, and the lines as edges
+fn outlines(
+    mesh: &Mesh,
+    region: &[usize],
+    id: usize,
+    normal: V3,
+    tol: f64,
+    trace: &Trace,
+    watch: &Watch,
+) -> (Vec<Curve>, Vec<usize>, Vec<usize>, Vec<Edge>) {
     let mut curves = Vec::new();
     let mut lines = Vec::new();
     let mut across = Vec::new();
     let mut across_lines = Vec::new();
     let mut count: HashMap<([i64; 3], [i64; 3]), usize> = HashMap::new();
     let mut edges = Vec::new();
-    for &t in region {
+    for &t in watch.watched(region) {
         for k in 0..3 {
             let (a, b) = (mesh.corner(t, k), mesh.corner(t, (k + 1) % 3));
             let (ka, kb) = (weld_key(a, mesh), weld_key(b, mesh));
@@ -1207,15 +1257,16 @@ fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trac
             edges.push(BoundaryEdge { from: ka, to: kb, a, b, facet: t });
         }
     }
-    edges.retain(|e| count.get(&if e.from < e.to { (e.from, e.to) } else { (e.to, e.from) }) == Some(&1));
+    // each edge a tick (retain runs the loop)
+    edges.retain(|e| !watch.ticks(1) && count.get(&if e.from < e.to { (e.from, e.to) } else { (e.to, e.from) }) == Some(&1));
     // each vertex's edges leaving it, in order
     let mut leaving: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
-    for (i, e) in edges.iter().enumerate() {
+    for (i, e) in watch.watched(edges.iter().enumerate()) {
         leaving.entry(e.from).or_default().push(i);
     }
     let mut used = vec![false; edges.len()];
     let mut loop_id = 0;
-    for first in 0..edges.len() {
+    for first in watch.indices(edges.len()) {
         if used[first] {
             continue;
         }
@@ -1223,7 +1274,7 @@ fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trac
         let mut chain = vec![first];
         let start = edges[first].from;
         let mut at = edges[first].to;
-        while at != start {
+        while at != start && !watch.ticks(1) {
             // where outlines touch, the edge turning most to the plane's side: the plane stays on the same side
             let Some(&last) = chain.last() else { break };
             let d_in = sub(edges[last].b, edges[last].a);
@@ -1240,28 +1291,28 @@ fn outlines(mesh: &Mesh, region: &[usize], id: usize, normal: V3, tol: f64, trac
             at = edges[n].to;
         }
         let closed = at == start;
-        let mut points: Vec<V3> = chain.iter().map(|&i| edges[i].a).collect();
+        let mut points: Vec<V3> = watch.watched(&chain).map(|&i| edges[i].a).collect();
         if !closed && let Some(&last) = chain.last() {
             points.push(edges[last].b);
         }
-        let facets: Vec<usize> = chain.iter().map(|&i| edges[i].facet).collect();
-        let length: f64 = chain.iter().map(|&i| norm(sub(edges[i].b, edges[i].a))).sum();
+        let facets: Vec<usize> = watch.watched(&chain).map(|&i| edges[i].facet).collect();
+        let length: f64 = watch.watched(&chain).map(|&i| norm(sub(edges[i].b, edges[i].a))).sum();
         let l = loop_id;
         loop_id += 1;
         trace.record(|| {
             let what = format!("plane {id}'s outline {l}: {} edges, {length:.4} long{}", chain.len(), if closed { "" } else { ", open" });
             drawn(Step::Outlines, Figure::Polyline { points: points.clone(), closed }, &facets, what, Outcome::Taken)
         });
-        for (figure, edges_of) in pieces(&points, closed, normal, tol) {
-            let along: Vec<usize> = edges_of.iter().filter_map(|&e| facets.get(e).copied()).collect();
+        for (figure, edges_of) in watch.watched(pieces(&points, closed, normal, tol, watch)) {
+            let along: Vec<usize> = watch.watched(&edges_of).filter_map(|&e| facets.get(e).copied()).collect();
             let n = edges_of.len();
             if let Figure::Arc { center, normal, radius, .. } | Figure::Circle { center, normal, radius } = figure {
                 let sweep = if let Figure::Arc { sweep, .. } = figure { sweep.abs() } else { std::f64::consts::TAU };
                 curves.push(Curve { center, normal, radius, whole: matches!(figure, Figure::Circle { .. }), sweep, facets: along.clone() });
-                across.extend(edges_of.iter().filter_map(|&e| chain.get(e).and_then(|&c| beyond(mesh, &edges[c], tol))));
+                across.extend(watch.watched(&edges_of).filter_map(|&e| chain.get(e).and_then(|&c| beyond(mesh, &edges[c], tol))));
             } else if let Figure::Line { from, to } = figure {
                 lines.push(Edge { from, to, up: normal, plane: id, facets: along.clone() });
-                across_lines.extend(edges_of.iter().filter_map(|&e| chain.get(e).and_then(|&c| beyond(mesh, &edges[c], tol))));
+                across_lines.extend(watch.watched(&edges_of).filter_map(|&e| chain.get(e).and_then(|&c| beyond(mesh, &edges[c], tol))));
             }
             trace.record(|| {
                 let what = match &figure {
@@ -1305,17 +1356,17 @@ fn circle3(a: V3, b: V3, c: V3) -> Option<(V3, V3, f64)> {
 /// Every point of `q` within `tol` of the segment from its first to its last, in order along it, and no corner between
 /// (a turn past ARC_TURN): a quad narrower than the tolerance has its far corner within it of its diagonal.
 /// Returns the farthest a point is off it, when it fits.
-fn line_dev(q: &[V3], normal: V3, tol: f64) -> Option<f64> {
+fn line_dev(q: &[V3], normal: V3, tol: f64, watch: &Watch) -> Option<f64> {
     let (Some(&a), Some(&b)) = (q.first(), q.last()) else { return None };
     let d = sub(b, a);
     let len = norm(d);
     let limit = ARC_TURN.to_radians();
     let tol = tol.min(PIECE_SHARE * len);
-    if !(len > 0.0) || q.windows(3).any(|w| turn(sub(w[1], w[0]), sub(w[2], w[1]), normal).abs() > limit) {
+    if !(len > 0.0) || watch.watched(q.windows(3)).any(|w| turn(sub(w[1], w[0]), sub(w[2], w[1]), normal).abs() > limit) {
         return None;
     }
     let mut worst: f64 = 0.0;
-    for &p in q {
+    for &p in watch.watched(q) {
         let along = dot(sub(p, a), d) / len;
         let off = norm(cross(sub(p, a), d)) / len;
         if off > tol || along < -tol || along > len + tol {
@@ -1323,36 +1374,36 @@ fn line_dev(q: &[V3], normal: V3, tol: f64) -> Option<f64> {
         }
         worst = worst.max(off);
     }
-    Some(worst)
+    (!watch.stopped()).then_some(worst)
 }
 
 /// The arc through `q` (ARC_POINTS of them at least), when there is one within `tol`: every point on the circle
 /// through its first, middle and last, every turn between them one way and at most ARC_TURN. With the farthest a point
 /// is off it.
-fn arc_through(q: &[V3], normal: V3, tol: f64) -> Option<(Figure, f64)> {
-    if q.len() < ARC_POINTS || !even_steps(q.windows(2).map(|w| norm(sub(w[1], w[0])))) {
+fn arc_through(q: &[V3], normal: V3, tol: f64, watch: &Watch) -> Option<(Figure, f64)> {
+    if q.len() < ARC_POINTS || !even_steps(q.windows(2).map(|w| norm(sub(w[1], w[0]))), watch) {
         return None;
     }
-    let turns: Vec<f64> = q.windows(3).map(|w| turn(sub(w[1], w[0]), sub(w[2], w[1]), normal)).collect();
+    let turns: Vec<f64> = watch.watched(q.windows(3)).map(|w| turn(sub(w[1], w[0]), sub(w[2], w[1]), normal)).collect();
     let limit = ARC_TURN.to_radians();
-    let one_way = turns.iter().all(|&t| t > 0.0) || turns.iter().all(|&t| t < 0.0);
-    if !one_way || turns.iter().any(|t| t.abs() > limit) {
+    let one_way = watch.watched(&turns).all(|&t| t > 0.0) || watch.watched(&turns).all(|&t| t < 0.0);
+    if watch.stopped() || !one_way || watch.watched(&turns).any(|t| t.abs() > limit) {
         return None;
     }
-    arc_on(q, tol)
+    arc_on(q, tol, watch)
 }
 
 /// The arc through `q` (3 points at least) on the circle through its first, middle and last, when every point is
 /// within `tol` of it (and PIECE_SHARE of its radius). With the farthest a point is off it.
-fn arc_on(q: &[V3], tol: f64) -> Option<(Figure, f64)> {
+fn arc_on(q: &[V3], tol: f64, watch: &Watch) -> Option<(Figure, f64)> {
     let (c, mut n, r) = circle3(*q.first()?, *q.get(q.len() / 2)?, *q.last()?)?;
     let tol = tol.min(PIECE_SHARE * r);
     let off = |p: V3| (norm(sub(p, c)) - r).abs().max(dot(sub(p, c), n).abs());
-    let worst = q.iter().map(|&p| off(p)).fold(0.0, f64::max);
-    if worst > tol {
+    let worst = watch.watched(q).map(|&p| off(p)).fold(0.0, f64::max);
+    if worst > tol || watch.stopped() {
         return None;
     }
-    let mut sweep: f64 = q.windows(2).map(|w| turn(sub(w[0], c), sub(w[1], c), n)).sum();
+    let mut sweep: f64 = watch.watched(q.windows(2)).map(|w| turn(sub(w[0], c), sub(w[1], c), n)).sum();
     if sweep < 0.0 {
         n = neg(n);
         sweep = -sweep;
@@ -1365,9 +1416,9 @@ fn arc_on(q: &[V3], tol: f64) -> Option<(Figure, f64)> {
 /// the same step (within TANGENT_SLACK of it, at most ARC_TURN), and the turns from the line before and onto the line
 /// after half a step (an arc tangent to both turns half a step at its ends). `before` and `after` are those lines'
 /// directions.
-fn tangent_arc(path: &[V3], a: usize, b: usize, before: V3, after: V3, normal: V3) -> bool {
+fn tangent_arc(path: &[V3], a: usize, b: usize, before: V3, after: V3, normal: V3, watch: &Watch) -> bool {
     let Some(q) = path.get(a..=b) else { return false };
-    if q.len() < 3 || !even_steps(q.windows(2).map(|w| norm(sub(w[1], w[0])))) {
+    if q.len() < 3 || !even_steps(q.windows(2).map(|w| norm(sub(w[1], w[0]))), watch) {
         return false;
     }
     let edges: Vec<V3> = q.windows(2).map(|w| sub(w[1], w[0])).collect();
@@ -1383,8 +1434,8 @@ fn tangent_arc(path: &[V3], a: usize, b: usize, before: V3, after: V3, normal: V
 }
 
 /// No step longer than ARC_STEP_SPREAD times the median step.
-fn even_steps(steps: impl Iterator<Item = f64>) -> bool {
-    let mut s: Vec<f64> = steps.collect();
+fn even_steps(steps: impl Iterator<Item = f64>, watch: &Watch) -> bool {
+    let mut s: Vec<f64> = watch.watched(steps).collect();
     s.sort_by(f64::total_cmp);
     let (Some(&median), Some(&longest)) = (s.get(s.len() / 2), s.last()) else { return false };
     longest <= ARC_STEP_SPREAD * median
@@ -1393,7 +1444,7 @@ fn even_steps(steps: impl Iterator<Item = f64>) -> bool {
 /// A loop of points (each edge from a point to the next, the last back to the first when `closed`) read as lines,
 /// arcs and circles: the whole loop one circle when one holds it; else from its sharpest corner, each piece as long as
 /// it goes, an arc where it goes further than a line. Each with its edges (indices into the loop's).
-fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec<usize>)> {
+fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64, watch: &Watch) -> Vec<(Figure, Vec<usize>)> {
     let n = points.len();
     if n < 2 {
         return Vec::new();
@@ -1401,25 +1452,33 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec
     // the path to read, starting at the sharpest corner of a closed loop, and each of its edges' index in the loop
     let (path, edge_of): (Vec<V3>, Vec<usize>) = if closed {
         let at = |i: usize| points[i % n];
-        let turns: Vec<f64> = (0..n).map(|i| turn(sub(at(i), at(i + n - 1)), sub(at(i + 1), at(i)), normal)).collect();
+        let turns: Vec<f64> = watch.indices(n).map(|i| turn(sub(at(i), at(i + n - 1)), sub(at(i + 1), at(i)), normal)).collect();
+        // stopped: the turns may be short
+        if watch.stopped() {
+            return Vec::new();
+        }
         let limit = ARC_TURN.to_radians();
-        let one_way = turns.iter().all(|&t| t > 0.0) || turns.iter().all(|&t| t < 0.0);
+        let one_way = watch.watched(&turns).all(|&t| t > 0.0) || watch.watched(&turns).all(|&t| t < 0.0);
         if n >= ARC_POINTS
-            && even_steps((0..n).map(|i| norm(sub(at(i + 1), at(i)))))
+            && even_steps((0..n).map(|i| norm(sub(at(i + 1), at(i)))), watch)
             && one_way
-            && turns.iter().all(|t| t.abs() <= limit)
+            && watch.watched(&turns).all(|t| t.abs() <= limit)
             && let Some((c, nrm, r)) = circle3(at(0), at(n / 3), at(2 * n / 3))
-            && points
-                .iter()
+            && watch
+                .watched(points)
                 .all(|&p| (norm(sub(p, c)) - r).abs() <= tol.min(PIECE_SHARE * r) && dot(sub(p, c), nrm).abs() <= tol.min(PIECE_SHARE * r))
         {
-            return vec![(Figure::Circle { center: c, normal: nrm, radius: r }, (0..n).collect())];
+            return vec![(Figure::Circle { center: c, normal: nrm, radius: r }, watch.indices(n).collect())];
         }
-        let start = (0..n).max_by(|&a, &b| turns[a].abs().total_cmp(&turns[b].abs()).then(b.cmp(&a))).unwrap_or(0);
-        ((0..=n).map(|j| at(start + j)).collect(), (0..n).map(|j| (start + j) % n).collect())
+        let start = watch.indices(n).max_by(|&a, &b| turns[a].abs().total_cmp(&turns[b].abs()).then(b.cmp(&a))).unwrap_or(0);
+        (watch.watched(0..=n).map(|j| at(start + j)).collect(), watch.indices(n).map(|j| (start + j) % n).collect())
     } else {
-        (points.to_vec(), (0..n - 1).collect())
+        (points.to_vec(), watch.indices(n - 1).collect())
     };
+    // stopped: the path may be short
+    if watch.stopped() {
+        return Vec::new();
+    }
     let m = path.len();
     // each piece's first and last point on the path, and whether an arc: each as long as it goes, an arc where it goes
     // further than a line
@@ -1427,10 +1486,10 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec
     // too few points for an arc read on its own, a longer reading would take them into its line or arc
     let mut short: Vec<(usize, usize)> = Vec::new();
     let mut s = 1;
-    while s + 2 < m {
+    while s + 2 < m && !watch.ticks(1) {
         let found = (2..=SHORT_TANGENT).find(|&len| {
             let e = s + len;
-            e + 1 < m && tangent_arc(&path, s, e, sub(path[s], path[s - 1]), sub(path[e + 1], path[e]), normal)
+            e + 1 < m && tangent_arc(&path, s, e, sub(path[s], path[s - 1]), sub(path[e + 1], path[e]), normal, watch)
         });
         match found {
             Some(len) => {
@@ -1440,24 +1499,24 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec
             None => s += 1,
         }
     }
-    let starts: HashMap<usize, usize> = short.iter().copied().collect();
+    let starts: HashMap<usize, usize> = watch.watched(&short).copied().collect();
     let mut spans: Vec<(usize, usize, bool)> = Vec::new();
     let mut i = 0;
-    while i + 1 < m {
+    while i + 1 < m && !watch.ticks(1) {
         if let Some(&e) = starts.get(&i) {
             spans.push((i, e, true));
             i = e;
             continue;
         }
         // no reading runs into the next short arc
-        let limit = short.iter().map(|&(a, _)| a).find(|&a| a > i).unwrap_or(m - 1);
+        let limit = watch.watched(&short).map(|&(a, _)| a).find(|&a| a > i).unwrap_or(m - 1);
         let mut line_end = i + 1;
-        while line_end < limit && line_dev(&path[i..=line_end + 1], normal, tol).is_some() {
+        while line_end < limit && !watch.stopped() && line_dev(&path[i..=line_end + 1], normal, tol, watch).is_some() {
             line_end += 1;
         }
         let mut arc_end = None;
         let mut j = i + ARC_POINTS - 1;
-        while j <= limit && arc_through(&path[i..=j], normal, tol).is_some() {
+        while j <= limit && arc_through(&path[i..=j], normal, tol, watch).is_some() {
             arc_end = Some(j);
             j += 1;
         }
@@ -1471,8 +1530,8 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec
     // each boundary between two pieces moved, within BOUNDARY_REACH, to where the two fit best: a line runs on over an
     // arc's first chords within the tolerance, an arc over a line's first edges, but at the tangent point both hold
     // their points exactly
-    let dev = |q: &[V3], arc: bool| if arc { arc_through(q, normal, tol).map(|(_, d)| d) } else { line_dev(q, normal, tol) };
-    for k in 1..spans.len() {
+    let dev = |q: &[V3], arc: bool| if arc { arc_through(q, normal, tol, watch).map(|(_, d)| d) } else { line_dev(q, normal, tol, watch) };
+    for k in watch.watched(1..spans.len()) {
         let ((a, b, arc_a), (_, c, arc_b)) = (spans[k - 1], spans[k]);
         // a short arc's ends are where its turns say
         if starts.contains_key(&a) || starts.contains_key(&b) {
@@ -1492,12 +1551,13 @@ fn pieces(points: &[V3], closed: bool, normal: V3, tol: f64) -> Vec<(Figure, Vec
         spans[k - 1].1 = at;
         spans[k].0 = at;
     }
-    spans
-        .into_iter()
+    watch
+        .watched(spans)
         .map(|(a, b, arc)| {
             let q = path.get(a..=b);
             let tangent = starts.get(&a) == Some(&b);
-            let figure = match arc.then(|| q.and_then(|q| if tangent { arc_on(q, tol) } else { arc_through(q, normal, tol) })).flatten() {
+            let figure = match arc.then(|| q.and_then(|q| if tangent { arc_on(q, tol, watch) } else { arc_through(q, normal, tol, watch) })).flatten()
+            {
                 Some((f, _)) => f,
                 None => Figure::Line { from: path[a], to: path[b] },
             };

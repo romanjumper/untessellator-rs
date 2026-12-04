@@ -11,11 +11,12 @@
 
 use super::geom::*;
 use super::mesh::{Mesh, exact_key};
+use super::watch::{Holder, Watch, map_bytes, vec_bytes};
 use std::collections::HashMap;
 
 /// The boundary between the groups `owner` paints (facets < 0 belong to none, and border nothing): its vertices'
 /// positions and, for each vertex, the vertices it is joined to by boundary edges.
-fn boundary(mesh: &Mesh, owner: &[i64]) -> (Vec<V3>, Vec<Vec<usize>>) {
+fn boundary(mesh: &Mesh, owner: &[i64], watch: &Watch) -> (Vec<V3>, Vec<Vec<usize>>) {
     let mut id: HashMap<[u64; 3], usize> = HashMap::new();
     let mut pos: Vec<V3> = Vec::new();
     let mut links: Vec<Vec<usize>> = Vec::new();
@@ -26,7 +27,7 @@ fn boundary(mesh: &Mesh, owner: &[i64]) -> (Vec<V3>, Vec<Vec<usize>>) {
             pos.len() - 1
         })
     };
-    for t in 0..mesh.count {
+    for t in watch.indices(mesh.count) {
         for e in &mesh.adjacency[t] {
             let n = e.neighbor;
             if n <= t || owner[t] < 0 || owner[n] < 0 || owner[t] == owner[n] {
@@ -66,11 +67,12 @@ pub struct Outline {
 }
 
 /// The total turning and length of the boundary between the groups `owner` paints.
-pub fn outline(mesh: &Mesh, owner: &[i64]) -> Outline {
-    let (pos, links) = boundary(mesh, owner);
+/// Stopped by `watch`, it measures what it reached.
+pub fn outline(mesh: &Mesh, owner: &[i64], watch: &Watch) -> Outline {
+    let (pos, links) = boundary(mesh, owner, watch);
     let mut turning = 0.0;
     let mut length = 0.0;
-    for (v, l) in links.iter().enumerate() {
+    for (v, l) in watch.watched(links.iter().enumerate()) {
         for &w in l {
             if w > v {
                 length += norm(sub(pos[w], pos[v]));
@@ -101,14 +103,20 @@ struct Topo {
     fan: Vec<Vec<usize>>,
     /// The facet across each edge (t * 3 + k: corners k, k + 1), if one.
     across: Vec<Option<usize>>,
+    /// The most bytes it held while it was built (watch.rs, the ledger), its maps of vertices and edges included.
+    bytes: usize,
 }
 
 impl Topo {
-    fn new(mesh: &Mesh) -> Topo {
+    /// Stopped by `watch`, its tables may be short: the caller checks the watch before using them.
+    fn new(mesh: &Mesh, watch: &Watch) -> Topo {
         let mut id: HashMap<[u64; 3], usize> = HashMap::new();
         let mut pos = Vec::new();
         let mut vid = Vec::with_capacity(mesh.count * 3);
-        for t in 0..mesh.count {
+        // charged as they fill (the caller holds what they come to: bytes)
+        let mut held = watch.charge("the outlines' tables");
+        for t in watch.indices(mesh.count) {
+            held.at(t, || map_bytes(&id) + vec_bytes(&pos) + vec_bytes(&vid));
             for k in 0..3 {
                 let q = mesh.corner(t, k);
                 let v = *id.entry(exact_key(q)).or_insert_with(|| {
@@ -120,7 +128,15 @@ impl Topo {
         }
         let mut fan = vec![Vec::new(); pos.len()];
         let mut edges: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-        for t in 0..mesh.count {
+        let w = size_of::<usize>();
+        let first = map_bytes(&id) + vec_bytes(&pos) + vec_bytes(&vid) + vec_bytes(&fan);
+        for t in watch.indices(mesh.count) {
+            // stopped: vid may be short
+            if watch.stopped() {
+                break;
+            }
+            // each facet in three fans, and in three edges' lists of two or so
+            held.at(t, || first + 3 * t * w + map_bytes(&edges) + 2 * edges.len() * w);
             for k in 0..3 {
                 fan[vid[t * 3 + k]].push(t);
                 let (a, b) = (vid[t * 3 + k], vid[t * 3 + (k + 1) % 3]);
@@ -128,24 +144,37 @@ impl Topo {
             }
         }
         let mut across = vec![None; mesh.count * 3];
-        for t in 0..mesh.count {
+        let fans: usize = watch.watched(&fan).map(|f| size_of::<Vec<usize>>() + f.capacity() * w).sum();
+        let lists: usize = watch.watched(edges.values()).map(|v| v.capacity() * w).sum();
+        let bytes = id.capacity() * (size_of::<([u64; 3], usize)>() + 1)
+            + edges.capacity() * (size_of::<((usize, usize), Vec<usize>)>() + 1)
+            + lists
+            + vid.capacity() * w
+            + pos.capacity() * size_of::<V3>()
+            + fans
+            + across.capacity() * size_of::<Option<usize>>();
+        for t in watch.indices(mesh.count) {
+            // stopped: vid and edges may be short
+            if watch.stopped() {
+                break;
+            }
             for k in 0..3 {
                 let (a, b) = (vid[t * 3 + k], vid[t * 3 + (k + 1) % 3]);
-                let on = &edges[&(a.min(b), a.max(b))];
+                let Some(on) = edges.get(&(a.min(b), a.max(b))) else { continue };
                 // a manifold edge: the one other facet
                 if on.len() == 2 {
                     across[t * 3 + k] = on.iter().copied().find(|&o| o != t);
                 }
             }
         }
-        Topo { vid, pos, fan, across }
+        Topo { vid, pos, fan, across, bytes }
     }
 
     /// The outline's score at vertex v: its turning if two boundary edges meet there, CORNER if one or three or
     /// more do, 0 off the boundary.
-    fn score_at(&self, v: usize, owner: &[i64]) -> f64 {
+    fn score_at(&self, v: usize, owner: &[i64], watch: &Watch) -> f64 {
         let mut ends: Vec<usize> = Vec::new();
-        for &t in &self.fan[v] {
+        for &t in watch.watched(&self.fan[v]) {
             for k in 0..3 {
                 let (a, b) = (self.vid[t * 3 + k], self.vid[t * 3 + (k + 1) % 3]);
                 if a != v && b != v {
@@ -170,8 +199,8 @@ impl Topo {
         }
     }
 
-    fn score(&self, t: usize, owner: &[i64]) -> f64 {
-        (0..3).map(|k| self.score_at(self.vid[t * 3 + k], owner)).sum()
+    fn score(&self, t: usize, owner: &[i64], watch: &Watch) -> f64 {
+        (0..3).map(|k| self.score_at(self.vid[t * 3 + k], owner, watch)).sum()
     }
 
     /// The length of t's edges that are boundary.
@@ -215,28 +244,25 @@ impl Topo {
     }
 }
 
-/// A pass over every facet asks its watch every this many facets.
-pub(crate) const WATCH_EVERY: usize = 4096;
-
 /// Smooths the groups' outlines: a boundary facet moves to the neighbouring group across one of its edges when that
 /// group's surface holds it (every vertex within the exact bar, or that group's own deviation; facing along it), the
 /// outline gets smoother or shorter there and neither rougher nor longer (the score at its corners, the length of its
 /// boundary edges), and the group it leaves stays connected and not empty. Repeats until no
 /// move helps. The groups' deviations are refitted on their own surfaces; returns how many facets moved.
-pub fn smooth_outlines(mesh: &Mesh, groups: &mut [super::paint::Group], owner: &mut [i64], watch: &super::watch::Watch) -> usize {
+pub fn smooth_outlines(mesh: &Mesh, groups: &mut [super::paint::Group], owner: &mut [i64], watch: &Watch) -> usize {
     use super::on_surface::{fit_on, holds};
-    let topo = Topo::new(mesh);
+    let topo = Topo::new(mesh, watch);
+    // over the quota, or stopped: nothing moves (the watch stops the work)
+    if watch.hold(Holder::Outlines, topo.bytes).is_err() || watch.stopped() {
+        return 0;
+    }
     let exact = mesh.exact();
-    let mut size: Vec<usize> = groups.iter().map(|g| g.tris.len()).collect();
+    let mut size: Vec<usize> = watch.watched(groups.iter()).map(|g| g.tris.len()).collect();
     let mut moved = 0;
     let mut changed = vec![false; groups.len()];
     for _ in 0..PASSES {
         let mut any = false;
-        for t in 0..mesh.count {
-            // asked every so many facets: a pass over a large mesh is long
-            if t % WATCH_EVERY == 0 && watch.cancelled() {
-                break;
-            }
+        for t in watch.indices(mesh.count) {
             let a = owner[t];
             if a < 0 || size[a as usize] <= 1 {
                 continue;
@@ -254,18 +280,18 @@ pub fn smooth_outlines(mesh: &Mesh, groups: &mut [super::paint::Group], owner: &
             if cands.is_empty() {
                 continue;
             }
-            let before = topo.score(t, owner);
+            let before = topo.score(t, owner, watch);
             let long = topo.edge_length(t, owner);
             let mut best: Option<(f64, usize)> = None;
             for b in cands {
                 let g = &groups[b];
                 let Some(fit) = g.fit else { continue };
                 let near = exact.max(g.max_deviation);
-                if !holds(&[t], mesh, &fit.surface, near) {
+                if !holds(&[t], mesh, &fit.surface, near, watch) {
                     continue;
                 }
                 owner[t] = b as i64;
-                let after = topo.score(t, owner);
+                let after = topo.score(t, owner, watch);
                 let longer = topo.edge_length(t, owner);
                 owner[t] = a;
                 // better in turning or length, and worse in neither
@@ -287,27 +313,28 @@ pub fn smooth_outlines(mesh: &Mesh, groups: &mut [super::paint::Group], owner: &
             moved += 1;
             any = true;
         }
-        if !any {
+        if !any || watch.stopped() {
             break;
         }
     }
-    if moved == 0 {
-        return 0;
+    // stopped: the groups are left as they were, the facets moved in owner only (the painting is not used)
+    if moved == 0 || watch.stopped() {
+        return moved;
     }
-    for g in groups.iter_mut() {
+    for g in watch.watched(groups.iter_mut()) {
         g.tris.clear();
     }
-    for t in 0..mesh.count {
+    for t in watch.indices(mesh.count) {
         if owner[t] >= 0 {
             groups[owner[t] as usize].tris.push(t);
         }
     }
-    for (g, &c) in groups.iter_mut().zip(&changed) {
+    for (g, &c) in watch.watched(groups.iter_mut().zip(&changed)) {
         if !c {
             continue;
         }
         if let Some(f) = g.fit {
-            let (fit, max_deviation) = fit_on(&g.tris, mesh, &f.surface);
+            let (fit, max_deviation) = fit_on(&g.tris, mesh, &f.surface, watch);
             g.fit = Some(fit);
             g.max_deviation = max_deviation;
         }

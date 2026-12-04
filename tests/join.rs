@@ -27,7 +27,7 @@ fn painted(pieces: &[(Kind, Vec<f64>)]) -> (Mesh, Vec<Group>, Vec<i64>) {
     for (id, (kind, p)) in pieces.iter().enumerate() {
         let tris: Vec<usize> = (first..first + p.len() / 9).collect();
         first += p.len() / 9;
-        let fit = fit_region_as(*kind, &tris, &mesh).expect("a fit");
+        let fit = fit_region_as(*kind, &tris, &mesh, &untessellator::watch::Watch::none()).expect("a fit");
         let max_deviation =
             tris.iter().flat_map(|&t| (0..3).map(move |k| (t, k))).map(|(t, k)| fit.surface.distance(mesh.corner(t, k)).abs()).fold(0.0, f64::max);
         groups.push(Group { tol: None, id, tris, painted: Some(*kind), kind: Some(*kind), fit: Some(fit), max_deviation, typed_by: "test" });

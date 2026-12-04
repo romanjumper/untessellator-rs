@@ -7,16 +7,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use untessellator::scaffold::Trace;
 use untessellator::solidcraft::bodies;
-use untessellator::watch::{Error, Stage, Watch};
+use untessellator::watch::{Error, Stage, Watch, default_quota};
 use untessellator::{deviation, export, mesh::Mesh, scaffold_viewer, solidcraft, stl, vote};
 
 /// SIGINT, SIGTERM and SIGHUP received: the first cancels the painting (it stops at its next check and the run ends
 /// with CANCELLED), a second ends the process at once.
 static SIGNALS: AtomicUsize = AtomicUsize::new(0);
 const CANCELLED: u8 = 130;
+/// The painting held more memory than its quota: try again with a larger --memory, or a mesh of fewer triangles.
+const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--solid] [--threads <n>] [--no-html] [-q]
+Usage: untessellator <input.stl> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--no-html] [-q]
 
 Paints the mesh into face groups by the surfaces its facets vote for (planes, cylinders, cones, spheres, tori;
 the rest no surface), each vote widening its own tolerance up to 2.5x --tol where its face goes on just past it,
@@ -25,12 +27,18 @@ and writes:
   <dir>/<name>.json   every group's type, surface parameters and fit quality
   <dir>/<name>.html   a self-contained viewer of both, with the construction geometry (open it in a browser)
 
+Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled.
+
 Options:
   -o, --out <dir>   where to write (default: the input's directory)
   --tol <mm>        how far a vertex may be from its surface for the group to be exact (on its surface); default
                     1e-5 x the part's diagonal. Raise it for a part whose mesh is known to be that coarse: groups
                     within it join, and are counted on their surface. At most 1e-2 x the diagonal; past 1e-3
                     (a scan, a very coarse mesh) a group is likely wrong only past twice the tolerance.
+  --memory <MB>     stop, with exit code 3, once the painting holds more than this much memory (as it counts its
+                    own structures: the mesh, the sketch, the votes, the painting); default 64 MB + 16 KB a
+                    triangle. The memory grows with the triangles, not the tolerance: try again with a
+                    larger --memory, or a mesh of fewer triangles
   --solid           also write <dir>/<name>.step, the part as a solid: each group on its surface a face, its edges
                     where the surfaces meet (facets with no trusted surface stay planar facets), and, when
                     solidcraft-cli is found (on the PATH, or $SOLIDCRAFT_CLI), build it there into <dir>/<name>.sc
@@ -52,6 +60,7 @@ fn main() -> ExitCode {
     let (mut input, mut out_dir, mut html, mut quiet, mut solid) = (None::<PathBuf>, None::<PathBuf>, true, false, false);
     let mut tol: Option<f64> = None;
     let mut threads: Option<usize> = None;
+    let mut memory: Option<usize> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -73,6 +82,16 @@ fn main() -> ExitCode {
                     Some(v) if v > 0.0 => tol = Some(v),
                     _ => {
                         eprint!("--tol needs a positive length in model units\n\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--memory" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<f64>().ok()) {
+                    Some(v) if v > 0.0 && v.is_finite() => memory = Some((v * 1e6) as usize),
+                    _ => {
+                        eprint!("--memory needs a positive size in MB\n\n{USAGE}");
                         return ExitCode::from(2);
                     }
                 }
@@ -118,12 +137,12 @@ fn main() -> ExitCode {
             std::process::exit(i32::from(CANCELLED));
         }
     });
-    let work = || run(&input, out_dir.as_deref(), tol, html, solid, quiet);
+    let work = || run(&input, out_dir.as_deref(), tol, memory, html, solid, quiet);
     // the painting runs on the pool it is called in: one of --threads threads, else rayon's global pool
     let result = match threads {
         Some(n) => match rayon::ThreadPoolBuilder::new().num_threads(n).build() {
             Ok(pool) => pool.install(work),
-            Err(e) => Err(format!("--threads {n}: {e}")),
+            Err(e) => Err(Error::Refused(format!("--threads {n}: {e}"))),
         },
         None => work(),
     };
@@ -133,6 +152,10 @@ fn main() -> ExitCode {
             eprintln!("cancelled");
             ExitCode::from(CANCELLED)
         }
+        Err(e @ Error::OverQuota { .. }) => {
+            eprintln!("error: {e}; try a larger --memory, or a mesh of fewer triangles");
+            ExitCode::from(OVER_QUOTA)
+        }
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::FAILURE
@@ -140,18 +163,11 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, html: bool, solid: bool, quiet: bool) -> Result<(), String> {
+fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, memory: Option<usize>, html: bool, solid: bool, quiet: bool) -> Result<(), Error> {
     let started = Instant::now();
     let positions = stl::load(input)?;
     if positions.is_empty() {
-        return Err(format!("{}: no triangles", input.display()));
-    }
-    let mut mesh = Mesh::new(positions).map_err(|e| format!("{}: {e}", input.display()))?;
-    if let Some(t) = tol {
-        mesh.set_tolerance(t)?;
-    }
-    if !quiet {
-        eprintln!("{}: {} triangles, tolerance {:.3e} ({:.1e} x the diagonal)", input.display(), mesh.count, mesh.exact(), mesh.on_rel);
+        return Err(format!("{}: no triangles", input.display()).into());
     }
     // the watch: cancelled by a signal; its progress, by stage, on a terminal at most twice a second
     let last = Mutex::new(Instant::now());
@@ -170,12 +186,21 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, html: bool, solid
             *last = Instant::now();
         }
     };
-    let watch = Watch::new(&cancelled, &progress);
-    let why = |e: Error| e.to_string();
+    let watch = Watch::new(&cancelled, &progress).with_quota(memory.unwrap_or_else(|| default_quota(positions.len() / 9)));
+    let mut mesh = Mesh::new_watched(positions, &watch).map_err(|e| match e {
+        untessellator::watch::Error::Refused(why) => format!("{}: {why}", input.display()).into(),
+        e => e,
+    })?;
+    if let Some(t) = tol {
+        mesh.set_tolerance(t)?;
+    }
+    if !quiet {
+        eprintln!("{}: {} triangles, tolerance {:.3e} ({:.1e} x the diagonal)", input.display(), mesh.count, mesh.exact(), mesh.on_rel);
+    }
     // the viewer's construction geometry: every surface each stage fits, recorded only when there is a viewer
     let trace = if html { Trace::on() } else { Trace::off() };
-    let votes = vote::surfaces_traced(&mesh, &watch, &trace).map_err(why)?;
-    let painted = vote::painted_traced(&mesh, &votes, &watch, &trace).map_err(why)?;
+    let votes = vote::surfaces_traced(&mesh, &watch, &trace)?;
+    let painted = vote::painted_traced(&mesh, &votes, &watch, &trace)?;
     let secs = started.elapsed().as_secs_f64();
     if !quiet && tty {
         eprint!("\r\x1b[K");
@@ -185,8 +210,9 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, html: bool, solid
     let name = input.file_name().and_then(|s| s.to_str()).unwrap_or("part");
     let dir = out_dir.map(Path::to_path_buf).unwrap_or_else(|| input.parent().map(Path::to_path_buf).unwrap_or_default());
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let dev = deviation::measure(&mesh, &painted);
-    let report = export::report_json(name, &mesh, &painted, &dev, secs);
+    let dev = deviation::measure(&mesh, &painted, &watch);
+    watch.check()?;
+    let report = export::report_json(name, &mesh, &painted, &dev, secs, watch.peak());
     let glb = export::glb(&mesh, &painted, &dev);
     let write = |ext: &str, data: &[u8]| {
         let p = dir.join(format!("{stem}.{ext}"));
@@ -205,7 +231,7 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, html: bool, solid
     let mut failed = None;
     if solid {
         match untessellator::brep::build_watched(&mesh, &painted, &watch) {
-            Err(Error::Cancelled) => return Err(Error::Cancelled.to_string()),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
             Ok(b) => {
                 let step = write("step", untessellator::step::write(&b, stem).as_bytes())?;
                 let sc = dir.join(format!("{stem}.sc"));
@@ -243,10 +269,16 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, html: bool, solid
             100.0 * dev.share[2],
             100.0 * dev.share[3]
         );
-        let o = untessellator::smooth::outline(&mesh, &painted.owner);
+        let o = untessellator::smooth::outline(&mesh, &painted.owner, &watch);
         eprintln!("outline: {:.2} turns, perimeter {:.1} (lower is better)", o.turns, o.length);
+        eprintln!(
+            "memory: {:.1} MB held at most ({:.0} bytes a triangle), of a quota of {:.1} MB",
+            watch.peak() as f64 / 1e6,
+            watch.peak() as f64 / mesh.count.max(1) as f64,
+            watch.quota().unwrap_or(0) as f64 / 1e6
+        );
         // a non-planar group of one facet: no face, a sign of a vote gone astray (validate.rs, single-facet)
-        for i in untessellator::validate::validate(&mesh, &painted, &dev).iter().filter(|i| i.check == "single-facet") {
+        for i in untessellator::validate::validate(&mesh, &painted, &dev, &watch).iter().filter(|i| i.check == "single-facet") {
             eprintln!("warning: {}", i.message);
         }
         if let Some((b, sc)) = built {
@@ -278,5 +310,5 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, html: bool, solid
             eprintln!("wrote {}", p.display());
         }
     }
-    failed.map_or(Ok(()), Err)
+    failed.map_or(Ok(()), |e| Err(Error::Refused(e)))
 }

@@ -16,10 +16,10 @@ fn axis_z() -> V3 {
 fn fitted(kind: Kind, positions: Vec<f64>) -> (Surface, Mesh) {
     let mesh = Mesh::new(positions).unwrap();
     let all: Vec<usize> = (0..mesh.count).collect();
-    let fit = fit_region_as(kind, &all, &mesh).expect("a fit");
+    let fit = fit_region_as(kind, &all, &mesh, &untessellator::watch::Watch::none()).expect("a fit");
     assert!(fit.rel_residual < 1e-6, "{kind:?} residual {}", fit.rel_residual);
     // and the classifier names it (the simplest type that fits)
-    assert_eq!(classify(&all, &mesh).map(|f| f.kind()), Some(kind));
+    assert_eq!(classify(&all, &mesh, &untessellator::watch::Watch::none()).map(|f| f.kind()), Some(kind));
     (fit.surface, mesh)
 }
 

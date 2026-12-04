@@ -84,14 +84,20 @@ pub fn painted(mesh: &Mesh) -> untessellator::paint::Painted {
 }
 
 /// Paints a part as CI does, after its hints: by the votes, at the tolerance recorded (`recorded`, x the diagonal)
-/// when there is one, else at the mesh's.
-pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> untessellator::paint::Painted {
-    paint_full(mesh, recorded).0
+/// when there is one, else at the mesh's; within the default memory quota (watch::default_quota). With the most
+/// memory it held at once (bytes, the watch's ledger).
+pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> (untessellator::paint::Painted, usize) {
+    let (painted, _, memory) = paint_full(mesh, recorded).unwrap_or_else(|e| panic!("{e}"));
+    (painted, memory)
 }
 
-/// paint, with the votes as the viewer's helpers (scaffold_viewer::votes_scaffold).
-pub fn paint_full(mesh: &mut Mesh, recorded: Option<f64>) -> (untessellator::paint::Painted, Option<untessellator::scaffold::Scaffold>) {
-    use untessellator::watch::Watch;
+/// paint, with the votes as the viewer's helpers (scaffold_viewer::votes_scaffold); Err past the memory quota.
+#[allow(clippy::type_complexity)] // reason: the painting, its helpers and its memory, used once each
+pub fn paint_full(
+    mesh: &mut Mesh,
+    recorded: Option<f64>,
+) -> Result<(untessellator::paint::Painted, Option<untessellator::scaffold::Scaffold>, usize), String> {
+    use untessellator::watch::{Watch, default_quota};
     if std::env::var_os("UPDATE_BASELINE").is_none()
         && let Some(r) = recorded
     {
@@ -100,9 +106,10 @@ pub fn paint_full(mesh: &mut Mesh, recorded: Option<f64>) -> (untessellator::pai
     // the construction geometry only for pages (GALLERY_PAGES): recording it is not part of the painting's time
     use untessellator::scaffold::Trace;
     let trace = if std::env::var_os("GALLERY_PAGES").is_some() { Trace::on() } else { Trace::off() };
-    let votes = untessellator::vote::surfaces_traced(mesh, &Watch::none(), &trace).expect("never cancelled");
-    let painted = untessellator::vote::painted_traced(mesh, &votes, &Watch::none(), &trace).expect("never cancelled");
+    let watch = Watch::none().with_quota(default_quota(mesh.count));
+    let votes = untessellator::vote::surfaces_traced(mesh, &watch, &trace).map_err(|e| e.to_string())?;
+    let painted = untessellator::vote::painted_traced(mesh, &votes, &watch, &trace).map_err(|e| e.to_string())?;
     let mut helpers = untessellator::scaffold_viewer::votes_scaffold(mesh, &painted, &votes, &[]);
     helpers.construction = trace.into_built();
-    (painted, Some(helpers))
+    Ok((painted, Some(helpers), watch.peak()))
 }

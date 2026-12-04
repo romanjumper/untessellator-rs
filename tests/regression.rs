@@ -29,7 +29,7 @@ const PARTS: [&str; 8] = [
 ];
 
 /// Columns of ci/baseline.tsv after the part name.
-const COLUMNS: [&str; 23] = [
+const COLUMNS: [&str; 24] = [
     "triangles",
     "groups",
     "plane",
@@ -53,6 +53,7 @@ const COLUMNS: [&str; 23] = [
     "perimeter",
     "perimeter_truth",
     "tol_rel",
+    "memory",
 ];
 
 /// Slack for float noise: shares in absolute terms, deviations as a factor (and a floor near STL precision).
@@ -67,8 +68,8 @@ type Row = BTreeMap<&'static str, f64>;
 fn measure(name: &str, path: &Path, recorded: Option<f64>) -> (Row, Mesh, Painted, Deviation) {
     let mut mesh = Mesh::new(stl::load(path).unwrap()).unwrap();
     hints::apply(&hints::read(&root().join("ci/hints.tsv")), name, &mut mesh);
-    let painted = hints::paint(&mut mesh, recorded);
-    let dev = deviation::measure(&mesh, &painted);
+    let (painted, memory) = hints::paint(&mut mesh, recorded);
+    let dev = deviation::measure(&mesh, &painted, &untessellator::watch::Watch::none());
     let counts = untessellator::paint::type_counts(&painted.groups);
     let mut row = Row::new();
     row.insert("triangles", mesh.count as f64);
@@ -78,6 +79,8 @@ fn measure(name: &str, path: &Path, recorded: Option<f64>) -> (Row, Mesh, Painte
     }
     row.insert("unpainted", painted.unpainted as f64);
     row.insert("tol_rel", mesh.on_rel);
+    // the most memory held at once, in bytes a triangle (watch.rs, the ledger)
+    row.insert("memory", (memory as f64 / mesh.count.max(1) as f64).round());
     row.insert("worst_rel", dev.worst_rel);
     row.insert("rms_rel", dev.rms_rel);
     for (i, k) in ["on", "maybe", "off", "none"].into_iter().enumerate() {
@@ -88,13 +91,13 @@ fn measure(name: &str, path: &Path, recorded: Option<f64>) -> (Row, Mesh, Painte
         Some(t) => {
             let s = score(&mesh, &painted, &t);
             let owner: Vec<i64> = t.seg_of.iter().map(|&f| f as i64).collect();
-            let truth = untessellator::smooth::outline(&mesh, &owner);
+            let truth = untessellator::smooth::outline(&mesh, &owner, &untessellator::watch::Watch::none());
             (s.clean, s.typed, s.whole as f64, [truth.turns, truth.length])
         }
         None => (f64::NAN, f64::NAN, f64::NAN, [f64::NAN; 2]),
     };
     // how smooth (in turns) and short the outlines are, lower is better; and the true faces' for comparison
-    let o = untessellator::smooth::outline(&mesh, &painted.owner);
+    let o = untessellator::smooth::outline(&mesh, &painted.owner, &untessellator::watch::Watch::none());
     row.insert("turns", o.turns);
     row.insert("turns_truth", truth_outline[0]);
     row.insert("perimeter", o.length);
@@ -109,12 +112,12 @@ fn measure(name: &str, path: &Path, recorded: Option<f64>) -> (Row, Mesh, Painte
 /// has every placeholder filled.
 fn check_outputs(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<String> {
     // the validator's bugs: the painting contradicts itself (validate.rs)
-    let mut bad: Vec<String> = untessellator::validate::validate(mesh, painted, dev)
+    let mut bad: Vec<String> = untessellator::validate::validate(mesh, painted, dev, &untessellator::watch::Watch::none())
         .into_iter()
         .filter(|i| i.severity == untessellator::validate::Severity::Bug)
         .map(|i| format!("{name}: bug ({}): {}", i.check, i.message))
         .collect();
-    let report = export::report_json(name, mesh, painted, dev, 0.0);
+    let report = export::report_json(name, mesh, painted, dev, 0.0, 0);
     let (open, close) = (report.matches(['{', '[']).count(), report.matches(['}', ']']).count());
     if open != close || !report.trim_start().starts_with('{') || report.contains("NaN") || report.contains("inf") {
         bad.push(format!("{name}: report is not well-formed JSON"));
@@ -222,6 +225,9 @@ fn compare(name: &str, base: &Row, cur: &Row) -> Vec<String> {
     }
     if cur["whole"] < base["whole"] {
         flag("whole", "fewer faces found whole");
+    }
+    if common::shared::more_memory(base["memory"], cur["memory"]) {
+        flag("memory", "more memory a triangle");
     }
     out
 }

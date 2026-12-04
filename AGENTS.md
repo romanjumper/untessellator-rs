@@ -71,6 +71,28 @@ The lints in `crates/untessellator-core/src/lib.rs` deny these, and `ci/check.sh
 step: clippy, and an `assert` scan). Don't allow them away. Indexing out of range is not linted: keep indices
 within what was checked. The other crates and the tests may `unwrap` where a failure is a bug in them.
 
+## Every loop can be stopped, every large array is counted
+
+A caller must be able to stop the core at any moment (`watch::Watch`: `cancelled`, or the memory quota), and get
+`Error::Cancelled` or `Error::OverQuota` back within milliseconds. So in `untessellator-core`:
+- **No loop or recursion runs more than 1000 iterations (`watch::ASK_EVERY`) without asking the watch.** Any loop
+  whose length grows with the input (facets, vertices, edges, groups, votes, points, residuals, recursion depth or
+  calls) goes through it: `watch.spans(n)` (spans of at most 1000, each a plain inner loop: the fast form for hot
+  loops), `watch.watched(iter)` / `watch.indices(n)`, `watch.map` / `watch.map_indices` for a collect, or
+  `watch.ticks(k)` before `k` more iterations (a `while`, a recursion, a `retain`). Nested loops share one count per
+  thread, so an inner loop of a constant length needs nothing. A loop bounded by a constant under 1000 (a facet's
+  corners, a surface's parameters, the kinds) is exempt.
+- **Every array or map that grows with the input is counted** in the ledger as it fills: a structure kept across
+  stages with `watch.hold(Holder, bytes)`, an array a stage fills with `watch.charge(what)` set at its spans
+  (`Charge::at`, `vec_bytes`, `map_bytes`). Counted from lengths, the numbers are the same on every machine.
+- **Once stopped, a result is discarded.** A loop that stops leaves its arrays short: check `watch.stopped()` before
+  indexing them or using what was computed, and return (an empty answer, `None`, or the stage's `watch.check()?`).
+  Never index an array a watched loop filled by a length computed before it.
+- The cost is held to 1-2% CPU: in a hot loop, prefer `spans` with a plain loop inside to a per-item adapter, and
+  check with `ci/equivalence.sh` (outputs the same, CPU within 2%).
+- `tests/watch.rs` stops a run at every ask in turn and requires it to return, without panicking, within 250 ms;
+  `tests/memory.rs` checks the ledger against an allocator's count. Add a stage's arrays to both when adding one.
+
 ## Test tiers: shortest first
 
 Run the cheapest checks first and the long ones only when a change is ready:

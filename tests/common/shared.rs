@@ -31,6 +31,16 @@ pub fn pose(q: V3) -> V3 {
 
 /// A baseline table: comment and blank lines skipped, its header checked against `columns` (`what` names it), and
 /// each row's numbers by column.
+/// A part's memory (bytes a triangle, the watch's ledger at its peak) fails past MEMORY_FACTOR x its baseline's +
+/// MEMORY_SLACK bytes a triangle.
+pub const MEMORY_FACTOR: f64 = 1.25;
+pub const MEMORY_SLACK: f64 = 16.0;
+
+/// Whether `cur` bytes a triangle is more memory than `base` allows (see MEMORY_FACTOR).
+pub fn more_memory(base: f64, cur: f64) -> bool {
+    cur > MEMORY_FACTOR * base + MEMORY_SLACK || cur.is_nan()
+}
+
 pub fn parse_baseline(text: &str, columns: &[&'static str], what: &str) -> BTreeMap<String, BTreeMap<&'static str, f64>> {
     let mut lines = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
     let header: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();

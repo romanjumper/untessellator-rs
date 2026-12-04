@@ -9,6 +9,7 @@
 use super::geom::cmp_f64;
 use super::mesh::{Mesh, exact_key};
 use super::paint::Painted;
+use super::watch::Watch;
 use std::collections::HashSet;
 
 /// Up to this (x the diagonal) a group is on its surface (the export's preflight bar).
@@ -86,15 +87,19 @@ pub struct Deviation {
     pub rms_rel: f64,
 }
 
-pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
+/// Stopped by `watch`, it measures what it reached: the caller checks the watch before using it.
+pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
     let diag = if mesh.diagonal > 0.0 { mesh.diagonal } else { 1.0 };
+    // its tables by corner and by facet, in the ledger (over the quota, it stops as at a cancel)
+    let mut held = watch.charge("the deviation");
+    held.set(mesh.count.saturating_mul(3 * size_of::<f32>() + size_of::<f64>()));
     let mut levels = vec![NO_LEVEL as f32; mesh.count * 3];
     let mut triangle = vec![f64::NAN; mesh.count];
     let mut groups = Vec::with_capacity(painted.groups.len());
     let (mut share, mut total) = ([0.0f64; 4], 0.0);
     let (mut worst_rel, mut sq, mut sq_area) = (0.0f64, 0.0, 0.0);
-    for g in &painted.groups {
-        let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
+    for g in watch.watched(&painted.groups) {
+        let area: f64 = watch.watched(&g.tris).map(|&t| mesh.areas[t]).sum();
         let Some(fit) = g.fit else {
             groups.push(GroupDeviation { max: f64::NAN, rms: f64::NAN, p95: f64::NAN, mean: f64::NAN, max_rel: f64::NAN, verdict: Verdict::None });
             share[3] += area;
@@ -102,7 +107,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
         };
         let mut seen = HashSet::new();
         let mut d: Vec<f64> = Vec::new();
-        for &t in &g.tris {
+        for &t in watch.watched(&g.tris) {
             let mut tw = 0.0f64;
             for k in 0..3 {
                 let q = mesh.corner(t, k);
@@ -126,9 +131,9 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
         let max = d.last().copied().unwrap_or(0.0);
         let gd = GroupDeviation {
             max,
-            rms: (d.iter().map(|v| v * v).sum::<f64>() / n).sqrt(),
+            rms: (watch.watched(&d).map(|v| v * v).sum::<f64>() / n).sqrt(),
             p95: d.get(((0.95 * (d.len().max(1) - 1) as f64).round()) as usize).copied().unwrap_or(0.0),
-            mean: d.iter().sum::<f64>() / n,
+            mean: watch.watched(&d).sum::<f64>() / n,
             max_rel: max / diag,
             // judged against the tolerance its surface holds it within (a vote's own), never below the mesh's
             verdict: Verdict::of(max / diag, g.tol.map_or(mesh.on_rel, |t| (t / diag).max(mesh.on_rel))),
@@ -142,7 +147,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted) -> Deviation {
         }] += area;
         groups.push(gd);
     }
-    for t in 0..mesh.count {
+    for t in watch.indices(mesh.count) {
         total += mesh.areas[t];
         if painted.owner[t] < 0 {
             share[3] += mesh.areas[t];

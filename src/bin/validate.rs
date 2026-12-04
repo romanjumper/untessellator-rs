@@ -68,8 +68,8 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let dev = deviation::measure(&mesh, &painted);
-        let issues = validate(&mesh, &painted, &dev);
+        let dev = deviation::measure(&mesh, &painted, &Watch::none());
+        let issues = validate(&mesh, &painted, &dev, &Watch::none());
         let (bugs, warnings) = counts(&issues);
         any_bug |= bugs > 0;
         println!("{a}: {} groups, {bugs} bugs, {warnings} warnings", painted.groups.len());

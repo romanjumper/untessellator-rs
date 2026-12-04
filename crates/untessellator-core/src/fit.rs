@@ -9,6 +9,7 @@ use super::geom::*;
 use super::mesh::{Mesh, exact_key};
 use super::par::par_map;
 use super::surface::{Kind, Surface};
+use super::watch::Watch;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -39,8 +40,10 @@ impl Fit {
     }
 }
 
-/// A region's facets (centroids, normals, areas) and its distinct vertices (area-weighted).
-pub struct Gather {
+/// A region's facets (centroids, normals, areas) and its distinct vertices (area-weighted), and the watch its fits'
+/// loops are counted to (watch.rs).
+pub struct Gather<'w> {
+    pub watch: &'w Watch<'w>,
     pub n: usize,
     pub p: Vec<V3>,
     pub nn: Vec<V3>,
@@ -57,13 +60,13 @@ pub struct Gather {
     cone: std::sync::OnceLock<ConeBase>,
 }
 
-pub fn gather(tris: &[usize], mesh: &Mesh) -> Gather {
+pub fn gather<'w>(tris: &[usize], mesh: &Mesh, watch: &'w Watch<'w>) -> Gather<'w> {
     let n = tris.len();
     let mut p = Vec::with_capacity(n);
     let mut nn = Vec::with_capacity(n);
     let mut w = Vec::with_capacity(n);
     let mut wsum = 0.0;
-    for &t in tris {
+    for &t in watch.watched(tris) {
         p.push(mesh.centroids[t]);
         nn.push(mesh.normals[t]);
         w.push(mesh.areas[t]);
@@ -72,7 +75,7 @@ pub fn gather(tris: &[usize], mesh: &Mesh) -> Gather {
     let mut index: HashMap<[u64; 3], usize> = HashMap::new();
     let mut vp: Vec<V3> = Vec::new();
     let mut vw: Vec<f64> = Vec::new();
-    for (i, &t) in tris.iter().enumerate() {
+    for (i, &t) in watch.watched(tris.iter().enumerate()) {
         for k in 0..3 {
             let q = mesh.corner(t, k);
             match index.get(&exact_key(q)) {
@@ -85,21 +88,39 @@ pub fn gather(tris: &[usize], mesh: &Mesh) -> Gather {
             }
         }
     }
-    let vwsum = vw.iter().sum();
+    let vwsum = watch.watched(&vw).sum();
     let c = &mesh.curvature;
-    let mut a: Vec<f64> = tris.iter().filter(|&&t| c.valid[t]).map(|&t| c.k1[t].abs()).collect();
+    let mut a: Vec<f64> = watch.watched(tris).filter(|&&t| c.valid[t]).map(|&t| c.k1[t].abs()).collect();
     let kmajor = if a.len() >= 3 {
         a.sort_by(|x, y| cmp_f64(*x, *y));
         Some(a[a.len() / 2])
     } else {
         None
     };
-    let pmean = if vp.is_empty() { wmean(&p, &w, wsum) } else { wmean(&vp, &vw, vwsum) };
-    Gather { n, p, nn, w, wsum, vp, vw, vwsum, pmean, kmajor, cone: Default::default() }
+    let pmean = if vp.is_empty() { wmean(watch, &p, &w, wsum) } else { wmean(watch, &vp, &vw, vwsum) };
+    // stopped: the arrays may be short of n; the region is left empty, which nothing fits
+    if watch.stopped() {
+        return Gather {
+            watch,
+            n: 0,
+            p: Vec::new(),
+            nn: Vec::new(),
+            w: Vec::new(),
+            wsum: 0.0,
+            vp: Vec::new(),
+            vw: Vec::new(),
+            vwsum: 0.0,
+            pmean,
+            kmajor,
+            cone: Default::default(),
+        };
+    }
+    Gather { watch, n, p, nn, w, wsum, vp, vw, vwsum, pmean, kmajor, cone: Default::default() }
 }
 
 /// The positional sample: the region's vertices.
 struct Pos<'a> {
+    watch: &'a Watch<'a>,
     p: &'a [V3],
     w: &'a [f64],
     wsum: f64,
@@ -109,21 +130,22 @@ impl<'a> Pos<'a> {
         self.p.len()
     }
 }
-fn positional(g: &Gather) -> Pos<'_> {
-    if !g.vp.is_empty() { Pos { p: &g.vp, w: &g.vw, wsum: g.vwsum } } else { Pos { p: &g.p, w: &g.w, wsum: g.wsum } }
+fn positional<'a>(g: &'a Gather) -> Pos<'a> {
+    let watch = g.watch;
+    if !g.vp.is_empty() { Pos { watch, p: &g.vp, w: &g.vw, wsum: g.vwsum } } else { Pos { watch, p: &g.p, w: &g.w, wsum: g.wsum } }
 }
 
 fn fit_plane(g: &Gather) -> Fit {
     let pos = positional(g);
     let origin = g.pmean;
-    let (_, vectors) = eigen3(wcov(pos.p, pos.w, pos.wsum, origin));
+    let (_, vectors) = eigen3(wcov(g.watch, pos.p, pos.w, pos.wsum, origin));
     let mut normal = vectors[0];
-    let mean_n = wmean(&g.nn, &g.w, g.wsum);
+    let mean_n = wmean(g.watch, &g.nn, &g.w, g.wsum);
     if dot(normal, mean_n) < 0.0 {
         normal = neg(normal);
     }
     let mut e = 0.0;
-    for (q, &w) in pos.p.iter().zip(pos.w) {
+    for (q, &w) in g.watch.watched(pos.p.iter().zip(pos.w)) {
         let d = dot(sub(*q, origin), normal);
         e += w * d * d;
     }
@@ -139,7 +161,7 @@ fn fit_cylinder(g: &Gather, axis: V3) -> Option<Fit> {
     let mut b = [0.0; 3];
     let mut uu = Vec::with_capacity(pos.n());
     let mut vv = Vec::with_capacity(pos.n());
-    for (q, &w) in pos.p.iter().zip(pos.w) {
+    for (q, &w) in g.watch.watched(pos.p.iter().zip(pos.w)) {
         let d = sub(*q, origin);
         let z = dot(d, axis);
         let r = sub(d, scale(axis, z));
@@ -162,10 +184,16 @@ fn fit_cylinder(g: &Gather, axis: V3) -> Option<Fit> {
     }
     let radius = r2.sqrt();
     let point = add(origin, add(scale(xh, sol[0]), scale(yh, sol[1])));
+    // stopped: uu and vv may be short
+    if g.watch.stopped() {
+        return None;
+    }
     let mut e = 0.0;
-    for i in 0..pos.n() {
-        let d = ((uu[i] - sol[0]).powi(2) + (vv[i] - sol[1]).powi(2)).sqrt() - radius;
-        e += pos.w[i] * d * d;
+    for span in g.watch.spans(pos.n()) {
+        for i in span {
+            let d = ((uu[i] - sol[0]).powi(2) + (vv[i] - sol[1]).powi(2)).sqrt() - radius;
+            e += pos.w[i] * d * d;
+        }
     }
     Some(Fit::new(Surface::Cylinder { axis, point, radius }, (e / pos.wsum).sqrt()))
 }
@@ -174,14 +202,16 @@ fn fit_cylinder(g: &Gather, axis: V3) -> Option<Fit> {
 fn cone_apex_from_planes(g: &Gather) -> Option<V3> {
     let mut a = [[0.0; 3]; 3];
     let mut b = [0.0; 3];
-    for i in 0..g.n {
-        let w = g.w[i];
-        let r = g.nn[i];
-        let d = dot(r, g.p[i]);
-        for j in 0..3 {
-            b[j] += w * d * r[j];
-            for k in 0..3 {
-                a[j][k] += w * r[j] * r[k];
+    for span in g.watch.spans(g.n) {
+        for i in span {
+            let w = g.w[i];
+            let r = g.nn[i];
+            let d = dot(r, g.p[i]);
+            for j in 0..3 {
+                b[j] += w * d * r[j];
+                for k in 0..3 {
+                    a[j][k] += w * r[j] * r[k];
+                }
             }
         }
     }
@@ -196,37 +226,45 @@ const MAX_HALF: f64 = 1.5533; // 89 degrees
 /// by it before fitting the cone (refine_axis).
 #[allow(clippy::needless_range_loop)] // weights and values of parallel arrays, summed in order
 fn axis_spread(g: &Gather, ax: V3) -> f64 {
-    let along: Vec<f64> = g.nn.iter().map(|&n| dot(n, ax)).collect();
+    let along: Vec<f64> = g.watch.map(&g.nn, |&n| dot(n, ax));
     let (mut sd, mut sdd) = (0.0, 0.0);
-    for i in 0..g.n {
-        let a = along[i];
-        sd += g.w[i] * a;
-        sdd += g.w[i] * a * a;
+    for span in g.watch.spans(g.n) {
+        for i in span {
+            let a = along[i];
+            sd += g.w[i] * a;
+            sdd += g.w[i] * a * a;
+        }
     }
     let var_na = (sdd / g.wsum - (sd / g.wsum).powi(2)).max(0.0);
-    if g.n < 8 {
+    if g.n < 8 || g.watch.stopped() {
         return var_na;
     }
     // the `keep` nearest the mean (ties in index order), summed in index order
     let mean = sd / g.wsum;
     let keep = 4usize.max((g.n as f64 * (1.0 - TRIM_FRACTION)).floor() as usize);
     let off = |i: usize| (along[i] - mean).abs();
-    let mut offs: Vec<f64> = (0..g.n).map(off).collect();
+    let mut offs: Vec<f64> = g.watch.map_indices(g.n, off);
+    // stopped: offs may be short
+    if offs.len() < keep {
+        return var_na;
+    }
     let last = *offs.select_nth_unstable_by(keep - 1, f64::total_cmp).1;
     let mut ties = keep - offs[..keep].iter().filter(|&&o| o < last).count();
     let (mut tw, mut ts, mut tss) = (0.0, 0.0, 0.0);
-    for i in 0..g.n {
-        let o = off(i);
-        if o > last || (o == last && ties == 0) {
-            continue;
+    for span in g.watch.spans(g.n) {
+        for i in span {
+            let o = off(i);
+            if o > last || (o == last && ties == 0) {
+                continue;
+            }
+            if o == last {
+                ties -= 1;
+            }
+            let a = along[i];
+            tw += g.w[i];
+            ts += g.w[i] * a;
+            tss += g.w[i] * a * a;
         }
-        if o == last {
-            ties -= 1;
-        }
-        let a = along[i];
-        tw += g.w[i];
-        ts += g.w[i] * a;
-        tss += g.w[i] * a * a;
     }
     if tw > 0.0 { (tss / tw - (ts / tw).powi(2)).max(0.0) } else { var_na }
 }
@@ -248,16 +286,18 @@ fn cone_base(g: &Gather) -> ConeBase {
     let mut concur = f64::INFINITY;
     if let Some(pa) = plane_apex {
         let (mut acc, mut accw, mut ext) = (0.0, 0.0, 0.0f64);
-        for i in 0..g.n {
-            acc += g.w[i] * dot(g.nn[i], sub(pa, g.p[i])).abs();
-            accw += g.w[i];
-            ext = ext.max(norm(sub(g.p[i], origin)));
+        for span in g.watch.spans(g.n) {
+            for i in span {
+                acc += g.w[i] * dot(g.nn[i], sub(pa, g.p[i])).abs();
+                accw += g.w[i];
+                ext = ext.max(norm(sub(g.p[i], origin)));
+            }
         }
         if accw > 0.0 && ext > 0.0 {
             concur = (acc / accw) / ext;
         }
     }
-    let s2: f64 = (0..pos.n()).map(|i| pos.w[i] * dot(sub(pos.p[i], origin), sub(pos.p[i], origin))).fold(0.0, |a, b| a + b);
+    let s2: f64 = pos.watch.indices(pos.n()).map(|i| pos.w[i] * dot(sub(pos.p[i], origin), sub(pos.p[i], origin))).fold(0.0, |a, b| a + b);
     let s = (s2 / pos.wsum).sqrt();
     ConeBase { origin, plane_apex, concur, scl: if s > 0.0 { s } else { 1.0 } }
 }
@@ -274,22 +314,26 @@ fn fit_cone(g: &Gather, axis: V3, spread: Option<f64>) -> Option<Fit> {
     let pos = positional(g);
     let ConeBase { origin, plane_apex, concur, scl } = *g.cone.get_or_init(|| cone_base(g));
     let mut s_abs = 0.0;
-    for i in 0..g.n {
-        s_abs += g.w[i] * dot(g.nn[i], axis).abs();
+    for span in g.watch.spans(g.n) {
+        for i in span {
+            s_abs += g.w[i] * dot(g.nn[i], axis).abs();
+        }
     }
     let mut angles = vec![(s_abs / g.wsum).clamp(0.0, 1.0).asin()];
     if let Some(pa) = plane_apex.filter(|_| pos.n() >= 3 && concur < 1e-4) {
         for sgn in [1.0, -1.0] {
             let (mut acc, mut accw) = (0.0, 0.0);
-            for i in 0..pos.n() {
-                let d = sub(pos.p[i], pa);
-                let l = norm(d);
-                if !(l > 1e-14) {
-                    continue;
+            for span in pos.watch.spans(pos.n()) {
+                for i in span {
+                    let d = sub(pos.p[i], pa);
+                    let l = norm(d);
+                    if !(l > 1e-14) {
+                        continue;
+                    }
+                    let c = sgn * dot(d, axis) / l;
+                    acc += pos.w[i] * c.clamp(-1.0, 1.0).acos();
+                    accw += pos.w[i];
                 }
-                let c = sgn * dot(d, axis) / l;
-                acc += pos.w[i] * c.clamp(-1.0, 1.0).acos();
-                accw += pos.w[i];
             }
             if accw > 0.0 {
                 let a = acc / accw;
@@ -311,18 +355,22 @@ fn fit_cone(g: &Gather, axis: V3, spread: Option<f64>) -> Option<Fit> {
         for sg in [1.0, -1.0] {
             let cnd = scale(axis, sg);
             let mut z0 = 0.0;
-            for i in 0..pos.n() {
-                let (z, r) = axial(pos.p[i], cnd, origin);
-                z0 += pos.w[i] * (z - r / tan_a);
+            for span in pos.watch.spans(pos.n()) {
+                for i in span {
+                    let (z, r) = axial(pos.p[i], cnd, origin);
+                    z0 += pos.w[i] * (z - r / tan_a);
+                }
             }
             z0 /= pos.wsum;
             let axial_apex = add(origin, scale(cnd, z0));
             for ap in plane_apex.into_iter().chain([axial_apex]) {
                 let mut e = 0.0;
-                for i in 0..pos.n() {
-                    let (z, r) = axial(pos.p[i], cnd, ap);
-                    let d = r * ca - z * sa;
-                    e += pos.w[i] * d * d;
+                for span in pos.watch.spans(pos.n()) {
+                    for i in span {
+                        let (z, r) = axial(pos.p[i], cnd, ap);
+                        let d = r * ca - z * sa;
+                        e += pos.w[i] * d * d;
+                    }
                 }
                 if e < best_cost {
                     best_cost = e;
@@ -338,17 +386,19 @@ fn fit_cone(g: &Gather, axis: V3, spread: Option<f64>) -> Option<Fit> {
     let (ca, sa) = (half.cos(), half.sin());
     let e = best_cost;
     let mut en = 0.0;
-    for i in 0..g.n {
-        let pp = sub(g.p[i], apex);
-        let z = dot(pp, ax);
-        let mut r = sub(pp, scale(ax, z));
-        let rn = norm(r);
-        if rn > 1e-12 {
-            r = scale(r, 1.0 / rn);
+    for span in g.watch.spans(g.n) {
+        for i in span {
+            let pp = sub(g.p[i], apex);
+            let z = dot(pp, ax);
+            let mut r = sub(pp, scale(ax, z));
+            let rn = norm(r);
+            if rn > 1e-12 {
+                r = scale(r, 1.0 / rn);
+            }
+            let nrm = sub(scale(r, ca), scale(ax, sa));
+            let c = dot(g.nn[i], nrm);
+            en += g.w[i] * (1.0 - c * c).max(0.0);
         }
-        let nrm = sub(scale(r, ca), scale(ax, sa));
-        let c = dot(g.nn[i], nrm);
-        en += g.w[i] * (1.0 - c * c).max(0.0);
     }
     // the same for -axis
     let var_na = spread.unwrap_or_else(|| axis_spread(g, ax));
@@ -364,16 +414,18 @@ fn spine_centre(g: &Gather, s: f64, axis: V3, m: V3) -> Option<V3> {
     let e2 = cross(axis, e1);
     let mut a = [[0.0; 3]; 3];
     let mut b = [0.0; 3];
-    for i in 0..g.n {
-        let d = sub(sub(g.p[i], scale(g.nn[i], s)), m);
-        let (u, v, w) = (dot(d, e1), dot(d, e2), g.w[i]);
-        let row = [u, v, 1.0];
-        let rhs = -(u * u + v * v);
-        for r in 0..3 {
-            for c in 0..3 {
-                a[r][c] += w * row[r] * row[c];
+    for span in g.watch.spans(g.n) {
+        for i in span {
+            let d = sub(sub(g.p[i], scale(g.nn[i], s)), m);
+            let (u, v, w) = (dot(d, e1), dot(d, e2), g.w[i]);
+            let row = [u, v, 1.0];
+            let rhs = -(u * u + v * v);
+            for r in 0..3 {
+                for c in 0..3 {
+                    a[r][c] += w * row[r] * row[c];
+                }
+                b[r] += w * row[r] * rhs;
             }
-            b[r] += w * row[r] * rhs;
         }
     }
     let x = solve3(a, b).filter(|x| finite3(*x))?;
@@ -420,9 +472,9 @@ fn golden(lo: f64, hi: f64, tol: f64, iters: usize, f: &dyn Fn(f64) -> f64) -> f
 #[allow(clippy::needless_range_loop)] // weights and values of parallel arrays, summed in order
 fn fit_torus(g: &Gather) -> Option<Fit> {
     let pos = positional(g);
-    let origin = wmean(&g.p, &g.w, g.wsum);
+    let origin = wmean(g.watch, &g.p, &g.w, g.wsum);
     let mut ext = 0.0f64;
-    for q in &g.p {
+    for q in g.watch.watched(&g.p) {
         ext = ext.max(norm(sub(*q, origin)));
     }
     if !(ext > 0.0) {
@@ -430,8 +482,8 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
     }
     let probe = |r: f64, sgn: f64| -> Probe {
         let q = |i: usize| sub(g.p[i], scale(g.nn[i], sgn * r));
-        let m = wmean_by(q, &g.w, g.wsum);
-        let (values, vectors) = eigen3(wcov_by(q, &g.w, g.wsum, m));
+        let m = wmean_by(g.watch, q, &g.w, g.wsum);
+        let (values, vectors) = eigen3(wcov_by(g.watch, q, &g.w, g.wsum, m));
         Probe { planar: values[0].max(0.0).sqrt(), axis: vectors[0], centre: m, r, sgn }
     };
     let hint = g.kmajor.filter(|k| *k > 1e-12).map(|k| 1.0 / k);
@@ -483,35 +535,43 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
     let mut rho = vec![0.0; np];
     let mut zz = vec![0.0; np];
     let mut w_all = 0.0;
-    for i in 0..np {
-        let d = sub(pos.p[i], c0);
-        let z = dot(d, ax);
-        rho[i] = norm(sub(d, scale(ax, z)));
-        zz[i] = z;
-        w_all += pos.w[i];
+    for span in pos.watch.spans(np) {
+        for i in span {
+            let d = sub(pos.p[i], c0);
+            let z = dot(d, ax);
+            rho[i] = norm(sub(d, scale(ax, z)));
+            zz[i] = z;
+            w_all += pos.w[i];
+        }
     }
     let tube = |rr: f64, i: usize| ((rho[i] - rr).powi(2) + zz[i] * zz[i]).sqrt();
     let spread = |rr: f64| {
         let (mut sd, mut sdd) = (0.0, 0.0);
-        for i in 0..np {
-            let d = tube(rr, i);
-            sd += pos.w[i] * d;
-            sdd += pos.w[i] * d * d;
+        for span in pos.watch.spans(np) {
+            for i in span {
+                let d = tube(rr, i);
+                sd += pos.w[i] * d;
+                sdd += pos.w[i] * d * d;
+            }
         }
         let mean = sd / w_all;
         (mean, (sdd / w_all - mean * mean).max(0.0))
     };
     let misfit = |rr: f64, rfix: f64| {
         let mut e = 0.0;
-        for i in 0..np {
-            let d = tube(rr, i) - rfix;
-            e += pos.w[i] * d * d;
+        for span in pos.watch.spans(np) {
+            for i in span {
+                let d = tube(rr, i) - rfix;
+                e += pos.w[i] * d * d;
+            }
         }
         e / w_all
     };
     let mut r0 = 0.0;
-    for i in 0..np {
-        r0 += pos.w[i] * rho[i];
+    for span in pos.watch.spans(np) {
+        for i in span {
+            r0 += pos.w[i] * rho[i];
+        }
     }
     r0 /= w_all;
     let mut candidates: Vec<(f64, f64)> = Vec::new();
@@ -537,10 +597,12 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
     }
     let fit = chosen.map(|(big_r, r)| {
         let (mut e, mut ws) = (0.0, 0.0);
-        for i in 0..np {
-            let d = tube(big_r, i) - r;
-            e += pos.w[i] * d * d;
-            ws += pos.w[i];
+        for span in pos.watch.spans(np) {
+            for i in span {
+                let d = tube(big_r, i) - r;
+                e += pos.w[i] * d * d;
+                ws += pos.w[i];
+            }
         }
         Fit::new(Surface::Torus { axis: ax, center: c0, major: big_r, minor: r }, (e / ws).sqrt())
     });
@@ -557,10 +619,12 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
         let axm = normalize(m.axis);
         let cm = spine_centre(g, m.sgn * m.r, axm, m.centre).unwrap_or(m.centre);
         let mut rm = 0.0;
-        for i in 0..g.n {
-            let d = sub(sub(g.p[i], scale(g.nn[i], m.sgn * m.r)), cm);
-            let z = dot(d, axm);
-            rm += g.w[i] * (dot(d, d) - z * z).max(0.0).sqrt();
+        for span in g.watch.spans(g.n) {
+            for i in span {
+                let d = sub(sub(g.p[i], scale(g.nn[i], m.sgn * m.r)), cm);
+                let z = dot(d, axm);
+                rm += g.w[i] * (dot(d, d) - z * z).max(0.0).sqrt();
+            }
         }
         rm /= g.wsum;
         if rm > 0.0 && rm.is_finite() {
@@ -581,18 +645,20 @@ fn fit_sphere(g: &Gather) -> Option<Fit> {
     // the point nearest every facet's normal line, then (better on vertices) an algebraic sphere through them
     let mut a = [[0.0; 3]; 3];
     let mut b = [0.0; 3];
-    for i in 0..g.n {
-        let w = g.w[i];
-        let n = g.nn[i];
-        let pm = [
-            [1.0 - n[0] * n[0], -n[0] * n[1], -n[0] * n[2]],
-            [-n[1] * n[0], 1.0 - n[1] * n[1], -n[1] * n[2]],
-            [-n[2] * n[0], -n[2] * n[1], 1.0 - n[2] * n[2]],
-        ];
-        for r in 0..3 {
-            for c in 0..3 {
-                a[r][c] += w * pm[r][c];
-                b[r] += w * pm[r][c] * g.p[i][c];
+    for span in g.watch.spans(g.n) {
+        for i in span {
+            let w = g.w[i];
+            let n = g.nn[i];
+            let pm = [
+                [1.0 - n[0] * n[0], -n[0] * n[1], -n[0] * n[2]],
+                [-n[1] * n[0], 1.0 - n[1] * n[1], -n[1] * n[2]],
+                [-n[2] * n[0], -n[2] * n[1], 1.0 - n[2] * n[2]],
+            ];
+            for r in 0..3 {
+                for c in 0..3 {
+                    a[r][c] += w * pm[r][c];
+                    b[r] += w * pm[r][c] * g.p[i][c];
+                }
             }
         }
     }
@@ -601,15 +667,17 @@ fn fit_sphere(g: &Gather) -> Option<Fit> {
     if pos.n() >= 4 {
         let mut m = [[0.0; 4]; 4];
         let mut rhs = [0.0; 4];
-        for i in 0..pos.n() {
-            let w = pos.w[i];
-            let q = pos.p[i];
-            let row = [2.0 * q[0], 2.0 * q[1], 2.0 * q[2], 1.0];
-            let val = dot(q, q);
-            for r in 0..4 {
-                rhs[r] += w * val * row[r];
-                for c in 0..4 {
-                    m[r][c] += w * row[r] * row[c];
+        for span in pos.watch.spans(pos.n()) {
+            for i in span {
+                let w = pos.w[i];
+                let q = pos.p[i];
+                let row = [2.0 * q[0], 2.0 * q[1], 2.0 * q[2], 1.0];
+                let val = dot(q, q);
+                for r in 0..4 {
+                    rhs[r] += w * val * row[r];
+                    for c in 0..4 {
+                        m[r][c] += w * row[r] * row[c];
+                    }
                 }
             }
         }
@@ -621,19 +689,23 @@ fn fit_sphere(g: &Gather) -> Option<Fit> {
         }
     }
     let (mut radius, mut rw) = (0.0, 0.0);
-    for i in 0..pos.n() {
-        radius += pos.w[i] * norm(sub(pos.p[i], centre));
-        rw += pos.w[i];
+    for span in pos.watch.spans(pos.n()) {
+        for i in span {
+            radius += pos.w[i] * norm(sub(pos.p[i], centre));
+            rw += pos.w[i];
+        }
     }
     radius = if rw > 0.0 { radius / rw } else { 0.0 };
     if !(radius > 1e-9) || !radius.is_finite() {
         return None;
     }
     let (mut e, mut ew) = (0.0, 0.0);
-    for i in 0..pos.n() {
-        let d = norm(sub(pos.p[i], centre)) - radius;
-        e += pos.w[i] * d * d;
-        ew += pos.w[i];
+    for span in pos.watch.spans(pos.n()) {
+        for i in span {
+            let d = norm(sub(pos.p[i], centre)) - radius;
+            e += pos.w[i] * d * d;
+            ew += pos.w[i];
+        }
     }
     Some(Fit::new(Surface::Sphere { center: centre, radius }, (e / ew.max(1e-30)).sqrt()))
 }
@@ -642,33 +714,52 @@ fn fit_sphere(g: &Gather) -> Option<Fit> {
 
 /// Levenberg-Marquardt on residuals `resid(x, out)` with a forward-difference Jacobian: lm, made for each count of
 /// parameters (1 to MAX_PARAMS) so its loops over them are fixed-length (unrolled, vectorized); None for more.
+/// Its loops over the residuals are counted to `watch` (watch.rs): stopped, it returns None.
 pub(crate) fn levenberg_marquardt(
+    watch: &Watch,
     x0: &[f64],
     m: usize,
     resid: &dyn Fn(&[f64], &mut [f64]),
     steps: &[f64],
     max_iter: usize,
 ) -> Option<(Vec<f64>, f64)> {
-    match x0.len() {
-        1 => lm::<1>(x0, m, resid, steps, max_iter),
-        2 => lm::<2>(x0, m, resid, steps, max_iter),
-        3 => lm::<3>(x0, m, resid, steps, max_iter),
-        4 => lm::<4>(x0, m, resid, steps, max_iter),
-        5 => lm::<5>(x0, m, resid, steps, max_iter),
-        6 => lm::<6>(x0, m, resid, steps, max_iter),
-        7 => lm::<7>(x0, m, resid, steps, max_iter),
+    let solved = match x0.len() {
+        1 => lm::<1>(watch, x0, m, resid, steps, max_iter),
+        2 => lm::<2>(watch, x0, m, resid, steps, max_iter),
+        3 => lm::<3>(watch, x0, m, resid, steps, max_iter),
+        4 => lm::<4>(watch, x0, m, resid, steps, max_iter),
+        5 => lm::<5>(watch, x0, m, resid, steps, max_iter),
+        6 => lm::<6>(watch, x0, m, resid, steps, max_iter),
+        7 => lm::<7>(watch, x0, m, resid, steps, max_iter),
         _ => None,
-    }
+    };
+    solved.filter(|_| !watch.stopped())
 }
 
 /// levenberg_marquardt for K parameters. Each sum runs over the residuals in order, as it would with K a variable:
 /// the result does not depend on how the loops are compiled.
 #[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
-fn lm<const K: usize>(x0: &[f64], m: usize, resid: &dyn Fn(&[f64], &mut [f64]), steps: &[f64], max_iter: usize) -> Option<(Vec<f64>, f64)> {
+fn lm<const K: usize>(
+    watch: &Watch,
+    x0: &[f64],
+    m: usize,
+    resid: &dyn Fn(&[f64], &mut [f64]),
+    steps: &[f64],
+    max_iter: usize,
+) -> Option<(Vec<f64>, f64)> {
     let (Ok(mut x), Ok(steps)) = (<[f64; K]>::try_from(x0), <[f64; K]>::try_from(steps.get(..K)?)) else { return None };
     let mut f = vec![0.0; m];
     resid(&x, &mut f);
-    let sum_sq = |v: &[f64]| v.iter().map(|a| a * a).sum::<f64>();
+    // in order, a span at a time (each a plain loop: no check per residual)
+    let sum_sq = |v: &[f64]| {
+        let mut s = 0.0;
+        for span in watch.spans(v.len()) {
+            for a in &v[span] {
+                s += a * a;
+            }
+        }
+        s
+    };
     let mut cost = sum_sq(&f);
     if !cost.is_finite() {
         return None;
@@ -679,27 +770,31 @@ fn lm<const K: usize>(x0: &[f64], m: usize, resid: &dyn Fn(&[f64], &mut [f64]), 
     let mut fnew = vec![0.0; m];
     let mut lam = 1e-3;
     let mut it = 0;
-    while it < max_iter && cost > 0.0 {
+    while it < max_iter && cost > 0.0 && !watch.stopped() {
         it += 1;
         for j in 0..K {
             let mut xp = x;
             xp[j] += steps[j];
             resid(&xp, &mut fp);
-            for ((row, &a), &b) in jac.iter_mut().zip(&fp).zip(&f) {
-                row[j] = (a - b) / steps[j];
+            for span in watch.spans(m) {
+                for ((row, &a), &b) in jac[span.clone()].iter_mut().zip(&fp[span.clone()]).zip(&f[span]) {
+                    row[j] = (a - b) / steps[j];
+                }
             }
         }
         let mut a = [[0.0; K]; K];
         let mut g = [0.0; K];
-        for (row, &fi) in jac.iter().zip(&f) {
-            for p in 0..K {
-                let ja = row[p];
-                if ja == 0.0 {
-                    continue;
-                }
-                g[p] += ja * fi;
-                for q in p..K {
-                    a[p][q] += ja * row[q];
+        for span in watch.spans(m) {
+            for (row, &fi) in jac[span.clone()].iter().zip(&f[span]) {
+                for p in 0..K {
+                    let ja = row[p];
+                    if ja == 0.0 {
+                        continue;
+                    }
+                    g[p] += ja * fi;
+                    for q in p..K {
+                        a[p][q] += ja * row[q];
+                    }
                 }
             }
         }
@@ -786,9 +881,9 @@ fn tangent_frame(axis: V3) -> (V3, V3) {
 }
 
 fn extent_of(pos: &Pos) -> (V3, f64) {
-    let c = wmean(pos.p, pos.w, pos.wsum);
+    let c = wmean(pos.watch, pos.p, pos.w, pos.wsum);
     let mut ext = 0.0f64;
-    for q in pos.p {
+    for q in pos.watch.watched(pos.p) {
         ext = ext.max(norm(sub(*q, c)));
     }
     (c, if ext > 0.0 { ext } else { 1.0 })
@@ -807,26 +902,34 @@ struct Robust {
 /// Iteratively re-weighted (Cauchy) LM: points far off the fit in units of the robust scale count less.
 fn robust_fit(pos: &Pos, x0: Vec<f64>, steps: &[f64], dist: &dyn Fn(&[f64], &mut [f64]), ext: f64) -> Option<Robust> {
     let n = pos.n();
-    let wn: Vec<f64> = pos.w.iter().map(|w| w / pos.wsum).collect();
+    let watch = pos.watch;
+    let wn: Vec<f64> = watch.map(pos.w, |w| w / pos.wsum);
     let mut d = vec![0.0; n];
     let floor = 1e-12 * ext;
-    let scale_of = |d: &[f64]| mad_of(d).max(floor);
+    let scale_of = |d: &[f64]| mad_of(watch, d).max(floor);
     dist(&x0, &mut d);
-    if !d.iter().all(|v| v.is_finite()) {
+    // stopped: wn may be short
+    if watch.stopped() || !watch.watched(&d).all(|v| v.is_finite()) {
         return None;
     }
     let d0 = d.clone();
     let mut x = x0;
     let mut sigma = scale_of(&d);
     for _ in 0..8 {
-        let sw: Vec<f64> = (0..n).map(|i| (wn[i] / (1.0 + (d[i] / sigma).powi(2))).sqrt()).collect();
+        let sw: Vec<f64> = watch.map_indices(n, |i| (wn[i] / (1.0 + (d[i] / sigma).powi(2))).sqrt());
+        // stopped: sw may be short
+        if watch.stopped() {
+            return None;
+        }
         let resid = |xx: &[f64], o: &mut [f64]| {
             dist(xx, o);
-            for i in 0..n {
-                o[i] *= sw[i];
+            for span in watch.spans(n) {
+                for i in span {
+                    o[i] *= sw[i];
+                }
             }
         };
-        let Some((xn, _)) = levenberg_marquardt(&x, n, &resid, steps, 100) else {
+        let Some((xn, _)) = levenberg_marquardt(watch, &x, n, &resid, steps, 100) else {
             break;
         };
         x = xn;
@@ -839,10 +942,12 @@ fn robust_fit(pos: &Pos, x0: Vec<f64>, steps: &[f64], dist: &dyn Fn(&[f64], &mut
         }
     }
     let mut e = 0.0;
-    for i in 0..n {
-        e += wn[i] * d[i] * d[i];
+    for span in watch.spans(n) {
+        for i in span {
+            e += wn[i] * d[i] * d[i];
+        }
     }
-    Some(Robust { x, rms: e.sqrt(), d, d0 })
+    (!watch.stopped()).then_some(Robust { x, rms: e.sqrt(), d, d0 })
 }
 
 /// Points as three coordinate arrays, for loops over them the compiler can vectorize.
@@ -853,23 +958,28 @@ struct Soa {
 }
 
 impl Soa {
-    fn of(p: &[V3]) -> Soa {
-        Soa { x: p.iter().map(|q| q[0]).collect(), y: p.iter().map(|q| q[1]).collect(), z: p.iter().map(|q| q[2]).collect() }
+    fn of(watch: &Watch, p: &[V3]) -> Soa {
+        Soa { x: watch.map(p, |q| q[0]), y: watch.map(p, |q| q[1]), z: watch.map(p, |q| q[2]) }
     }
 }
 
-/// `out[i] = f(point i)`, over the points in order.
+/// `out[i] = f(point i)`, over the points in order, in spans of the watch's (each span's loop vectorized).
 #[inline(always)]
-fn each(soa: &Soa, out: &mut [f64], f: impl Fn(V3) -> f64) {
-    for (((o, &x), &y), &z) in out.iter_mut().zip(&soa.x).zip(&soa.y).zip(&soa.z) {
-        *o = f([x, y, z]);
+fn each(watch: &Watch, soa: &Soa, out: &mut [f64], f: impl Fn(V3) -> f64) {
+    let n = out.len().min(soa.x.len()).min(soa.y.len()).min(soa.z.len());
+    for span in watch.spans(n) {
+        let (xs, ys, zs) = (&soa.x[span.clone()], &soa.y[span.clone()], &soa.z[span.clone()]);
+        for (((o, &x), &y), &z) in out[span].iter_mut().zip(xs).zip(ys).zip(zs) {
+            *o = f([x, y, z]);
+        }
     }
 }
 
 /// Refine `start` of its kind; the robust result and the fit it gives (None when that is not a valid surface).
 fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
     let (c, ext) = extent_of(pos);
-    let soa = Soa::of(pos.p);
+    let soa = Soa::of(pos.watch, pos.p);
+    let watch = pos.watch;
     match *start {
         Surface::Plane { origin: o0, normal } => {
             let n0 = normalize(normal);
@@ -877,7 +987,7 @@ fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
             let unpack = |x: &[f64]| (normalize(add(n0, add(scale(t1, x[0]), scale(t2, x[1])))), add(o0, scale(n0, x[2] * ext)));
             let dist = |x: &[f64], out: &mut [f64]| {
                 let (n, o) = unpack(x);
-                each(&soa, out, |q| dot(sub(q, o), n));
+                each(watch, &soa, out, |q| dot(sub(q, o), n));
             };
             let t = robust_fit(pos, vec![0.0; 3], &[1e-7; 3], &dist, ext)?;
             let (n, o) = unpack(&t.x);
@@ -897,7 +1007,7 @@ fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
             };
             let dist = |x: &[f64], out: &mut [f64]| {
                 let (p, a, r) = unpack(x);
-                each(&soa, out, |q| {
+                each(watch, &soa, out, |q| {
                     let d = sub(q, p);
                     let z = dot(d, a);
                     (dot(d, d) - z * z).max(0.0).sqrt() - r
@@ -924,7 +1034,7 @@ fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
             let dist = |x: &[f64], out: &mut [f64]| {
                 let (rf, a, r0, ang) = unpack(x);
                 let (ca, ta) = (ang.cos(), ang.tan());
-                each(&soa, out, |q| {
+                each(watch, &soa, out, |q| {
                     let d = sub(q, rf);
                     let z = dot(d, a);
                     let rho = (dot(d, d) - z * z).max(0.0).sqrt();
@@ -950,7 +1060,7 @@ fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
             let unpack = |x: &[f64]| (add(c0, scale([x[0], x[1], x[2]], ext)), x[3] * ext);
             let dist = |x: &[f64], out: &mut [f64]| {
                 let (cc, r) = unpack(x);
-                each(&soa, out, |q| norm(sub(q, cc)) - r);
+                each(watch, &soa, out, |q| norm(sub(q, cc)) - r);
             };
             let t = robust_fit(pos, vec![0.0, 0.0, 0.0, radius / ext], &[1e-7; 4], &dist, ext)?;
             let (cc, r) = unpack(&t.x);
@@ -970,7 +1080,7 @@ fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
             };
             let dist = |x: &[f64], out: &mut [f64]| {
                 let (cc, a, big_r, r) = unpack(x);
-                each(&soa, out, |q| {
+                each(watch, &soa, out, |q| {
                     let d = sub(q, cc);
                     let z = dot(d, a);
                     let rho = (dot(d, d) - z * z).max(0.0).sqrt();
@@ -989,7 +1099,7 @@ fn refine(pos: &Pos, start: &Surface) -> Option<(Robust, Option<Fit>)> {
 
 /// Starts for a plane: the normals of a few spread facets, besides the least-squares plane.
 fn plane_starts(g: &Gather, k: usize) -> Vec<Fit> {
-    let mean_n = wmean(&g.nn, &g.w, g.wsum);
+    let mean_n = wmean(g.watch, &g.nn, &g.w, g.wsum);
     let mut out = Vec::new();
     let stride = 1usize.max(g.n / k);
     let mut i = 0;
@@ -1008,29 +1118,27 @@ fn plane_starts(g: &Gather, k: usize) -> Vec<Fit> {
 
 /// sin of the angle between each facet's normal and the surface's normal at its centroid.
 fn normal_misfit(s: &Surface, g: &Gather) -> Vec<f64> {
-    (0..g.n)
-        .map(|i| {
-            let q = g.p[i];
-            let v: V3 = match *s {
-                Surface::Plane { normal, .. } => normal,
-                Surface::Sphere { center, .. } => sub(q, center),
-                Surface::Cylinder { axis, point, .. } => radial_unit(q, point, normalize(axis)),
-                Surface::Cone { axis, apex, half_angle } => {
-                    let a = normalize(axis);
-                    let r = radial_unit(q, apex, a);
-                    sub(scale(r, half_angle.cos()), scale(a, half_angle.sin()))
-                }
-                Surface::Torus { axis, center, major, .. } => {
-                    let a = normalize(axis);
-                    let r = radial_unit(q, center, a);
-                    sub(sub(q, center), scale(r, major))
-                }
-            };
-            let sl = norm(v);
-            let c = if sl > 0.0 { dot(g.nn[i], v).abs() / sl } else { 0.0 };
-            (1.0 - (c * c).min(1.0)).max(0.0).sqrt()
-        })
-        .collect()
+    g.watch.map_indices(g.n, |i| {
+        let q = g.p[i];
+        let v: V3 = match *s {
+            Surface::Plane { normal, .. } => normal,
+            Surface::Sphere { center, .. } => sub(q, center),
+            Surface::Cylinder { axis, point, .. } => radial_unit(q, point, normalize(axis)),
+            Surface::Cone { axis, apex, half_angle } => {
+                let a = normalize(axis);
+                let r = radial_unit(q, apex, a);
+                sub(scale(r, half_angle.cos()), scale(a, half_angle.sin()))
+            }
+            Surface::Torus { axis, center, major, .. } => {
+                let a = normalize(axis);
+                let r = radial_unit(q, center, a);
+                sub(sub(q, center), scale(r, major))
+            }
+        };
+        let sl = norm(v);
+        let c = if sl > 0.0 { dot(g.nn[i], v).abs() / sl } else { 0.0 };
+        (1.0 - (c * c).min(1.0)).max(0.0).sqrt()
+    })
 }
 
 fn radial_unit(q: V3, o: V3, a: V3) -> V3 {
@@ -1041,15 +1149,15 @@ fn radial_unit(q: V3, o: V3, a: V3) -> V3 {
 }
 
 /// The largest coordinate, in absolute value.
-fn max_abs(p: &[V3]) -> f64 {
-    p.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()))
+fn max_abs(watch: &Watch, p: &[V3]) -> f64 {
+    watch.watched(p).flatten().fold(0.0f64, |m, v| m.max(v.abs()))
 }
 
-fn mad_of(a: &[f64]) -> f64 {
-    if a.is_empty() {
+fn mad_of(watch: &Watch, a: &[f64]) -> f64 {
+    let mut s: Vec<f64> = watch.map(a, |v| v.abs());
+    if s.is_empty() {
         return f64::INFINITY;
     }
-    let mut s: Vec<f64> = a.iter().map(|v| v.abs()).collect();
     s.sort_by(|p, q| cmp_f64(*p, *q));
     1.4826 * s[s.len() / 2]
 }
@@ -1059,7 +1167,8 @@ fn mad_of(a: &[f64]) -> f64 {
 #[allow(clippy::needless_range_loop)] // weights and values of parallel arrays, summed in order
 fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, dedupe: bool) -> Option<Fit> {
     let (_, ext) = extent_of(pos);
-    let mut ordered: Vec<(f64, usize, Fit)> = starts.into_iter().enumerate().map(|(i, s)| (mad_of(&normal_misfit(&s.surface, g)), i, s)).collect();
+    let mut ordered: Vec<(f64, usize, Fit)> =
+        starts.into_iter().enumerate().map(|(i, s)| (mad_of(g.watch, &normal_misfit(&s.surface, g)), i, s)).collect();
     ordered.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
     let mut cands: Vec<(Fit, Vec<f64>)> = Vec::new();
     let mut axes: Vec<V3> = Vec::new();
@@ -1085,17 +1194,24 @@ fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, dedupe: bool) -> Option<
             }
         }
     }
+    // stopped: the residuals and misfits may be short
+    if g.watch.stopped() {
+        return None;
+    }
     if cands.len() <= 1 {
         return cands.into_iter().next().map(|c| c.0);
     }
-    let big = max_abs(pos.p);
+    let big = max_abs(pos.watch, pos.p);
     let quantum = 6e-8 * big;
     let edge = (2.0 * g.wsum / g.n as f64).sqrt();
     let (mut sp, mut sn) = (f64::INFINITY, f64::INFINITY);
     let es: Vec<Vec<f64>> = cands.iter().map(|c| normal_misfit(&c.0.surface, g)).collect();
+    if g.watch.stopped() {
+        return None;
+    }
     for (c, e) in cands.iter().zip(&es) {
-        sp = sp.min(mad_of(&c.1));
-        sn = sn.min(mad_of(e));
+        sp = sp.min(mad_of(g.watch, &c.1));
+        sn = sn.min(mad_of(g.watch, e));
     }
     sp = sp.max(quantum).max(1e-12 * ext);
     sn = sn.max(if edge > 0.0 { quantum / edge } else { 0.0 }).max(1e-12);
@@ -1103,11 +1219,15 @@ fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, dedupe: bool) -> Option<
     let mut best_cost = f64::INFINITY;
     for (c, e) in cands.iter().zip(&es) {
         let mut cost = 0.0;
-        for i in 0..pos.n() {
-            cost += pos.w[i] * (c.1[i] / sp).powi(2).ln_1p();
+        for span in pos.watch.spans(pos.n()) {
+            for i in span {
+                cost += pos.w[i] * (c.1[i] / sp).powi(2).ln_1p();
+            }
         }
-        for i in 0..g.n {
-            cost += g.w[i] * (e[i] / sn).powi(2).ln_1p();
+        for span in g.watch.spans(g.n) {
+            for i in span {
+                cost += g.w[i] * (e[i] / sn).powi(2).ln_1p();
+            }
         }
         if cost < best_cost {
             best_cost = cost;
@@ -1120,10 +1240,10 @@ fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, dedupe: bool) -> Option<
 // ── axis search for cylinders and cones ─────────────────────────────────────
 
 fn axis_seeds(g: &Gather) -> Vec<V3> {
-    let mean_n = wmean(&g.nn, &g.w, g.wsum);
-    let (_, gv) = eigen3(wcov(&g.nn, &g.w, g.wsum, mean_n));
-    let p_mean = wmean(&g.p, &g.w, g.wsum);
-    let (_, pv) = eigen3(wcov(&g.p, &g.w, g.wsum, p_mean));
+    let mean_n = wmean(g.watch, &g.nn, &g.w, g.wsum);
+    let (_, gv) = eigen3(wcov(g.watch, &g.nn, &g.w, g.wsum, mean_n));
+    let p_mean = wmean(g.watch, &g.p, &g.w, g.wsum);
+    let (_, pv) = eigen3(wcov(g.watch, &g.p, &g.w, g.wsum, p_mean));
     [gv[0], gv[1], gv[2], pv[2], pv[1], perp(normalize(mean_n))].iter().map(|v| normalize(*v)).collect()
 }
 
@@ -1175,18 +1295,18 @@ fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
 }
 
 fn extent(g: &Gather) -> f64 {
-    let m = wmean(&g.p, &g.w, g.wsum);
-    let e = g.p.iter().map(|q| norm(sub(*q, m))).fold(0.0, f64::max);
+    let m = wmean(g.watch, &g.p, &g.w, g.wsum);
+    let e = g.watch.watched(&g.p).map(|q| norm(sub(*q, m))).fold(0.0, f64::max);
     if e > 0.0 { e } else { 1.0 }
 }
 
-/// Fit `tris` as `kind`; None when the region cannot be fitted as one.
-pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
-    memo(&mesh.fits.fits, (kind, tris.to_vec()), || fit_uncached(kind, tris, mesh))
+/// Fit `tris` as `kind`; None when the region cannot be fitted as one, or the work is to stop (`watch`, watch.rs).
+pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
+    memo(watch, &mesh.fits.fits, &mesh.fits.bytes, (kind, tris.to_vec()), tris.len(), || fit_uncached(kind, tris, mesh, watch))
 }
 
-fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
-    let g = gather(tris, mesh);
+fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
+    let g = gather(tris, mesh, watch);
     if g.n < (if kind == Kind::Plane { 1 } else { 3 }) || g.wsum <= 0.0 {
         return None;
     }
@@ -1235,18 +1355,18 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh) -> Option<Fit> {
 const TOL: f64 = 0.01;
 const MAX_TOL: f64 = 0.05;
 
-pub fn classify(tris: &[usize], mesh: &Mesh) -> Option<Fit> {
-    memo(&mesh.fits.classes, tris.to_vec(), || classify_uncached(tris, mesh))
+pub fn classify(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
+    memo(watch, &mesh.fits.classes, &mesh.fits.bytes, tris.to_vec(), tris.len(), || classify_uncached(tris, mesh, watch))
 }
 
-fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Option<Fit> {
-    let g = gather(tris, mesh);
+fn classify_uncached(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
+    let g = gather(tris, mesh, watch);
     if g.n < 3 || g.wsum <= 0.0 {
         return None;
     }
     let ext = extent(&g);
-    let mean_n = wmean(&g.nn, &g.w, g.wsum);
-    let (values, vectors) = eigen3(wcov(&g.nn, &g.w, g.wsum, mean_n));
+    let mean_n = wmean(g.watch, &g.nn, &g.w, g.wsum);
+    let (values, vectors) = eigen3(wcov(g.watch, &g.nn, &g.w, g.wsum, mean_n));
     let pos = positional(&g);
     let mut candidates: Vec<Fit> = Vec::new();
     let mut push = |f: Option<Fit>| {
@@ -1263,7 +1383,7 @@ fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Option<Fit> {
     // the four simpler primitives are fitted independently: in parallel, kept in this order
     // the plane, sphere and torus are fitted as fit_region_as fits them: shared through the cache
     let mut fitted = par_map(4, |which| match which {
-        0 => fit_region_as(Kind::Plane, tris, mesh),
+        0 => fit_region_as(Kind::Plane, tris, mesh, watch),
         1 => {
             let cyls = axes.iter().filter_map(|&ax| fit_cylinder(&g, ax)).collect();
             refine_best(&g, &pos, cyls, true)
@@ -1272,15 +1392,15 @@ fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Option<Fit> {
             let cones = axes.iter().filter_map(|&ax| fit_cone(&g, ax, None)).collect();
             refine_best(&g, &pos, cones, true)
         }
-        _ => fit_region_as(Kind::Sphere, tris, mesh),
+        _ => fit_region_as(Kind::Sphere, tris, mesh, watch),
     });
     // the torus (the slowest fit) only when it can matter: when a simpler primitive is within TOL and at the floor
     // of best_residual (the coordinates' quantum, below), the torus cannot lower best_residual, so which simpler
     // primitives are acceptable does not depend on it, one of them is, and the torus ranks last
-    let big = max_abs(pos.p);
+    let big = max_abs(pos.watch, pos.p);
     let settled = fitted.iter().flatten().any(|f| f.residual.is_finite() && f.residual <= 6e-8 * big && f.residual / ext <= TOL);
     if !settled {
-        fitted.push(fit_region_as(Kind::Torus, tris, mesh));
+        fitted.push(fit_region_as(Kind::Torus, tris, mesh, watch));
     }
     for f in fitted {
         push(f);
@@ -1304,14 +1424,37 @@ fn classify_uncached(tris: &[usize], mesh: &Mesh) -> Option<Fit> {
 pub struct Cache {
     fits: Mutex<HashMap<(Kind, Vec<usize>), Option<Fit>>>,
     classes: Mutex<HashMap<Vec<usize>, Option<Fit>>>,
+    /// The bytes its entries hold: each key's facets and the entry (see watch.rs, the ledger).
+    bytes: std::sync::atomic::AtomicUsize,
 }
 
-/// The fit `map` holds for `key`, made and kept when it has none.
-fn memo<K: std::hash::Hash + Eq>(map: &Mutex<HashMap<K, Option<Fit>>>, key: K, make: impl FnOnce() -> Option<Fit>) -> Option<Fit> {
+impl Cache {
+    /// The bytes its entries hold.
+    pub fn bytes(&self) -> usize {
+        self.bytes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The fit `map` holds for `key` (of `facets` facets), made and kept when it has none, its bytes counted in `bytes`;
+/// one made while the work was stopping is not kept (it may be cut short).
+fn memo<K: std::hash::Hash + Eq>(
+    watch: &Watch,
+    map: &Mutex<HashMap<K, Option<Fit>>>,
+    bytes: &std::sync::atomic::AtomicUsize,
+    key: K,
+    facets: usize,
+    make: impl FnOnce() -> Option<Fit>,
+) -> Option<Fit> {
     if let Some(f) = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
         return *f;
     }
     let f = make();
-    map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, f);
+    if watch.stopped() {
+        return None;
+    }
+    if map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, f).is_none() {
+        let entry = std::mem::size_of::<(K, Option<Fit>)>() + facets * std::mem::size_of::<usize>();
+        bytes.fetch_add(entry, std::sync::atomic::Ordering::Relaxed);
+    }
     f
 }
