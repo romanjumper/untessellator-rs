@@ -16,10 +16,10 @@ use super::mesh::{Mesh, exact_key};
 use super::on_surface::worst_distance;
 use super::paint::{Group, Painted};
 use super::scaffold::{Outcome, Step, Trace, built, holds_facet, surface_plausible};
-use super::sketch::{Axis, about, axes_near, axis_described};
+use super::sketch::{Axis, Face, about, axes_near, axis_described};
 use super::surface::{Kind, Surface};
 use super::watch::{Error, Holder, Stage, Watch};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A surface the facets voted for: the facets it holds (sorted), the evidence for it (certainty 1 - e^-evidence), the
 /// tolerance (model units) it holds them within, and whether it is kept as the sketch read it (a fillet meshed in one
@@ -255,7 +255,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
         Ok(())
     };
     step(0, &votes)?;
-    let votes = compete(votes, mesh, &axes, watch)?;
+    let votes = compete(votes, mesh, &axes, &sketched.planes, watch)?;
     step(1, &votes)?;
     let votes = undetermined_pieces(votes, mesh, &axes, watch);
     step(2, &votes)?;
@@ -750,9 +750,28 @@ fn shorten_joints(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], tol: f64, co
 }
 
 /// Each facet kept by the vote with the most evidence that holds it (ties: fewer degrees of freedom, then the one
-/// read first); each vote's evidence counted again on what it kept; the votes left with no facet dropped.
-fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], watch: &Watch) -> Result<Vec<Vote>, Error> {
+/// read first); each vote's evidence counted again on what it kept; the votes left with no facet dropped. A facet
+/// inside the outline of a plane the sketch took as a face (`faces`) goes to a vote for that plane when one claims it:
+/// no other vote claims it then, however much evidence it has, unless that vote holds the whole face (the face may be
+/// a chord of its surface, meshed flat, its surface going on past the outline).
+fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], faces: &[Face], watch: &Watch) -> Result<Vec<Vote>, Error> {
     let tol = mesh.exact();
+    let cos_tol = super::grow::tolerances(mesh).1;
+    // each facet's sketched face, and whether a vote is that face's plane on it: a plane facing as the face does,
+    // holding the facet within the mesh's tolerance
+    let mut face_of = vec![usize::MAX; mesh.count];
+    for (f, face) in watch.watched(faces.iter().enumerate()) {
+        for &t in watch.watched(&face.tris) {
+            if let Some(o) = face_of.get_mut(t) {
+                *o = f;
+            }
+        }
+    }
+    let of_face = |v: &Vote, t: usize| -> bool {
+        let Some(face) = face_of.get(t).and_then(|&f| faces.get(f)) else { return false };
+        let (Surface::Plane { normal: a, .. }, Surface::Plane { normal: b, .. }) = (v.surface, face.surface) else { return false };
+        dot(a, b).abs() >= cos_tol && (0..3).all(|k| v.surface.distance(mesh.corner(t, k)).abs() <= tol)
+    };
     // each round, the facets go to the votes by the evidence of what they kept the round before (a vote that wins a
     // facet but loses the rest of its own to stronger ones has little left to win it with), until nothing moves
     let mut evidence_now: Vec<f64> = watch.watched(&votes).map(|v| v.evidence).collect();
@@ -765,8 +784,24 @@ fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], watch: &Watch) -> Resul
     let within = |v: &Vote, t: usize| (0..3).all(|k| v.surface.distance(mesh.corner(t, k)).abs() <= tol);
     let mut held_exactly = vec![false; mesh.count];
     let mut widened_only: HashSet<(usize, usize)> = HashSet::new();
+    // the facets a vote for their sketched face claims, and those claims; how many of each face's facets each vote
+    // claims (a vote claiming all of them is not overruled)
+    let mut face_claimed = vec![false; mesh.count];
+    let mut for_face: HashSet<(usize, usize)> = HashSet::new();
+    let mut in_face: HashMap<(usize, usize), usize> = HashMap::new();
     for (i, v) in watch.watched(votes.iter().enumerate()) {
         for &t in watch.watched(&v.support) {
+            if let Some(&f) = face_of.get(t)
+                && f != usize::MAX
+            {
+                *in_face.entry((i, f)).or_default() += 1;
+            }
+            if of_face(v, t) {
+                for_face.insert((i, t));
+                if let Some(c) = face_claimed.get_mut(t) {
+                    *c = true;
+                }
+            }
             if v.support.len() > CURVED_SEED
                 && on_it(v, t)
                 && let Some(h) = held_exactly.get_mut(t)
@@ -778,10 +813,17 @@ fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], watch: &Watch) -> Resul
             }
         }
     }
-    // its tables, beyond the passes' (PASS_TABLES): the facets held past the mesh's tolerance
+    let whole: HashSet<(usize, usize)> =
+        watch.watched(&in_face).filter(|&(&(_, f), &n)| faces.get(f).is_some_and(|face| face.tris.len() == n)).map(|(&k, _)| k).collect();
+    // overruled by its sketched face: the facet's face is claimed by a vote for it, not this one, which holds part of it
+    let outlined = |i: usize, t: usize| {
+        face_claimed.get(t) == Some(&true) && !for_face.contains(&(i, t)) && !face_of.get(t).is_some_and(|&f| whole.contains(&(i, f)))
+    };
+    // its tables, beyond the passes' (PASS_TABLES): the facets held past the mesh's tolerance, and the sketched faces'
     watch.hold(
         Holder::Competition,
-        PASS_TABLES * mesh.count * std::mem::size_of::<usize>() + widened_only.len() * 2 * std::mem::size_of::<(usize, usize)>(),
+        PASS_TABLES * mesh.count * std::mem::size_of::<usize>()
+            + (widened_only.len() + for_face.len() + in_face.len() + whole.len()) * 2 * std::mem::size_of::<(usize, usize)>(),
     )?;
     watch.check()?;
     let mut owner = vec![usize::MAX; mesh.count];
@@ -794,6 +836,9 @@ fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], watch: &Watch) -> Resul
         for &i in watch.watched(&order) {
             for &t in watch.watched(&votes[i].support) {
                 if held_exactly.get(t) == Some(&true) && widened_only.contains(&(i, t)) {
+                    continue;
+                }
+                if outlined(i, t) {
                     continue;
                 }
                 if let Some(o) = next.get_mut(t)

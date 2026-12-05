@@ -148,8 +148,9 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
     let mut faces = 0;
     let mut curves = Vec::new();
     let mut lines = Vec::new();
-    // each facet's plane, by number
+    // each facet's plane, by number, and the planes
     let mut owner: Vec<Option<usize>> = vec![None; mesh.count];
+    let mut planes: Vec<Face> = Vec::new();
     // a face taken: recorded, its outline followed, the facets across it put off or marked
     let mut take = |plane: Surface, region: &[usize], closed: &mut Vec<bool>, off: &mut Vec<bool>, marked: &mut Vec<usize>| {
         let id = faces;
@@ -161,6 +162,7 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
                 *o = Some(id);
             }
         }
+        planes.push(Face { surface: plane, tris: region.to_vec() });
         let normal = facing(&plane, region, mesh);
         let (found, on_curves, on_lines, straight) = outlines(mesh, region, id, normal, tol, trace, watch);
         curves.extend(found);
@@ -233,7 +235,7 @@ pub fn sketch(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Sketch, Error
         }
     }
     watch.check()?;
-    Ok(Sketch { axes, profiles: found, fillets })
+    Ok(Sketch { axes, profiles: found, fillets, planes })
 }
 
 /// The turns round an axis through `center` of `points` (from `u` toward `n`, both across it), sorted (the same
@@ -262,6 +264,8 @@ pub struct Sketch {
     pub axes: Vec<Axis>,
     pub profiles: Vec<Profile>,
     pub fillets: Vec<Fillet>,
+    /// The planes taken as faces, each with the facets inside its outline.
+    pub planes: Vec<Face>,
 }
 
 impl Sketch {
@@ -271,7 +275,16 @@ impl Sketch {
         watch.watched(&self.axes).map(|a| size_of::<Axis>() + a.facets.len() * w).sum::<usize>()
             + watch.watched(&self.profiles).map(|p| size_of::<Profile>() + p.tris.len() * w).sum::<usize>()
             + watch.watched(&self.fillets).map(|f| size_of::<Fillet>() + f.tris.len() * w).sum::<usize>()
+            + watch.watched(&self.planes).map(|f| size_of::<Face>() + f.tris.len() * w).sum::<usize>()
     }
+}
+
+/// A plane the sketch took as a face: its plane, and the facets inside its outline (the region it was grown over,
+/// sorted).
+#[derive(Clone, Debug)]
+pub struct Face {
+    pub surface: Surface,
+    pub tris: Vec<usize>,
 }
 
 /// A fillet meshed in one chord (strips): its cylinder, and the facets of the chord's strip it holds (sorted).
