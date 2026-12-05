@@ -59,6 +59,10 @@ const CIRCLE_STEPS: usize = 5;
 const SHORT_TANGENT: usize = 3;
 /// A coarse tangent arc's turns may be off its step, and its ends off half a step, by this share of the step.
 const TANGENT_SLACK: f64 = 0.1;
+/// See bridged_arc: at most one in this many of a piece's bridging vertices is left out as misplaced, and at most
+/// OFF_ROUNDS of them.
+const OFF_SHARE: usize = 4;
+const OFF_ROUNDS: usize = 8;
 /// One arc turning at least this far (degrees) is an axis of its own, as a rounded corner's is; a shorter one alone is
 /// not (a smooth curve reads as short arcs piece by piece).
 const AXIS_ARC_TURN: f64 = 45.0;
@@ -284,16 +288,21 @@ fn circle_fit(points: &[(f64, f64)], watch: &Watch) -> Option<[f64; 3]> {
 
 /// A profile's piece read as a line again as an arc through its rings and the vertices bridging them (`bridged`, by
 /// edge: a surface meshed in no rows has its curve there, its rings only at its ends), when those vertices stray off
-/// the line by more than `tol`, spread along it (three heights and three radii at least), and an arc holds them: the
-/// circle through them all (circle_fit),
-/// holding the rings within `tol` and the bridging vertices within the votes' widest tolerance
-/// (vote.rs, SHORT_REACH times `tol`: a mesher leaves vertices a little off a face), with the tolerance it holds them
-/// within (WIDEN_MARGIN above the farthest, `tol` at least, as a vote widens its own). Else the piece as read, at `tol`.
+/// the line by more than `tol` and an arc holds them: the circle through them all (circle_fit), holding the rings
+/// within `tol` and the bridging vertices within the votes' widest tolerance (vote.rs, SHORT_REACH times `tol`: a
+/// mesher leaves vertices a little off a face), with the tolerance it holds them within (WIDEN_MARGIN above the
+/// farthest, `tol` at least, as a vote widens its own). The vertices must show an arc, as any three points lie on a
+/// circle: spread along it (three heights and three radii at least: an extrusion's vertices lie at its two ends'
+/// heights only), or, too few for that, the arc tangent to the way the profile goes before and after it (`ends`, in
+/// height and radius), as a chamfer's chord is not. A vertex far off an arc the others agree on (a mesher's misplaced
+/// vertex) is left out, up to a quarter of them (OFF_SHARE). Else the piece as read, at `tol`.
+#[allow(clippy::too_many_arguments)] // the piece, its path's rings, bridges and ends, the half-plane, the tolerance
 fn bridged_arc(
     figure: Figure,
     edges_of: &[usize],
     rings: &[(f64, f64)],
     bridged: &[Vec<(f64, f64)>],
+    ends: (Option<(f64, f64)>, Option<(f64, f64)>),
     at: &dyn Fn((f64, f64)) -> V3,
     tol: f64,
     watch: &Watch,
@@ -311,31 +320,76 @@ fn bridged_arc(
     let (uh, ur) = (dh / l, dr / l);
     let along = |p: (f64, f64)| (p.0 - a.0) * uh + (p.1 - a.1) * ur;
     let off_line = |p: (f64, f64)| ((p.0 - a.0) * ur - (p.1 - a.1) * uh).abs();
-    let mut q: Vec<(f64, f64)> = watch.watched(edges_of).filter_map(|&e| bridged.get(e)).flatten().copied().collect();
-    if !watch.watched(&q).any(|&p| off_line(p) > tol) {
+    let mut bridge: Vec<(f64, f64)> = watch.watched(edges_of).filter_map(|&e| bridged.get(e)).flatten().copied().collect();
+    if !watch.watched(&bridge).any(|&p| off_line(p) > tol) {
         return (figure, tol);
     }
-    // spread along an arc: three heights and three radii at least among them (an extrusion's vertices lie at its two
-    // ends' heights only, and any three points lie on a circle)
-    let distinct = |of: &dyn Fn(&(f64, f64)) -> f64| {
-        let mut v: Vec<f64> = watch.watched(&q).map(of).collect();
-        v.sort_by(f64::total_cmp);
-        v.dedup_by(|x, y| (*x - *y).abs() <= tol);
-        v.len()
+    let spread = |q: &[(f64, f64)]| {
+        let distinct = |of: &dyn Fn(&(f64, f64)) -> f64| {
+            let mut v: Vec<f64> = watch.watched(q).map(of).collect();
+            v.sort_by(f64::total_cmp);
+            v.dedup_by(|x, y| (*x - *y).abs() <= tol);
+            v.len()
+        };
+        distinct(&|p| p.0) >= 3 && distinct(&|p| p.1) >= 3
     };
-    if distinct(&|p| p.0) < 3 || distinct(&|p| p.1) < 3 {
+    // the way the profile goes before the piece and after it
+    let before = if first > 0 { rings.get(first - 1).map(|p| (a.0 - p.0, a.1 - p.1)) } else { ends.0 };
+    let after = if last + 2 < rings.len() { rings.get(last + 2).map(|p| (p.0 - b.0, p.1 - b.1)) } else { ends.1 };
+    let spread_out = spread(&bridge);
+    if !spread_out && (before.is_none() || after.is_none()) {
         return (figure, tol);
     }
-    q.extend(watch.watched(edges_of).filter_map(|&e| rings.get(e)).copied());
-    q.push(b);
-    q.sort_by(|x, y| along(*x).total_cmp(&along(*y)));
-    q.dedup_by(|x, y| (x.0 - y.0).hypot(x.1 - y.1) <= tol);
-    let Some(x) = circle_fit(&q, watch) else { return (figure, tol) };
+    let widest = super::vote::SHORT_REACH * tol;
+    let mut rings_of: Vec<(f64, f64)> = watch.watched(edges_of).filter_map(|&e| rings.get(e)).copied().collect();
+    rings_of.push(b);
+    let fit = |bridge: &[(f64, f64)]| {
+        let mut q: Vec<(f64, f64)> = bridge.iter().chain(&rings_of).copied().collect();
+        q.sort_by(|x, y| along(*x).total_cmp(&along(*y)));
+        q.dedup_by(|x, y| (x.0 - y.0).hypot(x.1 - y.1) <= tol);
+        circle_fit(&q, watch).map(|x| (x, q))
+    };
+    let Some(mut fitted) = fit(&bridge) else { return (figure, tol) };
+    // the misplaced vertices left out, the farthest first, while the rest still show the arc
+    let allowed = bridge.len() / OFF_SHARE;
+    for _ in 0..allowed.min(OFF_ROUNDS) {
+        let x = fitted.0;
+        let off = |p: &(f64, f64)| ((p.0 - x[0]).hypot(p.1 - x[1]) - x[2]).abs();
+        let Some((k, d)) = watch.watched(bridge.iter().enumerate()).map(|(k, p)| (k, off(p))).max_by(|p, q| p.1.total_cmp(&q.1)) else { break };
+        if d <= widest {
+            break;
+        }
+        bridge.remove(k);
+        if spread_out && !spread(&bridge) {
+            return (figure, tol);
+        }
+        let Some(f) = fit(&bridge) else { return (figure, tol) };
+        fitted = f;
+    }
+    let (x, q) = fitted;
     let radius = x[2];
     let off = |p: (f64, f64)| ((p.0 - x[0]).hypot(p.1 - x[1]) - radius).abs();
     let ring_tol = tol.min(PIECE_SHARE * radius);
-    if watch.watched(edges_of).filter_map(|&e| rings.get(e)).chain([&b]).any(|&p| off(p) > ring_tol) {
+    if watch.watched(&rings_of).any(|&p| off(p) > ring_tol) {
         return (figure, tol);
+    }
+    // too few to show the arc on their own: it must leave the way before it and meet the way after it at half its
+    // turn each, as a tangent arc does
+    if !spread_out {
+        let (Some(bf), Some(af)) = (before, after) else { return (figure, tol) };
+        let angle = |u: (f64, f64), v: (f64, f64)| (u.0 * v.1 - u.1 * v.0).atan2(u.0 * v.0 + u.1 * v.1);
+        let (t1, t2) = (angle(bf, (dh, dr)), angle((dh, dr), af));
+        let half = (l / (2.0 * radius)).min(1.0).asin();
+        // and its vertices between the rings along the chord, each a step of the arc's no sharper than an arc turns at one
+        // (an extrusion's lie at its ends)
+        let inside = watch.watched(&bridge).filter(|&&p| along(p) > tol && along(p) < l - tol).count();
+        if inside == 0 || 2.0 * half > (inside + 1) as f64 * ARC_TURN.to_radians() {
+            return (figure, tol);
+        }
+        let near = |t: f64| (t.abs() - half).abs() <= TANGENT_SLACK * half;
+        if t1 * t2 <= 0.0 || !near(t1) || !near(t2) {
+            return (figure, tol);
+        }
     }
     // the first, middle and last points on the circle: arc_on's circle through them is the one fitted
     let onto = |p: (f64, f64)| {
@@ -345,12 +399,11 @@ fn bridged_arc(
     };
     let n = q.len();
     let mut pts: Vec<V3> = watch.watched(&q).map(|&p| at(p)).collect();
-    for k in [0, n / 2, n - 1] {
+    for k in [0, n / 2, n.saturating_sub(1)] {
         if let (Some(p), Some(&o)) = (pts.get_mut(k), q.get(k)) {
             *p = at(onto(o));
         }
     }
-    let widest = super::vote::SHORT_REACH * tol;
     arc_on(&pts, widest, watch).map_or((figure, tol), |(f, worst)| (f, (super::vote::WIDEN_MARGIN * worst).clamp(tol, widest)))
 }
 
@@ -659,6 +712,7 @@ fn ring_paths(mesh: &Mesh, tris: &[usize], cs: &dyn Fn(V3) -> (f64, f64), tol: f
             on_path.contains(&r)
                 || (!keep[r] && bridge_of.get(r).and_then(|b| between.get(b)).is_some_and(|(i, j)| on_path.contains(i) && on_path.contains(j)))
         };
+        // (sorted, as `tris` is)
         let path_tris: Vec<usize> = watch.watched(tris.iter().zip(&corners)).filter(|(_, c)| c.iter().all(|&r| on(r))).map(|(&t, _)| t).collect();
         let closed = path.len() > 2 && path.last().is_some_and(|&l| next[l].contains(&start));
         let bridged: Vec<Vec<(f64, f64)>> = watch
@@ -734,7 +788,8 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
             let what = format!("axis {id}'s profile {pid}: {} rings{}", path.rings.len(), if closed { ", closed" } else { "" });
             drawn(Step::Profiles, Figure::Polyline { points: points.clone(), closed }, &path_tris, what, Outcome::Taken)
         });
-        // an open profile's ends: the way the plane beyond each goes, from its first and last ring
+        // an open profile's ends: the way the plane beyond each goes, from its first and last ring to the farthest point of
+        // a plane facet beside it
         let beyond = |ring: Option<&(f64, f64)>| -> Option<V3> {
             let &(h0, r0) = ring?;
             let on = |(h, r): (f64, f64)| (h - h0).abs() <= tol && (r - r0).abs() <= tol;
@@ -742,11 +797,18 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
             for &t in watch.watched(&path_tris) {
                 for e in &mesh.adjacency[t] {
                     let u = e.neighbor;
-                    if !in_plane.get(u).copied().unwrap_or(false) || !(0..3).any(|k| on(hr(mesh.corner(u, k)))) {
+                    // a sketched plane's facet, or a flat one square to the axis (a floor too small to sketch)
+                    let flat = in_plane.get(u).copied().unwrap_or(false)
+                        || (path_tris.binary_search(&u).is_err() && mesh.normals.get(u).is_some_and(|&n| dot(n, dir).abs() >= cos_tol));
+                    if !flat || !(0..3).any(|k| on(hr(mesh.corner(u, k)))) {
                         continue;
                     }
-                    for k in 0..3 {
-                        let (h, r) = hr(mesh.corner(u, k));
+                    // its corners, and its centre: a plane all of whose vertices lie on the ring (a disc, turned about the
+                    // axis) goes off it only inside them
+                    let c = [mesh.corner(u, 0), mesh.corner(u, 1), mesh.corner(u, 2)];
+                    let centre = scale(add(add(c[0], c[1]), c[2]), 1.0 / 3.0);
+                    for p in [c[0], c[1], c[2], centre] {
+                        let (h, r) = hr(p);
                         let d = (h - h0).hypot(r - r0);
                         if !on((h, r)) && best.is_none_or(|b| d > b.0) {
                             best = Some((d, (h, r)));
@@ -758,11 +820,14 @@ fn profiles(mesh: &Mesh, id: usize, a: &Axis, in_plane: &[bool], tol: f64, trace
             Some(normalize(sub(at(far), at((h0, r0)))))
         };
         let ends_dir = if closed { (None, None) } else { (beyond(path.rings.first()).map(neg), beyond(path.rings.last())) };
+        // the same in height and radius, for the arcs read through the vertices between rings
+        let in_hr = |v: V3| (dot(v, dir), dot(v, u));
+        let ends_hr = (ends_dir.0.map(in_hr), ends_dir.1.map(in_hr));
         let mut ends: Vec<V3> = Vec::new();
         for (figure, edges_of) in watch.watched(pieces(&points, closed, normal, tol, ends_dir, watch)) {
             // a line whose vertices between its rings lie on an arc is that arc, at the tolerance it holds them within
             let read = figure.clone();
-            let (figure, own) = bridged_arc(figure, &edges_of, &path.rings, &path.bridged, &at, tol, watch);
+            let (figure, own) = bridged_arc(figure, &edges_of, &path.rings, &path.bridged, ends_hr, &at, tol, watch);
             let through_bridge = figure != read;
             if let Some(surface) = swept(&figure, a, &hr, own).filter(|s| surface_plausible(s, mesh)) {
                 let held: Vec<usize> = watch.watched(&path_tris).copied().filter(|&t| holds_facet(t, mesh, &surface, own, cos_tol)).collect();
