@@ -188,15 +188,17 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
             continue;
         }
         let Some(axis) = axes.get(p.axis) else { continue };
-        let support = grow_held(&p.tris, mesh, &p.surface, tol, cos_tol, watch);
+        // at the profile's own tolerance (wider than the mesh's for an arc read through vertices a little off it)
+        let ptol = p.tol.max(tol);
+        let support = grow_held(&p.tris, mesh, &p.surface, ptol, cos_tol, watch);
         work += support.len();
         let refit = about(p.surface.kind(), &support, mesh, axis, watch)
-            .filter(|s| surface_plausible(s, mesh) && watch.watched(&support).all(|&t| holds_facet(t, mesh, s, tol, cos_tol)));
+            .filter(|s| surface_plausible(s, mesh) && watch.watched(&support).all(|&t| holds_facet(t, mesh, s, ptol, cos_tol)));
         let what = |s: &Surface, n: usize| format!("{} read from axis {}'s profile, on the {n} facets it holds", s.kind().name(), p.axis);
         trace.record(|| built(Step::Seeding, p.surface, &support, what(&p.surface, support.len()), outcome(refit.is_none(), true)));
         let (surface, support) = match refit {
             Some(s) => {
-                let grown = grow_held(&support, mesh, &s, tol, cos_tol, watch);
+                let grown = grow_held(&support, mesh, &s, ptol, cos_tol, watch);
                 trace.record(|| built(Step::Seeding, s, &grown, format!("{}, fitted again about the axis", what(&s, grown.len())), Outcome::Taken));
                 (s, grown)
             }
@@ -205,7 +207,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
         if support.is_empty() {
             continue;
         }
-        let (surface, support, own) = widen(surface, support, mesh, tol, cos_tol, trace, watch);
+        let (surface, support, own) = widen(surface, support, mesh, tol, ptol, cos_tol, trace, watch);
         for &f in watch.watched(&support) {
             held[f] = true;
         }
@@ -231,7 +233,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
         });
         held[t] = true;
         if let Some((surface, support)) = found {
-            let (surface, support, own) = widen(surface, support, mesh, tol, cos_tol, trace, watch);
+            let (surface, support, own) = widen(surface, support, mesh, tol, tol, cos_tol, trace, watch);
             for &f in watch.watched(&support) {
                 held[f] = true;
             }
@@ -1145,11 +1147,20 @@ fn outcome(taken: bool, held: bool) -> Outcome {
     }
 }
 
-/// A vote's own tolerance (see [`surfaces`]): from `tol`, raised while facets going on from `support` lie a
-/// little beyond it, `s` grown and fitted again at each. Returns the surface, its facets and its tolerance.
+/// A vote's own tolerance (see [`surfaces`]): from `start` (`tol`, or a profile's own), raised while facets going on
+/// from `support` lie a little beyond it, up to SHORT_REACH times `tol`, `s` grown and fitted again at each. Returns the surface, its facets and its tolerance.
 #[allow(clippy::too_many_arguments)] // the vote and the seeding's state, passed down as it is
-fn widen(mut s: Surface, mut support: Vec<usize>, mesh: &Mesh, tol: f64, cos_tol: f64, trace: &Trace, watch: &Watch) -> (Surface, Vec<usize>, f64) {
-    let mut own = tol;
+fn widen(
+    mut s: Surface,
+    mut support: Vec<usize>,
+    mesh: &Mesh,
+    tol: f64,
+    start: f64,
+    cos_tol: f64,
+    trace: &Trace,
+    watch: &Watch,
+) -> (Surface, Vec<usize>, f64) {
+    let mut own = start.max(tol);
     let goes_on = GOES_ON.to_radians().cos();
     for _ in 0..ADAPT_ROUNDS {
         let inside: HashSet<usize> = watch.watched(&support).copied().collect();
@@ -1189,11 +1200,11 @@ fn widen(mut s: Surface, mut support: Vec<usize>, mesh: &Mesh, tol: f64, cos_tol
 }
 
 /// See [`widen`]: a vote's tolerance is raised to this much above the farthest facet going on from it.
-const WIDEN_MARGIN: f64 = 1.05;
+pub(crate) const WIDEN_MARGIN: f64 = 1.05;
 /// See [`widen`]: facets going on from a vote face along its surface within GOES_ON degrees and lie within SHORT_REACH
 /// times the mesh's tolerance; at most ADAPT_ROUNDS raises.
 const GOES_ON: f64 = 1.0;
-const SHORT_REACH: f64 = 2.5;
+pub(crate) const SHORT_REACH: f64 = 2.5;
 const ADAPT_ROUNDS: usize = 2;
 
 /// The facets [`surfaces`] fits in all, per facet of the mesh, before it stops fitting.
