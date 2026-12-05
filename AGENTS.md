@@ -37,7 +37,9 @@ A workspace (see README, Crates); keep each to its part:
   makes them a painting (`paint.rs`: its types): neighbours one surface holds joined (`join.rs`), outlines smoothed. `scaffold.rs` holds
   the facet tests and the helper types the viewer draws the votes with (`scaffold_viewer.rs` in the export crate), and
   the construction geometry every stage fits (`Trace`, recorded by `vote::surfaces_traced` and `painted_traced` when
-  a viewer is written; off, it records nothing and the painting is the same). `sketch.rs` is the first pass: the planes,
+  a viewer is written; off, it records nothing and the painting is the same). The recording is built only with the
+  core's `trace` feature (the root crate's default turns it on): without it `Trace::on` records nothing and the code
+  is compiled out, so keep every record behind `trace.record(|| ..)` or `trace.is_on()`. `sketch.rs` is the first pass: the planes,
   their outlines followed into loops, each loop read as lines, arcs and circles, and the axes those circles and arcs
   turn round (two curves round one, or a whole circle). The seeding fits each seed about the axes near it too, and a
   surface on a known axis does not pay in its evidence for what the axis describes.

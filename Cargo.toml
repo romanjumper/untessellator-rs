@@ -25,6 +25,11 @@ untessellator-core = { path = "crates/untessellator-core", version = "0.4.0" }
 untessellator-export = { path = "crates/untessellator-export", version = "0.4.0" }
 untessellator-solidcraft = { path = "crates/untessellator-solidcraft", version = "0.4.0" }
 
+[features]
+# the viewer's construction geometry and competition (untessellator-core's `trace`): the CLI writes them in its HTML
+default = ["trace"]
+trace = ["untessellator-core/trace"]
+
 # the first SIGINT/SIGTERM/SIGHUP cancels the run (the watch), a second ends it; WebAssembly has no signals
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 ctrlc = { version = "3.5.3", features = ["termination"] }

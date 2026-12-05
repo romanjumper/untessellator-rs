@@ -14,10 +14,10 @@ A Cargo workspace of four crates:
 
 | Crate | What it holds |
 |---|---|
-| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the sketch, the votes, fitting, joining, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
+| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the sketch, the votes, fitting, joining, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its features: `parallel` (default: rayon's threads) and `trace` (the construction geometry and the competition recorded for a viewer; off unless asked for). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
 | `untessellator-export` (`crates/untessellator-export`) | The file formats: STL in (`stl`); out the JSON report, GLB and HTML viewer (`report`, with the construction geometry drawn by `scaffold_viewer`) and the solid as STEP AP214 (`step`). Builds for WebAssembly. |
 | `untessellator-solidcraft` (`crates/untessellator-solidcraft`) | `solidcraft-cli`: builds a STEP solid in SolidCraft and reads back its measure. |
-| `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate`, and a library re-exporting the other three (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
+| `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate` (its default feature `trace` turns on the core's, for the viewer), and a library re-exporting the other three (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
 
 A program that only paints and fits depends on `untessellator-core` alone:
 
@@ -100,8 +100,9 @@ The painter, in `crates/untessellator-core/src/`:
 neighbours that one surface holds (`join.rs`) and smooths the outlines (`smooth.rs`).
 
 No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet. `vote::surfaces_traced`
-and `painted_traced` record the construction geometry the viewer draws (`scaffold.rs`); off, they record nothing and the
-painting is the same.
+and `painted_traced` record the construction geometry the viewer draws (`scaffold.rs`), with the core's `trace` feature;
+off, or without it, they record nothing and the painting is the same. Progress, stopping and the memory quota go
+through the watch, with or without it.
 
 `ci/vote-check.sh` (not in the gate) scores the votes themselves against every gallery part's STEP faces
 (`tests/gallery/votes.rs`): faces recalled, area partitioned right, noise and parameter errors, against

@@ -314,7 +314,8 @@ pub struct Built {
 }
 
 /// Where the stages record their construction geometry, when asked to: [`Trace::off`] records nothing and costs a
-/// test per surface fitted. Recorded from the stages' own order, so the same on any pool.
+/// test per surface fitted. Recorded from the stages' own order, so the same on any pool. Only with the `trace`
+/// feature: without it [`Trace::on`] records nothing either, and the recording is compiled out.
 pub struct Trace {
     on: bool,
     built: Mutex<Vec<Built>>,
@@ -327,18 +328,19 @@ impl Trace {
         Trace { on: false, built: Mutex::new(Vec::new()), contest: Mutex::new(None) }
     }
 
-    /// Records every surface fitted.
+    /// Records every surface fitted (with the `trace` feature; without it, nothing).
     pub fn on() -> Self {
         Trace { on: true, built: Mutex::new(Vec::new()), contest: Mutex::new(None) }
     }
 
+    /// Whether it records: asked for, and the `trace` feature built in.
     pub fn is_on(&self) -> bool {
-        self.on
+        cfg!(feature = "trace") && self.on
     }
 
     /// Records what `make` builds, when on (`make` is not called when off).
     pub(crate) fn record(&self, make: impl FnOnce() -> Built) {
-        if self.on {
+        if self.is_on() {
             let b = make();
             self.built.lock().unwrap_or_else(PoisonError::into_inner).push(b);
         }
@@ -346,7 +348,7 @@ impl Trace {
 
     /// Records the competition `make` describes, when on (`make` is not called when off).
     pub(crate) fn record_contest(&self, make: impl FnOnce() -> Contest) {
-        if self.on {
+        if self.is_on() {
             let c = make();
             *self.contest.lock().unwrap_or_else(PoisonError::into_inner) = Some(c);
         }
