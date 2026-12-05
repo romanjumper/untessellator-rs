@@ -3,7 +3,7 @@
 //! uncertain, green certain; faint below the clean pass's threshold), with a list of the helpers and the evidence each
 //! gathered.
 
-use super::report::{ViewerExtra, esc, num, surface_json, v3, viewer_html_extra};
+use super::report::{Num3, ViewerExtra, by_group_json, esc, fill, join_into, joined, kind_json, num, surface_json, v3, viewer_html_extra};
 use std::fmt::Write as _;
 use untessellator_core::geom::*;
 use untessellator_core::mesh::Mesh;
@@ -28,10 +28,15 @@ fn steps_for(sweep: f64, radius: f64, diagonal: f64) -> usize {
     ((sweep.abs() / std::f64::consts::TAU * per_turn).ceil() as usize).clamp(2, MAX_STEPS)
 }
 
+/// Two unit directions square to `n` and to each other: perp's, and `n` cross it.
+fn frame(n: V3) -> (V3, V3) {
+    let u = perp(n);
+    (u, normalize(cross(n, u)))
+}
+
 /// A circle as points.
 fn circle(center: V3, normal: V3, radius: f64) -> Vec<V3> {
-    let u = perp(normal);
-    let w = normalize(cross(normal, u));
+    let (u, w) = frame(normal);
     (0..CIRCLE_STEPS)
         .map(|i| {
             let a = i as f64 / CIRCLE_STEPS as f64 * std::f64::consts::TAU;
@@ -53,6 +58,24 @@ fn extent(mesh: &Mesh, tris: &[usize], f: impl Fn(V3) -> f64) -> (f64, f64) {
     (lo, hi)
 }
 
+/// The rectangle on a plane round the corners of `tris` (along [`frame`]'s directions), when there are any.
+fn plane_rect(mesh: &Mesh, tris: &[usize], origin: V3, normal: V3) -> Option<[V3; 4]> {
+    let (u, w) = frame(normal);
+    let (u0, u1) = extent(mesh, tris, |q| dot(sub(q, origin), u));
+    let (w0, w1) = extent(mesh, tris, |q| dot(sub(q, origin), w));
+    if !(u0.is_finite() && w0.is_finite()) {
+        return None;
+    }
+    let at = |a: f64, b: f64| add(origin, add(scale(u, a), scale(w, b)));
+    Some([at(u0, w0), at(u1, w0), at(u1, w1), at(u0, w1)])
+}
+
+/// The range of the corners of `tris` along `axis` from `origin`, when there are any.
+fn axial(mesh: &Mesh, tris: &[usize], origin: V3, axis: V3) -> Option<(f64, f64)> {
+    let (a, b) = extent(mesh, tris, |q| dot(sub(q, origin), axis));
+    a.is_finite().then_some((a, b))
+}
+
 /// A helper drawn as lines (each with whether it closes) and a disk (centre, normal, radius), over its facets.
 fn drawing(mesh: &Mesh, h: &Helper) -> (Vec<(Vec<V3>, bool)>, Option<(V3, V3, f64)>) {
     let mut lines = Vec::new();
@@ -60,38 +83,29 @@ fn drawing(mesh: &Mesh, h: &Helper) -> (Vec<(Vec<V3>, bool)>, Option<(V3, V3, f6
     match &h.shape {
         Shape::Surface(s) => match *s {
             Surface::Plane { origin, normal } => {
-                let u = perp(normal);
-                let w = normalize(cross(normal, u));
-                let (u0, u1) = extent(mesh, &h.support, |q| dot(sub(q, origin), u));
-                let (w0, w1) = extent(mesh, &h.support, |q| dot(sub(q, origin), w));
-                if u0.is_finite() && w0.is_finite() {
-                    let at = |a: f64, b: f64| add(origin, add(scale(u, a), scale(w, b)));
-                    lines.push((vec![at(u0, w0), at(u1, w0), at(u1, w1), at(u0, w1)], true));
+                if let Some(rect) = plane_rect(mesh, &h.support, origin, normal) {
+                    lines.push((rect.to_vec(), true));
                 }
             }
             Surface::Cylinder { axis, point, radius } => {
-                let (a, b) = extent(mesh, &h.support, |q| dot(sub(q, point), axis));
-                if a.is_finite() {
+                if let Some((a, b)) = axial(mesh, &h.support, point, axis) {
                     let ends = [add(point, scale(axis, a)), add(point, scale(axis, b))];
                     for c in ends {
                         lines.push((circle(c, axis, radius), true));
                     }
-                    let u = perp(axis);
-                    let w = normalize(cross(axis, u));
+                    let (u, w) = frame(axis);
                     for d in [u, w, neg(u), neg(w)] {
                         lines.push((ends.map(|c| add(c, scale(d, radius))).to_vec(), false));
                     }
                 }
             }
             Surface::Cone { axis, apex, half_angle } => {
-                let (a, b) = extent(mesh, &h.support, |q| dot(sub(q, apex), axis));
-                if a.is_finite() {
+                if let Some((a, b)) = axial(mesh, &h.support, apex, axis) {
                     let ends = [a, b].map(|x| (add(apex, scale(axis, x)), (x * half_angle.tan()).abs()));
                     for (c, r) in ends {
                         lines.push((circle(c, axis, r), true));
                     }
-                    let u = perp(axis);
-                    let w = normalize(cross(axis, u));
+                    let (u, w) = frame(axis);
                     for d in [u, w, neg(u), neg(w)] {
                         lines.push((ends.map(|(c, r)| add(c, scale(d, r))).to_vec(), false));
                     }
@@ -104,8 +118,7 @@ fn drawing(mesh: &Mesh, h: &Helper) -> (Vec<(Vec<V3>, bool)>, Option<(V3, V3, f6
             }
             Surface::Torus { axis, center, major, minor } => {
                 lines.push((circle(center, axis, major), true));
-                let u = perp(axis);
-                let w = normalize(cross(axis, u));
+                let (u, w) = frame(axis);
                 for d in [u, w, neg(u), neg(w)] {
                     lines.push((circle(add(center, scale(d, major)), normalize(cross(axis, d)), minor), true));
                 }
@@ -130,16 +143,12 @@ fn drawing(mesh: &Mesh, h: &Helper) -> (Vec<(Vec<V3>, bool)>, Option<(V3, V3, f6
 pub fn scaffold_json(mesh: &Mesh, painted: &Painted, scaffold: &Scaffold) -> String {
     let coarse = &scaffold.coarse;
     let owner = |t: usize| coarse.owner.get(t).copied().unwrap_or(-1);
-    let mut by_group: Vec<String> = painted
-        .groups
-        .iter()
-        .map(|g| format!("\"{}\":[{}]", g.id, g.tris.iter().map(|&t| owner(t).to_string()).collect::<Vec<_>>().join(",")))
-        .collect();
-    let left: Vec<String> = (0..mesh.count).filter(|&t| painted.owner[t] < 0).map(|t| owner(t).to_string()).collect();
-    if !left.is_empty() {
-        by_group.push(format!("\"unpainted\":[{}]", left.join(",")));
-    }
-    let fitted: Vec<String> = coarse.groups.iter().map(|g| g.fit.map_or("null".into(), |f| format!("\"{}\"", f.kind().name()))).collect();
+    let by_group = by_group_json(mesh, painted, |out, tris| {
+        out.push('[');
+        join_into(out, tris.iter().map(|&t| owner(t)), ",");
+        out.push(']');
+    });
+    let fitted = joined(coarse.groups.iter().map(|g| kind_json(g.fit.map(|f| f.kind()))), ",");
     let mut helpers = Vec::with_capacity(scaffold.helpers.len());
     for h in &scaffold.helpers {
         let (lines, disk) = drawing(mesh, h);
@@ -149,15 +158,15 @@ pub fn scaffold_json(mesh: &Mesh, painted: &Painted, scaffold: &Scaffold) -> Str
             "{{\"id\":{},\"kind\":\"{}\",\"type\":{},\"certainty\":{},\"evidence\":{},\"area\":{},\"support\":{},",
             h.id,
             h.shape.name(),
-            h.surface().map_or("null".into(), |s| format!("\"{}\"", s.kind().name())),
+            kind_json(h.surface().map(|s| s.kind())),
             num(h.certainty),
             num(h.evidence),
             num(h.area),
             h.support.len()
         );
-        let ids = |v: &[usize]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
+        let ids = |v: &[usize]| joined(v, ",");
         let _ = write!(s, "\"groups\":[{}],\"links\":[{}],\"painted\":[{}],", ids(&h.groups), ids(&h.links), ids(&h.painted));
-        let _ = write!(s, "\"log\":[{}],", h.log.iter().map(|(why, e)| format!("[\"{}\",{}]", esc(why), num(*e))).collect::<Vec<_>>().join(","));
+        let _ = write!(s, "\"log\":[{}],", joined(h.log.iter().map(|(why, e)| format!("[\"{}\",{}]", esc(why), num(*e))), ","));
         let geometry = match &h.shape {
             Shape::Surface(surface) => surface_json(surface),
             Shape::Axis { point, direction, .. } => format!("{{\"point\":{},\"axis\":{}}}", v3(*point), v3(*direction)),
@@ -167,11 +176,11 @@ pub fn scaffold_json(mesh: &Mesh, painted: &Painted, scaffold: &Scaffold) -> Str
             Shape::Spine { points, closed, radius } => format!("{{\"points\":{},\"closed\":{closed},\"radius\":{}}}", points.len(), num(*radius)),
         };
         let _ = write!(s, "\"geometry\":{geometry},");
-        let line_json: Vec<String> = lines
-            .iter()
-            .map(|(pts, closed)| format!("{{\"closed\":{closed},\"points\":[{}]}}", pts.iter().map(|p| v3(*p)).collect::<Vec<_>>().join(",")))
-            .collect();
-        let _ = write!(s, "\"lines\":[{}],", line_json.join(","));
+        let line_json = joined(
+            lines.iter().map(|(pts, closed)| format!("{{\"closed\":{closed},\"points\":[{}]}}", joined(pts.iter().map(|&p| Num3(p)), ","))),
+            ",",
+        );
+        let _ = write!(s, "\"lines\":[{line_json}],");
         let _ = write!(s, "\"disk\":{}}}", disk.map_or("null".into(), |(c, n, r)| format!("[{},{},{}]", v3(c), v3(n), num(r))));
         helpers.push(s);
     }
@@ -179,8 +188,8 @@ pub fn scaffold_json(mesh: &Mesh, painted: &Painted, scaffold: &Scaffold) -> Str
         "{{\"threshold\":{},\"coarse\":{{\"groups\":{},\"fitted\":[{}],\"byGroup\":{{{}}}}},\"helpers\":[{}],\"construction\":[{}],\"contest\":{}}}",
         num(scaffold.threshold),
         coarse.groups.len(),
-        fitted.join(","),
-        by_group.join(","),
+        fitted,
+        by_group,
         helpers.join(","),
         construction_json(mesh, painted, &scaffold.construction),
         scaffold.contest.as_ref().map_or_else(|| "null".to_string(), |c| contest_json(mesh, painted, c))
@@ -210,7 +219,7 @@ fn contest_json(mesh: &Mesh, painted: &Painted, c: &Contest) -> String {
         })
         .collect();
     let id = |o: u32| if o == u32::MAX { "-1".to_string() } else { o.to_string() };
-    let rounds: Vec<String> = c.rounds.iter().map(|r| format!("[{}]", r.iter().map(|&o| id(o)).collect::<Vec<_>>().join(","))).collect();
+    let rounds = joined(c.rounds.iter().map(|r| format!("[{}]", joined(r.iter().map(|&o| id(o)), ","))), ",");
     let facets: Vec<String> = c
         .facets
         .iter()
@@ -221,20 +230,19 @@ fn contest_json(mesh: &Mesh, painted: &Painted, c: &Contest) -> String {
             format!("[{},{winner},{},[{}]]", f.facet, f.settled, claims.join(","))
         })
         .collect();
-    let mut by_group: Vec<String> =
-        painted.groups.iter().map(|g| format!("\"{}\":[{}]", g.id, g.tris.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(","))).collect();
-    let left: Vec<String> = (0..mesh.count).filter(|&t| painted.owner.get(t).is_some_and(|&o| o < 0)).map(|t| t.to_string()).collect();
-    if !left.is_empty() {
-        by_group.push(format!("\"unpainted\":[{}]", left.join(",")));
-    }
+    let by_group = by_group_json(mesh, painted, |out, tris| {
+        out.push('[');
+        join_into(out, tris, ",");
+        out.push(']');
+    });
     format!(
         "{{\"tol\":{},\"exact\":{},\"votes\":[{}],\"rounds\":[{}],\"facets\":[{}],\"byGroup\":{{{}}}}}",
         short(mesh.exact()),
         short(untessellator_core::vote::EXACT_SHARE * mesh.exact()),
         votes.join(","),
-        rounds.join(","),
+        rounds,
         facets.join(","),
-        by_group.join(",")
+        by_group
     )
 }
 
@@ -254,8 +262,7 @@ fn short3(p: V3) -> String {
 fn construction_json(mesh: &Mesh, painted: &Painted, built: &[Built]) -> String {
     let mut out = Vec::with_capacity(built.len());
     for b in built {
-        let path =
-            |pts: &[V3], closed: bool| format!("{{\"line\":[{}],\"closed\":{closed}}}", pts.iter().map(|&p| short3(p)).collect::<Vec<_>>().join(","));
+        let path = |pts: &[V3], closed: bool| format!("{{\"line\":[{}],\"closed\":{closed}}}", joined(pts.iter().map(|&p| short3(p)), ","));
         // points round `center` from `from`, `sweep` radians round `normal`
         let swept = |center: V3, normal: V3, radius: f64, from: V3, sweep: f64, steps: usize| -> Vec<V3> {
             let d = sub(from, center);
@@ -296,29 +303,17 @@ fn construction_json(mesh: &Mesh, painted: &Painted, built: &[Built]) -> String 
         };
         let draw = match surface {
             Surface::Plane { origin, normal } => {
-                let u = perp(normal);
-                let w = normalize(cross(normal, u));
-                let (u0, u1) = extent(mesh, &b.tris, |q| dot(sub(q, origin), u));
-                let (w0, w1) = extent(mesh, &b.tris, |q| dot(sub(q, origin), w));
-                if !(u0.is_finite() && w0.is_finite()) {
-                    continue;
-                }
-                let at = |a: f64, c: f64| short3(add(origin, add(scale(u, a), scale(w, c))));
-                format!("{{\"rect\":[{},{},{},{}]}}", at(u0, w0), at(u1, w0), at(u1, w1), at(u0, w1))
+                let Some(rect) = plane_rect(mesh, &b.tris, origin, normal) else { continue };
+                let [p, q, r, s] = rect.map(short3);
+                format!("{{\"rect\":[{p},{q},{r},{s}]}}")
             }
             Surface::Cylinder { axis, point, radius } => {
-                let (a, c) = extent(mesh, &b.tris, |q| dot(sub(q, point), axis));
-                if !a.is_finite() {
-                    continue;
-                }
+                let Some((a, c)) = axial(mesh, &b.tris, point, axis) else { continue };
                 let ends = [a, c].map(|x| short3(add(point, scale(axis, x))));
                 format!("{{\"axis\":{},\"ends\":[{},{}],\"radii\":[{r},{r}]}}", short3(axis), ends[0], ends[1], r = short(radius))
             }
             Surface::Cone { axis, apex, half_angle } => {
-                let (a, c) = extent(mesh, &b.tris, |q| dot(sub(q, apex), axis));
-                if !a.is_finite() {
-                    continue;
-                }
+                let Some((a, c)) = axial(mesh, &b.tris, apex, axis) else { continue };
                 let [e0, e1] = [a, c].map(|x| short3(add(apex, scale(axis, x))));
                 let [r0, r1] = [a, c].map(|x| short((x * half_angle.tan()).abs()));
                 format!("{{\"axis\":{},\"ends\":[{e0},{e1}],\"radii\":[{r0},{r1}]}}", short3(axis))
@@ -393,7 +388,7 @@ pub fn votes_scaffold(mesh: &Mesh, painted: &Painted, votes: &[Vote], notes: &[V
 /// The scaffold viewer: report.rs's viewer (with the CAD view when a reference is given) and the scaffold
 /// (scaffold_json).
 pub fn scaffold_html(title: &str, glb: &[u8], report: &str, reference: Option<&str>, scaffold: &str) -> String {
-    let panel = PANEL.replace("__SCAFFOLD__", &scaffold.replace("</", "<\\/"));
+    let panel = fill(PANEL, &[("__SCAFFOLD__", &scaffold.replace("</", "<\\/"))]);
     let extra = ViewerExtra {
         buttons: r#"<button data-by="coarse" aria-pressed="false">Coarse</button><button data-by="contest" aria-pressed="false">Competition</button>"#,
         panel: &panel,

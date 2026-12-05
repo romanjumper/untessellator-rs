@@ -33,9 +33,17 @@ fn boundary(mesh: &Mesh, owner: &[i64], watch: &Watch) -> (Vec<V3>, Vec<Vec<usiz
             if n <= t || owner[t] < 0 || owner[n] < 0 || owner[t] == owner[n] {
                 continue;
             }
-            let theirs: Vec<[u64; 3]> = (0..3).map(|k| exact_key(mesh.corner(n, k))).collect();
-            let shared: Vec<V3> = (0..3).map(|k| mesh.corner(t, k)).filter(|q| theirs.contains(&exact_key(*q))).collect();
-            if shared.len() != 2 {
+            let theirs: [[u64; 3]; 3] = std::array::from_fn(|k| exact_key(mesh.corner(n, k)));
+            let mut shared = [[0.0; 3]; 3];
+            let mut count = 0;
+            for k in 0..3 {
+                let q = mesh.corner(t, k);
+                if theirs.contains(&exact_key(q)) {
+                    shared[count] = q;
+                    count += 1;
+                }
+            }
+            if count != 2 {
                 continue;
             }
             let a = vertex(shared[0], &mut pos, &mut links);
@@ -173,7 +181,9 @@ impl Topo {
     /// The outline's score at vertex v: its turning if two boundary edges meet there, CORNER if one or three or
     /// more do, 0 off the boundary.
     fn score_at(&self, v: usize, owner: &[i64], watch: &Watch) -> f64 {
-        let mut ends: Vec<usize> = Vec::new();
+        // the distinct far ends of the boundary edges at v: a third makes v a corner
+        let mut ends = [0usize; 2];
+        let mut count = 0;
         for &t in watch.watched(&self.fan[v]) {
             for k in 0..3 {
                 let (a, b) = (self.vid[t * 3 + k], self.vid[t * 3 + (k + 1) % 3]);
@@ -187,12 +197,16 @@ impl Topo {
                     continue;
                 }
                 let w = if a == v { b } else { a };
-                if !ends.contains(&w) {
-                    ends.push(w);
+                if !ends[..count].contains(&w) {
+                    if count == 2 {
+                        return CORNER;
+                    }
+                    ends[count] = w;
+                    count += 1;
                 }
             }
         }
-        match ends.len() {
+        match count {
             0 => 0.0,
             2 => turning_at(self.pos[v], self.pos[ends[0]], self.pos[ends[1]]),
             _ => CORNER,
@@ -268,22 +282,24 @@ pub fn smooth_outlines(mesh: &Mesh, groups: &mut [super::paint::Group], owner: &
                 continue;
             }
             // neighbouring groups across t's edges, in edge order
-            let mut cands: Vec<usize> = Vec::new();
+            let mut cands = [0usize; 3];
+            let mut count = 0;
             for k in 0..3 {
                 if let Some(n) = topo.across[t * 3 + k] {
                     let b = owner[n];
-                    if b >= 0 && b != a && !cands.contains(&(b as usize)) {
-                        cands.push(b as usize);
+                    if b >= 0 && b != a && !cands[..count].contains(&(b as usize)) {
+                        cands[count] = b as usize;
+                        count += 1;
                     }
                 }
             }
-            if cands.is_empty() {
+            if count == 0 {
                 continue;
             }
             let before = topo.score(t, owner, watch);
             let long = topo.edge_length(t, owner);
             let mut best: Option<(f64, usize)> = None;
-            for b in cands {
+            for &b in &cands[..count] {
                 let g = &groups[b];
                 let Some(fit) = g.fit else { continue };
                 let near = exact.max(g.max_deviation);

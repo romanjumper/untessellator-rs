@@ -34,9 +34,8 @@ pub const COPY_AXES: usize = 5;
 /// angle; each facet may
 /// tilt that far, up to MAX_CHORD_TILT (a flat cap triangulated from its rim faces 90 degrees off and stays out).
 /// Only for a group painted as the surface's type, or exactly on it (lies_on): elsewhere, on coarse gears, it lets
-/// wrong surfaces through (a coarse gear's flanks).
-pub(crate) fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface, watch: &Watch) -> bool {
-    let base = tolerances(mesh).1.acos();
+/// wrong surfaces through (a coarse gear's flanks). `base` is growth's angle (radians: grow_angle).
+pub(crate) fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface, base: f64, watch: &Watch) -> bool {
     watch.watched(tris).all(|&t| {
         if mesh.degenerate[t] {
             return true;
@@ -48,6 +47,11 @@ pub(crate) fn faces_along_coarse(tris: &[usize], mesh: &Mesh, s: &Surface, watch
         let tilt = base.max(spread).min(MAX_CHORD_TILT.to_radians());
         dot(mesh.normals[t], s.normal(c)).abs() >= tilt.cos()
     })
+}
+
+/// Growth's angle (radians; grow::tolerances), the least faces_along_coarse lets a facet tilt.
+fn grow_angle(mesh: &Mesh) -> f64 {
+    tolerances(mesh).1.acos()
 }
 
 /// The most a facet may tilt from a curved surface it lies on (faces_along), in degrees.
@@ -294,23 +298,27 @@ fn sliver_candidates<'a>(
 /// own fit is likely wrong (past deviation::doubt_rel) gets no tolerance from it: it lies on a surface only exactly (within the
 /// tolerance, Mesh::exact), as a piece of a neighbour's face painted with the wrong type does. A group with every
 /// vertex exactly on it may face along it as a coarse mesh does, whatever its type: the pieces of an octagonal hole
-/// painted as tori and planes (00002498_000).
-fn lies_on(g: &Group, s: &Surface, mesh: &Mesh, watch: &Watch) -> bool {
-    let tol = if g.max_deviation > super::deviation::doubt_rel(mesh.on_rel) * mesh.diagonal { mesh.exact() } else { on_tol(g.max_deviation, mesh) };
+/// painted as tori and planes.
+/// `base` is growth's angle (grow_angle).
+fn lies_on(g: &Group, s: &Surface, mesh: &Mesh, base: f64, watch: &Watch) -> bool {
+    let exact = mesh.exact();
+    let tol = if g.max_deviation > super::deviation::doubt_rel(mesh.on_rel) * mesh.diagonal { exact } else { on_tol(g.max_deviation, mesh) };
+    // within the exact tolerance already when that is the tolerance
     !g.tris.is_empty()
         && worst_distance(&g.tris, mesh, s, tol, watch) <= tol
         && (faces_along(&g.tris, mesh, s, watch)
-            || ((g.kind == Some(s.kind()) || worst_distance(&g.tris, mesh, s, mesh.exact(), watch) <= mesh.exact())
-                && faces_along_coarse(&g.tris, mesh, s, watch)))
+            || ((g.kind == Some(s.kind()) || tol == exact || worst_distance(&g.tris, mesh, s, exact, watch) <= exact)
+                && faces_along_coarse(&g.tris, mesh, s, base, watch)))
 }
 
 /// For each candidate, the groups lying on it.
 fn holdings(mesh: &Mesh, groups: &[Group], candidates: &[Surface], watch: &Watch) -> Vec<Vec<usize>> {
+    let base = grow_angle(mesh);
     par_map(candidates.len(), |c| {
         if watch.cancelled() {
             return Vec::new();
         }
-        watch.indices(groups.len()).filter(|&g| lies_on(&groups[g], &candidates[c], mesh, watch)).collect()
+        watch.indices(groups.len()).filter(|&g| lies_on(&groups[g], &candidates[c], mesh, base, watch)).collect()
     })
 }
 
@@ -465,17 +473,18 @@ pub fn join_neighbours(mesh: &Mesh, groups: Vec<Group>, owner: &mut [i64], watch
     (out, joined)
 }
 
-/// Union-find root, with path compression.
-fn find(parent: &mut [usize], i: usize, watch: &Watch) -> usize {
-    let mut r = i;
-    while parent[r] != r && !watch.ticks(1) {
-        r = parent[r];
+/// Union-find root, halving the path on the way (which root a set has depends on its unions only). An index out of
+/// `parent` is its own root.
+pub(crate) fn find(parent: &mut [usize], mut i: usize, watch: &Watch) -> usize {
+    while let Some(&p) = parent.get(i) {
+        if p == i || watch.ticks(1) {
+            break;
+        }
+        let up = parent.get(p).copied().unwrap_or(p);
+        if let Some(x) = parent.get_mut(i) {
+            *x = up;
+        }
+        i = p;
     }
-    let mut j = i;
-    while parent[j] != r && !watch.ticks(1) {
-        let n = parent[j];
-        parent[j] = r;
-        j = n;
-    }
-    r
+    i
 }

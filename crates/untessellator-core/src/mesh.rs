@@ -93,8 +93,10 @@ impl Mesh {
         let diagonal = hypot3(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
         let mut sizes: Vec<f64> = watch.watched(&areas).map(|a| a.max(0.0).sqrt()).collect();
         watch.check()?;
-        sizes.sort_by(|a, b| cmp_f64(*a, *b));
-        let median_size = sizes.get(count / 2).copied().filter(|v| *v > 0.0).unwrap_or(1.0);
+        // the median: the middle element as a sort would place it (a ±0 tie is rejected either way)
+        let mid = count / 2;
+        let median = if mid < sizes.len() { *sizes.select_nth_unstable_by(mid, |a, b| cmp_f64(*a, *b)).1 } else { 0.0 };
+        let median_size = if median > 0.0 { median } else { 1.0 };
         let mut mesh = Mesh {
             count,
             positions,
@@ -349,8 +351,8 @@ fn step_angle(adjacency: &[Vec<Edge>], watch: &Watch) -> f64 {
             }
         }
     }
-    angles.sort_by(|p, q| cmp_f64(*p, *q));
-    if angles.is_empty() { 0.0 } else { angles[angles.len() / 2] }
+    let mid = angles.len() / 2;
+    if angles.is_empty() { 0.0 } else { *angles.select_nth_unstable_by(mid, |p, q| cmp_f64(*p, *q)).1 }
 }
 
 /// Principal curvatures per facet from the change of area-weighted vertex normals across it (curvature.js).

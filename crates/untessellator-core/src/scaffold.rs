@@ -6,6 +6,7 @@ use super::fit::Fit;
 use super::geom::*;
 use super::mesh::Mesh;
 use super::surface::Surface;
+use super::watch::Watch;
 use std::sync::{Mutex, PoisonError};
 
 /// The certainty (1 - e^-evidence) a helper needs to be shown as one that painted.
@@ -400,6 +401,16 @@ fn faces_along(t: usize, mesh: &Mesh, s: &Surface, cos_tol: f64) -> bool {
 /// `s` holds facet `t`: its corners within `tol`, facing along it.
 pub fn holds_facet(t: usize, mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64) -> bool {
     (0..3).all(|k| s.distance(mesh.corner(t, k)).abs() <= tol) && faces_along(t, mesh, s, cos_tol)
+}
+
+/// `s` is of a plausible size (surface_plausible) and holds every facet of `tris` (holds_facet).
+pub(crate) fn holds_all(s: &Surface, tris: &[usize], mesh: &Mesh, tol: f64, cos_tol: f64, watch: &Watch) -> bool {
+    surface_plausible(s, mesh) && watch.watched(tris).all(|&t| holds_facet(t, mesh, s, tol, cos_tol))
+}
+
+/// The distance of facet `t`'s farthest corner from `s` (corners at no number, NaN, left out).
+pub(crate) fn corner_dist(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
+    (0..3).map(|k| s.distance(mesh.corner(t, k)).abs()).fold(0.0, f64::max)
 }
 
 /// A surface of a plausible size: no radius past a thousand diagonals, nothing that is not finite.

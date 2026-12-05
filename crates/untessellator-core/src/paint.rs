@@ -30,13 +30,9 @@ pub struct Painted {
 
 /// A group's name as the report and the viewer show it: its kind, numbered from 1.
 pub fn group_name(g: &Group) -> String {
-    let t = g.kind.map_or("Freeform", |k| match k {
-        Kind::Plane => "Plane",
-        Kind::Cylinder => "Cylinder",
-        Kind::Cone => "Cone",
-        Kind::Sphere => "Sphere",
-        Kind::Torus => "Torus",
-    });
+    // the kind's name, capitalised
+    let mut name = g.kind.map_or("freeform", Kind::name).chars();
+    let t: String = name.next().map(|c| c.to_ascii_uppercase()).into_iter().chain(name).collect();
     format!("{t} {}", g.id + 1)
 }
 

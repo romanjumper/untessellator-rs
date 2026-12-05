@@ -10,7 +10,7 @@ use super::geom::*;
 use super::mesh::Mesh;
 use super::paint::Painted;
 use super::surface::Surface;
-use super::watch::{Error, Stage, Watch, map_bytes, vec_bytes};
+use super::watch::{Charge, Error, Stage, Watch, map_bytes, vec_bytes};
 use std::collections::HashMap;
 
 /// The solid: its bodies' faces, their edges and those edges' end vertices, every curve and surface with its
@@ -317,15 +317,16 @@ fn lay_out(
     let mut corner: Vec<bool> = watch
         .indices(nv)
         .map(|v| {
-            let mut bodies: Vec<usize> = faces_at[v].iter().map(|&f| face_body[f]).collect();
-            bodies.sort_unstable();
-            bodies.dedup();
-            faces_at[v].iter().any(|&f| surfaces[f].is_none())
-                || bodies.iter().any(|&b| {
+            faces_at[v].iter().any(|&f| surfaces[f].is_none()) || {
+                let mut bodies: Vec<usize> = faces_at[v].iter().map(|&f| face_body[f]).collect();
+                bodies.sort_unstable();
+                bodies.dedup();
+                bodies.iter().any(|&b| {
                     let faces = faces_at[v].iter().filter(|&&f| face_body[f] == b).count();
                     let leaving = out[v].iter().filter(|&&h| face_body[face(h)] == b).count();
                     faces >= 3 || !(leaving == 0 || leaving == 2)
                 })
+            }
         })
         .collect();
     // stopped: corner may be short
@@ -448,6 +449,12 @@ fn lay_out(
     let mut loops: Vec<Vec<Vec<(usize, bool)>>> = vec![Vec::new(); nf];
     for f in watch.indices(nf) {
         let mine = &by_face[f];
+        // its chains in order of start vertex, each vertex's run in their own order; `taken[r]`: how many of the run
+        // at r in `order` are in a loop already, so the next chain on from a vertex is the first of its run not yet
+        // in one (the lowest such index, as a search through all of them would find)
+        let mut order: Vec<usize> = (0..mine.len()).collect();
+        order.sort_by_key(|&i| (start(mine[i]), i));
+        let mut taken = vec![0; mine.len() + 1];
         let mut used = vec![false; mine.len()];
         for s in watch.indices(mine.len()) {
             if used[s] {
@@ -457,10 +464,15 @@ fn lay_out(
             let mut lp = vec![mine[s]];
             let mut at = end(mine[s]);
             while at != start(mine[s]) {
-                let n = watch
-                    .indices(mine.len())
-                    .find(|&i| !used[i] && start(mine[i]) == at)
-                    .ok_or_else(|| format!("face {f}: a loop that does not close"))?;
+                if watch.ticks(1) {
+                    return Err(stopped());
+                }
+                let run = order.partition_point(|&i| start(mine[i]) < at);
+                let next = |k: usize| order.get(run + k).copied().filter(|&i| start(mine[i]) == at);
+                while next(taken[run]).is_some_and(|i| used[i]) {
+                    taken[run] += 1;
+                }
+                let n = next(taken[run]).ok_or_else(|| format!("face {f}: a loop that does not close"))?;
                 used[n] = true;
                 lp.push(mine[n]);
                 at = end(mine[n]);
@@ -475,7 +487,7 @@ fn lay_out(
 /// The solid from its layout: each edge's curve and each face's surface placed, the vertices numbered as the edges
 /// first reach them. None when `watch` stopped it.
 #[allow(clippy::too_many_arguments)] // the layout, what it was laid out from and the watch
-fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, l: Layout, demoted: usize, watch: &Watch) -> Option<Brep> {
+fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, mut l: Layout, demoted: usize, watch: &Watch) -> Option<Brep> {
     let mut vertex_of = HashMap::new();
     let mut vertices = Vec::new();
     let mut edges = Vec::with_capacity(l.edges.len());
@@ -514,16 +526,15 @@ fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, l: Layout,
                         dot(cross(sub(b, a), sub(c, a)), s.normal(scale(add(add(a, b), c), 1.0 / 3.0)))
                     })
                     .sum();
-                let pts: Vec<V3> = watch.watched(&tris_of[f]).flat_map(|&t| corners(t)).collect();
-                (placed(&s, &pts, watch), along >= 0.0)
+                (placed(&s, || watch.watched(&tris_of[f]).flat_map(|&t| corners(t))), along >= 0.0)
             }
             None => {
                 let [a, b, c] = corners(tris_of[f][0]);
-                let frame = Frame::new(a, normalize(cross(sub(b, a), sub(c, a))), sub(b, a));
+                let frame = Frame::new(a, normal_of([a, b, c]), sub(b, a));
                 (FaceSurface::Plane { frame }, true)
             }
         };
-        faces.push(Face { surface, same_sense, loops: l.loops[f].clone(), body: body[tris_of[f][0]], fit: l.surfaces[f] });
+        faces.push(Face { surface, same_sense, loops: std::mem::take(&mut l.loops[f]), body: body[tris_of[f][0]], fit: l.surfaces[f] });
     }
     (!watch.stopped()).then_some(Brep { tolerance: tol, bodies, vertices, edges, faces, demoted })
 }
@@ -645,15 +656,11 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
     false
 }
 
-/// Each half-edge's twin (half-edge t * 3 + k runs from corner k to k + 1), for a closed mesh. Where more than two
-/// facets share an edge (bodies that touch along it), each pairs with the next facet the other way round the edge,
-/// turning through its own material (behind its outward normal), so touching bodies come apart. A facet within `tol`
-/// of another's angle round the edge where they reach (a body touching this one face to face, the two faces meshed
-/// apart) lies on it.
-fn twins(verts: &[V3], tv: &[[u32; 3]], tol: f64, watch: &Watch) -> Result<Vec<usize>, String> {
+/// Each edge's half-edges (half-edge t * 3 + k runs from corner k to k + 1), by its two vertices, the lower first.
+/// The edges' lists of two half-edges or so are charged to `held` as they fill, and with the caller's table of a
+/// half-edge each once made.
+fn edge_map(tv: &[[u32; 3]], held: &mut Charge, watch: &Watch) -> HashMap<(u32, u32), Vec<usize>> {
     let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(tv.len() * 3 / 2);
-    // the edges' lists of two half-edges or so, charged as they fill
-    let mut held = watch.charge("the solid's edges");
     for (t, v) in watch.watched(tv.iter().enumerate()) {
         held.at(t, || map_bytes(&by_edge) + 2 * by_edge.len() * size_of::<usize>());
         for k in 0..3 {
@@ -662,6 +669,17 @@ fn twins(verts: &[V3], tv: &[[u32; 3]], tol: f64, watch: &Watch) -> Result<Vec<u
         }
     }
     held.set(map_bytes(&by_edge) + 2 * by_edge.len() * size_of::<usize>() + tv.len() * 3 * size_of::<usize>());
+    by_edge
+}
+
+/// Each half-edge's twin (half-edge t * 3 + k runs from corner k to k + 1), for a closed mesh. Where more than two
+/// facets share an edge (bodies that touch along it), each pairs with the next facet the other way round the edge,
+/// turning through its own material (behind its outward normal), so touching bodies come apart. A facet within `tol`
+/// of another's angle round the edge where they reach (a body touching this one face to face, the two faces meshed
+/// apart) lies on it.
+fn twins(verts: &[V3], tv: &[[u32; 3]], tol: f64, watch: &Watch) -> Result<Vec<usize>, String> {
+    let mut held = watch.charge("the solid's edges");
+    let by_edge = edge_map(tv, &mut held, watch);
     let from = |h: usize| tv[h / 3][h % 3];
     let mut twin = vec![NONE; tv.len() * 3];
     let mut open = 0;
@@ -682,7 +700,7 @@ fn twins(verts: &[V3], tv: &[[u32; 3]], tol: f64, watch: &Watch) -> Result<Vec<u
         // round the edge: each facet's angle, and which way its material lies
         let (pa, pb) = (verts[a as usize], verts[b as usize]);
         let e = normalize(sub(pb, pa));
-        let (x, y) = (perp(e), cross(e, perp(e)));
+        let (x, y) = square_to(e);
         // each facet: its half-edge, its angle round the edge, the way the angle grows there, its normal, and how far
         // it reaches from the edge
         let fan: Vec<(usize, f64, V3, V3, f64)> = hs
@@ -732,21 +750,19 @@ fn normal_of([a, b, c]: [V3; 3]) -> V3 {
     normalize(cross(sub(b, a), sub(c, a)))
 }
 
+/// Two directions square to `d` and to each other: perp's, and `d` cross it (unit when `d` is).
+fn square_to(d: V3) -> (V3, V3) {
+    let x = perp(d);
+    (x, cross(d, x))
+}
+
 /// Each facet's body and each half-edge's twin, every body turned outward (positive volume). Pairing facets round
 /// an edge that bodies share needs the bodies outward first, so they are first found and turned by the edges with
 /// two facets alone, then paired and turned again until none turns.
 /// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
 fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<(Vec<usize>, Vec<usize>), String> {
-    let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(tv.len() * 3 / 2);
     let mut held = watch.charge("the solid's edges");
-    for (t, v) in watch.watched(tv.iter().enumerate()) {
-        held.at(t, || map_bytes(&by_edge) + 2 * by_edge.len() * size_of::<usize>());
-        for k in 0..3 {
-            let (a, b) = (v[k], v[(k + 1) % 3]);
-            by_edge.entry((a.min(b), a.max(b))).or_default().push(t * 3 + k);
-        }
-    }
-    held.set(map_bytes(&by_edge) + 2 * by_edge.len() * size_of::<usize>() + tv.len() * 3 * size_of::<usize>());
+    let by_edge = edge_map(tv, &mut held, watch);
     let mut plain = vec![NONE; tv.len() * 3];
     for hs in watch.watched(by_edge.values()) {
         if let [h, g] = hs[..] {
@@ -895,14 +911,16 @@ fn refine(p: &[V3], on: &[Surface; 2], tol: f64, watch: &Watch) -> Option<Vec<V3
     Some(out)
 }
 
-/// A fitted surface placed: a cone at the face's mean height above its apex (`pts`: the face's points), where its
-/// radius is.
-fn placed(s: &Surface, pts: &[V3], watch: &Watch) -> FaceSurface {
+/// A fitted surface placed: a cone at the face's mean height above its apex (`pts`: the face's points, read for a
+/// cone only), where its radius is.
+fn placed<I: Iterator<Item = V3>>(s: &Surface, pts: impl FnOnce() -> I) -> FaceSurface {
     match *s {
         Surface::Plane { origin, normal } => FaceSurface::Plane { frame: Frame::new(origin, normal, perp(normal)) },
         Surface::Cylinder { axis, point, radius } => FaceSurface::Cylinder { frame: Frame::new(point, axis, perp(axis)), radius },
         Surface::Cone { axis, apex, half_angle } => {
-            let h = watch.watched(pts).map(|&p| dot(sub(p, apex), axis)).sum::<f64>() / pts.len().max(1) as f64;
+            let mut count = 0usize;
+            let sum = pts().inspect(|_| count += 1).map(|p| dot(sub(p, apex), axis)).sum::<f64>();
+            let h = sum / count.max(1) as f64;
             FaceSurface::Cone { frame: Frame::new(add(apex, scale(axis, h)), axis, perp(axis)), radius: h * half_angle.tan(), half_angle }
         }
         Surface::Sphere { center, radius } => FaceSurface::Sphere { frame: Frame::new(center, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), radius },
@@ -963,7 +981,7 @@ fn curve_through(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -
 /// Book 9.8).
 fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> EdgeCurve {
     let n = p.len();
-    let deg = 3.min(n - 1);
+    let deg = MAX_DEGREE.min(n - 1);
     let mut t = vec![0.0; n];
     for k in watch.watched(1..n) {
         t[k] = t[k - 1] + norm(sub(p[k], p[k - 1])).max(1e-300);
@@ -1005,7 +1023,7 @@ fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> Edge
 /// it needs none of (The NURBS Book 9.2.1).
 fn interpolate(knots: &[f64], deg: usize, t: &[f64], p: &[V3], watch: &Watch) -> Option<Vec<V3>> {
     let n = p.len();
-    let rows: Vec<(usize, Vec<f64>)> = watch.watched(t).map(|&u| basis(knots, deg, n, u)).collect();
+    let rows: Vec<(usize, [f64; MAX_DEGREE + 1])> = watch.watched(t).map(|&u| basis(knots, deg, n, u)).collect();
     // stopped: rows may be short
     if watch.stopped() {
         return None;
@@ -1019,7 +1037,7 @@ fn interpolate(knots: &[f64], deg: usize, t: &[f64], p: &[V3], watch: &Watch) ->
     let mut a = vec![0.0; n * width];
     let at = |i: usize, k: usize| i * width + k + bw - i;
     for (i, (s, nb)) in watch.watched(rows.iter().enumerate()) {
-        for (j, &v) in nb.iter().enumerate() {
+        for (j, &v) in nb.iter().take(deg + 1).enumerate() {
             a[at(i, s + j)] = v;
         }
     }
@@ -1053,19 +1071,23 @@ fn interpolate(knots: &[f64], deg: usize, t: &[f64], p: &[V3], watch: &Watch) ->
 /// The B-spline's point at u.
 fn eval(knots: &[f64], deg: usize, ctrl: &[V3], u: f64) -> V3 {
     let (first, nb) = basis(knots, deg, ctrl.len(), u);
-    nb.iter().enumerate().fold([0.0; 3], |s, (j, &w)| add(s, scale(ctrl[first + j], w)))
+    nb.iter().take(deg + 1).enumerate().fold([0.0; 3], |s, (j, &w)| add(s, scale(ctrl[first + j], w)))
 }
 
-/// The deg + 1 basis functions not zero at u, and the first one's control point (Cox-de Boor; u = 1 is the last
-/// span's end).
-fn basis(knots: &[f64], deg: usize, n: usize, u: f64) -> (usize, Vec<f64>) {
+/// The highest degree of an edge's B-spline: a cubic.
+const MAX_DEGREE: usize = 3;
+
+/// The deg + 1 basis functions not zero at u (the rest of the array zero), and the first one's control point
+/// (Cox-de Boor; u = 1 is the last span's end). `deg` is at most MAX_DEGREE.
+fn basis(knots: &[f64], deg: usize, n: usize, u: f64) -> (usize, [f64; MAX_DEGREE + 1]) {
+    let deg = deg.min(MAX_DEGREE);
     let mut span = deg;
     while span < n - 1 && knots[span + 1] <= u {
         span += 1;
     }
-    let mut nb = vec![0.0; deg + 1];
+    let mut nb = [0.0; MAX_DEGREE + 1];
     nb[0] = 1.0;
-    let (mut left, mut right) = (vec![0.0; deg + 1], vec![0.0; deg + 1]);
+    let (mut left, mut right) = ([0.0; MAX_DEGREE + 1], [0.0; MAX_DEGREE + 1]);
     for j in 1..=deg {
         left[j] = u - knots[span + 1 - j];
         right[j] = knots[span + j] - u;
@@ -1213,7 +1235,7 @@ impl Curve {
         if !finite3(dir) {
             return None;
         }
-        let (e1, e2) = (perp(dir), cross(dir, perp(dir)));
+        let (e1, e2) = square_to(dir);
         let flat = |q: V3| [dot(sub(q, mean), e1), dot(sub(q, mean), e2)];
         let section = |s: &Surface| -> Option<Section> {
             match *s {

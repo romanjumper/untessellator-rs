@@ -8,18 +8,12 @@ pub const LOWPOLY_STEP: f64 = 18.0;
 /// The dihedral (degrees) a fill of each type never grows across (regionGrow.CREASE_BARRIER, creaseTableFor).
 pub fn crease_for(mesh: &Mesh, kind: Kind) -> f64 {
     let step = mesh.step_angle;
-    if step < LOWPOLY_STEP {
-        return match kind {
-            Kind::Plane => 2.0,
-            Kind::Torus => 45.0,
-            _ => 30.0,
-        };
-    }
-    match kind {
-        Kind::Plane => 2.0,
-        Kind::Torus => (2.0 * step).clamp(45.0, 80.0),
-        _ => (2.0 * step).clamp(30.0, 80.0),
-    }
+    let floor = match kind {
+        Kind::Plane => return 2.0,
+        Kind::Torus => 45.0,
+        _ => 30.0,
+    };
+    if step < LOWPOLY_STEP { floor } else { (2.0 * step).clamp(floor, 80.0) }
 }
 
 /// (distance tolerance, cos of the angle tolerance) of growth (regionGrow.lowPolyDefaults).

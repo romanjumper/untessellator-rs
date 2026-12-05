@@ -1,8 +1,8 @@
 //! Output: a glTF binary (one node per face group, coloured), a JSON report of every group's surface, and a
 //! self-contained HTML viewer embedding both (three.js from a CDN).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
+use std::collections::BTreeMap;
+use std::fmt::{self, Display, Write as _};
 use untessellator_core::deviation::Deviation;
 use untessellator_core::geom::*;
 use untessellator_core::mesh::Mesh;
@@ -46,16 +46,86 @@ pub use untessellator_core::paint::group_name;
 
 // ── JSON ────────────────────────────────────────────────────────────────────
 
-pub(crate) fn num(x: f64) -> String {
-    if x.is_finite() {
-        // 10 significant digits, written as briefly as they allow
-        format!("{:.9e}", x).parse::<f64>().map(|v| format!("{v}")).unwrap_or_else(|_| format!("{x}"))
-    } else {
-        "null".into()
+/// A number as JSON: 10 significant digits, written as briefly as they allow; null when not finite.
+pub(crate) struct Num(pub f64);
+
+impl Display for Num {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let x = self.0;
+        if !x.is_finite() {
+            return f.write_str("null");
+        }
+        match format!("{:.9e}", x).parse::<f64>() {
+            Ok(v) => write!(f, "{v}"),
+            Err(_) => write!(f, "{x}"),
+        }
     }
 }
+
+/// A point or direction as JSON: its three numbers ([`Num`]) in brackets.
+pub(crate) struct Num3(pub V3);
+
+impl Display for Num3 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let a = self.0;
+        write!(f, "[{},{},{}]", Num(a[0]), Num(a[1]), Num(a[2]))
+    }
+}
+
+pub(crate) fn num(x: f64) -> String {
+    Num(x).to_string()
+}
 pub(crate) fn v3(a: V3) -> String {
-    format!("[{},{},{}]", num(a[0]), num(a[1]), num(a[2]))
+    Num3(a).to_string()
+}
+
+/// `items` written into `out` one after another, `sep` between them.
+pub(crate) fn join_into<T: Display>(out: &mut String, items: impl IntoIterator<Item = T>, sep: &str) {
+    for (i, x) in items.into_iter().enumerate() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        let _ = write!(out, "{x}");
+    }
+}
+
+/// `items` written one after another, `sep` between them.
+pub(crate) fn joined<T: Display>(items: impl IntoIterator<Item = T>, sep: &str) -> String {
+    let mut out = String::new();
+    join_into(&mut out, items, sep);
+    out
+}
+
+/// A surface type as JSON: its name quoted, or null.
+pub(crate) fn kind_json(kind: Option<Kind>) -> String {
+    kind.map_or("null".to_string(), |k| format!("\"{}\"", k.name()))
+}
+
+/// The facets in no group, in order: the GLB's last node, and the last list of a [`by_group_json`].
+pub(crate) fn unpainted(mesh: &Mesh, painted: &Painted) -> Vec<usize> {
+    (0..mesh.count).filter(|&t| painted.owner.get(t).is_some_and(|&o| o < 0)).collect()
+}
+
+/// A JSON object's members in the GLB's facet order: each group's (keyed by its id), then the unpainted facets'
+/// ("unpainted", when there are any); `row` writes a member's value from its facets.
+pub(crate) fn by_group_json(mesh: &Mesh, painted: &Painted, mut row: impl FnMut(&mut String, &[usize])) -> String {
+    let mut out = String::new();
+    for (i, g) in painted.groups.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\":", g.id);
+        row(&mut out, &g.tris);
+    }
+    let left = unpainted(mesh, painted);
+    if !left.is_empty() {
+        if !painted.groups.is_empty() {
+            out.push(',');
+        }
+        out.push_str("\"unpainted\":");
+        row(&mut out, &left);
+    }
+    out
 }
 pub(crate) fn esc(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
@@ -127,7 +197,7 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
             "    {{\"id\":{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{}}}{}",
             g.id,
             esc(&group_name(g)),
-            g.kind.map_or("null".to_string(), |k| format!("\"{}\"", k.name())),
+            kind_json(g.kind),
             g.typed_by,
             g.tris.len(),
             num(area),
@@ -140,24 +210,24 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
     // the fillet guide: each run of rounds as its spine (guide.rs)
     s.push_str("  ],\n  \"spines\": [\n");
     let spines = untessellator_core::guide::fillet_spines(mesh, &painted.groups, &painted.owner, &untessellator_core::watch::Watch::none());
-    let line = |pts: &[[f64; 3]]| pts.iter().map(|p| format!("[{},{},{}]", num(p[0]), num(p[1]), num(p[2]))).collect::<Vec<_>>().join(",");
+    let line = |pts: &[[f64; 3]]| joined(pts.iter().map(|&p| Num3(p)), ",");
     for (i, sp) in spines.iter().enumerate() {
-        let members: Vec<String> = sp.groups.iter().map(|&g| painted.groups[g].id.to_string()).collect();
-        let raw: Vec<String> = sp.raw.iter().map(|r| format!("[{}]", line(r))).collect();
+        let members = joined(sp.groups.iter().map(|&g| painted.groups[g].id), ",");
+        let raw = joined(sp.raw.iter().map(|r| format!("[{}]", line(r))), ",");
         let _ = writeln!(
             s,
             "    {{\"turned\":{},\"radius\":{},\"closed\":{},\"groups\":[{}],\"radiusSpread\":{},\"maxGap\":{},\"maxKinkDeg\":{},\"maxMove\":{},\"tolerance\":{},\"points\":[{}],\"raw\":[{}]}}{}",
             sp.turned,
             num(sp.radius),
             sp.closed,
-            members.join(","),
+            members,
             num(sp.radius_spread),
             num(sp.max_gap),
             num(sp.max_kink.to_degrees()),
             num(sp.max_move),
             num(mesh.exact()),
             line(&sp.points),
-            raw.join(","),
+            raw,
             if i + 1 < spines.len() { "," } else { "" }
         );
     }
@@ -185,27 +255,28 @@ fn group_deviation_json(d: &untessellator_core::deviation::GroupDeviation, tol: 
 /// in a grey node of their own. Each corner carries `_LEVEL`: log10 of its distance from its group's surface, x the
 /// diagonal (deviation::measure; -100 off any surface), for a deviation heat map.
 pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
-    let mut parts: Vec<(String, String, [f64; 3], Vec<usize>)> = painted
+    let left = unpainted(mesh, painted);
+    let mut parts: Vec<(String, String, [f64; 3], &[usize])> = painted
         .groups
         .iter()
         .map(|g| {
-            let extras = format!(
-                "{{\"group\":{},\"type\":{},\"triangles\":{}}}",
-                g.id,
-                g.kind.map_or("null".to_string(), |k| format!("\"{}\"", k.name())),
-                g.tris.len()
-            );
-            (group_name(g), extras, group_rgb(g.id), g.tris.clone())
+            let extras = format!("{{\"group\":{},\"type\":{},\"triangles\":{}}}", g.id, kind_json(g.kind), g.tris.len());
+            (group_name(g), extras, group_rgb(g.id), &g.tris[..])
         })
         .collect();
-    let left: Vec<usize> = (0..mesh.count).filter(|&t| painted.owner[t] < 0).collect();
     if !left.is_empty() {
-        parts.push(("Unpainted".into(), "{\"group\":null,\"type\":\"unpainted\"}".into(), [0.6, 0.6, 0.62], left));
+        parts.push(("Unpainted".into(), "{\"group\":null,\"type\":\"unpainted\"}".into(), [0.6, 0.6, 0.62], &left[..]));
     }
 
-    let mut bin: Vec<u8> = Vec::new();
-    let (mut views, mut accessors, mut meshes, mut nodes, mut materials) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // each corner's position, normal (3 f32 each) and level (an f32)
+    let facets: usize = parts.iter().map(|p| p.3.len()).sum();
+    let mut bin: Vec<u8> = Vec::with_capacity(facets * 3 * 7 * size_of::<f32>() + 3);
+    let n = parts.len();
+    let (mut views, mut accessors) = (Vec::with_capacity(3 * n), Vec::with_capacity(3 * n));
+    let (mut meshes, mut nodes, mut materials) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
     for (i, (name, extras, rgb, tris)) in parts.iter().enumerate() {
+        let tris: &[usize] = tris;
+        let name = esc(name);
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         let pos_offset = bin.len();
@@ -256,24 +327,23 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
         accessors.push(format!("{{\"bufferView\":{},\"componentType\":5126,\"count\":{count},\"type\":\"SCALAR\"}}", 3 * i + 2));
         materials.push(format!(
             "{{\"name\":\"{}\",\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{},{},{},1],\"metallicFactor\":0.0,\"roughnessFactor\":0.7}},\"doubleSided\":true}}",
-            esc(name),
+            name,
             srgb_to_linear(rgb[0]),
             srgb_to_linear(rgb[1]),
             srgb_to_linear(rgb[2])
         ));
         meshes.push(format!(
             "{{\"name\":\"{}\",\"primitives\":[{{\"attributes\":{{\"POSITION\":{},\"NORMAL\":{},\"_LEVEL\":{}}},\"material\":{i},\"mode\":4}}]}}",
-            esc(name),
+            name,
             3 * i,
             3 * i + 1,
             3 * i + 2
         ));
-        nodes.push(format!("{{\"name\":\"{}\",\"mesh\":{i},\"extras\":{extras}}}", esc(name)));
+        nodes.push(format!("{{\"name\":\"{name}\",\"mesh\":{i},\"extras\":{extras}}}"));
     }
-    let node_ids: Vec<String> = (0..nodes.len()).map(|i| i.to_string()).collect();
     let json = format!(
         "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"untessellator-rs\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[{}]}}],\"nodes\":[{}],\"meshes\":[{}],\"materials\":[{}],\"accessors\":[{}],\"bufferViews\":[{}],\"buffers\":[{{\"byteLength\":{}}}]}}",
-        node_ids.join(","),
+        joined(0..nodes.len(), ","),
         nodes.join(","),
         meshes.join(","),
         materials.join(","),
@@ -383,23 +453,34 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
         .map(|f| cover[f].iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))).map_or((-1, 0.0), |(&g, &a)| (g, a / area[f])))
         .collect();
     let whole = |f: usize| best[f].0 >= 0 && best[f].1 >= WHOLE;
-    let is_best: BTreeSet<i64> = (0..faces).filter(|&f| best[f].0 >= 0).map(|f| best[f].0).collect();
-    let extra: Vec<usize> = painted.groups.iter().filter(|g| !is_best.contains(&(g.id as i64))).map(|g| g.id).collect();
+    // whether each group (by its index, which is its id and its facets' owner) is some face's best
+    let mut is_best = vec![false; painted.groups.len()];
+    for &(g, _) in &best {
+        if let Some(b) = usize::try_from(g).ok().and_then(|g| is_best.get_mut(g)) {
+            *b = true;
+        }
+    }
+    let best_group = |g: i64| usize::try_from(g).ok().and_then(|g| is_best.get(g).copied()).unwrap_or(false);
+    let extra: Vec<usize> = painted.groups.iter().filter(|g| !is_best.get(g.id).copied().unwrap_or(false)).map(|g| g.id).collect();
     // a facet on no CAD face is only worth a look when it is off its own group's surface too: one the CAD's face
-    // misses by a hair but its group's surface holds within the part's tolerance (00005511_003: seam facets 0.46 um
-    // off its cylinder, painted at tol=0.0005) is part of that face
+    // misses by a hair but its group's surface holds within the part's tolerance (seam facets a fraction of a
+    // micrometre off a cylinder, on a part painted at a tolerance above that) is part of that face
     let tol = mesh.exact();
-    let loose_facet = |t: usize| {
-        r.label[t] == usize::MAX
-            && !(painted.owner[t] >= 0
-                && painted.groups[painted.owner[t] as usize].fit.is_some_and(|f| (0..3).all(|k| f.surface.distance(mesh.corner(t, k)).abs() <= tol)))
-    };
+    let loose: Vec<bool> = (0..mesh.count)
+        .map(|t| {
+            r.label[t] == usize::MAX
+                && !(painted.owner[t] >= 0
+                    && painted.groups[painted.owner[t] as usize]
+                        .fit
+                        .is_some_and(|f| (0..3).all(|k| f.surface.distance(mesh.corner(t, k)).abs() <= tol)))
+        })
+        .collect();
     let status = |t: usize| -> char {
         let f = r.label[t];
         let g = painted.owner[t];
-        if g >= 0 && !is_best.contains(&g) {
+        if g >= 0 && !best_group(g) {
             'e'
-        } else if f == usize::MAX && loose_facet(t) {
+        } else if f == usize::MAX && loose[t] {
             'n'
         } else if f == usize::MAX {
             'm'
@@ -413,12 +494,11 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
             's'
         }
     };
-    let mut groups: Vec<String> =
-        painted.groups.iter().map(|g| format!("\"{}\":\"{}\"", g.id, g.tris.iter().map(|&t| status(t)).collect::<String>())).collect();
-    let left: String = (0..mesh.count).filter(|&t| painted.owner[t] < 0).map(status).collect();
-    if !left.is_empty() {
-        groups.push(format!("\"unpainted\":\"{left}\""));
-    }
+    let groups = by_group_json(mesh, painted, |out, tris| {
+        out.push('"');
+        out.extend(tris.iter().map(|&t| status(t)));
+        out.push('"');
+    });
     let face_rows: Vec<String> = (0..faces)
         .map(|f| {
             let mut by: Vec<(i64, f64)> = cover[f].iter().map(|(&g, &a)| (g, a / area[f])).collect();
@@ -430,7 +510,7 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
                 num(area[f] / total),
                 whole(f),
                 best[f].0 >= 0 && painted.groups[best[f].0 as usize].kind == Some(kind(f)),
-                by.iter().take(4).map(|(g, c)| format!("[{g},{}]", num(*c))).collect::<Vec<_>>().join(",")
+                joined(by.iter().take(4).map(|(g, c)| format!("[{g},{}]", Num(*c))), ",")
             )
         })
         .collect();
@@ -454,12 +534,12 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
             grow(&mut group_box[painted.owner[t] as usize], t);
         }
     }
-    let boxes = |b: &[[[f64; 3]; 2]]| -> String { b.iter().map(|b| format!("[{},{}]", v3(b[0]), v3(b[1]))).collect::<Vec<_>>().join(",") };
+    let boxes = |b: &[[[f64; 3]; 2]]| -> String { joined(b.iter().map(|b| format!("[{},{}]", Num3(b[0]), Num3(b[1]))), ",") };
     // the facets on no CAD face, in pieces sharing edges: each piece's size, groups and box
     let mut seen = vec![false; mesh.count];
-    let mut loose = Vec::new();
+    let mut pieces = Vec::new();
     for s in 0..mesh.count {
-        if !loose_facet(s) || seen[s] {
+        if !loose[s] || seen[s] {
             continue;
         }
         seen[s] = true;
@@ -468,7 +548,7 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
             piece.push(t);
             for e in &mesh.adjacency[t] {
                 let u = e.neighbor;
-                if loose_facet(u) && !seen[u] {
+                if loose[u] && !seen[u] {
                     seen[u] = true;
                     stack.push(u);
                 }
@@ -483,11 +563,11 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
         owners.sort_unstable();
         owners.dedup();
         let area: f64 = piece.iter().map(|&t| mesh.areas[t]).sum();
-        loose.push(format!(
+        pieces.push(format!(
             "{{\"facets\":{},\"area\":{},\"groups\":[{}],\"box\":[{},{}]}}",
             piece.len(),
             num(area / total),
-            owners.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(","),
+            joined(&owners, ","),
             v3(b[0]),
             v3(b[1])
         ));
@@ -498,11 +578,11 @@ pub fn reference_json(mesh: &Mesh, painted: &Painted, r: &Reference) -> String {
         face_rows.join(","),
         boxes(&face_box),
         boxes(&group_box),
-        extra.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(","),
-        loose.join(","),
+        joined(&extra, ","),
+        pieces.join(","),
         num(unlabelled / total),
-        groups.join(","),
-        r.step_types.iter().map(|(n, c)| format!("[\"{}\",{c}]", esc(n))).collect::<Vec<_>>().join(","),
+        groups,
+        joined(r.step_types.iter().map(|(n, c)| format!("[\"{}\",{c}]", esc(n))), ","),
         r.step_text.as_deref().map_or("null".to_string(), json_string)
     )
 }
@@ -539,18 +619,51 @@ pub fn viewer_html_extra(title: &str, glb: &[u8], report: &str, reference: Optio
         .map(|k| (k.map_or("freeform", |k| k.name()), type_rgb(k)))
         .map(|(n, c)| format!("\"{n}\":[{:.3},{:.3},{:.3}]", c[0], c[1], c[2]))
         .collect();
-    VIEWER
-        .replace("__X_BUTTONS__", extra.buttons)
-        .replace("__X_PANEL__", extra.panel)
-        .replace("__X_VC__", extra.vertex_views)
-        .replace("__X_ATTR__", extra.attr)
-        .replace("__X_LEGEND__", extra.legend)
-        .replace("__X_SCRIPT__", extra.script)
-        .replace("__TITLE__", &esc_html(title))
-        .replace("__GLB__", &base64(glb))
-        .replace("__REPORT__", &report.replace("</", "<\\/"))
-        .replace("__TYPECOLORS__", &format!("{{{}}}", type_colors.join(",")))
-        .replace("__REFERENCE__", &reference.unwrap_or("null").replace("</", "<\\/"))
+    let (title, glb) = (esc_html(title), base64(glb));
+    let (report, reference) = (report.replace("</", "<\\/"), reference.unwrap_or("null").replace("</", "<\\/"));
+    let type_colors = format!("{{{}}}", type_colors.join(","));
+    fill(
+        VIEWER,
+        &[
+            ("__X_BUTTONS__", extra.buttons),
+            ("__X_PANEL__", extra.panel),
+            ("__X_VC__", extra.vertex_views),
+            ("__X_ATTR__", extra.attr),
+            ("__X_LEGEND__", extra.legend),
+            ("__X_SCRIPT__", extra.script),
+            ("__TITLE__", &title),
+            ("__GLB__", &glb),
+            ("__REPORT__", &report),
+            ("__TYPECOLORS__", &type_colors),
+            ("__REFERENCE__", &reference),
+        ],
+    )
+}
+
+/// `template` with each placeholder of `subs` (a name between double underscores) replaced by its text, in one pass:
+/// what is put in is not searched again.
+pub(crate) fn fill(template: &str, subs: &[(&str, &str)]) -> String {
+    let mut pieces: Vec<&str> = Vec::with_capacity(2 * subs.len() + 1);
+    let (mut from, mut at) = (0, 0);
+    while let Some(i) = template.get(at..).and_then(|rest| rest.find("__")).map(|i| at + i) {
+        let rest = &template[i..];
+        match subs.iter().find(|(name, _)| rest.starts_with(name)) {
+            Some(&(name, text)) => {
+                pieces.push(&template[from..i]);
+                pieces.push(text);
+                from = i + name.len();
+                at = from;
+            }
+            // "_" is one byte: the next search starts within the text
+            None => at = i + 1,
+        }
+    }
+    pieces.push(&template[from..]);
+    let mut out = String::with_capacity(pieces.iter().map(|p| p.len()).sum());
+    for p in pieces {
+        out.push_str(p);
+    }
+    out
 }
 
 fn esc_html(s: &str) -> String {

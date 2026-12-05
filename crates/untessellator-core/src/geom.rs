@@ -193,20 +193,35 @@ pub fn solve_n(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
     if x.iter().all(|v| v.is_finite()) { Some(x) } else { None }
 }
 
+/// The height of `q` along the axis through `origin` in the unit direction `axis`, and its distance from that axis.
+pub fn axial(q: V3, origin: V3, axis: V3) -> (f64, f64) {
+    let d = sub(q, origin);
+    let h = dot(d, axis);
+    (h, norm(sub(d, scale(axis, h))))
+}
+
+/// One weighted row of a least-squares problem `row . x = y` added to its normal equations `a x = b`, in the order
+/// every fit sums them.
+#[inline(always)]
+#[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
+pub fn accumulate<const N: usize>(a: &mut [[f64; N]; N], b: &mut [f64; N], row: [f64; N], w: f64, y: f64) {
+    for j in 0..N {
+        b[j] += w * y * row[j];
+        for k in 0..N {
+            a[j][k] += w * row[j] * row[k];
+        }
+    }
+}
+
 /// n x n Gauss-Jordan with a pivot threshold relative to the matrix's scale (gaussMap.solve4, curvature.solve3sym).
 #[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
 pub fn solve_scaled<const N: usize>(a: [[f64; N]; N], b: [f64; N]) -> Option<[f64; N]> {
-    let mut m: Vec<Vec<f64>> = (0..N)
-        .map(|i| {
-            let mut r = a[i].to_vec();
-            r.push(b[i]);
-            r
-        })
-        .collect();
+    // on the stack: the matrix and its right-hand side, swapped and reduced together
+    let (mut m, mut rhs) = (a, b);
     let mut scale = 0.0f64;
-    for i in 0..N {
-        for j in 0..N {
-            scale = scale.max(m[i][j].abs());
+    for row in &m {
+        for v in row {
+            scale = scale.max(v.abs());
         }
     }
     if !(scale > 0.0) {
@@ -223,19 +238,21 @@ pub fn solve_scaled<const N: usize>(a: [[f64; N]; N], b: [f64; N]) -> Option<[f6
             return None;
         }
         m.swap(i, piv);
+        rhs.swap(i, piv);
         for r in 0..N {
             if r == i {
                 continue;
             }
             let f = m[r][i] / m[i][i];
-            for c in i..=N {
+            for c in i..N {
                 m[r][c] -= f * m[i][c];
             }
+            rhs[r] -= f * rhs[i];
         }
     }
     let mut x = [0.0; N];
     for i in 0..N {
-        x[i] = m[i][N] / m[i][i];
+        x[i] = rhs[i] / m[i][i];
     }
     Some(x)
 }

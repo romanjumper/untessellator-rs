@@ -74,18 +74,6 @@ pub fn fillet_spines(mesh: &Mesh, groups: &[Group], owner: &[i64], watch: &Watch
     watch.watched(chain(pieces, tol, watch)).map(|(run, closed)| align(run, closed, watch)).collect()
 }
 
-/// The corners of facet `t`.
-fn corners(mesh: &Mesh, t: usize) -> [V3; 3] {
-    let p = |k: usize| {
-        let i = 9 * t + 3 * k;
-        match mesh.positions.get(i..i + 3) {
-            Some(&[x, y, z]) => [x, y, z],
-            _ => [0.0; 3],
-        }
-    };
-    [p(0), p(1), p(2)]
-}
-
 /// On how many sides of its profile (0, 1 or 2) group `gi` on `s` meets exact neighbours tangentially.
 fn tangent_sides(mesh: &Mesh, groups: &[Group], owner: &[i64], gi: usize, s: &Surface, watch: &Watch) -> usize {
     let tol = mesh.exact();
@@ -99,7 +87,7 @@ fn tangent_sides(mesh: &Mesh, groups: &[Group], owner: &[i64], gi: usize, s: &Su
             }
             let Some(hs) = groups.get(h).filter(|g| g.max_deviation <= tol).and_then(|g| g.fit.map(|f| f.surface)) else { continue };
             // the edge they share: its midpoint
-            let (a, b) = (corners(mesh, t), corners(mesh, e.neighbor));
+            let (a, b): ([V3; 3], [V3; 3]) = (std::array::from_fn(|k| mesh.corner(t, k)), std::array::from_fn(|k| mesh.corner(e.neighbor, k)));
             let shared: Vec<V3> = a.into_iter().filter(|p| b.iter().any(|q| norm(sub(*p, *q)) <= same)).collect();
             let [p, q] = shared[..] else { continue };
             let m = scale(add(p, q), 0.5);
@@ -141,7 +129,7 @@ fn profile_angle(s: &Surface, m: V3, n: V3) -> f64 {
 /// The spine of `tris` on `s`: a cylinder's axis between its ends, or the arc of a torus's centre circle it covers;
 /// with whether it closes on itself, and its radius.
 fn spine_of(mesh: &Mesh, tris: &[usize], s: &Surface, watch: &Watch) -> Option<(Vec<V3>, bool, f64)> {
-    let verts = watch.watched(tris).flat_map(|&t| corners(mesh, t));
+    let verts = watch.watched(tris).flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k)));
     match *s {
         Surface::Cylinder { axis, point, radius } => {
             let (lo, hi) = verts.map(|v| dot(sub(v, point), axis)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));

@@ -599,7 +599,7 @@ fn fit_extrusion(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<(Extrusio
 
 /// The direction again from the group's edges that run nearly along `d`: skinny facets (a fan to a seam of many close
 /// vertices) have imprecise normals, and a direction a fraction of a degree off parts a profile point's top and
-/// bottom copies (stlhardwareparts_internal: 0.26 degrees, 13 um over a 3 mm tooth). Twice, the second time closer:
+/// bottom copies (a quarter of a degree parts them by about 13 um over 3 mm). Twice, the second time closer:
 /// a quad strip's diagonals lean all one way, a little further off.
 fn along_edges(tris: &[usize], mesh: &Mesh, d: V3, watch: &Watch) -> V3 {
     let mut d = d;
@@ -971,7 +971,7 @@ fn ruled_rows(tris: &[usize], mesh: &Mesh, trimmed: bool, watch: &Watch) -> Opti
     if watch.stopped() || rows.len() != 2 || watch.watched(&seen).any(|s| !s) || rows.iter().any(|r| r.len() < 2) {
         return None;
     }
-    // each row its longest smooth run: past a sharp turn it runs along a side of the strip (pinion: the seam with a
+    // each row its longest smooth run: past a sharp turn it runs along a side of the strip (at a seam with a
     // cone, split by the cone's own vertices), a ruling, which the check of every vertex below still covers
     let rows: Vec<Vec<usize>> = if trimmed { rows.iter().map(|r| smooth_run(r, &verts, watch)).collect() } else { rows };
     // the second row running the same way as the first
