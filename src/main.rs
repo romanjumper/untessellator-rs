@@ -222,6 +222,7 @@ fn run(input: &Path, out_dir: Option<&Path>, tol: Option<f64>, memory: Option<us
     let mut written = vec![write("glb", &glb)?, write("json", report.as_bytes())?];
     if html {
         let mut helpers = scaffold_viewer::votes_scaffold(&mesh, &painted, &votes, &[]);
+        helpers.contest = trace.take_contest();
         helpers.construction = trace.into_built();
         let sc = scaffold_viewer::scaffold_json(&mesh, &painted, &helpers);
         written.push(write("html", scaffold_viewer::scaffold_html(name, &glb, &report, None, &sc).as_bytes())?);

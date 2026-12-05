@@ -110,6 +110,7 @@ pub fn paint_full(
     let votes = untessellator::vote::surfaces_traced(mesh, &watch, &trace).map_err(|e| e.to_string())?;
     let painted = untessellator::vote::painted_traced(mesh, &votes, &watch, &trace).map_err(|e| e.to_string())?;
     let mut helpers = untessellator::scaffold_viewer::votes_scaffold(mesh, &painted, &votes, &[]);
+    helpers.contest = trace.take_contest();
     helpers.construction = trace.into_built();
     Ok((painted, Some(helpers), watch.peak()))
 }

@@ -15,7 +15,7 @@ use super::geom::*;
 use super::mesh::{Mesh, exact_key};
 use super::on_surface::worst_distance;
 use super::paint::{Group, Painted};
-use super::scaffold::{Outcome, Step, Trace, built, holds_facet, surface_plausible};
+use super::scaffold::{Claim, Claimed, Contender, Contest, Hold, Outcome, Step, Trace, built, holds_facet, surface_plausible};
 use super::sketch::{Axis, Face, about, axes_near, axis_described};
 use super::surface::{Kind, Surface};
 use super::watch::{Error, Holder, Stage, Watch};
@@ -43,7 +43,7 @@ impl Vote {
 const LN_SCALE: f64 = 11.512925464970229;
 /// See [`compete`]: a facet is on a vote's surface, to the mesher's precision, with every corner within this share of
 /// the mesh's tolerance.
-const EXACT_SHARE: f64 = 0.01;
+pub const EXACT_SHARE: f64 = 0.01;
 /// The most rounds of the competition for the facets (it ends sooner when nothing moves).
 const COMPETE_ROUNDS: usize = 8;
 /// Facets between two progress reports.
@@ -255,7 +255,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, trace: &
         Ok(())
     };
     step(0, &votes)?;
-    let votes = compete(votes, mesh, &axes, &sketched.planes, watch)?;
+    let votes = compete(votes, mesh, &axes, &sketched.planes, trace, watch)?;
     step(1, &votes)?;
     let votes = undetermined_pieces(votes, mesh, &axes, watch);
     step(2, &votes)?;
@@ -753,8 +753,10 @@ fn shorten_joints(mut votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], tol: f64, co
 /// read first); each vote's evidence counted again on what it kept; the votes left with no facet dropped. A facet
 /// inside the outline of a plane the sketch took as a face (`faces`) goes to a vote for that plane when one claims it:
 /// no other vote claims it then, however much evidence it has, unless that vote holds the whole face (the face may be
-/// a chord of its surface, meshed flat, its surface going on past the outline).
-fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], faces: &[Face], watch: &Watch) -> Result<Vec<Vote>, Error> {
+/// a chord of its surface, meshed flat, its surface going on past the outline). When `trace`
+/// is on, the competition is recorded in it (scaffold::Contest), and each vote as construction geometry over what it
+/// kept.
+fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], faces: &[Face], trace: &Trace, watch: &Watch) -> Result<Vec<Vote>, Error> {
     let tol = mesh.exact();
     let cos_tol = super::grow::tolerances(mesh).1;
     // each facet's sketched face, and whether a vote is that face's plane on it: a plane facing as the face does,
@@ -819,7 +821,7 @@ fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], faces: &[Face], watch: 
     let outlined = |i: usize, t: usize| {
         face_claimed.get(t) == Some(&true) && !for_face.contains(&(i, t)) && !face_of.get(t).is_some_and(|&f| whole.contains(&(i, f)))
     };
-    // its tables, beyond the passes' (PASS_TABLES): the facets held past the mesh's tolerance, and the sketched faces'
+    // its tables, beyond the passes' (PASS_TABLES): the facets held past the mesh's tolerance
     watch.hold(
         Holder::Competition,
         PASS_TABLES * mesh.count * std::mem::size_of::<usize>()
@@ -827,6 +829,8 @@ fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], faces: &[Face], watch: 
     )?;
     watch.check()?;
     let mut owner = vec![usize::MAX; mesh.count];
+    // each round's owners, for the viewer (only when traced)
+    let mut rounds: Vec<Vec<u32>> = Vec::new();
     for _ in 0..COMPETE_ROUNDS {
         let mut order: Vec<usize> = watch.indices(votes.len()).collect();
         order.sort_by(|&a, &b| {
@@ -853,12 +857,36 @@ fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], faces: &[Face], watch: 
         if next == owner {
             break;
         }
+        if trace.is_on() {
+            rounds.push(watch.watched(&next).map(|&o| u32::try_from(o).unwrap_or(u32::MAX)).collect());
+        }
         owner = next;
         for (i, v) in watch.watched(votes.iter().enumerate()) {
             let kept: Vec<usize> = watch.watched(&v.support).copied().filter(|&t| owner.get(t) == Some(&i)).collect();
             evidence_now[i] = evidence_given(&kept, mesh, &v.surface, tol, axes, watch);
         }
         watch.check()?;
+    }
+    trace.record_contest(|| {
+        let held = Held { held_exactly: &held_exactly, widened_only: &widened_only, outlined: &outlined, exact, tol };
+        contest_of(&votes, &owner, &evidence_now, rounds, &held, mesh, watch)
+    });
+    if trace.is_on() {
+        for (i, v) in watch.watched(votes.iter().enumerate()) {
+            let kept: Vec<usize> = watch.watched(&v.support).copied().filter(|&t| owner.get(t) == Some(&i)).collect();
+            let e = evidence_now.get(i).copied().unwrap_or(0.0);
+            trace.record(|| {
+                let what = format!(
+                    "vote {i}: {}, claimed {} facets, kept {}; evidence {:.2} -> {e:.2}",
+                    v.surface.kind().name(),
+                    v.support.len(),
+                    kept.len(),
+                    v.evidence
+                );
+                let over = if kept.is_empty() { &v.support } else { &kept };
+                built(Step::Competition, v.surface, over, what, outcome(!kept.is_empty(), true))
+            });
+        }
     }
     let mut out = Vec::new();
     for (i, mut v) in watch.watched(votes.into_iter().enumerate()) {
@@ -873,6 +901,75 @@ fn compete(votes: Vec<Vote>, mesh: &Mesh, axes: &[Axis], faces: &[Face], watch: 
     watch.check()?;
     out.sort_by(|a, b| b.evidence.total_cmp(&a.evidence).then(a.support.first().cmp(&b.support.first())));
     Ok(out)
+}
+
+/// How the competition holds the facets (see [`compete`]): those a vote of more than a seed's patch has exactly,
+/// the (vote, facet) pairs held only past the mesh's tolerance, and the two bars.
+struct Held<'a> {
+    held_exactly: &'a [bool],
+    widened_only: &'a HashSet<(usize, usize)>,
+    outlined: &'a dyn Fn(usize, usize) -> bool,
+    exact: f64,
+    tol: f64,
+}
+
+/// The competition as the viewer shows it (scaffold::Contest): the votes, each round's owners, and each facet two
+/// votes or more claimed with every claim (its distance, how it holds the facet, the vote's evidence in the last
+/// round), the vote that won it and the round after which it stayed with it.
+fn contest_of(votes: &[Vote], owner: &[usize], evidence: &[f64], rounds: Vec<Vec<u32>>, held: &Held, mesh: &Mesh, watch: &Watch) -> Contest {
+    let mut claims: Vec<Vec<usize>> = vec![Vec::new(); mesh.count];
+    for (i, v) in watch.watched(votes.iter().enumerate()) {
+        for &t in watch.watched(&v.support) {
+            if let Some(c) = claims.get_mut(t) {
+                c.push(i);
+            }
+        }
+    }
+    let contenders = watch.map_indices(votes.len(), |i| {
+        let v = votes.get(i);
+        let claimed = v.map_or_else(Vec::new, |v| v.support.clone());
+        Contender {
+            surface: v.map_or(Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, 1.0] }, |v| v.surface),
+            tol: v.map_or(0.0, |v| v.tol),
+            kept: claimed.iter().filter(|&&t| owner.get(t) == Some(&i)).count(),
+            claimed,
+            evidence: v.map_or(0.0, |v| v.evidence),
+            kept_evidence: evidence.get(i).copied().unwrap_or(0.0),
+        }
+    });
+    let round_of = |t: usize| -> usize {
+        let at = |r: usize| rounds.get(r).and_then(|o| o.get(t)).copied();
+        (1..rounds.len()).rev().find(|&r| at(r) != at(r - 1)).unwrap_or(0)
+    };
+    let facets = watch
+        .indices(mesh.count)
+        .filter(|&t| claims.get(t).is_some_and(|c| c.len() >= 2))
+        .map(|t| {
+            let claims = claims.get(t).map_or(&[][..], |c| &c[..]);
+            let claims = claims
+                .iter()
+                .filter_map(|&i| {
+                    let v = votes.get(i)?;
+                    let distance = (0..3).map(|k| v.surface.distance(mesh.corner(t, k)).abs()).fold(0.0, f64::max);
+                    let hold = if (held.outlined)(i, t) {
+                        Hold::Outlined
+                    } else if held.held_exactly.get(t) == Some(&true) && held.widened_only.contains(&(i, t)) {
+                        Hold::Barred
+                    } else if distance <= held.exact {
+                        Hold::Exact
+                    } else if distance <= held.tol {
+                        Hold::Within
+                    } else {
+                        Hold::Widened
+                    };
+                    Some(Claim { vote: i, distance, hold, evidence: evidence.get(i).copied().unwrap_or(0.0) })
+                })
+                .collect();
+            let winner = owner.get(t).copied().filter(|&o| o != usize::MAX);
+            Claimed { facet: t, claims, winner, settled: round_of(t) }
+        })
+        .collect();
+    Contest { votes: contenders, rounds, facets }
 }
 
 /// The facets joined to `seed` (through each other) that `s` holds, `seed`'s held ones among them.

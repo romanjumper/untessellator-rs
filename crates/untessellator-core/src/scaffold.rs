@@ -94,6 +94,79 @@ pub struct Scaffold {
     pub threshold: f64,
     /// The construction geometry of every stage, in the order it was fitted (none unless traced).
     pub construction: Vec<Built>,
+    /// The competition for the facets (none unless traced).
+    pub contest: Option<Contest>,
+}
+
+/// The competition for the facets (vote.rs, compete), as the viewer shows it: the votes that competed, each facet's
+/// owner after each round that moved one, and every facet two votes or more claimed, with its claims.
+#[derive(Clone, Debug, Default)]
+pub struct Contest {
+    /// In the competition's own order (its numbering below).
+    pub votes: Vec<Contender>,
+    /// After each round that moved a facet, each facet's vote (u32::MAX: none).
+    pub rounds: Vec<Vec<u32>>,
+    /// The facets claimed by two votes or more, by facet.
+    pub facets: Vec<Claimed>,
+}
+
+/// A vote in the competition: its surface and tolerance, the facets it claimed (sorted), the evidence it came with,
+/// and how many facets it kept with the evidence they give.
+#[derive(Clone, Debug)]
+pub struct Contender {
+    pub surface: Surface,
+    pub tol: f64,
+    pub claimed: Vec<usize>,
+    pub evidence: f64,
+    pub kept: usize,
+    pub kept_evidence: f64,
+}
+
+/// A facet two votes or more claimed: each claim, the vote that won it (None: none), and the round (from 0) after
+/// which it stayed with that vote.
+#[derive(Clone, Debug)]
+pub struct Claimed {
+    pub facet: usize,
+    pub claims: Vec<Claim>,
+    pub winner: Option<usize>,
+    pub settled: usize,
+}
+
+/// A vote's claim on a facet: the vote, its farthest corner's distance from the vote's surface, how it holds the
+/// facet, and the vote's evidence in the last round (what it competed with).
+#[derive(Clone, Debug)]
+pub struct Claim {
+    pub vote: usize,
+    pub distance: f64,
+    pub hold: Hold,
+    pub evidence: f64,
+}
+
+/// How a vote holds a facet it claims.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Every corner on its surface to the mesher's precision (vote.rs, EXACT_SHARE of the tolerance).
+    Exact,
+    /// Within the mesh's tolerance.
+    Within,
+    /// Only within the vote's own, widened tolerance.
+    Widened,
+    /// Only widened while another vote has it exactly: no claim in the competition.
+    Barred,
+    /// Inside a sketched plane's outline that a vote for that plane claims, and not that plane: no claim.
+    Outlined,
+}
+
+impl Hold {
+    pub fn name(self) -> &'static str {
+        match self {
+            Hold::Exact => "exact",
+            Hold::Within => "within",
+            Hold::Widened => "widened",
+            Hold::Barred => "barred",
+            Hold::Outlined => "outlined",
+        }
+    }
 }
 
 /// The stage that fitted a piece of construction geometry, in the order they run.
@@ -113,6 +186,8 @@ pub enum Step {
     Seeding,
     /// A vote fitted again at its own, wider tolerance (vote.rs, widen).
     Widening,
+    /// A vote in the competition for the facets, over the facets it kept (vote.rs, compete).
+    Competition,
     /// A plane strip and the torus or sphere beside it, fitted as one (vote.rs, shorten_joints).
     JointsShortened,
     /// A curved vote and the small votes round it, fitted as one (vote.rs, pieces_refitted).
@@ -125,7 +200,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 11] = [
+    pub const ALL: [Step; 12] = [
         Step::Planes,
         Step::Outlines,
         Step::Axes,
@@ -133,6 +208,7 @@ impl Step {
         Step::Rails,
         Step::Seeding,
         Step::Widening,
+        Step::Competition,
         Step::JointsShortened,
         Step::PiecesRefitted,
         Step::SimplestKinds,
@@ -148,6 +224,7 @@ impl Step {
             Step::Rails => "rails",
             Step::Seeding => "seeding",
             Step::Widening => "widening",
+            Step::Competition => "competition",
             Step::JointsShortened => "joints shortened",
             Step::PiecesRefitted => "pieces refitted",
             Step::SimplestKinds => "simplest kinds",
@@ -241,17 +318,18 @@ pub struct Built {
 pub struct Trace {
     on: bool,
     built: Mutex<Vec<Built>>,
+    contest: Mutex<Option<Contest>>,
 }
 
 impl Trace {
     /// Records nothing.
     pub fn off() -> Self {
-        Trace { on: false, built: Mutex::new(Vec::new()) }
+        Trace { on: false, built: Mutex::new(Vec::new()), contest: Mutex::new(None) }
     }
 
     /// Records every surface fitted.
     pub fn on() -> Self {
-        Trace { on: true, built: Mutex::new(Vec::new()) }
+        Trace { on: true, built: Mutex::new(Vec::new()), contest: Mutex::new(None) }
     }
 
     pub fn is_on(&self) -> bool {
@@ -264,6 +342,19 @@ impl Trace {
             let b = make();
             self.built.lock().unwrap_or_else(PoisonError::into_inner).push(b);
         }
+    }
+
+    /// Records the competition `make` describes, when on (`make` is not called when off).
+    pub(crate) fn record_contest(&self, make: impl FnOnce() -> Contest) {
+        if self.on {
+            let c = make();
+            *self.contest.lock().unwrap_or_else(PoisonError::into_inner) = Some(c);
+        }
+    }
+
+    /// The competition recorded, taken out (None when off, or when none ran).
+    pub fn take_contest(&self) -> Option<Contest> {
+        self.contest.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
     /// Everything recorded, in order.
