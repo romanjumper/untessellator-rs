@@ -518,12 +518,15 @@ function sidePanel(shown) {
 }
 for (const b of modeButtons) b.addEventListener('click', () => {
   // out of an experiment's view first: back to the mode's
+  // the debugger: its view at the decision selected
+  if (lab.view === 'debug' && lab.setView) { sidePanel(true); pressMode(b.dataset.mode); lab.setView(b.dataset.mode); return; }
   if (lab.view) { labClear(); sidePanel(true); setMode(b.dataset.mode); return; }
   if (b.dataset.mode === S.mode) { sidePanel($('side').hidden); return; }
   sidePanel(true);
   setMode(b.dataset.mode);
 });
 $('sideToggle').addEventListener('click', () => sidePanel($('side').hidden));
+const pressMode = (mode) => { for (const b of modeButtons) b.setAttribute('aria-pressed', String(b.dataset.mode === mode)); };
 function setMode(mode) {
   S.mode = mode;
   for (const b of modeButtons) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
@@ -666,6 +669,8 @@ function labClear() {
   $('labClear').disabled = true;
   $('side').classList.remove('lab-on');
   $('labPanel').hidden = true;
+  // the views the debugger opened go with it when nothing is painted
+  for (const b of modeButtons) b.disabled = b.dataset.mode !== 'mesh' && !S.meshes.length;
   setMode(S.mode);
 }
 // a new file: no experiment's view left from the last
@@ -714,7 +719,11 @@ $('labDebug').addEventListener('click', async () => {
   $('labDebug').disabled = true;
   try {
     const { start } = await import('./debugger.js');
-    await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, stage: $('drop') });
+    // the mode bar's views, each at the decision selected (Groups when the Mesh is shown)
+    const view = S.mode === 'mesh' ? 'group' : S.mode;
+    const views = { typeColor, VERDICTS, heatAt, HEAT, HEAT_STOPS, NO_SURFACE };
+    const opened = () => { for (const b of modeButtons) b.disabled = false; pressMode(view); };
+    await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, stage: $('drop') });
     lab.view = 'debug';
   } catch (err) { labStatus(`Debugger failed: ${err.message ?? err}`, 'error'); }
   $('labDebug').disabled = false;

@@ -5,8 +5,9 @@
 // every so many events, which gives the timeline its times (the index runs at nearly the painting's own speed). Then the
 // decisions in full from the first up to a chunk's worth; stepping or jumping past them records further (the painting
 // is deterministic: the same decision has the same number on every run). Each decision moves a state (each facet's
-// region, the region explored and its border, the regions' clouds); snapshots of it every KEY events make stepping back
-// and jumping quick.
+// region, the region explored and its border, the regions' clouds and surfaces); snapshots of it every KEY events make
+// stepping back and jumping quick. The mode bar's views (Mesh, Groups, Type, Fit, Deviation, Face distance) show the
+// state at the decision selected: each region's facets, its kind and its surface as they are then.
 
 const REC = 40; // bytes an event
 const NONE = 0xffffffff;
@@ -74,6 +75,8 @@ export async function start(ctx) {
 
   // ── the mesh, coloured by the state ─────────────────────────────────────────
   if (!labMesh(null, 'Debugger')) return;
+  lab.view = 'debug';
+  ctx.opened();
   const mesh = labRoot.children.find((o) => o.isMesh);
   const geo = mesh.geometry;
   const n = geo.getAttribute('position').count / 3;
@@ -86,22 +89,39 @@ export async function start(ctx) {
     (pos.getZ(3 * f) + pos.getZ(3 * f + 1) + pos.getZ(3 * f + 2)) / 3);
 
   // the state the decisions move
-  const fresh = () => ({ owner: new Int32Array(n).fill(-1), aside: new Uint8Array(n), reached: new Int32Array(n).fill(-1), clouds: new Map(), explore: null, stages: [] });
+  // regions by key: a region of the fill by its number, the k-th facets set aside by -(k + 1); `surf` each one's surface
+  // now ({ kind, p: its numbers, on: the distance its corners are on it within }), `size` its facets
+  const fresh = () => ({ owner: new Int32Array(n).fill(-1), aside: new Uint8Array(n), asideOf: new Int32Array(n).fill(-1), asides: 0, reached: new Int32Array(n).fill(-1), clouds: new Map(), explore: null, stages: [], surf: new Map(), size: new Map() });
   let st = fresh();
   let at = 0; // the next event to apply (rec.ev index): the state is after rec.ev[at - 1]
   const keys = []; // [index, state], every KEY events
   const list = (b, c) => rec.lists.subarray(b, b + c);
+  const grow = (r, k) => { if (r >= 0) st.size.set(r, (st.size.get(r) ?? 0) + k); };
+  // a surface's nine numbers (web/wasm/src/debug.rs: its eight, then `on`), at `at` in the lists
+  const numbersAt = (at) => { const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), p = new Float64Array(9); for (let i = 0; i < 9; i++) p[i] = dv.getFloat64(4 * (at + 2 * i), true); return p; };
   const cloudOf = (r) => { if (!st.clouds.has(r)) st.clouds.set(r, new Set()); return st.clouds.get(r); };
   function apply(e) {
     switch (e.code) {
       case C.stage: if (e.sub) st.stages = [...st.stages, `${rec.strings[e.a]} ${rec.strings[e.b]}`]; else st.stages = st.stages.slice(0, -1); break;
-      case C.set_aside: for (const f of list(e.b, e.c)) st.aside[f] = 1; return true;
-      case C.fill_begun: st.owner.fill(-1); st.reached.fill(-1); st.clouds = new Map(); st.explore = null; return true;
-      case C.region_added: for (const f of list(e.b, e.c)) st.owner[f] = e.a; return true;
+      case C.set_aside: { const k = st.asides++; for (const f of list(e.b, e.c)) { st.aside[f] = 1; st.asideOf[f] = k; } st.size.set(-(k + 1), e.c); return true; }
+      case C.fill_begun:
+        st.owner.fill(-1); st.reached.fill(-1); st.clouds = new Map(); st.explore = null;
+        for (const m of [st.surf, st.size]) for (const k of [...m.keys()]) if (k >= 0) m.delete(k);
+        return true;
+      case C.region_added: for (const f of list(e.b, e.c)) st.owner[f] = e.a; grow(e.a, e.c); return true;
       case C.reached: st.reached[e.b] = e.a; break;
-      case C.given: st.owner[e.b] = e.a; st.reached[e.b] = -1; break;
-      case C.released: st.owner[e.b] = -1; break;
-      case C.merged: for (let f = 0; f < n; f++) if (st.owner[f] === e.a) st.owner[f] = e.b; st.clouds.delete(e.a); return true;
+      case C.given: grow(st.owner[e.b], -1); st.owner[e.b] = e.a; grow(e.a, 1); st.reached[e.b] = -1; break;
+      case C.released: grow(st.owner[e.b], -1); st.owner[e.b] = -1; break;
+      case C.merged:
+        for (let f = 0; f < n; f++) if (st.owner[f] === e.a) st.owner[f] = e.b;
+        grow(e.b, st.size.get(e.a) ?? 0); st.size.delete(e.a); st.surf.delete(e.a); st.clouds.delete(e.a);
+        return true;
+      case C.surfaced: {
+        const p = numbersAt(e.b), kind = K[e.sub];
+        st.surf.set(e.a === NONE ? -st.asides : e.a, { kind, p, on: p[8], cos: Math.cos(p[6]), sin: Math.sin(p[6]) });
+        // the colours of its facets change in the views that show the surface
+        return view !== 'mesh' && view !== 'group';
+      }
       case C.cloud: {
         const c = cloudOf(e.a === NONE ? -1 : e.a);
         if (e.sub === 0) c.add(e.b); else if (e.sub === 1) { c.delete(e.c); c.add(e.b); } else c.delete(e.b);
@@ -116,7 +136,7 @@ export async function start(ctx) {
     }
     return false;
   }
-  const cloneOf = (s) => ({ owner: s.owner.slice(), aside: s.aside.slice(), reached: s.reached.slice(), clouds: new Map([...s.clouds].map(([k, v]) => [k, new Set(v)])), explore: s.explore && { seed: s.explore.seed, facets: new Set(s.explore.facets), border: new Set(s.explore.border) }, stages: s.stages });
+  const cloneOf = (s) => ({ owner: s.owner.slice(), aside: s.aside.slice(), asideOf: s.asideOf.slice(), asides: s.asides, surf: new Map(s.surf), size: new Map(s.size), reached: s.reached.slice(), clouds: new Map([...s.clouds].map(([k, v]) => [k, new Set(v)])), explore: s.explore && { seed: s.explore.seed, facets: new Set(s.explore.facets), border: new Set(s.explore.border) }, stages: s.stages });
   // the state after the first `i` events: from the snapshot at or before, then forward
   function goTo(i) {
     i = Math.max(0, Math.min(i, rec.ev.length));
@@ -135,25 +155,131 @@ export async function start(ctx) {
     return apply(e);
   }
 
-  // colours
+  // ── the views ───────────────────────────────────────────────────────────────
+  // as the mode bar's on a painting: Mesh (the facets grey; those set aside slate), Groups (a colour each region),
+  // Type (its kind), Fit (its farthest corner from its surface against its bars), Deviation (each corner's distance from
+  // its region's surface, by the diagonal), Face distance (at each facet's corners and edge midpoints, in mm). The
+  // decision's facets, the region explored and the borders over them all.
+  const { typeColor, VERDICTS, heatAt, HEAT, HEAT_STOPS, NO_SURFACE } = ctx.views;
+  let view = ctx.view;
+  geo.computeBoundingBox();
+  const diag = geo.boundingBox.getSize(new THREE.Vector3()).length() || 1;
   const COL = { aside: new THREE.Color(0x8fa3b8), explore: new THREE.Color(0xff9f1c), border: new THREE.Color(0xffe08a), reached: new THREE.Color(0xfff4c2), now: new THREE.Color(0xff00d4), from: new THREE.Color(0x00d0ff) };
   const regionColor = new Map();
   const colorOfRegion = (r) => { if (!regionColor.has(r)) regionColor.set(r, planeColor(r)); return regionColor.get(r); };
+  const TYPE = Object.fromEntries([...K, 'unpainted'].map((k) => [k, typeColor(k)]));
+  const VERDICT = Object.fromEntries(Object.entries(VERDICTS).map(([k, [c]]) => [k, new THREE.Color(c)]));
   let hl = []; // the facets highlighted now
+  let verdict = new Map(); // Fit: each region's verdict, from the last full repaint
   const cur = () => (at > 0 ? rec.ev[at - 1] : null);
-  function colorOf(f) {
-    const e = cur();
-    if (e && hl.length && f === hl[0]) return COL.now;
-    if (e && hl.length > 1 && f === hl[1]) return COL.from;
-    if (st.explore?.facets.has(f)) return COL.explore;
-    if (st.explore?.border.has(f)) return COL.border;
-    if (st.owner[f] >= 0) return colorOfRegion(st.owner[f]);
-    if (st.reached[f] >= 0) return COL.reached;
-    if (st.aside[f]) return COL.aside;
-    return PREVIEW;
+  // facet f's region's key (null: none)
+  const keyOf = (f) => (st.owner[f] >= 0 ? st.owner[f] : st.aside[f] ? -(st.asideOf[f] + 1) : null);
+  // the signed distance of (x, y, z) from surface s (surface.rs's Surface::distance)
+  function dist(s, x, y, z) {
+    const p = s.p;
+    switch (s.kind) {
+      case 'plane': return (x - p[0]) * p[3] + (y - p[1]) * p[4] + (z - p[2]) * p[5];
+      case 'sphere': return Math.hypot(x - p[0], y - p[1], z - p[2]) - p[3];
+      default: {
+        const dx = x - p[3], dy = y - p[4], dz = z - p[5], t = dx * p[0] + dy * p[1] + dz * p[2];
+        const rx = dx - t * p[0], ry = dy - t * p[1], rz = dz - t * p[2], r = Math.hypot(rx, ry, rz);
+        if (s.kind === 'cylinder') return r - p[6];
+        if (s.kind === 'cone') return r * s.cos - t * s.sin;
+        // a torus: from the point of its spine circle nearest
+        if (r < 1e-12) return Math.hypot(t, p[6]) - p[7];
+        return Math.hypot(dx - (p[6] * rx) / r, dy - (p[6] * ry) / r, dz - (p[6] * rz) / r) - p[7];
+      }
+    }
   }
-  function paint(f) { const c = colorOf(f); for (let k = 0; k < 3; k++) colors.setXYZ(3 * f + k, c.r, c.g, c.b); }
-  function repaintAll() { hl = highlightOf(cur()); for (let f = 0; f < n; f++) paint(f); colors.needsUpdate = true; showNow(); }
+  const corner = (f, k) => [pos.getX(3 * f + k), pos.getY(3 * f + k), pos.getZ(3 * f + k)];
+  // the farthest of a facet's corners from s
+  const farthest = (f, s) => { let d = 0; for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(dist(s, ...corner(f, k)))); return d; };
+  // the verdict of a region whose farthest corner is `worst` off (measurements.rs's Verdict::of: on within its bar, doubtful
+  // within twice it or DOUBT_DEV of the diagonal)
+  const verdictOf = (worst, s) => (worst <= s.on ? 'on' : worst <= Math.max(1e-3 * diag, 2 * s.on) ? 'maybe' : 'off');
+  function judge() {
+    const worst = new Map();
+    for (let f = 0; f < n; f++) {
+      const k = keyOf(f), s = k === null ? null : st.surf.get(k);
+      if (s) worst.set(k, Math.max(worst.get(k) ?? 0, farthest(f, s)));
+    }
+    verdict = new Map([...worst].map(([k, w]) => [k, verdictOf(w, st.surf.get(k))]));
+  }
+  // Face distance: each facet split in four, its colours apart (made when first shown)
+  let faceGeo = null, faceColors = null;
+  function faceGeometry() {
+    if (faceGeo) return faceGeo;
+    const P = new Float32Array(n * 36), v = (f, k) => new THREE.Vector3().fromBufferAttribute(pos, 3 * f + k);
+    let w = 0;
+    const put = (q) => { q.toArray(P, w); w += 3; };
+    for (let f = 0; f < n; f++) {
+      const a = v(f, 0), b = v(f, 1), c = v(f, 2), ab = a.clone().lerp(b, 0.5), bc = b.clone().lerp(c, 0.5), ca = c.clone().lerp(a, 0.5);
+      for (const q of [a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca]) put(q);
+    }
+    faceGeo = new THREE.BufferGeometry();
+    faceGeo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+    faceColors = new THREE.BufferAttribute(new Float32Array(n * 36), 3);
+    faceGeo.setAttribute('color', faceColors);
+    faceGeo.computeVertexNormals();
+    return faceGeo;
+  }
+  const tmp = new THREE.Color();
+  function flat(f, c) {
+    if (view === 'face') for (let k = 0; k < 12; k++) faceColors.setXYZ(12 * f + k, c.r, c.g, c.b);
+    else for (let k = 0; k < 3; k++) colors.setXYZ(3 * f + k, c.r, c.g, c.b);
+  }
+  function paint(f) {
+    const e = cur();
+    if (e && hl.length && f === hl[0]) return flat(f, COL.now);
+    if (e && hl.length > 1 && f === hl[1]) return flat(f, COL.from);
+    if (st.explore?.facets.has(f)) return flat(f, COL.explore);
+    if (st.explore?.border.has(f)) return flat(f, COL.border);
+    if (st.owner[f] < 0 && st.reached[f] >= 0) return flat(f, COL.reached);
+    const k = keyOf(f), s = k === null ? null : st.surf.get(k);
+    switch (view) {
+      case 'mesh': return flat(f, st.owner[f] < 0 && st.aside[f] ? COL.aside : PREVIEW);
+      case 'group': return flat(f, k === null ? PREVIEW : colorOfRegion(k));
+      case 'type': return flat(f, s ? TYPE[s.kind] : TYPE.unpainted);
+      case 'fit': return flat(f, VERDICT[(k !== null && verdict.get(k)) || 'none']);
+      case 'deviation': {
+        if (!s) return flat(f, NO_SURFACE);
+        for (let c = 0; c < 3; c++) {
+          const d = Math.abs(dist(s, ...corner(f, c)));
+          heatAt(d > 0 ? Math.max(-12, Math.log10(d / diag)) : -12, HEAT.deviation, tmp);
+          colors.setXYZ(3 * f + c, tmp.r, tmp.g, tmp.b);
+        }
+        return;
+      }
+      case 'face': {
+        if (!s) return flat(f, NO_SURFACE);
+        const [a, b, c] = [0, 1, 2].map((q) => corner(f, q));
+        const mid = (u, v) => [(u[0] + v[0]) / 2, (u[1] + v[1]) / 2, (u[2] + v[2]) / 2];
+        const at = [a, mid(a, b), mid(c, a), mid(a, b), b, mid(b, c), mid(c, a), mid(b, c), c, mid(a, b), mid(b, c), mid(c, a)];
+        for (let q = 0; q < 12; q++) {
+          heatAt(Math.log10(Math.max(Math.abs(dist(s, ...at[q])), 1e-30)), HEAT.face, tmp);
+          faceColors.setXYZ(12 * f + q, tmp.r, tmp.g, tmp.b);
+        }
+        return;
+      }
+      default: return flat(f, PREVIEW);
+    }
+  }
+  const touchColors = () => { if (view === 'face') faceColors.needsUpdate = true; else colors.needsUpdate = true; };
+  function repaintAll() {
+    hl = highlightOf(cur());
+    if (view === 'fit') judge();
+    for (let f = 0; f < n; f++) paint(f);
+    touchColors();
+    showNow();
+  }
+  // the view `v` chosen (the mode bar's)
+  function setView(v) {
+    view = v;
+    mesh.geometry = view === 'face' ? faceGeometry() : geo;
+    repaintAll();
+  }
+  lab.setView = setView;
+  if (view === 'face') mesh.geometry = faceGeometry();
   const facetEvent = (e) => e && [C.reached, C.not_reached, C.given, C.released, C.cloud, C.explore_joined, C.explore_reached, C.explore_refused, C.explore_begun, C.explore_ended].includes(e.code);
   function highlightOf(e) {
     if (!facetEvent(e)) return [];
@@ -211,6 +337,7 @@ export async function start(ctx) {
       case C.explore_ended: return `Exploring from facet ${e.b} ends: a ${K[e.sub]} on ${e.a} of the ${e.c} facets it grew over.`;
       case C.phase: return `${e.sub ? 'Begins' : 'Ends'}: ${s[e.a]}.`;
       case C.fitted: return `A ${K[e.sub]} fitted on ${e.a} facets: ${s[e.b]}; ${ms(e.y)}.`;
+      case C.surfaced: return `${e.a === NONE ? 'The facets set aside' : `Region ${e.a}`}: on a ${K[e.sub]} now, within ${numbersAt(e.b)[8].toPrecision(3)}.`;
       case C.tried: return `${e.sub ? '✓' : '✗'} ${s[e.c]}: region ${e.a}${e.b !== NONE ? ` with region ${e.b}` : ''} (${Math.round(e.x)} ${s[e.c] === 'overfill' ? 'facets claimed' : 'facets'}): ${s[e.d]}; ${ms(e.y)}.`;
       default: return `event ${info.codes[e.code] ?? e.code}`;
     }
@@ -243,12 +370,35 @@ export async function start(ctx) {
       <span class="sw" style="background:#00d0ff"></span>beside it
       <span class="sw" style="background:#ff9f1c"></span>explored
       <span class="sw" style="background:#ffe08a"></span>its border
-      <span class="sw" style="background:#fff4c2"></span>on a region's border
-      <span class="sw" style="background:#8fa3b8"></span>set aside; a colour each region; ● the cloud
-    </div>`);
+      <span class="sw" style="background:#fff4c2"></span>on a region's border; ● the cloud
+    </div>
+    <div id="dbgLegend" class="dbg-legend"></div>`);
+  // the view's key, at the decision selected
+  function legend() {
+    const sw = (c) => `<span class="sw" style="background:${typeof c === 'string' ? c : '#' + c.getHexString(THREE.SRGBColorSpace)}"></span>`;
+    const live = [...st.size].filter(([, m]) => m > 0).map(([k]) => k);
+    const ramp = (from, unit, what) => `<div class="small">${what}</div><div class="ramp" style="background:linear-gradient(90deg,${HEAT_STOPS.join(',')})"></div>
+      <div class="ramp-labels">${HEAT_STOPS.map((_, i) => `<span>1e${from + i}${unit}</span>`).join('')}</div>
+      <div class="key">${sw(NO_SURFACE)}<span>No surface</span><span></span></div>`;
+    const tally = (of) => { const m = {}; for (const k of live) { const t = of(k); m[t] = (m[t] ?? 0) + 1; } return m; };
+    let html = '';
+    if (view === 'mesh') html = `<div class="small">${sw(COL.aside)} set aside before the game</div>`;
+    else if (view === 'group') html = `<div class="small">${live.length} regions now, each in a colour of its own.</div>`;
+    else if (view === 'type') {
+      const m = tally((k) => st.surf.get(k)?.kind ?? 'unpainted');
+      html = `<div class="key">${[...K, 'unpainted'].map((t) => `${sw(TYPE[t])}<span>${t}</span><span>${m[t] ?? 0}</span>`).join('')}</div>`;
+    } else if (view === 'fit') {
+      const m = tally((k) => verdict.get(k) ?? 'none');
+      html = `<div class="small">Each region now by its farthest corner from its surface now (on: within its tolerance; doubtful: within twice it, or 1e-3 of the diagonal).</div>
+        <div class="key">${Object.entries(VERDICTS).map(([k, [c, label]]) => `${sw(c)}<span>${label}</span><span>${m[k] ?? 0} regions</span>`).join('')}</div>`;
+    } else if (view === 'deviation') html = ramp(HEAT.deviation, '', "Each corner's distance from its region's surface now, by the part's diagonal");
+    else if (view === 'face') html = ramp(HEAT.face, ' mm', "Distance from its region's surface now at each facet's corners and edge midpoints, in mm");
+    $('dbgLegend').innerHTML = html;
+  }
   function showNow() {
     const e = cur();
     $('dbgSay').textContent = say(e);
+    legend();
     $('dbgWhere').textContent = e ? `decision ${e.seq.toLocaleString()} of ${count.toLocaleString()} · ${timeOf(e.seq).toFixed(4)} s · ${st.stages.join(' › ') || 'between stages'}` : `${count.toLocaleString()} decisions in all`;
     showCloud(e);
     // the decision selected kept in view: the view follows it when it leaves
@@ -272,12 +422,13 @@ export async function start(ctx) {
       if (e && facetEvent(e)) { touched.add(e.b); if (e.code !== C.given) touched.add(e.c); }
     }
     hl = highlightOf(cur());
-    if (all) repaintAll();
-    else { for (const f of touched) if (f >= 0 && f < n) paint(f); for (const f of hl) paint(f); colors.needsUpdate = true; showNow(); }
+    // Fit: a facet joining or leaving a region may change its verdict, all its facets' colour
+    if (all || (view === 'fit' && k > 0)) repaintAll();
+    else { for (const f of touched) if (f >= 0 && f < n) paint(f); for (const f of hl) paint(f); touchColors(); showNow(); }
     return true;
   }
   const filters = () => ({ facet: $('dbgFacet').value === '' ? null : +$('dbgFacet').value, region: $('dbgRegion').value === '' ? null : +$('dbgRegion').value });
-  const about = (e, { facet, region }) => (facet === null || (facetEvent(e) && (e.b === facet || e.c === facet))) && (region === null || ([C.reached, C.not_reached, C.given, C.released, C.refit, C.cloud, C.cloud_set, C.region_added].includes(e.code) && e.a === region) || ((e.code === C.merged || e.code === C.tried) && (e.a === region || e.b === region)));
+  const about = (e, { facet, region }) => (facet === null || (facetEvent(e) && (e.b === facet || e.c === facet))) && (region === null || ([C.reached, C.not_reached, C.given, C.released, C.refit, C.cloud, C.cloud_set, C.region_added, C.surfaced].includes(e.code) && e.a === region) || ((e.code === C.merged || e.code === C.tried) && (e.a === region || e.b === region)));
   async function next() {
     const kind = +$('dbgKind').value, f = filters();
     for (;;) {
@@ -331,7 +482,7 @@ export async function start(ctx) {
     ray.setFromCamera(ptr, camera);
     const hit = ray.intersectObject(mesh, false)[0];
     if (!hit) return;
-    const f = hit.faceIndex;
+    const f = view === 'face' ? Math.floor(hit.faceIndex / 4) : hit.faceIndex;
     $('dbgFacet').value = f;
     const mine = [];
     for (let i = 0; i < rec.ev.length && mine.length < 200; i++) { const x = rec.ev[i]; if (facetEvent(x) && (x.b === f || x.c === f)) mine.push(i); }
@@ -616,6 +767,7 @@ export async function start(ctx) {
       case C.region_added: case C.refit: case C.cloud_set: return regionFacets(e.a);
       case C.merged: return regionFacets(e.b);
       case C.tried: return [...regionFacets(e.a), ...(e.b !== NONE ? regionFacets(e.b) : [])];
+      case C.surfaced: return e.a === NONE ? [] : regionFacets(e.a);
       case C.set_aside: return [...list(e.b, e.c)];
       case C.explore_begun: case C.explore_ended: { const f = explored(); return f.length ? f : [e.b]; }
       case C.explore_joined: case C.explore_fit: case C.explore_verdict: case C.fitted: return explored();
@@ -681,6 +833,8 @@ export async function start(ctx) {
     renderer.domElement.removeEventListener('pointerdown', onDown);
     renderer.domElement.removeEventListener('pointerup', onUp);
     lab.cleanup = null;
+    lab.setView = null;
+    faceGeo?.dispose();
   };
   if (!(await load(Math.min(count, CHUNK)))) return;
   goTo(0);

@@ -1,5 +1,5 @@
 //! The painting's decisions recorded step by step (untessellator-core's steps.rs; the `steps` feature) tell every
-//! change of a facet's region: played back, they give each region exactly the facets the painting gave it. Only with
+//! change of a facet's region: played back, they give each region exactly the facets and the surface the painting gave it. Only with
 //! the feature (ci/check.sh runs it so).
 #![cfg(feature = "steps")]
 
@@ -9,6 +9,7 @@ use untessellator_core::mesh::Mesh;
 use untessellator_core::pipeline::{Options, untessellate};
 use untessellator_core::scaffold::Trace;
 use untessellator_core::steps::{Event, Steps, Window, owners};
+use untessellator_core::surface::Surface;
 use untessellator_core::watch::{Progress, Watch};
 
 fn played_back(part: &str) -> std::collections::BTreeMap<&'static str, usize> {
@@ -43,6 +44,46 @@ fn played_back(part: &str) -> std::collections::BTreeMap<&'static str, usize> {
     told.extend(by.into_iter().filter(|f| !f.is_empty()));
     let painted: BTreeSet<Vec<usize>> = done.regions.iter().map(|v| v.support.clone()).collect();
     assert_eq!(told, painted, "{part}: the regions played back from the events");
+    // and their surfaces: the last told of each (the set-aside ones in order, the fill's from its last start)
+    let mut aside: Vec<(Vec<usize>, Option<Surface>)> = Vec::new();
+    let mut fill: Vec<Option<Surface>> = Vec::new();
+    let from = recorded.events.iter().rposition(|(_, e)| matches!(e, Event::FillBegun)).map_or(0, |i| i + 1);
+    for (k, (_, e)) in recorded.events.iter().enumerate() {
+        match e {
+            Event::SetAside { facets, .. } => {
+                let mut f = facets.clone();
+                f.sort_unstable();
+                aside.push((f, None));
+            }
+            Event::Surfaced { region: None, surface, .. } => {
+                if let Some(a) = aside.last_mut() {
+                    a.1 = Some(*surface);
+                }
+            }
+            Event::Surfaced { region: Some(r), surface, .. } if k >= from => {
+                if fill.len() <= *r {
+                    fill.resize(*r + 1, None);
+                }
+                fill[*r] = Some(*surface);
+            }
+            _ => {}
+        }
+    }
+    let mut surfaces: std::collections::BTreeMap<Vec<usize>, Option<Surface>> = aside.into_iter().collect();
+    let mut on: Vec<Vec<usize>> = vec![Vec::new(); fill.len().max(regions)];
+    for (t, &o) in owner.iter().enumerate() {
+        if o != usize::MAX {
+            on[o].push(t);
+        }
+    }
+    for (o, f) in on.into_iter().enumerate() {
+        if !f.is_empty() {
+            surfaces.insert(f, fill.get(o).copied().flatten());
+        }
+    }
+    for v in &done.regions {
+        assert_eq!(surfaces.get(&v.support).copied().flatten(), Some(v.surface), "{part}: a region's surface played back");
+    }
     // the clock read along the way, the stages begun and ended in pairs
     assert!(!recorded.times.is_empty());
     let begun = recorded.events.iter().filter(|(_, e)| matches!(e, Event::Stage { begun: true, .. })).count();
@@ -75,6 +116,7 @@ fn played_back(part: &str) -> std::collections::BTreeMap<&'static str, usize> {
             "Phase" => "Phase",
             "Fitted" => "Fitted",
             "Tried" => "Tried",
+            "Surfaced" => "Surfaced",
             _ => "other",
         };
         *kinds.entry(name).or_insert(0) += 1;
@@ -120,6 +162,7 @@ fn the_events_played_back_give_every_region_its_facets() {
         "Phase",
         "Fitted",
         "Tried",
+        "Surfaced",
     ] {
         assert!(all.get(k).is_some_and(|&n| n > 0), "no {k} event");
     }

@@ -6,18 +6,19 @@
 //! - `steps_ptr`/`steps_len`: the events kept, 40 bytes each, little-endian: the sequence number (u64), the event's
 //!   code (u16, [`CODES`]), a small field (u16), four u32 (`a`, `b`, `c`, `d`) and two f32 (`x`, `y`), 4 bytes of
 //!   padding; each code's fields in [`encode`].
-//! - `step_lists_ptr`/`step_lists_len`: the facet lists some events name (u32 each), by offset and length.
+//! - `step_lists_ptr`/`step_lists_len`: the facet lists some events name (u32 each), by offset and length; and a
+//!   surface's numbers (`surfaced`: nine f64, each two u32 little-endian, low first).
 //! - `step_times_ptr`/`step_times_len`: the clock's readings, two f64 each: the sequence number and the seconds.
 //! - the info (JSON): the codes' names, the kinds', the reasons', the strings the events name by index (stages'
 //!   numbers and names, verdicts), how many events there were and whether the window was cut short.
 
 use super::{esc, page_clock, run_with_watch, state};
 use untessellator_core::steps::{CloudChange, Event, Given, Refused, Steps, Window};
-use untessellator_core::surface::Kind;
+use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::{Progress, Watch};
 
 /// The events' names by code.
-pub const CODES: [&str; 22] = [
+pub const CODES: [&str; 23] = [
     "stage",
     "set_aside",
     "fill_begun",
@@ -40,6 +41,7 @@ pub const CODES: [&str; 22] = [
     "phase",
     "fitted",
     "tried",
+    "surfaced",
 ];
 const KINDS: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
 const REFUSED: [&str; 6] = ["taken", "wall", "degenerate", "bend", "crease", "off"];
@@ -68,6 +70,19 @@ fn refused(r: Refused) -> (u16, u32, f32) {
         Refused::Bend(a) => (3, NONE, a as f32),
         Refused::Crease => (4, NONE, 0.0),
         Refused::Off(d) => (5, NONE, d as f32),
+    }
+}
+
+/// A surface's numbers, eight (the unused ones 0), by kind: a plane's origin and normal; a cylinder's axis, a point on
+/// it and its radius; a cone's axis, apex and half angle; a sphere's centre and radius; a torus's axis, centre, major
+/// and minor radii.
+fn numbers(s: &Surface) -> [f64; 8] {
+    match *s {
+        Surface::Plane { origin: o, normal: n } => [o[0], o[1], o[2], n[0], n[1], n[2], 0.0, 0.0],
+        Surface::Cylinder { axis: a, point: p, radius } => [a[0], a[1], a[2], p[0], p[1], p[2], radius, 0.0],
+        Surface::Cone { axis: a, apex: p, half_angle } => [a[0], a[1], a[2], p[0], p[1], p[2], half_angle, 0.0],
+        Surface::Sphere { center: c, radius } => [c[0], c[1], c[2], radius, 0.0, 0.0, 0.0, 0.0],
+        Surface::Torus { axis: a, center: c, major, minor } => [a[0], a[1], a[2], c[0], c[1], c[2], major, minor],
     }
 }
 
@@ -149,6 +164,16 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             *count as f32,
             *took as f32,
         ),
+        // sub: the kind, a: the region (none: the facets set aside last), b: its numbers' offset in the lists (the
+        // surface's eight, then `on`: nine f64)
+        Event::Surfaced { region, surface, on } => {
+            let at = n32(lists.len());
+            for x in numbers(surface).into_iter().chain([*on]) {
+                let bits = x.to_bits();
+                lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
+            }
+            Rec(22, kind(surface.kind()), region.map_or(NONE, n32), at, 0, 0, 0.0, 0.0)
+        }
         Event::ExploreBegun { seed } => Rec(11, 0, 0, n32(*seed), 0, 0, 0.0, 0.0),
         // a: the size, b: the facet
         Event::ExploreJoined { facet, size } => Rec(12, 0, n32(*size), n32(*facet), 0, 0, 0.0, 0.0),

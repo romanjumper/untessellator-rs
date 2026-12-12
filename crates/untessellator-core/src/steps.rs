@@ -20,7 +20,7 @@
     allow(dead_code, reason = "only the steps feature records; without it the types stay, the recording is compiled out")
 )]
 
-use super::surface::Kind;
+use super::surface::{Kind, Surface};
 use std::sync::{Mutex, PoisonError};
 
 /// Why a facet beside a region (or a region being explored) did not join it.
@@ -112,6 +112,10 @@ pub enum Event {
     /// An attempt (`what`: a merge of `region` with `other`, a region's simpler kind, ...) and its outcome: done or
     /// not (`ok`), `why`, on `count` facets, in `took` seconds (its fits inside it). Recorded as it ends.
     Tried { what: &'static str, region: usize, other: Option<usize>, ok: bool, why: &'static str, count: usize, took: f64 },
+    /// Region `region`'s surface (None: that of the facets set aside last) is `surface` now: as it joined, merged,
+    /// was fitted again or retyped. `on`: the distance its facets' corners are on it within (its tolerance, at least
+    /// the mesh's), in model units.
+    Surfaced { region: Option<usize>, surface: Surface, on: f64 },
 }
 
 impl Event {
@@ -157,7 +161,8 @@ impl Event {
             | Event::ExploreVerdict { .. }
             | Event::Phase { .. }
             | Event::Fitted { .. }
-            | Event::Tried { .. } => Vec::new(),
+            | Event::Tried { .. }
+            | Event::Surfaced { .. } => Vec::new(),
         }
     }
 }

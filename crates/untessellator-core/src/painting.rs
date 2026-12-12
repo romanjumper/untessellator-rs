@@ -186,6 +186,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     drop(planes);
     for v in watch.watched(&regions) {
         watch.record_coarse(|| Event::SetAside { kind: v.surface.kind(), facets: v.support.clone() });
+        surfaced(watch, None, v, mesh);
     }
     watch.hold(Holder::Sketch, 0)?;
     if rest.is_empty() {
@@ -1071,6 +1072,9 @@ impl Fill {
             }
         }
         watch.record_coarse(|| Event::RegionAdded { region: i, kind: self.regions[i].surface.kind(), facets: mine.clone() });
+        if let Some(v) = self.regions.get(i) {
+            surfaced(watch, Some(i), v, mesh);
+        }
         self.clouds.push(Cloud::build(mesh, &mine, watch));
         watch.record_step(|| Event::CloudSet { region: i, facets: self.clouds.last().map(|c| c.facets.clone()).unwrap_or_default() });
         self.members.push(mine.clone());
@@ -1120,6 +1124,7 @@ impl Fill {
         let from = match (surface, self.regions.get_mut(i)) {
             (Some(s), Some(v)) => {
                 v.surface = s;
+                surfaced(watch, Some(i), v, mesh);
                 self.facets(i, watch)
             }
             _ => theirs.to_vec(),
@@ -1236,6 +1241,7 @@ impl Fill {
             return;
         }
         self.regions[i].surface = fit.surface;
+        surfaced(watch, Some(i), &self.regions[i], mesh);
         self.refitted += 1;
         for &t in watch.watched(&support) {
             if mesh.adjacency[t].iter().any(|e| self.owner.get(e.neighbor) == Some(&usize::MAX)) {
@@ -1799,6 +1805,7 @@ impl Game {
             });
             if let Some(r) = self.fill.regions.get_mut(i) {
                 r.surface = s;
+                surfaced(watch, Some(i), r, mesh);
             }
             retyped += 1;
         }
@@ -1890,6 +1897,7 @@ impl Game {
                 });
                 if let Some(r) = self.fill.regions.get_mut(i) {
                     r.surface = s;
+                    surfaced(watch, Some(i), r, mesh);
                 }
                 self.retyped += 1;
                 far = unheld;
@@ -2570,6 +2578,12 @@ fn profile_seen(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool
 /// `kind` fitted on `tris` (fit::fit_region_as), none where the patch has fewer inner vertices than the kind needs
 /// (inner_corners) or its profile circle is not seen in them (profile_seen).
 /// A phase of a stage begun or ended, told to the recorder only (steps.rs).
+/// Region `region`'s surface (None: the facets set aside last), `v`'s, told to the recorder with the distance its
+/// corners are on it within (as the deviation's verdict measures: its tolerance, at least the mesh's).
+fn surfaced(watch: &Watch, region: Option<usize>, v: &Region, mesh: &Mesh) {
+    watch.record_step(|| Event::Surfaced { region, surface: v.surface, on: v.tol.max(mesh.exact()) });
+}
+
 fn phase(watch: &Watch, name: &'static str, begun: bool) {
     watch.record_coarse(|| Event::Phase { name, begun });
 }
