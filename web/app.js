@@ -357,6 +357,8 @@ async function finish(out) {
 }
 $('paint').addEventListener('click', async () => {
   if (!S.bytes) return;
+  // debug mode (the experimental bar shown): the debugger paints instead
+  if ($('labDebug').checked && !$('lab').hidden && !ONE) { debug(); return; }
   const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
   const tol = num('tol'), face = num('face');
   stopWorker();
@@ -729,10 +731,10 @@ $('labPlanes').addEventListener('click', async () => {
   if (out.error) { labStatus(`Planes (PD) failed: ${out.error}`, 'error'); return; }
   showPlanes(new Uint32Array(out.owner), out.info, out.secs);
 });
-// Debug: the painting decision by decision (debugger.js; served pages only: the debug module is not in the one-file page)
-$('labDebug').addEventListener('click', async () => {
-  if (!S.bytes || ONE) return;
-  $('labDebug').disabled = true;
+// Debug mode's Paint: the painting decision by decision (debugger.js; served pages only: the debug module is not in the
+// one-file page)
+async function debug() {
+  $('paint').disabled = true;
   try {
     const { start } = await import('./debugger.js');
     // the mode bar's views, each at the decision selected (Groups when the Mesh is shown)
@@ -742,8 +744,8 @@ $('labDebug').addEventListener('click', async () => {
     await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, cloudPoints, wideSegments, stage: $('drop') });
     lab.view = 'debug';
   } catch (err) { labStatus(`Debugger failed: ${err.message ?? err}`, 'error'); }
-  $('labDebug').disabled = false;
-});
+  $('paint').disabled = !S.bytes;
+}
 // a colour for plane `i`: hues apart by the golden angle
 const planeColor = (i) => new THREE.Color().setHSL((i * 0.618033988749895) % 1, 0.62, 0.55, THREE.SRGBColorSpace);
 // an experiment's view of the mesh: each facet coloured by its plane (`owner`; none: all grey), the mesh's edges as the

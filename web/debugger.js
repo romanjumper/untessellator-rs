@@ -918,8 +918,9 @@ export async function start(ctx) {
     lab.cloudsShown = null;
     faceGeo?.dispose();
   };
-  if (!(await load(Math.min(count, CHUNK)))) return;
-  goTo(0);
+  // the whole painting recorded (as far as it may be), the timeline at its end
+  if (!(await load(count))) return;
+  goTo(rec.ev.length);
 
   // the 40-byte records (web/wasm/src/debug.rs), decoded
   function decode(buffer) {

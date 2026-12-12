@@ -51,7 +51,7 @@
   <label class="lab-opt" title="Detect the planes (PD) first and add their outlines to the edges"><input type="checkbox" id="labWithPlanes" checked> with planes (PD)</label>
   <label class="lab-opt" title="The crease angle: two facets whose normals turn apart by this much or more crease the edge between them">≥ <input type="number" id="labAngle" value="30" min="0.1" max="180" step="any">°</label>
   <span class="lab-sep"></span>
-  <button id="labDebug" disabled title="Step-by-step debugger: the painting recorded decision by decision (the debug module, pkg/untessellator_web_debug.wasm: served pages only), played back on the mesh with a timeline">Debug</button>
+  <label class="lab-opt" title="Debug mode: Paint records the painting decision by decision (the debug module, pkg/untessellator_web_debug.wasm: served pages only) and plays it back on the mesh with a timeline, at its end"><input type="checkbox" id="labDebug" disabled> debug mode</label>
   <span class="lab-sep"></span>
   <button id="labClear" disabled title="Back to the view">Clear</button>
   <span id="labStatus" class="small"></span>
