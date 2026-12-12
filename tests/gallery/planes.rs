@@ -1,7 +1,7 @@
 //! The plane detection (PD: crates/untessellator-core/src/plane_detection.rs) against the planes of each part's
 //! original STEP, the gallery's and the private set's: each part's facets labelled with their STEP faces (as in
 //! main.rs), its planes detected alone (no painting) as the painting's first stage detects them (every facet but the
-//! degenerate, the likeness's default settings, at the tolerance the part was painted with), and its STEP planes found
+//! degenerate, the detection's default settings, at the tolerance the part was painted with), and its STEP planes found
 //! counted. A STEP plane is found when one detected plane holds FOUND_SHARE of its facets.
 //!
 //! Two runs, each writing its report into a git-tracked file (so a change shows in the diff):
@@ -18,8 +18,8 @@
 //! uncounted; a run fails only when a part cannot be read or labelled otherwise.
 
 use super::*;
+use untessellator::plane_detection::Settings as Likeness;
 use untessellator::plane_detection::planes;
-use untessellator::similarity::Settings as Likeness;
 use untessellator::watch::Watch;
 
 /// A STEP plane is found when one detected plane holds this share of its facets.

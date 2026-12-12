@@ -39,9 +39,10 @@ pub mod painting;
 mod par;
 pub mod pipeline;
 pub mod plane_detection;
+#[cfg(test)]
+mod plane_examples;
 pub mod potential_field;
 pub mod scaffold;
-pub mod similarity;
 pub mod sketch;
 pub mod steps;
 pub mod surface;

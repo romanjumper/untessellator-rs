@@ -94,12 +94,9 @@ pub struct Settings {
     pub face_floor: Option<f64>,
     /// The most rounds the tolerance game plays ([`TRIAL_ROUNDS`], [`calibrate`]; 0: none, the tolerances as given).
     pub tol_rounds: usize,
-    /// Whether the regions start from the facets' likeness (by default so; [`similar_regions`]): the planes among the
-    /// facets, and the fills of alike facets on the rest, each fitted as the simplest primitive that holds it, passed
-    /// straight to the reclaiming passes (no exploring fill, no tolerance game). Off: the regions explored and filled
-    /// (the first pass), after the tolerance game. On a remeshed mesh (similarity::remeshed), whose alike facets tell
-    /// no surface from another, the planes alone, then the tolerance game and the first pass as without it.
-    pub similarity: bool,
+    /// Whether the regions start from the planes among the facets (by default so; [`take_planes`]: plane detection),
+    /// each a plane region, before the first pass explores and fills the rest. Off: every region explored and filled.
+    pub planes: bool,
 }
 
 impl Settings {
@@ -120,7 +117,7 @@ pub const PASSES: usize = 8;
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { scaffold: false, passes: PASSES, face_tol: None, face_floor: None, tol_rounds: TRIAL_ROUNDS, similarity: true }
+        Settings { scaffold: false, passes: PASSES, face_tol: None, face_floor: None, tol_rounds: TRIAL_ROUNDS, planes: true }
     }
 }
 
@@ -251,7 +248,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
 
 /// The regions on `mesh` (see [`surfaces_within`]), `sketched` its sketch, with nothing set aside, stage by stage
 /// (each a step of the flow, pipeline.rs): the fillets the sketch read (4.2), the surfaces its profiles read (4.3), the
-/// first stage by the facets' likeness (4.4), then the game (4.5: [`Game::play`], each pass a step). Returns the
+/// planes among the facets left (4.4), then the game (4.5: [`Game::play`], each pass a step). Returns the
 /// regions and the work done, per facet.
 fn painted_on(
     mesh: &Mesh,
@@ -276,12 +273,12 @@ fn painted_on(
     // 4.3 The surfaces the profiles round the axes read, each fitted again about its axis
     watch.check()?;
     take_profiles(&mut taken, &sketched.profiles, &sketched.axes, bar, face_tol, trace, watch)?;
-    // 4.4 The first stage, by the facets' likeness: the planes (PD), then the fills of alike facets on the rest
+    // 4.4 The planes among the facets left (PD)
     watch.check()?;
-    let (first_pass, remeshed) = take_likeness(&mut taken, settings, face_tol, trace, watch)?;
+    take_planes(&mut taken, settings, trace, watch)?;
     watch.check()?;
-    // 4.5 The game: the regions above fill first; then (when the first stage did not start the passes) each facet no
-    // region has seeds a region by exploring (pass 1); then the passes overfill, merge and claim (4.5.<pass>)
+    // 4.5 The game: the regions above fill first; then each facet no region has seeds a region by exploring (pass 1);
+    // then the passes overfill, merge and claim (4.5.<pass>)
     let step = watch.begin("4.5", "the game");
     let Taken { regions, seeds, held, mut work, .. } = taken;
     drop(held);
@@ -291,7 +288,7 @@ fn painted_on(
         game.fill.add(v, seed, seed.len(), mesh, bar, watch);
     }
     drop(seeds);
-    work += game.play(mesh, &order, budget - work as f64, passes, first_pass || remeshed, watch);
+    work += game.play(mesh, &order, budget - work as f64, passes, watch);
     watch.check()?;
     let regions: Vec<Region> = watch.watched(game.fill.into_regions(mesh, watch)).filter(|v| !v.support.is_empty()).collect();
     for v in watch.watched(&regions) {
@@ -428,273 +425,38 @@ fn take_profiles(
     Ok(())
 }
 
-/// 4.4 The first stage, read from the facets' likeness ([`similar_regions`]): the planes, and the fills on the rest
-/// each on the simplest primitive holding it, on the facets no region above has (the planes alone on a remeshed mesh:
-/// its alike facets tell no surface from another, so the first pass explores). Returns whether the first pass is
-/// played (the first stage too little of the mesh, or off), and whether the mesh is remeshed.
-fn take_likeness(taken: &mut Taken, settings: &Settings, face_tol: FaceTol, trace: &Trace, watch: &Watch) -> Result<(bool, bool), Error> {
-    let step = watch.begin("4.4", "likeness");
+/// 4.4 The planes among the facets no region above has (plane detection: plane_detection::planes), each a plane
+/// region on its facets, its tolerance a little over their farthest corner; dropped when they cover less than
+/// PLANES_MIN_COVER of those facets (too little of the mesh to start from). Off (Settings::planes): none.
+fn take_planes(taken: &mut Taken, settings: &Settings, trace: &Trace, watch: &Watch) -> Result<(), Error> {
+    use super::plane_detection::{Settings as Detection, planes};
+    let step = watch.begin("4.4", "planes (PD)");
+    if !settings.planes {
+        step.done(|| "off".to_string());
+        return Ok(());
+    }
     let mesh = taken.mesh;
-    let remeshed = settings.similarity && super::similarity::remeshed(mesh, watch);
-    if remeshed {
-        watch.note(|| "remeshed (its facets near equilateral all over): the planes by likeness, then the first pass".to_string());
-    }
-    // the first pass (the fill, exploring), unless the first stage's regions start the passes
-    let mut first_pass = !settings.similarity || remeshed;
-    let mut said = if settings.similarity { String::new() } else { "off".to_string() };
-    if settings.similarity {
-        let free: Vec<usize> = watch.indices(mesh.count).filter(|&t| !taken.held[t] && !mesh.degenerate[t]).collect();
-        let (similar, fitted) = similar_regions(mesh, &free, face_tol, remeshed, trace, Some("4.4"), watch)?;
-        taken.work += fitted;
-        // too little of the mesh read by likeness to start the passes from: its regions dropped, the first pass played
-        let covered: usize = watch.watched(&similar).map(|(v, _)| v.support.len()).sum();
-        first_pass = (covered as f64) < LIKENESS_MIN_COVER * free.len() as f64;
-        if first_pass {
-            watch.note(|| {
-                format!(
-                    "first stage (likeness) covers {covered} of {} facets, under {LIKENESS_MIN_COVER}: its regions dropped, the first pass played",
-                    free.len()
-                )
-            });
-        }
-        said = format!(
-            "{} regions covering {covered} of {} facets{}{}",
-            similar.len(),
-            free.len(),
-            if remeshed { "; remeshed: the planes alone" } else { "" },
-            if first_pass { "; too few: dropped, the first pass played" } else { "" }
-        );
-        for (v, seed) in similar.into_iter().filter(|_| !first_pass) {
-            taken.seeds.push(seed);
-            let (surface, support, own, kept) = (v.surface, v.support, v.tol, v.kept);
-            taken.take(surface, support, own, kept, watch)?;
-        }
-    }
-    step.done(|| said);
-    Ok((first_pass, remeshed))
-}
-
-/// The most facets a fill of the first stage is fitted on (similar_regions): a larger one's surface is fitted on as
-/// many spread evenly over it (even_sample), and must hold every facet of it.
-pub const LIKENESS_FIT_SAMPLE: usize = 4096;
-
-/// At most `most` of `facets` (in order), evenly through them: every facet when they are that few, else one at each
-/// even step, the first and the last among them.
-fn even_sample(facets: &[usize], most: usize, watch: &Watch) -> Vec<usize> {
-    if facets.len() <= most || most < 2 {
-        return facets.to_vec();
-    }
-    let step = (facets.len() - 1) as f64 / (most - 1) as f64;
-    let mut out: Vec<usize> = watch.indices(most).filter_map(|i| facets.get((i as f64 * step).round() as usize).copied()).collect();
-    out.dedup();
-    out
-}
-
-/// The share of the facets left (no fillet's or profile's) the first stage's regions must cover for the passes to
-/// start from them (painted_on); under it they are dropped and the first pass plays.
-pub const LIKENESS_MIN_COVER: f64 = 0.1;
-
-/// The most facets a fill of alike facets may have and still be left to the passes, no region (similar_regions): too
-/// few to tell its surface from.
-pub const LIKENESS_FILL_LEFT: usize = 10;
-
-/// THE FIRST STAGE, from the facets' likeness (similarity): among `free` (facets of `mesh` no region has), the planes
-/// (plane_detection), each a plane region; then the fills of alike facets on the rest (similarity::pocket::paint_fitted:
-/// each fill, once grown by likeness, fitted and grown on its primitive before the next starts, as the viewer's game
-/// does), each fitted as the simplest kind (KINDS) that holds every facet of it (within SHORT_REACH x the mesh's tolerance, by
-/// `face_tol` too), its tolerance a little over its farthest corner; a fill of LIKENESS_FILL_LEFT facets or fewer, a strip
-/// (no facet inside it: a row of a faceted curve, a sliver along a crease), or one no kind holds,
-/// is left to the passes (the facets no region takes are seeded at each pass's end). With `planes_only`, the planes
-/// alone. Returns each region with its seed (its facets), and the facets fitted. Its two parts are told as steps
-/// `<steps>.1` (the planes) and `<steps>.2` (the fills) when `steps` names the step it is part of (none: untold, as
-/// the tolerance game's trials).
-///
-/// # Errors
-/// Error::Cancelled once `watch` says so; Error::Refused past its memory quota.
-pub fn similar_regions(
-    mesh: &Mesh,
-    free: &[usize],
-    face_tol: FaceTol,
-    planes_only: bool,
-    trace: &Trace,
-    steps: Option<&str>,
-    watch: &Watch,
-) -> Result<(Vec<(Region, Vec<usize>)>, usize), Error> {
-    use super::plane_detection::planes;
-    use super::similarity::{Settings as Likeness, pocket::paint_fitted};
-    let likeness = Likeness::default();
-    let tol = mesh.exact();
-    let reach = SHORT_REACH * tol;
-    // the planes (PD: plane_detection.rs)
-    let step = steps.map(|n| watch.begin(format!("{n}.1"), "planes (PD)"));
-    let flat = planes(mesh, free, &likeness, watch)?;
-    if let Some(step) = step {
-        step.done(|| format!("{} planes on {} facets", flat.len(), flat.iter().map(|p| p.facets.len()).sum::<usize>()));
-    }
-    // the fills of alike facets on the rest, each fitted as the simplest primitive holding it and grown on it as it goes
-    // (the walk fits each fill once grown by likeness and grows it on its surface before the next seed starts one)
-    let step = steps.map(|n| watch.begin(format!("{n}.2"), "fills of alike facets, grown on their primitives"));
-    let mut fitted = 0usize;
-    let fills = if planes_only {
-        Vec::new()
-    } else {
-        let fit = |facets: &[usize]| -> Option<Surface> {
-            // too few facets, or a strip (each on its outline), is fitted on nothing (see below)
-            if facets.len() <= LIKENESS_FILL_LEFT {
-                return None;
-            }
-            let mut support = facets.to_vec();
-            support.sort_unstable();
-            let inside = |t: usize| support.binary_search(&t).is_ok();
-            if watch.watched(&support).all(|&t| mesh.adjacency[t].len() < 3 || mesh.adjacency[t].iter().any(|e| !inside(e.neighbor))) {
-                return None;
-            }
-            let sample = even_sample(&support, LIKENESS_FIT_SAMPLE, watch);
-            KINDS.into_iter().find_map(|k| {
-                fitted += sample.len();
-                let fit = fit_freely(k, &sample, mesh, watch).filter(|f| !f.start_only)?;
-                holds_all_faces(&fit.surface, &support, mesh, reach, face_tol, watch).then_some(fit.surface)
-            })
-        };
-        let on = |s: &Surface, t: usize| holds_all_faces(s, &[t], mesh, reach, face_tol, watch);
-        paint_fitted(mesh, free, &flat, &likeness, fit, on, watch)?
-    };
-    watch.check()?;
-    let own = |support: &[usize], surface: &Surface| {
-        let far = watch.watched(support).map(|&u| corner_dist(u, mesh, surface)).fold(0.0, f64::max);
-        (WIDEN_MARGIN * far).clamp(tol, reach)
-    };
-    let mut out = Vec::new();
-    let (mut planes_taken, mut fills_taken, mut fills_left, mut singles, mut rows) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    // each facet's fill (usize::MAX for none), to tell a fill's outline
-    let mut fill_of = vec![usize::MAX; if planes_only { 0 } else { mesh.count }];
-    watch.hold(Holder::Regions, fill_of.len() * size_of::<usize>())?;
-    for (i, (f, _)) in watch.watched(fills.iter().enumerate()) {
-        for &t in watch.watched(&f.facets) {
-            if let Some(x) = fill_of.get_mut(t) {
-                *x = i;
-            }
-        }
-    }
-    for p in watch.watched(flat) {
+    let (tol, reach) = (mesh.exact(), SHORT_REACH * mesh.exact());
+    let free: Vec<usize> = watch.indices(mesh.count).filter(|&t| !taken.held[t] && !mesh.degenerate[t]).collect();
+    let flat = planes(mesh, &free, &Detection::default(), watch)?;
+    let covered: usize = watch.watched(&flat).map(|p| p.facets.len()).sum();
+    let dropped = (covered as f64) < PLANES_MIN_COVER * free.len() as f64;
+    let count = flat.len();
+    for p in watch.watched(flat).filter(|_| !dropped) {
         let mut support = p.facets;
         support.sort_unstable();
         let surface = Surface::Plane { origin: p.point, normal: p.normal };
-        let v = Region { surface, tol: own(&support, &surface), support: support.clone(), kept: true, cloud: Vec::new() };
-        trace.record(|| built(Step::Seeding, surface, &support, format!("plane by likeness, on its {} facets", support.len()), Outcome::Taken));
-        planes_taken += 1;
-        out.push((v, support));
+        let far = watch.watched(&support).map(|&u| corner_dist(u, mesh, &surface)).fold(0.0, f64::max);
+        trace.record(|| built(Step::Seeding, surface, &support, format!("plane (PD), on its {} facets", support.len()), Outcome::Taken));
+        taken.seeds.push(support.clone());
+        taken.take(surface, support, (WIDEN_MARGIN * far).clamp(tol, reach), true, watch)?;
     }
-    for (i, (f, grown_on)) in watch.watched(fills.into_iter().enumerate()) {
-        let mut support = f.facets;
-        // a fill of LIKENESS_FILL_LEFT facets or fewer is no region: its facets are left to the passes, claimed by a
-        // neighbour or seeded
-        if support.len() <= LIKENESS_FILL_LEFT {
-            singles += 1;
-            continue;
-        }
-        // a strip (no facet inside it: each on its outline) is no region: its corners on two lines or curves, which a
-        // simpler surface than its own holds (a torus's row on a cone, a sliver along a crease on a cylinder); left to
-        // the passes to grow across it
-        let strip =
-            watch.watched(&support).all(|&t| mesh.adjacency[t].len() < 3 || mesh.adjacency[t].iter().any(|e| fill_of.get(e.neighbor) != Some(&i)));
-        if strip {
-            rows += 1;
-            continue;
-        }
-        support.sort_unstable();
-        // the surface the walk fitted it on and grew it on (a fill fits nothing when the walk's fit failed on these
-        // same facets: fitted once, there); held whole, as fitted
-        let held = grown_on.filter(|s| holds_all_faces(s, &support, mesh, reach, face_tol, watch));
-        let Some(surface) = held else {
-            fills_left += 1;
-            continue;
-        };
-        let v = Region { surface, tol: own(&support, &surface), support: support.clone(), kept: false, cloud: Vec::new() };
-        trace.record(|| {
-            built(
-                Step::Seeding,
-                surface,
-                &support,
-                format!("{} fitted on a fill by likeness, its {} facets", surface.kind().name(), support.len()),
-                Outcome::Taken,
-            )
-        });
-        fills_taken += 1;
-        out.push((v, support));
-    }
-    let said = || {
-        format!(
-            "{planes_taken} planes, {fills_taken} fills on a primitive, {fills_left} on none, {rows} strips (no facet inside) and {singles} of {LIKENESS_FILL_LEFT} facets or fewer (left to the passes)"
-        )
-    };
-    match step {
-        Some(step) => step.done(said),
-        None => watch.note(|| format!("first stage (likeness): {}", said())),
-    }
-    watch.check()?;
-    Ok((out, fitted))
+    step.done(|| format!("{count} planes covering {covered} of {} facets{}", free.len(), if dropped { "; too few: dropped" } else { "" }));
+    Ok(())
 }
 
-/// How many of the first stage's regions, the largest, the tolerances are read from (likeness_tolerances).
-pub const LIKENESS_TOL_REGIONS: usize = 10;
-/// The point tolerance is set to this many times the deviation the first stage's regions needed (likeness_tolerances).
-pub const LIKENESS_TOL_MARGIN: f64 = 1.5;
-/// The face tolerance's floor is set to this many times the face distance they needed (likeness_tolerances).
-pub const LIKENESS_FACE_MARGIN: f64 = 1.2;
-
-/// The P95 of `values` past their outliers (those over Q3 + 1.5 x IQR, the quartiles by rank), None for none.
-fn p95_iqr(values: &mut [f64]) -> Option<f64> {
-    values.sort_unstable_by(f64::total_cmp);
-    let at = |v: &[f64], q: f64| v.get(((v.len().saturating_sub(1)) as f64 * q).round() as usize).copied();
-    let (q1, q3) = (at(values, 0.25)?, at(values, 0.75)?);
-    let fence = q3 + 1.5 * (q3 - q1);
-    let kept = values.partition_point(|&x| x <= fence);
-    at(&values[..kept], 0.95)
-}
-
-/// THE TOLERANCES BY LIKENESS, before the painting (calibrate, with the first stage): the first stage's regions read
-/// on the whole mesh (similar_regions: its planes, and its fills on a primitive), of them the LIKENESS_TOL_REGIONS
-/// largest by their facets, each one's farthest corner from its
-/// surface and farthest face distance (the tolerances it needed); the point tolerance (the mesh's, when `point`) set to
-/// LIKENESS_TOL_MARGIN x the P95 of the first past their outliers (p95_iqr), within PREFLIGHT_DEV and MAX_TOL x the
-/// diagonal, and the face tolerance's floor (Settings::face_floor, unless the caller set a face tolerance) to
-/// LIKENESS_FACE_MARGIN x that of the second, at least the point tolerance. Returns 1 when either changed, 0 when no region was read.
-///
-/// # Errors
-/// Error::Cancelled once `watch` says so; Error::Refused past its memory quota.
-fn likeness_tolerances(mesh: &mut Mesh, point: bool, settings: &mut Settings, watch: &Watch) -> Result<usize, Error> {
-    let free: Vec<usize> = watch.indices(mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
-    let (all, _) = similar_regions(mesh, &free, settings.face_tol(), false, &Trace::off(), None, watch)?;
-    // the largest by their facets (the first read among equals): the surfaces the mesh shows most surely
-    let mut largest: Vec<&Region> = watch.watched(&all).map(|(v, _)| v).collect();
-    largest.sort_by_key(|v| std::cmp::Reverse(v.support.len()));
-    largest.truncate(LIKENESS_TOL_REGIONS);
-    let (mut corners, mut faces) = (Vec::with_capacity(largest.len()), Vec::with_capacity(largest.len()));
-    for v in watch.watched(&largest) {
-        let support = &v.support;
-        corners.push(watch.watched(support).map(|&t| corner_dist(t, mesh, &v.surface)).fold(0.0, f64::max));
-        faces.push(watch.watched(support).map(|&t| face_distance(t, mesh, &v.surface)).fold(0.0, f64::max));
-    }
-    watch.check()?;
-    let read = largest.len();
-    let (Some(corner), Some(face)) = (p95_iqr(&mut corners), p95_iqr(&mut faces)) else { return Ok(0) };
-    let diagonal = mesh.diagonal.max(f64::MIN_POSITIVE);
-    if point {
-        use super::measurements::{MAX_TOL, PREFLIGHT_DEV};
-        mesh.on_rel = (LIKENESS_TOL_MARGIN * corner / diagonal).clamp(PREFLIGHT_DEV, MAX_TOL);
-    }
-    if settings.face_tol.is_none() {
-        settings.face_floor = Some((LIKENESS_FACE_MARGIN * face).max(mesh.exact()));
-    }
-    watch.note(|| {
-        format!(
-            "first stage (likeness) needed: point {corner:.3e}, face distance {face:.3e} (P95 of its {} largest regions, past outliers by IQR); point tolerance set to {LIKENESS_TOL_MARGIN}x, face floor to {LIKENESS_FACE_MARGIN}x",
-            read
-        )
-    });
-    Ok(1)
-}
+/// The share of the facets left (no fillet's or profile's) the planes must cover to be taken (take_planes).
+pub const PLANES_MIN_COVER: f64 = 0.1;
 
 /// The regions the tolerance game reads at its first round (calibrate); each round after keeps them and adds as many
 /// again: seeded from facets spread over the mesh, each outside those before.
@@ -719,11 +481,6 @@ const TRIAL_REACH: usize = 96;
 /// # Errors
 /// Error::Cancelled once `watch` says so.
 pub fn calibrate(mesh: &mut Mesh, point: bool, settings: &mut Settings, watch: &Watch) -> Result<usize, Error> {
-    // the regions read from the facets' likeness play no tolerance game: the tolerances they needed set them
-    // (likeness_tolerances); a remeshed mesh's do, its planes alone read so
-    if settings.similarity && !super::similarity::remeshed(mesh, watch) {
-        return likeness_tolerances(mesh, point, settings, watch);
-    }
     if !point && settings.face_floor.is_none() {
         return Ok(0);
     }
@@ -1580,12 +1337,12 @@ impl Game {
     /// shorter, the deviation or the face distances lower (Game::score; each pass told to the watch's debug). Returns
     /// the facets explored.
     #[allow(clippy::too_many_arguments)] // reason: the game, the facets in order, the budget, the passes and whether the first is played
-    fn play(&mut self, mesh: &Mesh, order: &[usize], budget: f64, passes: usize, first: bool, watch: &Watch) -> usize {
+    fn play(&mut self, mesh: &Mesh, order: &[usize], budget: f64, passes: usize, watch: &Watch) -> usize {
         let mut work = 0usize;
         let mut charge = watch.charge("the game's fill");
-        // 4.5.1 the first pass (the fill, exploring each facet left), unless the regions come from the first stage
-        let step = watch.begin("4.5.1", if first { "pass 1: the fill, exploring" } else { "pass 1: the first stage's regions" });
-        if first {
+        // 4.5.1 the first pass (the fill, exploring each facet left)
+        let step = watch.begin("4.5.1", "pass 1: the fill, exploring");
+        {
             phase(watch, "the fill", true);
             self.run(mesh, &mut charge, watch);
             phase(watch, "the fill", false);
@@ -2736,16 +2493,7 @@ fn parts_painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Painted {
 
 #[cfg(test)]
 mod fill_tests {
-    use super::{bend_score, compact_score, p95_iqr, ratio_diff, size_score};
-
-    #[test]
-    fn p95_past_outliers() {
-        // 1 to 100, and two far outliers: the fence (Q3 + 1.5 x IQR) drops them, the P95 is of the hundred
-        let mut v: Vec<f64> = (1..=100).map(f64::from).chain([1e6, 2e6]).collect();
-        assert_eq!(p95_iqr(&mut v), Some(95.0));
-        assert_eq!(p95_iqr(&mut []), None);
-        assert_eq!(p95_iqr(&mut [3.0]), Some(3.0));
-    }
+    use super::{bend_score, compact_score, ratio_diff, size_score};
 
     #[test]
     fn compactness_scores_as_set() {

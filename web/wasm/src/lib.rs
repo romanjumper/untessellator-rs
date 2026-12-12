@@ -33,7 +33,7 @@ pub mod debug;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::pipeline::{self, Options, Untessellated};
 use untessellator_core::watch::{Progress, Watch};
-use untessellator_core::{bends, edge_detection, mesh::Mesh, painting, plane_detection, potential_field, scaffold::Trace, similarity};
+use untessellator_core::{bends, edge_detection, mesh::Mesh, painting, plane_detection, potential_field, scaffold::Trace};
 use untessellator_export::{ctm, report, stl};
 
 /// The buffers the page reads and writes.
@@ -291,7 +291,7 @@ fn planes_on(
     let read = clock.zip(started).map(|(c, t0)| c() - t0);
     let free: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
     let t1 = clock.map(|c| c());
-    let mut found = plane_detection::planes(&mesh, &free, &similarity::Settings::default(), &watch).map_err(|e| e.to_string())?;
+    let mut found = plane_detection::planes(&mesh, &free, &plane_detection::Settings::default(), &watch).map_err(|e| e.to_string())?;
     let detection = clock.zip(t1).map(|(c, t0)| c() - t0);
     found.sort_by_key(|p| std::cmp::Reverse(p.facets.len()));
     let mut owner = vec![u32::MAX; mesh.count];
