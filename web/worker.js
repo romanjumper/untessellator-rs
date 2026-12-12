@@ -89,8 +89,23 @@ async function fieldsWith(module, bytes, tol, withPlanes, minAngle) {
   return { fields: take(w.fields_ptr(), w.fields_len()).buffer, edges: take(w.edges_ptr(), w.edges_len()).buffer, owner: take(w.planes_ptr(), w.planes_len()).buffer, info, secs };
 }
 
-// an experiment by its kind: its answer, and the buffers to hand over
+// the file's facets (STL or OpenCTM) for the preview, on an instance of `module`: { triangles (each facet's three
+// corners, nine f32, in the order the painting counts the facets), info } or { error }
+async function trianglesWith(module, bytes) {
+  const env = { now: () => performance.now() / 1000, tell: () => {} };
+  const w = (await WebAssembly.instantiate(module, { env })).exports;
+  const at = w.input(bytes.length);
+  new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+  const failed = w.triangles();
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the file could not be read' };
+  return { triangles: take(w.triangles_ptr(), w.triangles_len()).buffer, info };
+}
+
+// an experiment (or the facets, `triangles`) by its kind: its answer, and the buffers to hand over
 async function labWith(kind, module, bytes, a) {
+  if (kind === 'triangles') { const out = await trianglesWith(module, bytes); return [out, out.triangles ? [out.triangles] : []]; }
   const out = kind === 'fields' ? await fieldsWith(module, bytes, a.tol, a.withPlanes, a.minAngle)
     : kind === 'edges' ? await edgesWith(module, bytes, a.tol, a.withPlanes, a.minAngle) : await planesWith(module, bytes, a.tol);
   return [out, [out.owner, out.edges, out.fields].filter(Boolean)];

@@ -211,7 +211,7 @@ async function open(file) {
     return;
   }
   if (!bytes.length) { status(`${file.name}: the file is empty (0 bytes read).`, 'error'); return; }
-  S.file = file; S.bytes = bytes; S.report = null; S.info = null; S.meshes = []; S.picked = null;
+  S.file = file; S.bytes = bytes; S.corners = null; S.report = null; S.info = null; S.meshes = []; S.picked = null;
   $('fileName').textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
   $('fileName').title = file.name;
   $('hint').hidden = true;
@@ -220,13 +220,17 @@ async function open(file) {
   $('used').textContent = ''; $('summary').innerHTML = ''; $('picked').innerHTML = '';
   setModes(false);
   clearRoot();
-  // the preview: an STL as it is, grey; an OpenCTM is shown once painted
+  // the preview, grey: an STL read here; an OpenCTM (compressed) read by the module, its facets in the painting's order
   if (/\.ctm$/i.test(file.name)) {
-    status(`${file.name}: no preview for OpenCTM; paint it to see it.`);
-    return;
+    status(`${file.name}: reading the OpenCTM file…`, 'busy');
+    let out;
+    try { out = await labRun('triangles', {}); } catch (err) { out = { error: err.message ?? String(err) }; }
+    if (S.file !== file) return;
+    if (out.error) { status(`${file.name}: no preview, it cannot be read as OpenCTM (${out.error}). Painting may still read it.`, 'error'); return; }
+    S.corners = new Float32Array(out.triangles);
   }
   try {
-    const geo = new STLLoader().parse(S.bytes.buffer.slice(0));
+    const geo = facetsGeometry();
     if (!geo.getAttribute('position')?.count) throw new Error('no triangles found in it');
     const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: PREVIEW, flatShading: true, side: THREE.DoubleSide, roughness: 0.7 }));
     root.add(mesh);
@@ -237,6 +241,15 @@ async function open(file) {
   } catch (err) {
     status(`${file.name}: no preview, it cannot be read as an STL (${err.message ?? err}). Painting may still read it.`, 'error');
   }
+}
+// the open file's facets as a fresh geometry (each its own three corners, in the painting's order): an OpenCTM's as
+// the module read them, an STL's read here
+function facetsGeometry() {
+  if (!S.corners) return new STLLoader().parse(S.bytes.buffer.slice(0));
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(S.corners, 3));
+  geo.computeVertexNormals();
+  return geo;
 }
 // any failure while opening is said in the status line, never swallowed
 const opening = (file) => open(file).catch((err) => status(`Opening failed: ${err.name ?? 'error'}: ${err.message ?? err}`, 'error'));
@@ -647,7 +660,6 @@ async function labRun(kind, args) {
 // Planes (PD): the plane detection alone, each plane found its own colour, the facets on none grey
 $('labPlanes').addEventListener('click', async () => {
   if (!S.bytes) return;
-  if (/\.ctm$/i.test(S.file.name)) { labStatus('Planes (PD): an STL only for now (an OpenCTM file has no preview to colour).', 'error'); return; }
   const v = parseFloat($('tol').value), tol = Number.isFinite(v) && v > 0 ? v : 0;
   $('labPlanes').disabled = true;
   labStatus(`Detecting planes (PD) on ${S.file.name}…`, 'busy');
@@ -663,7 +675,7 @@ const planeColor = (i) => new THREE.Color().setHSL((i * 0.618033988749895) % 1, 
 // Edges toggle says; in place of the last experiment's view, the painting hidden. False (and said) when the preview's
 // facets are not the detection's
 function labMesh(owner, what) {
-  const geo = new STLLoader().parse(S.bytes.buffer.slice(0));
+  const geo = facetsGeometry();
   const n = geo.getAttribute('position').count / 3;
   if (owner && n !== owner.length) { labStatus(`${what}: the preview has ${n} facets, the detection ${owner.length}: not shown.`, 'error'); return false; }
   const colors = new Float32Array(n * 9), c = new THREE.Color();
@@ -712,7 +724,6 @@ $('labClear').addEventListener('click', labClear);
 // or its distance to one (the panel switches), on the heat ramp from the walls (blue) to the farthest (red)
 $('labFields').addEventListener('click', async () => {
   if (!S.bytes) return;
-  if (/\.ctm$/i.test(S.file.name)) { labStatus('Fields (PF): an STL only for now (an OpenCTM file has no preview to colour).', 'error'); return; }
   const args = edgeArgs();
   $('labFields').disabled = true;
   labStatus(`Making the potential fields (PF) from the edges (ED)${args.withPlanes ? ' and planes (PD)' : ''} of ${S.file.name}…`, 'busy');
@@ -811,7 +822,6 @@ function edgeArgs() {
 }
 $('labEdges').addEventListener('click', async () => {
   if (!S.bytes) return;
-  if (/\.ctm$/i.test(S.file.name)) { labStatus('Edges (ED): an STL only for now (an OpenCTM file has no preview to draw on).', 'error'); return; }
   const { tol, withPlanes, minAngle } = edgeArgs();
   $('labEdges').disabled = true;
   labStatus(`Detecting edges (ED)${withPlanes ? ', the planes (PD) first' : ''} on ${S.file.name}…`, 'busy');

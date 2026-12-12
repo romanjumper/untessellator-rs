@@ -6,6 +6,9 @@
 //! reads none of its own). While it runs, the page is told what it is doing (the import `env.tell(ptr, len)`: a JSON
 //! event in the module's memory): each step as it begins and ends, the notes, and how far the painting is.
 //!
+//! `triangles()` reads the input alone (STL or OpenCTM) for the page's preview: `triangles_ptr`/`triangles_len`, each
+//! facet's three corners as nine little-endian f32, in the order every other output counts the facets.
+//!
 //! Experimental (the page's experimental bar): `planes`, `edges` and `fields` run the plane detection (PD), the edge
 //! detection (ED) and the potential fields (PF) alone; see each. `planes(tol)` runs the plane detection alone (PD: untessellator_core::plane_detection) on the
 //! input, as the CI's plane check does: at the tolerance given, else the bends'. Its outputs: `planes_ptr`/
@@ -32,6 +35,7 @@ struct State {
     planes: Vec<u8>,
     edges: Vec<u8>,
     fields: Vec<u8>,
+    triangles: Vec<u8>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -42,6 +46,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     planes: Vec::new(),
     edges: Vec::new(),
     fields: Vec::new(),
+    triangles: Vec::new(),
 });
 
 fn state() -> MutexGuard<'static, State> {
@@ -77,6 +82,28 @@ pub extern "C" fn paint(tol: f64, face: f64) -> u32 {
         Err(e) => {
             st.glb = Vec::new();
             st.report = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
+            1
+        }
+    }
+}
+
+/// The input's facets for the preview ([`triangles_of`]): 0 when read (triangles set; info {"facets": n}), 1 on an
+/// error (info: {"error": ...}).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn triangles() -> u32 {
+    let data = std::mem::take(&mut state().input);
+    let out = triangles_of(&data);
+    let mut st = state();
+    match out {
+        Ok(corners) => {
+            st.info = format!("{{\"facets\":{}}}", corners.len() / 9).into_bytes();
+            st.triangles = corners.iter().flat_map(|&x| (x as f32).to_le_bytes()).collect();
+            0
+        }
+        Err(e) => {
+            st.triangles = Vec::new();
             st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
             1
         }
@@ -182,6 +209,7 @@ getters! {
     planes_ptr, planes_len, planes;
     edges_ptr, edges_len, edges;
     fields_ptr, fields_len, fields;
+    triangles_ptr, triangles_len, triangles;
 }
 
 /// The plane detection alone (PD) on the file's bytes, on every facet but the degenerate, at the tolerance given (mm),
@@ -192,13 +220,18 @@ pub fn detect_planes(data: &[u8], tol: Option<f64>, clock: Option<&(dyn Fn() -> 
     planes_on(mesh_of(data)?, tol, clock).map(|(_, _, owner, info)| (owner, info))
 }
 
-/// The mesh of the file's bytes (STL or OpenCTM).
-fn mesh_of(data: &[u8]) -> Result<Mesh, String> {
+/// The facets of the file's bytes (STL or OpenCTM): each one's three corners, nine numbers, in the file's order.
+pub fn triangles_of(data: &[u8]) -> Result<Vec<f64>, String> {
     let positions = if ctm::is_ctm(data) { ctm::parse(data)? } else { stl::parse(data)? };
     if positions.is_empty() {
         return Err("no facets in the file".into());
     }
-    Mesh::new_watched(positions, &Watch::none()).map_err(|e| e.to_string())
+    Ok(positions)
+}
+
+/// The mesh of the file's bytes (STL or OpenCTM).
+fn mesh_of(data: &[u8]) -> Result<Mesh, String> {
+    Mesh::new_watched(triangles_of(data)?, &Watch::none()).map_err(|e| e.to_string())
 }
 
 /// [`detect_planes`] on `mesh`: the mesh at its tolerance, the planes (the largest first), each facet's plane, the info.
@@ -523,5 +556,22 @@ mod tests {
     #[test]
     fn a_broken_file_is_an_error() {
         assert!(super::run(b"solid nothing", None, None, None, &|_| {}).is_err());
+    }
+
+    #[test]
+    fn reads_the_triangles_of_an_stl_and_an_openctm_file() {
+        // the preview's facets, nine numbers each, as many as the mesh the painting reads
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let corners = super::triangles_of(data).unwrap();
+        assert!(corners.len().is_multiple_of(9));
+        assert_eq!(corners.len() / 9, super::mesh_of(data).unwrap().count);
+        // an OpenCTM file (in the stls_collection submodule, when checked out)
+        let ctm = concat!(env!("CARGO_MANIFEST_DIR"), "/../../stls_collection/unannotated/gears/stlhardwareparts_pawl.ctm");
+        if let Ok(data) = std::fs::read(ctm) {
+            let corners = super::triangles_of(&data).unwrap();
+            assert!(!corners.is_empty() && corners.len().is_multiple_of(9));
+            assert_eq!(corners.len() / 9, super::mesh_of(&data).unwrap().count);
+        }
+        assert!(super::triangles_of(b"OCTM").is_err());
     }
 }
