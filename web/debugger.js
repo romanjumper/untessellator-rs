@@ -498,7 +498,7 @@ export async function start(ctx) {
   // each, by depth); the attempts (a bar each, from start to end: a merge tried, a simpler kind, a refit, an exploring
   // fit; green done, red not); every fit of a region's facets as a kind (a bar each, by kind; pale when none came
   // out); the fill's decisions and exploring's (a mark each, zoomed in far enough); what is loaded in full. The wheel
-  // zooms round the pointer, a drag pans, a double click on a decision or a bar turns the view onto its facets (the
+  // zooms round the pointer, a drag pans (on the playhead: moves it, the decision under it selected as it goes), a double click on a decision or a bar turns the view onto its facets (the
   // camera looking at them face on, near). The pointer names what is under it: a mark, a
   // bar, or a stretch with nothing recorded (how long, between which decisions, inside which stage); a click
   // selects it. ← → step, + − zoom, 0 all, when the timeline has the focus.
@@ -712,9 +712,31 @@ export async function start(ctx) {
   }
   cv.addEventListener('wheel', (ev) => { ev.preventDefault(); zoom(Math.exp(ev.deltaY * (ev.deltaMode ? 0.05 : 0.0015)), uOfX(xyAt(ev)[0], cv.width)); }, { passive: false });
   let drag = null;
-  cv.addEventListener('pointerdown', (ev) => { drag = { x: ev.clientX, v0, v1, moved: false }; cv.setPointerCapture(ev.pointerId); });
+  // the playhead (the decision selected's line) under x: within a few pixels
+  const onPlayhead = (x) => { const e = rec && cur(); return !!e && Math.abs(x - xOf(e.seq, cv.width)) <= 5 * devicePixelRatio; };
+  // dragging the playhead: the decision under the pointer selected as it moves (the latest only, one at a time)
+  let scrubTo = null, scrubbing = false;
+  async function scrub(seq) {
+    scrubTo = seq;
+    if (scrubbing) return;
+    scrubbing = true;
+    while (scrubTo !== null) { const q = scrubTo; scrubTo = null; await selectSeq(q); }
+    scrubbing = false;
+  }
+  const seqOfX = (x) => Math.max(0, Math.min(count - 1, Math.round(seqAt(uOfX(x, cv.width)))));
+  cv.addEventListener('pointerdown', (ev) => {
+    const [x] = xyAt(ev);
+    drag = { x: ev.clientX, v0, v1, moved: false, playhead: onPlayhead(x) };
+    cv.setPointerCapture(ev.pointerId);
+  });
   cv.addEventListener('pointermove', (ev) => {
     const [x, y] = xyAt(ev);
+    cv.style.cursor = drag?.playhead || (!drag && onPlayhead(x)) ? 'ew-resize' : '';
+    if (drag?.playhead) {
+      if (Math.abs(ev.clientX - drag.x) > 1) drag.moved = true;
+      if (drag.moved) scrub(seqOfX(x));
+      return;
+    }
     if (drag) {
       const dx = ((ev.clientX - drag.x) / cv.getBoundingClientRect().width) * (drag.v1 - drag.v0);
       if (Math.abs(ev.clientX - drag.x) > 3) drag.moved = true;
@@ -728,20 +750,15 @@ export async function start(ctx) {
   cv.addEventListener('pointerleave', () => { hover = null; drawTimeline(); });
   cv.addEventListener('pointerup', async (ev) => {
     const d = drag; drag = null;
-    if (!d || d.moved) return;
     const [x, y] = xyAt(ev);
+    if (d?.playhead) { if (d.moved) scrub(seqOfX(x)); return; }
+    if (!d || d.moved) return;
     const hit = at_(x, y, cv.width, cv.height);
-    // a mark or a bar: that decision; a stretch with nothing: zoomed onto it (and the decision before it selected)
+    // a mark or a bar: that decision; a stretch with nothing: the decision before it; elsewhere (a band): the decision
+    // there. Selecting never zooms (the wheel, + − and "all" do)
     if (hit?.e) { await selectSeq(hit.e.seq); return; }
-    if (hit?.band) { v0 = where(hit.band.from); v1 = Math.max(where(hit.band.to), v0 + 1e-7); drawTimeline(); return; }
-    if (hit?.gap) {
-      const pad = (hit.gap[1] - hit.gap[0]) * 0.15;
-      const a = Math.max(0, hit.gap[0] - pad), b = Math.min(1, hit.gap[1] + pad);
-      if (b - a < v1 - v0) { v0 = a; v1 = Math.max(b, a + 1e-7); }
-      await selectSeq(hit.before.seq);
-      return;
-    }
-    await selectSeq(Math.round(seqAt(uOfX(x, cv.width))));
+    if (hit?.gap) { await selectSeq(hit.before.seq); return; }
+    await selectSeq(seqOfX(x));
   });
   // a decision or a bar double clicked: selected, and the view turned onto the facets it is about
   cv.addEventListener('dblclick', async (ev) => {
