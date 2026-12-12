@@ -467,6 +467,36 @@ function addEdges() {
   }
   for (const m of root.children) if (m.isMesh) { m.material.polygonOffset = true; m.material.polygonOffsetFactor = 1; m.material.polygonOffsetUnits = 1; }
 }
+// round dots: a disc as each point's texture, the corners cut away
+const DISC = (() => {
+  const disc = document.createElement('canvas'); disc.width = disc.height = 32;
+  const g = disc.getContext('2d'); g.fillStyle = '#fff'; g.beginPath(); g.arc(16, 16, 15, 0, 2 * Math.PI); g.fill();
+  return new THREE.CanvasTexture(disc);
+})();
+// clouds' points as round dots with a dark halo (the painting's and the debugger's), shown as the Points toggle says:
+// { objects (to add to the scene), set(positions, colours) }
+function cloudPoints() {
+  const geo = new THREE.BufferGeometry();
+  const halo = new THREE.Points(geo, new THREE.PointsMaterial({ size: 10, sizeAttenuation: false, color: 0x000000, map: DISC, alphaTest: 0.5 }));
+  const dots = new THREE.Points(geo, new THREE.PointsMaterial({ size: 7, sizeAttenuation: false, vertexColors: true, map: DISC, alphaTest: 0.5 }));
+  for (const p of [halo, dots]) {
+    // drawn nearer the eye than the surface they lie on by about a dot's width on screen (scale: half the view's
+    // height in pixels; projectionMatrix[1][1]: 1 / tan of half the field of view), so a tilted surface does not cut
+    // them in half, the dot in front of its halo; a point behind a wall stays hidden
+    const px = p === dots ? 16 : 15;
+    p.material.onBeforeCompile = (sh) => { sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>\n  gl_Position = projectionMatrix * vec4(mvPosition.xyz * (1.0 - ${px}.0 / (projectionMatrix[1][1] * scale)), 1.0);`); };
+    p.material.customProgramCacheKey = () => `cloud-${px}`;
+    p.raycast = () => {}; p.userData.clouds = true; p.visible = $('clouds').checked;
+  }
+  return {
+    objects: [halo, dots],
+    set(pos, col) {
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      geo.computeBoundingSphere();
+    },
+  };
+}
 // the regions' sparse clouds (S.clouds: 20 bytes a point, its centroid then its region and group) as points, each
 // region its own colour, shown as the Points toggle says
 function addClouds() {
@@ -481,27 +511,12 @@ function addClouds() {
     regions.add(r);
     planeColor(r).toArray(col, 3 * k);
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  // round dots: a disc as each point's texture, the corners cut away
-  const disc = document.createElement('canvas'); disc.width = disc.height = 32;
-  const g = disc.getContext('2d'); g.fillStyle = '#fff'; g.beginPath(); g.arc(16, 16, 15, 0, 2 * Math.PI); g.fill();
-  const map = new THREE.CanvasTexture(disc);
-  const halo = new THREE.Points(geo, new THREE.PointsMaterial({ size: 10, sizeAttenuation: false, color: 0x000000, map, alphaTest: 0.5 }));
-  const dots = new THREE.Points(geo, new THREE.PointsMaterial({ size: 7, sizeAttenuation: false, vertexColors: true, map, alphaTest: 0.5 }));
-  for (const p of [halo, dots]) {
-    // drawn nearer the eye than the surface they lie on by about a dot's width on screen (scale: half the view's
-    // height in pixels; projectionMatrix[1][1]: 1 / tan of half the field of view), so a tilted surface does not cut
-    // them in half, the dot in front of its halo; a point behind a wall stays hidden
-    const px = p === dots ? 16 : 15;
-    p.material.onBeforeCompile = (sh) => { sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>\n  gl_Position = projectionMatrix * vec4(mvPosition.xyz * (1.0 - ${px}.0 / (projectionMatrix[1][1] * scale)), 1.0);`); };
-    p.material.customProgramCacheKey = () => `cloud-${px}`;
-    p.raycast = () => {}; p.userData.clouds = true; p.visible = $('clouds').checked; root.add(p);
-  }
+  const pts = cloudPoints();
+  pts.set(pos, col);
+  for (const p of pts.objects) root.add(p);
   $('clouds').closest('label').title = `Each region's sparse cloud: ${n} points on ${regions.size} regions (at most 32 a region of up to 512 facets, 64 a larger one), coloured by region`;
 }
-$('clouds').addEventListener('change', (e) => { for (const o of root.children) if (o.userData.clouds) o.visible = e.target.checked; });
+$('clouds').addEventListener('change', (e) => { for (const o of [...root.children, ...labRoot.children]) if (o.userData.clouds) o.visible = e.target.checked; lab.cloudsShown?.(); });
 $('edges').addEventListener('change', (e) => { for (const o of [...root.children, ...labRoot.children]) if (o.userData.edges) o.visible = e.target.checked; });
 
 // ── the views ───────────────────────────────────────────────────────────────
@@ -669,6 +684,7 @@ function labClear() {
   $('labClear').disabled = true;
   $('side').classList.remove('lab-on');
   $('labPanel').hidden = true;
+  $('clouds').disabled = !(S.clouds && S.clouds.byteLength >= 20);
   // the views the debugger opened go with it when nothing is painted
   for (const b of modeButtons) b.disabled = b.dataset.mode !== 'mesh' && !S.meshes.length;
   setMode(S.mode);
@@ -723,7 +739,7 @@ $('labDebug').addEventListener('click', async () => {
     const view = S.mode === 'mesh' ? 'group' : S.mode;
     const views = { typeColor, VERDICTS, heatAt, HEAT, HEAT_STOPS, NO_SURFACE };
     const opened = () => { for (const b of modeButtons) b.disabled = false; pressMode(view); };
-    await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, stage: $('drop') });
+    await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, cloudPoints, stage: $('drop') });
     lab.view = 'debug';
   } catch (err) { labStatus(`Debugger failed: ${err.message ?? err}`, 'error'); }
   $('labDebug').disabled = false;

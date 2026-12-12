@@ -298,7 +298,23 @@ export async function start(ctx) {
     for (const f of set ?? []) { const c = centroid(f); p.push(c.x, c.y, c.z); }
     dots.geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
     dots.geometry.computeBoundingSphere();
+    showClouds();
   }
+  // the Points toggle: every region's cloud at the decision selected, a region's dots in its colour (the region
+  // explored's in its own), as the painting's clouds are drawn
+  const all = ctx.cloudPoints();
+  for (const p of all.objects) labRoot.add(p);
+  $('clouds').disabled = false;
+  function showClouds() {
+    if (!$('clouds').checked) return;
+    const p = [], c = [];
+    for (const [r, set] of st.clouds) {
+      const col = r < 0 ? COL.explore : colorOfRegion(r);
+      for (const f of set) { const q = centroid(f); p.push(q.x, q.y, q.z); c.push(col.r, col.g, col.b); }
+    }
+    all.set(new Float32Array(p), new Float32Array(c));
+  }
+  lab.cloudsShown = showClouds;
 
   // ── the words for a decision ────────────────────────────────────────────────
   const reg = (r) => (r === NONE ? 'none' : `region ${r}`);
@@ -851,6 +867,7 @@ export async function start(ctx) {
     renderer.domElement.removeEventListener('pointerup', onUp);
     lab.cleanup = null;
     lab.setView = null;
+    lab.cloudsShown = null;
     faceGeo?.dispose();
   };
   if (!(await load(Math.min(count, CHUNK)))) return;
