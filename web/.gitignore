@@ -1,5 +1,6 @@
 pkg/
 wasm/target/
+wasm/target-debug/
 vendor/
 dist/
 site/

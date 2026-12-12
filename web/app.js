@@ -658,6 +658,7 @@ function labStatus(text, kind = '') { const el = $('labStatus'); el.textContent 
 function labStop() { lab.worker?.terminate(); lab.worker = null; }
 function labClear() {
   labStop();
+  lab.cleanup?.();
   labRoot.traverse((o) => { if (o.userData.wide) wideLines.delete(o.userData.wide); o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
   labRoot.clear();
   root.visible = true;
@@ -674,6 +675,8 @@ function labOpened() {
   $('labPlanes').disabled = false;
   $('labEdges').disabled = false;
   $('labFields').disabled = false;
+  // the debugger's module is not in the one-file page
+  $('labDebug').disabled = !!ONE;
   labStatus('');
 }
 // runs `kind` in a worker (the page's own thread when none can start) with `args`: its answer
@@ -704,6 +707,17 @@ $('labPlanes').addEventListener('click', async () => {
   $('labPlanes').disabled = false;
   if (out.error) { labStatus(`Planes (PD) failed: ${out.error}`, 'error'); return; }
   showPlanes(new Uint32Array(out.owner), out.info, out.secs);
+});
+// Debug: the painting decision by decision (debugger.js; served pages only: the debug module is not in the one-file page)
+$('labDebug').addEventListener('click', async () => {
+  if (!S.bytes || ONE) return;
+  $('labDebug').disabled = true;
+  try {
+    const { start } = await import('./debugger.js');
+    await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, planeColor, PREVIEW, lab, stage: $('drop') });
+    lab.view = 'debug';
+  } catch (err) { labStatus(`Debugger failed: ${err.message ?? err}`, 'error'); }
+  $('labDebug').disabled = false;
 });
 // a colour for plane `i`: hues apart by the golden angle
 const planeColor = (i) => new THREE.Color().setHSL((i * 0.618033988749895) % 1, 0.62, 0.55, THREE.SRGBColorSpace);

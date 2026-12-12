@@ -139,6 +139,7 @@ if [[ -z $only ]]; then
 
   tests "unit (every crate), fitters, freeform forms, validator, solids, memory, zstd STEP" 120 \
     --workspace --lib --test fits --test freeform --test validate --test brep --test memory --test gallery --
+  tests "steps: the painting's decisions played back (the steps feature)" 120 --features steps --test steps --
 else
   step "build"
   RUSTFLAGS="-D warnings" cargo build --release --workspace --tests || fail "build"

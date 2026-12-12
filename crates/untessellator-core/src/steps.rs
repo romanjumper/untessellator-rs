@@ -1,0 +1,360 @@
+//! Step-by-step recording of the painting's decisions, for a debugger that plays them back (the web page's debug
+//! build). Only with the `steps` feature: without it nothing records, and the code building the events is compiled
+//! out (every [`Watch::record_step`](super::watch::Watch::record_step) is an empty call), so the CLI, the release
+//! builds and the tests pay nothing. With it, a watch records only when given a recorder
+//! ([`Watch::with_steps`](super::watch::Watch::with_steps)).
+//!
+//! Every decision is an event, numbered in the order the work makes them (its sequence number): the same numbers on
+//! every run, the work being deterministic, recorded from its sequential parts only. A recorder keeps the coarse
+//! events (stages, regions, explorations begun and ended) always, and the fine ones (each facet, each fit) only inside
+//! its window of sequence numbers, so a long painting is first recorded coarse (its index) and then any stretch of it
+//! again in full.
+//!
+//! Times: a clock read at every event would cost more than the decisions it times (a call out of WebAssembly each),
+//! so the recorder reads the watch's clock (the caller's) at each coarse event and every `sample_every` events, as
+//! (sequence number, seconds) pairs; an event's time is interpolated between the readings round it. Timed operations
+//! (fits) read it themselves at their start and end, their duration in their event.
+
+#![cfg_attr(
+    not(feature = "steps"),
+    allow(dead_code, reason = "only the steps feature records; without it the types stay, the recording is compiled out")
+)]
+
+use super::surface::Kind;
+use std::sync::{Mutex, PoisonError};
+
+/// Why a facet beside a region (or a region being explored) did not join it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Refused {
+    /// Another region has it (that region).
+    Taken(usize),
+    /// A wall between the two (a crease, a sketch's outline).
+    Wall,
+    /// Degenerate: no area.
+    Degenerate,
+    /// The edge between the two bends more than exploring crosses (degrees).
+    Bend(f64),
+    /// The two facets' sizes differ too much across a curved surface (a size crease).
+    Crease,
+    /// The region's surface does not hold it: its farthest corner, in tolerances of the region.
+    Off(f64),
+}
+
+/// How a facet came to a region.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Given {
+    /// The fill: the best-scored facet on the border.
+    Grown,
+    /// An overfill's claim (from another region, or none).
+    Claimed,
+}
+
+/// What became of a region's cloud as a facet joined or left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CloudChange {
+    /// The facet added.
+    Added,
+    /// The facet took the place of this one (a point of the closest pair).
+    Replaced(usize),
+    /// The facet left the cloud.
+    Dropped,
+}
+
+/// One decision of the painting. Facets and regions by their numbers in the whole mesh and in the game's fill.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// A step of the flow begun (`begun`) or ended: its number ("4.5") and name.
+    Stage { number: String, name: &'static str, begun: bool },
+    /// Facets set aside as a region of their own before the game (a face plane).
+    SetAside { kind: Kind, facets: Vec<usize> },
+    /// The game's fill begun: regions numbered from 0 again.
+    FillBegun,
+    /// A region joined the fill, on these facets no region had.
+    RegionAdded { region: usize, kind: Kind, facets: Vec<usize> },
+    /// Facet `facet` (beside `from`, the region's) put on the region's border, with its score.
+    Reached { region: usize, facet: usize, from: usize, score: f64 },
+    /// Facet `facet` beside `from` (the region's) not put on its border, and why.
+    NotReached { region: usize, facet: usize, from: usize, why: Refused },
+    /// Facet `facet` is region `region`'s now, from `was` (None: no region's), and how.
+    Given { region: usize, facet: usize, was: Option<usize>, how: Given },
+    /// Facet `facet` given up by region `region` (no region's now).
+    Released { region: usize, facet: usize },
+    /// Region `from`'s facets all went to `into`, on a surface fitted on both (`refitted`: its kind) or `into`'s own.
+    Merged { from: usize, into: usize, refitted: Option<Kind> },
+    /// Region `region` fitted again as its kind on `on` facets (its cloud's, or all), held by every facet or not; the
+    /// fit's worst corner (in tolerances of the region) and how long it took (seconds; 0 without a clock).
+    Refit { region: usize, kind: Kind, on: usize, held: bool, worst: f64, took: f64 },
+    /// Region `region`'s cloud (None: the region being explored) as facet `facet` joined or left.
+    Cloud { region: Option<usize>, facet: usize, change: CloudChange },
+    /// Region `region`'s cloud picked whole (its first, or a merge's from the two): these facets.
+    CloudSet { region: usize, facets: Vec<usize> },
+    /// Exploring begun from facet `seed`.
+    ExploreBegun { seed: usize },
+    /// A facet joined the region explored (of `size` facets now).
+    ExploreJoined { facet: usize, size: usize },
+    /// A facet beside `from` put on the explored region's border, with its score.
+    ExploreReached { facet: usize, from: usize, score: f64 },
+    /// A facet beside `from` not put on the explored region's border, and why.
+    ExploreRefused { facet: usize, from: usize, why: Refused },
+    /// Kind `kind` fitted on `on` facets of the explored region (of `size`): its farthest corner (in tolerances of
+    /// the mesh), its facets not facing along, alive or not, and how long the fit took (seconds).
+    ExploreFit { kind: Kind, size: usize, on: usize, far: f64, away: usize, alive: bool, took: f64 },
+    /// What the explored region's size decided: the kind alive (none: `why` the region grows on or stops).
+    ExploreVerdict { size: usize, alive: Option<Kind>, why: &'static str },
+    /// Exploring ended: the kind picked, on `facets` facets of the `grown` the region grew to.
+    ExploreEnded { seed: usize, kind: Kind, facets: usize, grown: usize },
+    /// A phase of a stage begun or ended (a pass's merges, its seeding, its scoring): finer than the stages, told to
+    /// the recorder only.
+    Phase { name: &'static str, begun: bool },
+    /// A surface of `kind` fitted on `on` facets (every fit of a region's facets as a kind goes through one place):
+    /// `why` it came out (fitted, or why none), in `took` seconds. Recorded as it ends.
+    Fitted { kind: Kind, on: usize, ok: bool, why: &'static str, took: f64 },
+    /// An attempt (`what`: a merge of `region` with `other`, a region's simpler kind, ...) and its outcome: done or
+    /// not (`ok`), `why`, on `count` facets, in `took` seconds (its fits inside it). Recorded as it ends.
+    Tried { what: &'static str, region: usize, other: Option<usize>, ok: bool, why: &'static str, count: usize, took: f64 },
+}
+
+impl Event {
+    /// Whether it is kept outside the recorder's window (stages, regions, explorations begun and ended).
+    pub fn coarse(&self) -> bool {
+        matches!(
+            self,
+            Event::Stage { .. }
+                | Event::SetAside { .. }
+                | Event::FillBegun
+                | Event::RegionAdded { .. }
+                | Event::Merged { .. }
+                | Event::ExploreBegun { .. }
+                | Event::ExploreEnded { .. }
+                | Event::Phase { .. }
+                // the timed ones: kept in an index with the clock read at their ends, so their spans are exact
+                | Event::Refit { .. }
+                | Event::ExploreFit { .. }
+                | Event::Fitted { .. }
+                | Event::Tried { .. }
+        )
+    }
+
+    /// Its facet numbers, to change (by the recorder's facet map).
+    fn facets_mut(&mut self) -> Vec<&mut usize> {
+        match self {
+            Event::SetAside { facets, .. } | Event::RegionAdded { facets, .. } | Event::CloudSet { facets, .. } => facets.iter_mut().collect(),
+            Event::Reached { facet, from, .. }
+            | Event::NotReached { facet, from, .. }
+            | Event::ExploreReached { facet, from, .. }
+            | Event::ExploreRefused { facet, from, .. } => vec![facet, from],
+            Event::Given { facet, .. } | Event::Released { facet, .. } | Event::ExploreJoined { facet, .. } => vec![facet],
+            Event::Cloud { facet, change, .. } => match change {
+                CloudChange::Replaced(old) => vec![facet, old],
+                _ => vec![facet],
+            },
+            Event::ExploreBegun { seed } | Event::ExploreEnded { seed, .. } => vec![seed],
+            Event::Stage { .. }
+            | Event::FillBegun
+            | Event::Merged { .. }
+            | Event::Refit { .. }
+            | Event::ExploreFit { .. }
+            | Event::ExploreVerdict { .. }
+            | Event::Phase { .. }
+            | Event::Fitted { .. }
+            | Event::Tried { .. } => Vec::new(),
+        }
+    }
+}
+
+/// The sequence numbers whose fine events a recorder keeps (from inclusive, to exclusive).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Window {
+    pub from: u64,
+    pub to: u64,
+}
+
+impl Window {
+    /// Every event.
+    pub const ALL: Window = Window { from: 0, to: u64::MAX };
+    /// None but the coarse ones (an index).
+    pub const NONE: Window = Window { from: 0, to: 0 };
+}
+
+/// What a recorder recorded.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Recorded {
+    /// The events kept, each with its sequence number, in order.
+    pub events: Vec<(u64, Event)>,
+    /// The clock's readings: (sequence number, seconds), in order (none without a clock).
+    pub times: Vec<(u64, f64)>,
+    /// How many events there were in all (kept or not).
+    pub count: u64,
+    /// The events past `most` were not kept (the window too wide for the memory given).
+    pub truncated: bool,
+}
+
+#[derive(Default)]
+struct State {
+    recorded: Recorded,
+    /// Events since the clock was last read.
+    since: u64,
+    /// Facet numbers to change events' facets by (a stage working on a part of the mesh: its facets' numbers in the
+    /// whole), when set.
+    map: Option<Vec<usize>>,
+}
+
+/// A recorder of the painting's decisions (see the module).
+pub struct Steps {
+    window: Window,
+    sample_every: u64,
+    most: usize,
+    state: Mutex<State>,
+}
+
+impl Steps {
+    /// A recorder keeping the fine events inside `window`, reading the clock every `sample_every` events (and at
+    /// each coarse one), keeping at most `most` events.
+    pub fn new(window: Window, sample_every: u64, most: usize) -> Steps {
+        Steps { window, sample_every: sample_every.max(1), most, state: Mutex::new(State::default()) }
+    }
+
+    /// Records the event `make` builds (called only when kept), numbered next; reads `clock` when due.
+    pub(crate) fn record(&self, coarse: bool, make: impl FnOnce() -> Event, clock: Option<&(dyn Fn() -> f64 + Sync)>) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let seq = st.recorded.count;
+        st.recorded.count += 1;
+        st.since += 1;
+        if let Some(clock) = clock
+            && (coarse || st.since >= self.sample_every)
+        {
+            st.since = 0;
+            st.recorded.times.push((seq, clock()));
+        }
+        if !(coarse || (self.window.from..self.window.to).contains(&seq)) {
+            return;
+        }
+        if st.recorded.events.len() >= self.most {
+            st.recorded.truncated = true;
+            return;
+        }
+        let mut event = make();
+        if let Some(map) = &st.map {
+            for f in event.facets_mut() {
+                *f = map.get(*f).copied().unwrap_or(*f);
+            }
+        }
+        st.recorded.events.push((seq, event));
+    }
+
+    /// Facets of the events recorded from now on numbered by `map` (a stage on part of the mesh: `map[i]` its
+    /// facet `i`'s number in the whole); None: as they are.
+    pub(crate) fn map_facets(&self, map: Option<Vec<usize>>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).map = map;
+    }
+
+    /// Everything recorded.
+    pub fn into_recorded(self) -> Recorded {
+        self.state.into_inner().unwrap_or_else(PoisonError::into_inner).recorded
+    }
+}
+
+/// Each facet's region (usize::MAX: none) after `events`, played from the last [`Event::FillBegun`] on, over a mesh
+/// of `count` facets: what the fill's facets' owners were (a check that the events tell every change of owner).
+pub fn owners(events: &[(u64, Event)], count: usize) -> Vec<usize> {
+    let mut owner = vec![usize::MAX; count];
+    let from = events.iter().rposition(|(_, e)| matches!(e, Event::FillBegun)).map_or(0, |i| i + 1);
+    fn set(owner: &mut [usize], t: usize, r: usize) {
+        if let Some(o) = owner.get_mut(t) {
+            *o = r;
+        }
+    }
+    let mut members: Vec<Vec<usize>> = Vec::new();
+    for (_, e) in &events[from..] {
+        match e {
+            Event::RegionAdded { region, facets, .. } => {
+                if members.len() <= *region {
+                    members.resize(*region + 1, Vec::new());
+                }
+                for &t in facets {
+                    set(&mut owner, t, *region);
+                    members[*region].push(t);
+                }
+            }
+            Event::Given { region, facet, .. } => {
+                set(&mut owner, *facet, *region);
+                if members.len() <= *region {
+                    members.resize(*region + 1, Vec::new());
+                }
+                members[*region].push(*facet);
+            }
+            Event::Released { facet, .. } => set(&mut owner, *facet, usize::MAX),
+            Event::Merged { from, into, .. } => {
+                let moved = members.get_mut(*from).map(std::mem::take).unwrap_or_default();
+                for &t in &moved {
+                    if owner.get(t) == Some(from) {
+                        set(&mut owner, t, *into);
+                    }
+                }
+                if members.len() <= *into {
+                    members.resize(*into + 1, Vec::new());
+                }
+                members[*into].extend(moved);
+            }
+            _ => {}
+        }
+    }
+    owner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_keeps_fine_events_inside_it_and_coarse_ones_always() {
+        let s = Steps::new(Window { from: 2, to: 4 }, 1000, 100);
+        for k in 0..6 {
+            s.record(false, || Event::ExploreJoined { facet: k, size: k }, None);
+        }
+        s.record(true, || Event::FillBegun, None);
+        let r = s.into_recorded();
+        assert_eq!(r.count, 7);
+        let seqs: Vec<u64> = r.events.iter().map(|e| e.0).collect();
+        assert_eq!(seqs, vec![2, 3, 6]);
+    }
+
+    #[test]
+    fn the_clock_is_read_every_so_many_events_and_at_each_coarse_one() {
+        let s = Steps::new(Window::ALL, 3, 100);
+        let clock = || 1.5;
+        for k in 0..7 {
+            s.record(k == 4, || Event::FillBegun, Some(&clock));
+        }
+        let r = s.into_recorded();
+        let at: Vec<u64> = r.times.iter().map(|t| t.0).collect();
+        // the 3rd event (2), the coarse one (4), which starts the count again; then none 3 on from it
+        assert_eq!(at, vec![2, 4]);
+    }
+
+    #[test]
+    fn facets_are_numbered_by_the_map() {
+        let s = Steps::new(Window::ALL, 1000, 100);
+        s.map_facets(Some(vec![10, 11, 12]));
+        s.record(false, || Event::Given { region: 0, facet: 2, was: None, how: Given::Grown }, None);
+        s.map_facets(None);
+        s.record(false, || Event::Given { region: 0, facet: 2, was: None, how: Given::Grown }, None);
+        let r = s.into_recorded();
+        assert!(matches!(r.events[0].1, Event::Given { facet: 12, .. }));
+        assert!(matches!(r.events[1].1, Event::Given { facet: 2, .. }));
+    }
+
+    #[test]
+    fn playing_back_follows_every_change_of_owner() {
+        let ev = |e| (0u64, e);
+        let events = vec![
+            ev(Event::FillBegun),
+            ev(Event::RegionAdded { region: 0, kind: Kind::Plane, facets: vec![0, 1] }),
+            ev(Event::RegionAdded { region: 1, kind: Kind::Plane, facets: vec![2] }),
+            ev(Event::Given { region: 1, facet: 3, was: None, how: Given::Grown }),
+            ev(Event::Released { region: 0, facet: 1 }),
+            ev(Event::Merged { from: 1, into: 0, refitted: None }),
+        ];
+        assert_eq!(owners(&events, 5), vec![0, usize::MAX, 0, 0, usize::MAX]);
+    }
+}

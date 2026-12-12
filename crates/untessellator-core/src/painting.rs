@@ -16,6 +16,7 @@ use super::mesh::{Mesh, exact_key};
 use super::paint::{Group, Painted};
 use super::scaffold::{Outcome, Step, Trace, built};
 use super::sketch::{Axis, about as about_freely, axes_near};
+use super::steps::{CloudChange, Event, Given, Refused};
 use super::surface::{Kind, Surface};
 use super::watch::{Error, Holder, Stage, Watch};
 use std::collections::{HashMap, HashSet};
@@ -183,6 +184,9 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
         Region { surface: f.surface, support, tol, kept: true, cloud: Vec::new() }
     });
     drop(planes);
+    for v in watch.watched(&regions) {
+        watch.record_coarse(|| Event::SetAside { kind: v.surface.kind(), facets: v.support.clone() });
+    }
     watch.hold(Holder::Sketch, 0)?;
     if rest.is_empty() {
         regions.sort_by(by_size);
@@ -217,7 +221,11 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     let bar = barriers(&part, &walls, &outline, tol, watch);
     drop((walls, outline));
     let aside = trace.aside();
-    let (painted, work) = painted_on(&part, on_it, &bar, watch, work_per_facet, settings, &aside)?;
+    // the decisions recorded on the part numbered by the whole mesh's facets
+    watch.map_step_facets(|| Some(rest.clone()));
+    let painted = painted_on(&part, on_it, &bar, watch, work_per_facet, settings, &aside);
+    watch.map_step_facets(|| None);
+    let (painted, work) = painted?;
     watch.hold(Holder::Mesh, mesh.bytes() + part.bytes())?;
     // its facets by their numbers in the whole mesh (`rest` is sorted, so each region's stay sorted)
     let whole = |i: usize| rest.get(i).copied().unwrap_or(usize::MAX);
@@ -277,6 +285,7 @@ fn painted_on(
     let Taken { regions, seeds, held, mut work, .. } = taken;
     drop(held);
     let mut game = Game::playing(mesh, sketched.axes, bar.clone(), face_tol);
+    watch.record_coarse(|| Event::FillBegun);
     for (v, seed) in watch.watched(regions.into_iter().zip(&seeds)) {
         game.fill.add(v, seed, seed.len(), mesh, bar, watch);
     }
@@ -1061,13 +1070,15 @@ impl Fill {
                 mine.push(t);
             }
         }
+        watch.record_coarse(|| Event::RegionAdded { region: i, kind: self.regions[i].surface.kind(), facets: mine.clone() });
         self.clouds.push(Cloud::build(mesh, &mine, watch));
+        watch.record_step(|| Event::CloudSet { region: i, facets: self.clouds.last().map(|c| c.facets.clone()).unwrap_or_default() });
         self.members.push(mine.clone());
         self.count.push(mine.len());
         self.queued.push(false);
         self.fitted_at.push(fitted_on.max(mine.len()).max(1));
         for &t in watch.watched(&mine) {
-            self.reach(t, mesh, bar);
+            self.reach(t, mesh, bar, watch);
         }
         i
     }
@@ -1103,7 +1114,9 @@ impl Fill {
         let theirs_cloud = self.clouds.get_mut(j).map(std::mem::take).unwrap_or_default();
         if let Some(c) = self.clouds.get_mut(i) {
             *c = Cloud::merged(mesh, c, &theirs_cloud, at + n, watch);
+            watch.record_step(|| Event::CloudSet { region: i, facets: c.facets.clone() });
         }
+        watch.record_coarse(|| Event::Merged { from: j, into: i, refitted: surface.map(|s| s.kind()) });
         let from = match (surface, self.regions.get_mut(i)) {
             (Some(s), Some(v)) => {
                 v.surface = s;
@@ -1113,7 +1126,7 @@ impl Fill {
         };
         for &t in watch.watched(&from) {
             if mesh.adjacency[t].iter().any(|e| self.owner.get(e.neighbor) == Some(&usize::MAX)) {
-                self.reach(t, mesh, bar);
+                self.reach(t, mesh, bar, watch);
             }
         }
     }
@@ -1129,6 +1142,7 @@ impl Fill {
                 self.outline[i] = shrunk_outline(o, t, mesh, |n| self.owner.get(n) == Some(&i));
             }
             self.owner[t] = usize::MAX;
+            watch.record_step(|| Event::Released { region: i, facet: t });
             let c = self.count.get(i).copied().unwrap_or(0);
             self.set_count(i, c.saturating_sub(1));
         }
@@ -1139,16 +1153,18 @@ impl Fill {
         }
         let owner = &self.owner;
         if let Some(c) = self.clouds.get_mut(i) {
-            c.retain(|t| owner.get(t) == Some(&i));
+            for t in c.retain(|t| owner.get(t) == Some(&i)) {
+                watch.record_step(|| Event::Cloud { region: Some(i), facet: t, change: CloudChange::Dropped });
+            }
         }
     }
 
     /// Facet `t` joined region `i`: offered to its cloud (Cloud::offer: added, or taking the place of a point of its
     /// closest pair, or not).
-    fn cloud_gain(&mut self, i: usize, t: usize, mesh: &Mesh) {
+    fn cloud_gain(&mut self, i: usize, t: usize, mesh: &Mesh, watch: &Watch) {
         let n = self.count.get(i).copied().unwrap_or(0);
-        if let Some(c) = self.clouds.get_mut(i) {
-            c.offer(mesh, t, n);
+        if let Some(change) = self.clouds.get_mut(i).and_then(|c| c.offer(mesh, t, n)) {
+            watch.record_step(|| Event::Cloud { region: Some(i), facet: t, change });
         }
     }
 
@@ -1203,45 +1219,73 @@ impl Fill {
         // many facets do not outweigh the rest), the surface then held to every facet: the cloud first, at a glance
         let cloud = self.cloud(i);
         let on = if cloud.len() >= CURVED_SEED { &cloud } else { &support };
-        let Some(fit) = fit_region_as(v.surface.kind(), on, mesh, watch) else { return };
-        if !holds_all_faces(&fit.surface, &cloud, mesh, v.tol, self.face_tol, watch)
-            || !holds_all_faces(&fit.surface, &support, mesh, v.tol, self.face_tol, watch)
-        {
+        let t0 = watch.step_clock();
+        let fit = fit_region_as(v.surface.kind(), on, mesh, watch);
+        let held = fit.as_ref().is_some_and(|fit| {
+            holds_all_faces(&fit.surface, &cloud, mesh, v.tol, self.face_tol, watch)
+                && holds_all_faces(&fit.surface, &support, mesh, v.tol, self.face_tol, watch)
+        });
+        watch.record_coarse(|| {
+            let worst = fit.as_ref().map_or(f64::INFINITY, |f| {
+                watch.watched(&support).map(|&t| corner_dist(t, mesh, &f.surface)).fold(0.0, f64::max) / v.tol.max(f64::MIN_POSITIVE)
+            });
+            Event::Refit { region: i, kind: v.surface.kind(), on: on.len(), held, worst, took: (watch.step_clock() - t0).max(0.0) }
+        });
+        let Some(fit) = fit else { return };
+        if !held {
             return;
         }
         self.regions[i].surface = fit.surface;
         self.refitted += 1;
         for &t in watch.watched(&support) {
             if mesh.adjacency[t].iter().any(|e| self.owner.get(e.neighbor) == Some(&usize::MAX)) {
-                self.reach(t, mesh, bar);
+                self.reach(t, mesh, bar, watch);
             }
         }
     }
 
     /// The facets beside facet `t` (its region's) that its region's surface holds, onto the border.
-    fn reach(&mut self, t: usize, mesh: &Mesh, bar: &Barriers) {
+    fn reach(&mut self, t: usize, mesh: &Mesh, bar: &Barriers, watch: &Watch) {
         let Some(&i) = self.owner.get(t) else { return };
         let Some(v) = self.regions.get(i) else { return };
         let Some(&outline) = self.outline.get(i) else { return };
         let curved = v.surface.kind().curved();
         for (k, e) in mesh.adjacency[t].iter().enumerate() {
             let u = e.neighbor;
-            if self.owner.get(u) == Some(&usize::MAX)
-                && !bar.blocks(t, k)
-                && !mesh.degenerate[u]
-                && holds_face(u, mesh, &v.surface, v.tol, self.face_tol)
-                && !(curved && size_crease(t, u, mesh))
-            {
-                let (area, perimeter) = grown_outline(outline, u, mesh, |n| self.owner.get(n) == Some(&i));
-                let score = join_score(e.angle, t, u, mesh) * compact_score(area, perimeter);
-                self.border.push((score.max(0.0).to_bits(), std::cmp::Reverse(self.reached), i, u));
-                self.reached += 1;
+            // the tests in order, the first failing one the reason (recorded: steps.rs)
+            let why = match self.owner.get(u).copied() {
+                None => Some(Refused::Taken(usize::MAX)),
+                Some(o) if o != usize::MAX => Some(Refused::Taken(o)),
+                _ if bar.blocks(t, k) => Some(Refused::Wall),
+                _ if mesh.degenerate[u] => Some(Refused::Degenerate),
+                // how far off: measured only when recorded
+                _ if !holds_face(u, mesh, &v.surface, v.tol, self.face_tol) => Some(Refused::Off(f64::NAN)),
+                _ if curved && size_crease(t, u, mesh) => Some(Refused::Crease),
+                _ => None,
+            };
+            if let Some(why) = why {
+                // a facet of its own region is no decision
+                if why != Refused::Taken(i) {
+                    watch.record_step(|| {
+                        let why = match why {
+                            Refused::Off(_) => Refused::Off(corner_dist(u, mesh, &v.surface) / v.tol.max(f64::MIN_POSITIVE)),
+                            w => w,
+                        };
+                        Event::NotReached { region: i, facet: u, from: t, why }
+                    });
+                }
+                continue;
             }
+            let (area, perimeter) = grown_outline(outline, u, mesh, |n| self.owner.get(n) == Some(&i));
+            let score = join_score(e.angle, t, u, mesh) * compact_score(area, perimeter);
+            watch.record_step(|| Event::Reached { region: i, facet: u, from: t, score });
+            self.border.push((score.max(0.0).to_bits(), std::cmp::Reverse(self.reached), i, u));
+            self.reached += 1;
         }
     }
 
     /// Facet `u` goes to region `i` whoever has it (the overfill), and the facets beside it it holds join the border.
-    fn claim(&mut self, u: usize, i: usize, mesh: &Mesh, bar: &Barriers) {
+    fn claim(&mut self, u: usize, i: usize, mesh: &Mesh, bar: &Barriers, watch: &Watch) {
         let Some(&was) = self.owner.get(u) else { return };
         if was == i {
             return;
@@ -1255,16 +1299,19 @@ impl Fill {
             self.outline[i] = grown_outline(o, u, mesh, |n| self.owner.get(n) == Some(&i));
         }
         self.give(u, i);
+        watch.record_step(|| Event::Given { region: i, facet: u, was: (was != usize::MAX).then_some(was), how: Given::Claimed });
         let c = self.count.get(i).copied().unwrap_or(0);
         self.set_count(i, c + 1);
         if let Some(&c) = self.count.get(was) {
             self.set_count(was, c.saturating_sub(1));
         }
         if let Some(c) = self.clouds.get_mut(was) {
-            c.retain(|t| t != u);
+            for t in c.retain(|t| t != u) {
+                watch.record_step(|| Event::Cloud { region: Some(was), facet: t, change: CloudChange::Dropped });
+            }
         }
-        self.cloud_gain(i, u, mesh);
-        self.reach(u, mesh, bar);
+        self.cloud_gain(i, u, mesh, watch);
+        self.reach(u, mesh, bar, watch);
         // both to be fitted again, the one that gains it and the one that loses it, once the claims settle
         // (Fill::settle: one fit each, however many facets moved)
         if self.refits {
@@ -1288,10 +1335,11 @@ impl Fill {
                 self.outline[i] = grown_outline(o, u, mesh, |n| self.owner.get(n) == Some(&i));
             }
             self.give(u, i);
+            watch.record_step(|| Event::Given { region: i, facet: u, was: None, how: Given::Grown });
             let c = self.count.get(i).copied().unwrap_or(0);
             self.set_count(i, c + 1);
-            self.cloud_gain(i, u, mesh);
-            self.reach(u, mesh, bar);
+            self.cloud_gain(i, u, mesh, watch);
+            self.reach(u, mesh, bar, watch);
             if self.refits && self.count.get(i).zip(self.fitted_at.get(i)).is_some_and(|(&c, &f)| c >= 2 * f) {
                 self.refit(i, mesh, bar, watch);
             }
@@ -1483,7 +1531,7 @@ impl Game {
             {
                 *l = j;
             }
-            self.fill.claim(u, i, mesh, &self.bar);
+            self.fill.claim(u, i, mesh, &self.bar, watch);
             // and on: each neighbour of it another region has that this region's surface holds (decided as it comes up)
             if let Some(a) = self.fill.regions.get(i) {
                 let curved = a.surface.kind().curved();
@@ -1525,15 +1573,25 @@ impl Game {
         // 4.5.1 the first pass (the fill, exploring each facet left), unless the regions come from the first stage
         let step = watch.begin("4.5.1", if first { "pass 1: the fill, exploring" } else { "pass 1: the first stage's regions" });
         if first {
+            phase(watch, "the fill", true);
             self.run(mesh, &mut charge, watch);
+            phase(watch, "the fill", false);
+            phase(watch, "simpler kinds", true);
             self.simplify_kinds(mesh, 1, watch);
+            phase(watch, "simpler kinds", false);
+            phase(watch, "parts too small for their kind released", true);
             self.release_unsupported(mesh, 1, watch);
+            phase(watch, "parts too small for their kind released", false);
+            phase(watch, "the facets left seeded and filled", true);
             self.seed_unpainted(mesh, order, budget, &mut work, &mut charge, true, watch);
+            phase(watch, "the facets left seeded and filled", false);
         }
         // the passes: the first, the fill above; then, up to `passes` in all, reclaiming each region's neighbours (each
         // region in turn overfilling, then the fill), while one makes the outlines shorter, the deviation or the face
         // distances lower
+        phase(watch, "scoring", true);
         let mut was = self.score(mesh, watch);
+        phase(watch, "scoring", false);
         step.done(|| format!("{} regions; {}", self.fill.count.iter().filter(|&&c| c > 0).count(), was.say(mesh)));
         for pass in 2..=passes {
             // 4.5.<pass> a pass reclaiming
@@ -1541,27 +1599,53 @@ impl Game {
             let (merged, compacted, refitted) = (self.merged, self.compacted, self.fill.refitted);
             // first, the facets past the face tolerance given up by their regions, open to the claims
             let retyped = self.retyped;
+            phase(watch, "facets off their surfaces removed", true);
             let (removed, emptied) = self.remove_unheld(mesh, pass, watch);
+            phase(watch, "facets off their surfaces removed", false);
             let taken: usize = self.fill.count.iter().sum();
             let mut moved = 0usize;
             // the largest region first, by its facets as they are when its turn comes (merges and claims change them
             // as the pass goes): it takes in the smaller ones beside it before they claim from it
+            phase(watch, "each region overfilling, the largest first", true);
             self.fill.queue_all();
             while let Some(i) = self.fill.next_largest() {
                 if watch.ticks(1) {
                     break;
                 }
                 let Some(&t) = self.fill.facets(i, watch).first() else { continue };
+                let t0 = watch.step_clock();
                 self.overfill(mesh, t, watch);
-                moved += self.claims.len();
+                let claims = self.claims.len();
+                moved += claims;
                 self.run(mesh, &mut charge, watch);
+                let took = (watch.step_clock() - t0).max(0.0);
+                watch.record_coarse(|| Event::Tried {
+                    what: "overfill",
+                    region: i,
+                    other: None,
+                    ok: claims > 0,
+                    why: if claims > 0 {
+                        "its neighbours merged, facets claimed, the fill gone on"
+                    } else {
+                        "its neighbours merged where one fit holds both; nothing to claim"
+                    },
+                    count: claims,
+                    took,
+                });
             }
+            phase(watch, "each region overfilling, the largest first", false);
             // last, the regions left too small for their kind given up, and the facets no region took seeded as in the
             // first pass, and filled
+            phase(watch, "simpler kinds", true);
             self.simplify_kinds(mesh, pass, watch);
+            phase(watch, "simpler kinds", false);
+            phase(watch, "parts too small for their kind released", true);
             self.release_unsupported(mesh, pass, watch);
+            phase(watch, "parts too small for their kind released", false);
             let regions_before = self.fill.regions.len();
+            phase(watch, "the facets left seeded and filled", true);
             self.seed_unpainted(mesh, order, budget, &mut work, &mut charge, false, watch);
+            phase(watch, "the facets left seeded and filled", false);
             if !watch.stopped() {
                 for i in regions_before..self.fill.regions.len() {
                     watch.note(|| format!("pass {pass} seeded region {i}: {}", self.region_says(i, mesh, watch)));
@@ -1571,7 +1655,9 @@ impl Game {
             if watch.stopped() {
                 break;
             }
+            phase(watch, "scoring", true);
             let now = self.score(mesh, watch);
+            phase(watch, "scoring", false);
             // a pass that painted facets none had is no worse for scoring over more of the mesh: the next pass merges
             // what it seeded
             let painted_more = self.fill.count.iter().sum::<usize>() > taken;
@@ -1669,11 +1755,24 @@ impl Game {
             if kind == Kind::Plane || self.unsimplified.get(&i) == Some(&count) {
                 continue;
             }
+            let t0 = watch.step_clock();
             let mine = self.fill.facets(i, watch);
+            let tried = |ok: bool, why: &'static str| {
+                watch.record_coarse(|| Event::Tried {
+                    what: "a simpler kind",
+                    region: i,
+                    other: None,
+                    ok,
+                    why,
+                    count: mine.len(),
+                    took: (watch.step_clock() - t0).max(0.0),
+                });
+            };
             let farthest = |s: &Surface| watch.watched(&mine).map(|&t| face_distance(t, mesh, s)).fold(0.0, f64::max);
             let now = farthest(&surface);
             // within its tolerance everywhere: no simpler kind lies much closer
             if now <= tol {
+                tried(false, "every facet within its tolerance by face distance: kept");
                 self.unsimplified.insert(i, count);
                 continue;
             }
@@ -1685,9 +1784,11 @@ impl Game {
                     .then_some(fit.surface)
             });
             let Some(s) = simpler else {
+                tried(false, "no simpler kind holds every facet closer");
                 self.unsimplified.insert(i, count);
                 continue;
             };
+            tried(true, "retyped: a simpler kind holds every facet closer");
             watch.note(|| {
                 format!(
                     "pass {pass} retypes region {i} from {} to {} on its {} facets: a simpler kind holds them",
@@ -1725,6 +1826,15 @@ impl Game {
                 if mesh.shared_corners(&part, inner_corners(kind), watch) && profile_seen(&surface, &part, mesh, watch) {
                     continue;
                 }
+                watch.record_coarse(|| Event::Tried {
+                    what: "a part kept",
+                    region: i,
+                    other: None,
+                    ok: false,
+                    why: "too few vertices inside it or profile points for its kind: released",
+                    count: part.len(),
+                    took: 0.0,
+                });
                 watch.note(|| {
                     format!(
                         "pass {pass} gives up {} of region {i}'s facets: a {} part too few inner vertices or profile points for it",
@@ -1757,7 +1867,18 @@ impl Game {
             }
             // another kind fitted on all of them that holds more (retyped): the region on it, giving up only the
             // facets it does not hold
-            if let Some((s, unheld)) = self.better_kind(i, &mine, far.len(), mesh, watch) {
+            let t0 = watch.step_clock();
+            let better = self.better_kind(i, &mine, far.len(), mesh, watch);
+            watch.record_coarse(|| Event::Tried {
+                what: "a kind holding more",
+                region: i,
+                other: None,
+                ok: better.is_some(),
+                why: if better.is_some() { "retyped: another kind holds more of its facets" } else { "no other kind holds more of its facets" },
+                count: far.len(),
+                took: (watch.step_clock() - t0).max(0.0),
+            });
+            if let Some((s, unheld)) = better {
                 watch.note(|| {
                     format!(
                         "pass {pass} retypes region {i} from {} to {}: {} facets past the face tolerance, {} not held after",
@@ -1792,7 +1913,7 @@ impl Game {
         for &t in watch.watched(&freed) {
             for e in &mesh.adjacency[t] {
                 if self.fill.owner.get(e.neighbor).is_some_and(|&o| o != usize::MAX) {
-                    self.fill.reach(e.neighbor, mesh, &self.bar);
+                    self.fill.reach(e.neighbor, mesh, &self.bar, watch);
                 }
             }
         }
@@ -1936,7 +2057,19 @@ impl Game {
                 }
                 let (Some(va), Some(vb)) = (self.fill.regions.get(i), self.fill.regions.get(j)) else { continue };
                 let a = va.surface.kind();
+                let t0 = watch.step_clock();
                 let theirs = self.fill.facets(j, watch);
+                let tried = |ok: bool, why: &'static str| {
+                    watch.record_coarse(|| Event::Tried {
+                        what: "a merge",
+                        region: i,
+                        other: Some(j),
+                        ok,
+                        why,
+                        count: theirs.len(),
+                        took: (watch.step_clock() - t0).max(0.0),
+                    });
+                };
                 // fitted as one only where they are already near one surface: either's surface reaching every facet of
                 // the other (SHORT_REACH x the tolerance, facing along), or two planes at a slight bend (strips of one
                 // curved face, finely faceted: each held by a plane, the curve showing only across both). Farther, a
@@ -1958,6 +2091,7 @@ impl Game {
                     && holds_all_faces(&va.surface, &cloud_j, mesh, tol, face_tol, watch)
                     && holds_all_faces(&va.surface, &theirs, mesh, tol, face_tol, watch)
                 {
+                    tried(true, "its surface holds every facet of the other: taken on it");
                     self.fill.merge(j, i, None, &theirs, mesh, &self.bar, watch);
                     self.merged += 1;
                     mine.extend_from_slice(&theirs);
@@ -1971,10 +2105,15 @@ impl Game {
                 let clouds: Vec<usize> = cloud_i.iter().chain(&cloud_j).copied().collect();
                 let surface = if near { merged_fit(&clouds, &both, mesh, face_tol, watch) } else { None };
                 let Some(surface) = surface else {
+                    tried(
+                        false,
+                        if near { "no fit of both holds every facet of both" } else { "not near one surface: neither reaches the other's facets" },
+                    );
                     let at = self.fill.count.get(j).copied().unwrap_or(0);
                     self.unmerged.insert((i, j), (at, a));
                     continue;
                 };
+                tried(true, "a fit of both holds every facet of both: merged on it");
                 self.fill.merge(j, i, Some(surface), &theirs, mesh, &self.bar, watch);
                 self.merged += 1;
                 mine.extend_from_slice(&theirs);
@@ -2057,21 +2196,32 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
     let mut border: std::collections::BinaryHeap<(u64, Reverse<u64>, usize)> = std::collections::BinaryHeap::new();
     let mut reached = 0u64;
     let mut outline = grown_outline((0.0, 0.0), t, mesh, |_| false);
+    watch.record_coarse(|| Event::ExploreBegun { seed: t });
     let mut push = |f: usize, border: &mut std::collections::BinaryHeap<(u64, Reverse<u64>, usize)>, inside: &HashSet<usize>, outline: (f64, f64)| {
         for (k, e) in mesh.adjacency[f].iter().enumerate() {
             let u = e.neighbor;
-            if !inside.contains(&u)
-                && owner.get(u) == Some(&usize::MAX)
-                && !mesh.degenerate[u]
-                && e.angle <= BEND_MAX
-                && !bar.blocks(f, k)
-                && !size_crease(f, u, mesh)
-            {
-                let (area, perimeter) = grown_outline(outline, u, mesh, |n| inside.contains(&n));
-                let score = join_score(e.angle, f, u, mesh) * compact_score(area, perimeter);
-                border.push((score.max(0.0).to_bits(), Reverse(reached), u));
-                reached += 1;
+            // the tests in order, the first failing one the reason (recorded: steps.rs); a facet inside is none
+            if inside.contains(&u) {
+                continue;
             }
+            let why = match owner.get(u).copied() {
+                Some(o) if o != usize::MAX => Some(Refused::Taken(o)),
+                None => Some(Refused::Taken(usize::MAX)),
+                _ if mesh.degenerate[u] => Some(Refused::Degenerate),
+                _ if e.angle > BEND_MAX => Some(Refused::Bend(e.angle)),
+                _ if bar.blocks(f, k) => Some(Refused::Wall),
+                _ if size_crease(f, u, mesh) => Some(Refused::Crease),
+                _ => None,
+            };
+            if let Some(why) = why {
+                watch.record_step(|| Event::ExploreRefused { facet: u, from: f, why });
+                continue;
+            }
+            let (area, perimeter) = grown_outline(outline, u, mesh, |n| inside.contains(&n));
+            let score = join_score(e.angle, f, u, mesh) * compact_score(area, perimeter);
+            watch.record_step(|| Event::ExploreReached { facet: u, from: f, score });
+            border.push((score.max(0.0).to_bits(), Reverse(reached), u));
+            reached += 1;
         }
     };
     push(t, &mut border, &inside, outline);
@@ -2104,6 +2254,7 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
             outline = grown_outline(outline, u, mesh, |n| inside.contains(&n));
             inside.insert(u);
             region.push(u);
+            watch.record_step(|| Event::ExploreJoined { facet: u, size: region.len() });
             push(u, &mut border, &inside, outline);
         }
         let ended = region.len() < want || watch.stopped();
@@ -2114,7 +2265,14 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
         // the nearest any kind's fit comes to the farthest corner
         let mut nearest = f64::INFINITY;
         for kind in KINDS {
-            let Some((s, far, away)) = fitted(kind, &region) else { continue };
+            let t0 = watch.step_clock();
+            let fit = fitted(kind, &region);
+            watch.record_coarse(|| {
+                let (far, away) = fit.as_ref().map_or((f64::INFINITY, region.len()), |f| (f.1 / tol.max(f64::MIN_POSITIVE), f.2));
+                let alive = fit.as_ref().is_some_and(|f| f.1 <= reach && f.2 == 0);
+                Event::ExploreFit { kind, size: region.len(), on: region.len(), far, away, alive, took: (watch.step_clock() - t0).max(0.0) }
+            });
+            let Some((s, far, away)) = fit else { continue };
             nearest = nearest.min(far);
             if far <= reach && away == 0 {
                 // the simplest kind alive: the pick at this size (the kinds tried simplest first), the rest not tried
@@ -2122,18 +2280,34 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
                 break;
             }
         }
+        let verdict = |why: &'static str| watch.record_step(|| Event::ExploreVerdict { size: region.len(), alive: alive.map(|s| s.kind()), why });
         match alive {
-            Some(s) => last = Some((region.len(), s)),
+            Some(s) => {
+                verdict("alive: the simplest kind holding it");
+                last = Some((region.len(), s));
+            }
             // dead after living: the region crossed into another surface, unless a curve holds it all but is not yet
             // seen in it (curve_unseen: two bands of one curved face, each flat or conical); grown on
-            None if last.is_some() && !curve_unseen(&region, mesh, face_tol, watch) => break,
-            None if last.is_some() => {}
+            None if last.is_some() && !curve_unseen(&region, mesh, face_tol, watch) => {
+                verdict("dead after living: crossed onto another surface; stops");
+                break;
+            }
+            None if last.is_some() => verdict("dead after living, but a curve holds it unseen: grows on"),
             // none yet: a small region is read wrong as often as not (a strip along a fillet gives any axis);
             // grown further, up to EXPLORE_BLIND, while some fit comes near it (BLIND_NEAR) at the first size
-            None if region.len() >= EXPLORE_BLIND => break,
-            None if want == CURVED_SEED && nearest > BLIND_NEAR * reach => break,
-            None if nearest > BLIND_DRIFT * before => break,
-            None => {}
+            None if region.len() >= EXPLORE_BLIND => {
+                verdict("none alive yet, at EXPLORE_BLIND facets: stops");
+                break;
+            }
+            None if want == CURVED_SEED && nearest > BLIND_NEAR * reach => {
+                verdict("none alive at the first size, none near (BLIND_NEAR): stops");
+                break;
+            }
+            None if nearest > BLIND_DRIFT * before => {
+                verdict("none alive yet, the nearest drifting off (BLIND_DRIFT): stops");
+                break;
+            }
+            None => verdict("none alive yet, some near: grows on blind"),
         }
         if ended {
             break;
@@ -2154,6 +2328,7 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
     });
     let mut seed = seed;
     seed.sort_unstable();
+    watch.record_coarse(|| Event::ExploreEnded { seed: t, kind: surface.kind(), facets: seed.len(), grown: region.len() });
     (surface, seed)
 }
 
@@ -2394,11 +2569,24 @@ fn profile_seen(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool
 
 /// `kind` fitted on `tris` (fit::fit_region_as), none where the patch has fewer inner vertices than the kind needs
 /// (inner_corners) or its profile circle is not seen in them (profile_seen).
+/// A phase of a stage begun or ended, told to the recorder only (steps.rs).
+fn phase(watch: &Watch, name: &'static str, begun: bool) {
+    watch.record_coarse(|| Event::Phase { name, begun });
+}
+
 fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
-    if !mesh.shared_corners(tris, inner_corners(kind), watch) {
-        return None;
-    }
-    fit_freely(kind, tris, mesh, watch).filter(|f| profile_seen(&f.surface, tris, mesh, watch))
+    let t0 = watch.step_clock();
+    let (fit, why) = if !mesh.shared_corners(tris, inner_corners(kind), watch) {
+        (None, "too few vertices inside the facets for the kind")
+    } else {
+        match fit_freely(kind, tris, mesh, watch) {
+            None => (None, "the fitter found none"),
+            Some(f) if !profile_seen(&f.surface, tris, mesh, watch) => (None, "its profile circle not seen in the facets"),
+            f => (f, "fitted"),
+        }
+    };
+    watch.record_coarse(|| Event::Fitted { kind, on: tris.len(), ok: fit.is_some(), why, took: (watch.step_clock() - t0).max(0.0) });
+    fit
 }
 
 /// `kind` fitted on `tris` about `axis` (sketch::about), none where the patch has fewer inner vertices than the kind

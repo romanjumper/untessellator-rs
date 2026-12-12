@@ -5,6 +5,8 @@
 #
 #   web/build.sh && python3 -m http.server -d web 8080      # then open http://localhost:8080
 #
+# Also the debug module (pkg/untessellator_web_debug.wasm: the steps feature, for the page's step-by-step debugger).
+#
 # --dev: the module only, quickly (no wasm-opt, no one-file page): what web/dev.sh rebuilds with.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -17,6 +19,15 @@ if [[ $dev == 0 ]] && command -v wasm-opt > /dev/null; then
   wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals "$built" -o "$here/pkg/untessellator_web.wasm"
 else
   cp "$built" "$here/pkg/untessellator_web.wasm"
+fi
+# the debug build (the steps feature: the painting recorded decision by decision for the page's debugger), in a target
+# directory of its own so the two builds do not undo each other; the page loads it only when it debugs
+cargo build --release --target wasm32-unknown-unknown --manifest-path "$here/wasm/Cargo.toml" --features steps --target-dir "$here/wasm/target-debug"
+built_debug="$here/wasm/target-debug/wasm32-unknown-unknown/release/untessellator_web.wasm"
+if [[ $dev == 0 ]] && command -v wasm-opt > /dev/null; then
+  wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals "$built_debug" -o "$here/pkg/untessellator_web_debug.wasm"
+else
+  cp "$built_debug" "$here/pkg/untessellator_web_debug.wasm"
 fi
 # three.js, once, beside the page (it needs no CDN when served)
 three="https://cdn.jsdelivr.net/npm/three@0.160.0"

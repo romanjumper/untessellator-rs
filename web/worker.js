@@ -91,6 +91,35 @@ async function fieldsWith(module, bytes, tol, withPlanes, minAngle) {
   return { fields: take(w.fields_ptr(), w.fields_len()).buffer, edges: take(w.edges_ptr(), w.edges_len()).buffer, owner: take(w.planes_ptr(), w.planes_len()).buffer, info, secs };
 }
 
+// the debug module (pkg/untessellator_web_debug.wasm: the steps feature), fetched once when the page first debugs
+let compiledDebug = null;
+async function debugModule() {
+  if (!compiledDebug) {
+    const res = await fetch(new URL('pkg/untessellator_web_debug.wasm', self.location.href));
+    if (!res.ok) throw new Error(`pkg/untessellator_web_debug.wasm: ${res.status} (run web/build.sh first)`);
+    compiledDebug = await WebAssembly.compile(await res.arrayBuffer());
+  }
+  return compiledDebug;
+}
+
+// the debugger: the painting recorded decision by decision on an instance of the debug module, the fine events numbered
+// `from` to `to` (none: only the coarse ones, an index; Infinity: all), the clock read every `sample` events:
+// { steps (40 bytes an event, see web/wasm/src/debug.rs), lists (u32 facets), times (f64 pairs: event, seconds),
+// info, secs } or { error }
+async function stepsWith(bytes, a) {
+  const env = { now: () => performance.now() / 1000, tell: () => {} };
+  const w = (await WebAssembly.instantiate(await debugModule(), { env })).exports;
+  const at = w.input(bytes.length);
+  new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+  const t0 = performance.now();
+  const failed = w.steps(a.tol ?? 0, a.face ?? 0, a.from ?? 0, a.to ?? 0, a.sample ?? 256, a.most ?? 5e6);
+  const secs = (performance.now() - t0) / 1000;
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the recording failed' };
+  return { steps: take(w.steps_ptr(), w.steps_len()).buffer, lists: take(w.step_lists_ptr(), w.step_lists_len()).buffer, times: take(w.step_times_ptr(), w.step_times_len()).buffer, info, secs };
+}
+
 // the file's facets (STL or OpenCTM) for the preview, on an instance of `module`: { triangles (each facet's three
 // corners, nine f32, in the order the painting counts the facets), info } or { error }
 async function trianglesWith(module, bytes) {
@@ -108,6 +137,7 @@ async function trianglesWith(module, bytes) {
 // an experiment (or the facets, `triangles`) by its kind: its answer, and the buffers to hand over
 async function labWith(kind, module, bytes, a) {
   if (kind === 'triangles') { const out = await trianglesWith(module, bytes); return [out, out.triangles ? [out.triangles] : []]; }
+  if (kind === 'steps') { const out = await stepsWith(bytes, a); return [out, [out.steps, out.lists, out.times].filter(Boolean)]; }
   const out = kind === 'fields' ? await fieldsWith(module, bytes, a.tol, a.withPlanes, a.minAngle)
     : kind === 'edges' ? await edgesWith(module, bytes, a.tol, a.withPlanes, a.minAngle) : await planesWith(module, bytes, a.tol);
   return [out, [out.owner, out.edges, out.fields].filter(Boolean)];

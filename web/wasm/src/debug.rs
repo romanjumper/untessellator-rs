@@ -1,0 +1,254 @@
+//! The debug build's step-by-step recording (the `steps` feature; web/build.sh builds it as
+//! pkg/untessellator_web_debug.wasm, loaded only when the page debugs): the input painted as `paint` paints it, the
+//! painting's decisions recorded (untessellator_core::steps) inside a window of their sequence numbers, the coarse ones
+//! always. Its outputs:
+//!
+//! - `steps_ptr`/`steps_len`: the events kept, 40 bytes each, little-endian: the sequence number (u64), the event's
+//!   code (u16, [`CODES`]), a small field (u16), four u32 (`a`, `b`, `c`, `d`) and two f32 (`x`, `y`), 4 bytes of
+//!   padding; each code's fields in [`encode`].
+//! - `step_lists_ptr`/`step_lists_len`: the facet lists some events name (u32 each), by offset and length.
+//! - `step_times_ptr`/`step_times_len`: the clock's readings, two f64 each: the sequence number and the seconds.
+//! - the info (JSON): the codes' names, the kinds', the reasons', the strings the events name by index (stages'
+//!   numbers and names, verdicts), how many events there were and whether the window was cut short.
+
+use super::{esc, page_clock, run_with_watch, state};
+use untessellator_core::steps::{CloudChange, Event, Given, Refused, Steps, Window};
+use untessellator_core::surface::Kind;
+use untessellator_core::watch::{Progress, Watch};
+
+/// The events' names by code.
+pub const CODES: [&str; 22] = [
+    "stage",
+    "set_aside",
+    "fill_begun",
+    "region_added",
+    "reached",
+    "not_reached",
+    "given",
+    "released",
+    "merged",
+    "refit",
+    "cloud",
+    "explore_begun",
+    "explore_joined",
+    "explore_reached",
+    "explore_refused",
+    "explore_fit",
+    "explore_verdict",
+    "explore_ended",
+    "cloud_set",
+    "phase",
+    "fitted",
+    "tried",
+];
+const KINDS: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
+const REFUSED: [&str; 6] = ["taken", "wall", "degenerate", "bend", "crease", "off"];
+const NONE: u32 = u32::MAX;
+
+fn kind(k: Kind) -> u16 {
+    match k {
+        Kind::Plane => 0,
+        Kind::Cylinder => 1,
+        Kind::Cone => 2,
+        Kind::Sphere => 3,
+        Kind::Torus => 4,
+    }
+}
+
+fn n32(x: usize) -> u32 {
+    u32::try_from(x).unwrap_or(NONE)
+}
+
+/// A reason's code (`sub`), the region that has the facet (`d`; Taken) and its number (`x`: the bend, the distance).
+fn refused(r: Refused) -> (u16, u32, f32) {
+    match r {
+        Refused::Taken(o) => (0, n32(o), 0.0),
+        Refused::Wall => (1, NONE, 0.0),
+        Refused::Degenerate => (2, NONE, 0.0),
+        Refused::Bend(a) => (3, NONE, a as f32),
+        Refused::Crease => (4, NONE, 0.0),
+        Refused::Off(d) => (5, NONE, d as f32),
+    }
+}
+
+/// One record's fields: the code, `sub`, `a`, `b`, `c`, `d`, `x`, `y`.
+struct Rec(u16, u16, u32, u32, u32, u32, f32, f32);
+
+/// Each event as its record: its facet lists into `lists`, its strings into `strings` (by index).
+fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
+    let mut list = |facets: &[usize]| {
+        let at = n32(lists.len());
+        lists.extend(facets.iter().map(|&t| n32(t)));
+        (at, n32(facets.len()))
+    };
+    let mut string = |s: String| {
+        let at = strings.iter().position(|x| *x == s).unwrap_or_else(|| {
+            strings.push(s);
+            strings.len() - 1
+        });
+        n32(at)
+    };
+    match e {
+        // a: the stage's number, b: its name (strings)
+        Event::Stage { number, name, begun } => Rec(0, u16::from(*begun), string(number.clone()), string((*name).to_string()), 0, 0, 0.0, 0.0),
+        // sub: the kind; b, c: the facets (lists)
+        Event::SetAside { kind: k, facets } => {
+            let (at, n) = list(facets);
+            Rec(1, kind(*k), 0, at, n, 0, 0.0, 0.0)
+        }
+        Event::FillBegun => Rec(2, 0, 0, 0, 0, 0, 0.0, 0.0),
+        // a: the region, sub: its kind, b, c: its facets (lists)
+        Event::RegionAdded { region, kind: k, facets } => {
+            let (at, n) = list(facets);
+            Rec(3, kind(*k), n32(*region), at, n, 0, 0.0, 0.0)
+        }
+        // a: the region, b: the facet, c: the facet beside it, x: the score
+        Event::Reached { region, facet, from, score } => Rec(4, 0, n32(*region), n32(*facet), n32(*from), 0, *score as f32, 0.0),
+        // .. sub: the reason, d: the region that has it, x: the bend or the distance
+        Event::NotReached { region, facet, from, why } => {
+            let (sub, d, x) = refused(*why);
+            Rec(5, sub, n32(*region), n32(*facet), n32(*from), d, x, 0.0)
+        }
+        // a: the region, b: the facet, c: the region that had it, sub: 0 grown, 1 claimed
+        Event::Given { region, facet, was, how } => {
+            Rec(6, u16::from(*how == Given::Claimed), n32(*region), n32(*facet), was.map_or(NONE, n32), 0, 0.0, 0.0)
+        }
+        Event::Released { region, facet } => Rec(7, 0, n32(*region), n32(*facet), 0, 0, 0.0, 0.0),
+        // a: from, b: into, sub: the kind refitted + 1 (0: none)
+        Event::Merged { from, into, refitted } => Rec(8, refitted.map_or(0, |k| kind(k) + 1), n32(*from), n32(*into), 0, 0, 0.0, 0.0),
+        // a: the region, sub: its kind, b: the facets fitted on, c: held, x: the worst corner, y: the seconds
+        Event::Refit { region, kind: k, on, held, worst, took } => {
+            Rec(9, kind(*k), n32(*region), n32(*on), u32::from(*held), 0, *worst as f32, *took as f32)
+        }
+        // a: the region (none: the one explored), b: the facet, sub: 0 added, 1 replaced (c: the facet out), 2 dropped
+        Event::Cloud { region, facet, change } => {
+            let (sub, c) = match change {
+                CloudChange::Added => (0, NONE),
+                CloudChange::Replaced(old) => (1, n32(*old)),
+                CloudChange::Dropped => (2, NONE),
+            };
+            Rec(10, sub, region.map_or(NONE, n32), n32(*facet), c, 0, 0.0, 0.0)
+        }
+        // a: the region, b, c: its cloud's facets (lists)
+        Event::CloudSet { region, facets } => {
+            let (at, n) = list(facets);
+            Rec(18, 0, n32(*region), at, n, 0, 0.0, 0.0)
+        }
+        // a: the name (strings), sub: begun
+        Event::Phase { name, begun } => Rec(19, u16::from(*begun), string((*name).to_string()), 0, 0, 0, 0.0, 0.0),
+        // sub: the kind, a: the facets, b: why (strings), c: fitted, y: the seconds
+        Event::Fitted { kind: k, on, ok, why, took } => Rec(20, kind(*k), n32(*on), string((*why).to_string()), u32::from(*ok), 0, 0.0, *took as f32),
+        // sub: done, a: the region, b: the other (none: NONE), c: what (strings), d: why (strings), x: the facets, y: the seconds
+        Event::Tried { what, region, other, ok, why, count, took } => Rec(
+            21,
+            u16::from(*ok),
+            n32(*region),
+            other.map_or(NONE, n32),
+            string((*what).to_string()),
+            string((*why).to_string()),
+            *count as f32,
+            *took as f32,
+        ),
+        Event::ExploreBegun { seed } => Rec(11, 0, 0, n32(*seed), 0, 0, 0.0, 0.0),
+        // a: the size, b: the facet
+        Event::ExploreJoined { facet, size } => Rec(12, 0, n32(*size), n32(*facet), 0, 0, 0.0, 0.0),
+        Event::ExploreReached { facet, from, score } => Rec(13, 0, 0, n32(*facet), n32(*from), 0, *score as f32, 0.0),
+        Event::ExploreRefused { facet, from, why } => {
+            let (sub, d, x) = refused(*why);
+            Rec(14, sub, 0, n32(*facet), n32(*from), d, x, 0.0)
+        }
+        // sub: the kind, a: the size, b: the facets fitted on, c: those facing off, d: alive, x: the farthest corner, y: the seconds
+        Event::ExploreFit { kind: k, size, on, far, away, alive, took } => {
+            Rec(15, kind(*k), n32(*size), n32(*on), n32(*away), u32::from(*alive), *far as f32, *took as f32)
+        }
+        // a: the size, sub: the kind alive + 1 (0: none), b: why (strings)
+        Event::ExploreVerdict { size, alive, why } => {
+            Rec(16, alive.map_or(0, |k| kind(k) + 1), n32(*size), string((*why).to_string()), 0, 0, 0.0, 0.0)
+        }
+        // b: the seed, sub: the kind picked, a: its facets, c: the facets grown over
+        Event::ExploreEnded { seed, kind: k, facets, grown } => Rec(17, kind(*k), n32(*facets), n32(*seed), n32(*grown), 0, 0.0, 0.0),
+    }
+}
+
+/// The recorded events as the page reads them: the records, the lists and the strings.
+pub fn encoded(events: &[(u64, Event)]) -> (Vec<u8>, Vec<u8>, Vec<String>) {
+    let (mut out, mut lists, mut strings) = (Vec::with_capacity(events.len() * 40), Vec::new(), Vec::new());
+    for (seq, e) in events {
+        let Rec(code, sub, a, b, c, d, x, y) = encode(e, &mut lists, &mut strings);
+        out.extend(seq.to_le_bytes());
+        out.extend(code.to_le_bytes());
+        out.extend(sub.to_le_bytes());
+        for v in [a, b, c, d] {
+            out.extend(v.to_le_bytes());
+        }
+        out.extend(x.to_le_bytes());
+        out.extend(y.to_le_bytes());
+        out.extend([0u8; 4]);
+    }
+    (out, lists.iter().flat_map(|v| v.to_le_bytes()).collect(), strings)
+}
+
+/// Paints the input recording its decisions: the fine ones numbered `from` to `to` (sequence numbers, as f64: the
+/// page's numbers), the clock read every `sample` events, at most `most` events kept; `tol` and `face` as `paint`'s.
+/// 0 when recorded (steps, step_lists, step_times and info set), 1 on an error (info: {"error": ...}).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn steps(tol: f64, face: f64, from: f64, to: f64, sample: f64, most: f64) -> u32 {
+    let given = |x: f64| (x.is_finite() && x > 0.0).then_some(x);
+    let count = |x: f64, or: u64| if x.is_finite() && x >= 0.0 { x as u64 } else { or };
+    let data = std::mem::take(&mut state().input);
+    let recorder = Steps::new(Window { from: count(from, 0), to: count(to, u64::MAX) }, count(sample, 256), count(most, 5_000_000) as usize);
+    let (never, told) = (|| false, |_: Progress<'_>| {});
+    let watch = Watch::new(&never, &told).with_clock(&page_clock).with_steps(&recorder);
+    let out = run_with_watch(&data, given(tol), given(face), &watch);
+    drop(watch);
+    let recorded = recorder.into_recorded();
+    let mut st = state();
+    match out {
+        Ok(facets) => {
+            let (events, lists, strings) = encoded(&recorded.events);
+            st.steps = events;
+            st.step_lists = lists;
+            st.step_times = recorded.times.iter().flat_map(|&(s, t)| [(s as f64).to_le_bytes(), t.to_le_bytes()]).flatten().collect();
+            let names = |xs: &[&str]| xs.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(",");
+            st.info = format!(
+                "{{\"facets\":{facets},\"count\":{},\"kept\":{},\"truncated\":{},\"codes\":[{}],\"kinds\":[{}],\"refused\":[{}],\"strings\":[{}]}}",
+                recorded.count,
+                recorded.events.len(),
+                recorded.truncated,
+                names(&CODES),
+                names(&KINDS),
+                names(&REFUSED),
+                strings.iter().map(|s| format!("\"{}\"", esc(s))).collect::<Vec<_>>().join(",")
+            )
+            .into_bytes();
+            0
+        }
+        Err(e) => {
+            st.steps = Vec::new();
+            st.step_lists = Vec::new();
+            st.step_times = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_the_sample_brackets_decisions() {
+        let data = std::fs::read("../../testdata/SampleBracket.stl").expect("the sample");
+        state().input = data;
+        assert_eq!(steps(0.0, 0.0, 0.0, f64::INFINITY, 256.0, 1e9), 0);
+        let st = state();
+        assert!(st.steps.len() >= 40 && st.steps.len().is_multiple_of(40));
+        let info = String::from_utf8_lossy(&st.info).to_string();
+        assert!(info.contains("\"truncated\":false") && info.contains("explore_fit"), "{info}");
+        // the first event: a stage begun, numbered 0
+        assert_eq!(st.steps[..8], 0u64.to_le_bytes());
+        assert_eq!(st.steps[8..10], 0u16.to_le_bytes());
+    }
+}

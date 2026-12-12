@@ -1,0 +1,632 @@
+// The step-by-step debugger (experimental bar, Debug): the painting recorded decision by decision by the debug module
+// (pkg/untessellator_web_debug.wasm, the core's `steps` feature; see web/wasm/src/debug.rs), played back on the mesh.
+//
+// First an index: the painting recorded with its coarse events only (stages, regions, explorations), and the clock read
+// every so many events, which gives the timeline its times (the index runs at nearly the painting's own speed). Then the
+// decisions in full from the first up to a chunk's worth; stepping or jumping past them records further (the painting
+// is deterministic: the same decision has the same number on every run). Each decision moves a state (each facet's
+// region, the region explored and its border, the regions' clouds); snapshots of it every KEY events make stepping back
+// and jumping quick.
+
+const REC = 40; // bytes an event
+const NONE = 0xffffffff;
+const KEY = 1000; // events between snapshots
+const CHUNK = 400000; // events recorded at a time past the last loaded
+
+export async function start(ctx) {
+  const { THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, planeColor, PREVIEW, lab } = ctx;
+  const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
+  const tol = num('tol'), face = num('face');
+
+  // ── the index: coarse events and the clock ──────────────────────────────────
+  labStatus(`Debugger: recording ${S.file.name}'s index…`, 'busy');
+  const index = await labRun('steps', { tol, face, from: 0, to: 0, sample: 64 });
+  if (index.error) { labStatus(`Debugger failed: ${index.error}`, 'error'); return; }
+  const info = index.info;
+  const count = info.count;
+  const C = Object.fromEntries(info.codes.map((n, i) => [n, i]));
+  const K = info.kinds, R = info.refused;
+  const T = new Float64Array(index.times);
+  const tSeq = new Float64Array(T.length / 2), tAt = new Float64Array(T.length / 2);
+  for (let i = 0; i < tSeq.length; i++) { tSeq[i] = T[2 * i]; tAt[i] = T[2 * i + 1]; }
+  const t0 = tAt.length ? tAt[0] : 0, tEnd = tAt.length ? tAt[tAt.length - 1] - t0 : 1;
+  // an event's time (seconds from the first reading), interpolated between the index's readings round it
+  const timeOf = (seq) => {
+    if (!tSeq.length) return 0;
+    let lo = 0, hi = tSeq.length - 1;
+    if (seq <= tSeq[0]) return 0;
+    if (seq >= tSeq[hi]) return tAt[hi] - t0;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (tSeq[m] <= seq) lo = m; else hi = m; }
+    const f = (seq - tSeq[lo]) / Math.max(1, tSeq[hi] - tSeq[lo]);
+    return tAt[lo] + f * (tAt[hi] - tAt[lo]) - t0;
+  };
+  // the index's coarse events, decoded: the timeline's stage bands and marks
+  const coarse = decode(index.steps);
+  const strings = info.strings; // the index's strings; each recording has its own (records name them by index)
+  // the stages and, inside them, their phases (a pass's merges, its seeding, ...), each a band
+  const stages = [];
+  {
+    const open = [];
+    for (const e of coarse) {
+      if (e.code !== C.stage && e.code !== C.phase) continue;
+      const phase = e.code === C.phase;
+      if (e.sub) open.push({ from: e.seq, name: phase ? strings[e.a] : `${strings[e.a]} ${strings[e.b]}`, depth: open.length, phase });
+      else { const s = open.pop(); if (s) { s.to = e.seq; stages.push(s); } }
+    }
+  }
+  const explores = coarse.filter((e) => e.code === C.explore_begun).map((e) => e.seq);
+  // the timed events, each a bar from its start (its end less what it took) to its end: the attempts (a merge, a
+  // simpler kind, a refit, an exploring fit) and, a row below, every fit of a region's facets as a kind
+  const attempts = coarse.filter((e) => e.code === C.tried || e.code === C.refit || e.code === C.explore_fit);
+  const fits = coarse.filter((e) => e.code === C.fitted);
+
+  // ── the full recording, from the first event up to `loaded` ─────────────────
+  let rec = null; // { ev (decoded), lists (Uint32Array), strings, loaded }
+  async function load(to) {
+    labStatus(`Debugger: recording the decisions up to ${to.toLocaleString()} of ${count.toLocaleString()}…`, 'busy');
+    const out = await labRun('steps', { tol, face, from: 0, to, sample: 1e12 });
+    if (out.error) { labStatus(`Debugger failed: ${out.error}`, 'error'); return false; }
+    rec = { ev: decode(out.steps).filter((e) => e.seq < to), lists: new Uint32Array(out.lists), strings: out.info.strings, loaded: Math.min(to, count), truncated: out.info.truncated };
+    keys.length = 0;
+    labStatus(`Debugger: ${rec.ev.length.toLocaleString()} decisions loaded of ${count.toLocaleString()}${rec.truncated ? ' (cut short: too many)' : ''}.`);
+    return true;
+  }
+
+  // ── the mesh, coloured by the state ─────────────────────────────────────────
+  if (!labMesh(null, 'Debugger')) return;
+  const mesh = labRoot.children.find((o) => o.isMesh);
+  const geo = mesh.geometry;
+  const n = geo.getAttribute('position').count / 3;
+  if (n !== info.facets) { labStatus(`Debugger: the preview has ${n} facets, the recording ${info.facets}.`, 'error'); return; }
+  const colors = geo.getAttribute('color');
+  const pos = geo.getAttribute('position');
+  const centroid = (f) => new THREE.Vector3(
+    (pos.getX(3 * f) + pos.getX(3 * f + 1) + pos.getX(3 * f + 2)) / 3,
+    (pos.getY(3 * f) + pos.getY(3 * f + 1) + pos.getY(3 * f + 2)) / 3,
+    (pos.getZ(3 * f) + pos.getZ(3 * f + 1) + pos.getZ(3 * f + 2)) / 3);
+
+  // the state the decisions move
+  const fresh = () => ({ owner: new Int32Array(n).fill(-1), aside: new Uint8Array(n), reached: new Int32Array(n).fill(-1), clouds: new Map(), explore: null, stages: [] });
+  let st = fresh();
+  let at = 0; // the next event to apply (rec.ev index): the state is after rec.ev[at - 1]
+  const keys = []; // [index, state], every KEY events
+  const list = (b, c) => rec.lists.subarray(b, b + c);
+  const cloudOf = (r) => { if (!st.clouds.has(r)) st.clouds.set(r, new Set()); return st.clouds.get(r); };
+  function apply(e) {
+    switch (e.code) {
+      case C.stage: if (e.sub) st.stages = [...st.stages, `${rec.strings[e.a]} ${rec.strings[e.b]}`]; else st.stages = st.stages.slice(0, -1); break;
+      case C.set_aside: for (const f of list(e.b, e.c)) st.aside[f] = 1; return true;
+      case C.fill_begun: st.owner.fill(-1); st.reached.fill(-1); st.clouds = new Map(); st.explore = null; return true;
+      case C.region_added: for (const f of list(e.b, e.c)) st.owner[f] = e.a; return true;
+      case C.reached: st.reached[e.b] = e.a; break;
+      case C.given: st.owner[e.b] = e.a; st.reached[e.b] = -1; break;
+      case C.released: st.owner[e.b] = -1; break;
+      case C.merged: for (let f = 0; f < n; f++) if (st.owner[f] === e.a) st.owner[f] = e.b; st.clouds.delete(e.a); return true;
+      case C.cloud: {
+        const c = cloudOf(e.a === NONE ? -1 : e.a);
+        if (e.sub === 0) c.add(e.b); else if (e.sub === 1) { c.delete(e.c); c.add(e.b); } else c.delete(e.b);
+        break;
+      }
+      case C.cloud_set: st.clouds.set(e.a, new Set(list(e.b, e.c))); break;
+      case C.explore_begun: st.explore = { seed: e.b, facets: new Set([e.b]), border: new Set() }; return true;
+      case C.explore_joined: if (st.explore) { st.explore.facets.add(e.b); st.explore.border.delete(e.b); } break;
+      case C.explore_reached: st.explore?.border.add(e.b); break;
+      case C.explore_ended: { const was = st.explore; st.explore = null; return was ? [...was.facets, ...was.border] : true; }
+      default: break;
+    }
+    return false;
+  }
+  const cloneOf = (s) => ({ owner: s.owner.slice(), aside: s.aside.slice(), reached: s.reached.slice(), clouds: new Map([...s.clouds].map(([k, v]) => [k, new Set(v)])), explore: s.explore && { seed: s.explore.seed, facets: new Set(s.explore.facets), border: new Set(s.explore.border) }, stages: s.stages });
+  // the state after the first `i` events: from the snapshot at or before, then forward
+  function goTo(i) {
+    i = Math.max(0, Math.min(i, rec.ev.length));
+    if (i < at || i - at > KEY) {
+      let k = keys.length - 1;
+      while (k >= 0 && keys[k][0] > i) k--;
+      if (k >= 0) { at = keys[k][0]; st = cloneOf(keys[k][1]); } else { at = 0; st = fresh(); }
+    }
+    while (at < i) step1();
+    repaintAll();
+  }
+  // one event forward; returns the facets to paint again (true: all)
+  function step1() {
+    if (at % KEY === 0 && (!keys.length || keys[keys.length - 1][0] < at)) keys.push([at, cloneOf(st)]);
+    const e = rec.ev[at++];
+    return apply(e);
+  }
+
+  // colours
+  const COL = { aside: new THREE.Color(0x8fa3b8), explore: new THREE.Color(0xff9f1c), border: new THREE.Color(0xffe08a), reached: new THREE.Color(0xfff4c2), now: new THREE.Color(0xff00d4), from: new THREE.Color(0x00d0ff) };
+  const regionColor = new Map();
+  const colorOfRegion = (r) => { if (!regionColor.has(r)) regionColor.set(r, planeColor(r)); return regionColor.get(r); };
+  let hl = []; // the facets highlighted now
+  const cur = () => (at > 0 ? rec.ev[at - 1] : null);
+  function colorOf(f) {
+    const e = cur();
+    if (e && hl.length && f === hl[0]) return COL.now;
+    if (e && hl.length > 1 && f === hl[1]) return COL.from;
+    if (st.explore?.facets.has(f)) return COL.explore;
+    if (st.explore?.border.has(f)) return COL.border;
+    if (st.owner[f] >= 0) return colorOfRegion(st.owner[f]);
+    if (st.reached[f] >= 0) return COL.reached;
+    if (st.aside[f]) return COL.aside;
+    return PREVIEW;
+  }
+  function paint(f) { const c = colorOf(f); for (let k = 0; k < 3; k++) colors.setXYZ(3 * f + k, c.r, c.g, c.b); }
+  function repaintAll() { hl = highlightOf(cur()); for (let f = 0; f < n; f++) paint(f); colors.needsUpdate = true; showNow(); }
+  const facetEvent = (e) => e && [C.reached, C.not_reached, C.given, C.released, C.cloud, C.explore_joined, C.explore_reached, C.explore_refused, C.explore_begun, C.explore_ended].includes(e.code);
+  function highlightOf(e) {
+    if (!facetEvent(e)) return [];
+    const two = [C.reached, C.not_reached, C.explore_reached, C.explore_refused].includes(e.code);
+    return two ? [e.b, e.c] : [e.b];
+  }
+
+  // the cloud of the region the decision is about (or the region explored), as dots
+  const dots = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ size: 9, sizeAttenuation: false, color: 0x111111 }));
+  dots.raycast = () => {};
+  labRoot.add(dots);
+  function showCloud(e) {
+    const r = !e ? null : e.code === C.cloud ? (e.a === NONE ? -1 : e.a) : [C.reached, C.not_reached, C.given, C.released, C.refit, C.cloud_set, C.region_added].includes(e.code) ? e.a : null;
+    const set = r === null ? null : st.clouds.get(r);
+    const p = [];
+    for (const f of set ?? []) { const c = centroid(f); p.push(c.x, c.y, c.z); }
+    dots.geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+    dots.geometry.computeBoundingSphere();
+  }
+
+  // ── the words for a decision ────────────────────────────────────────────────
+  const reg = (r) => (r === NONE ? 'none' : `region ${r}`);
+  const ms = (s) => (s >= 1 ? `${s.toFixed(2)} s` : `${(1000 * s).toFixed(2)} ms`);
+  const why = (e) => {
+    const r = R[e.sub];
+    if (r === 'taken') return e.d === NONE ? 'outside the facets explored' : `region ${e.d} has it`;
+    if (r === 'bend') return `the edge bends ${e.x.toFixed(1)}°, past the most exploring crosses`;
+    if (r === 'off') return `off the surface: its farthest corner ${e.x.toFixed(2)} × the region's tolerance`;
+    if (r === 'wall') return 'a wall between them';
+    if (r === 'crease') return 'their sizes differ too much across a curve (a size crease)';
+    return r;
+  };
+  // in words; `s` the strings of the recording it comes from (the index's or the full one's)
+  function say(e, s = rec.strings) {
+    if (!e) return 'The start: nothing decided yet.';
+    switch (e.code) {
+      case C.stage: return `${e.sub ? 'Begins' : 'Ends'}: step ${s[e.a]}, ${s[e.b]}.`;
+      case C.set_aside: return `${e.c} facets set aside as a ${K[e.sub]} (a face plane) before the game.`;
+      case C.fill_begun: return "The game's fill begins.";
+      case C.region_added: return `Region ${e.a}, a ${K[e.sub]}, joins the fill on ${e.c} facets.`;
+      case C.reached: return `Facet ${e.b} (beside ${e.c}) put on region ${e.a}'s border: its surface holds it; score ${e.x.toFixed(4)}.`;
+      case C.not_reached: return `Facet ${e.b} (beside ${e.c}) not on region ${e.a}'s border: ${why(e)}.`;
+      case C.given: return `Facet ${e.b} goes to region ${e.a}: ${e.sub ? 'claimed by an overfill' : 'the best-scored on its border'}${e.c !== NONE ? `, from region ${e.c}` : ''}.`;
+      case C.released: return `Region ${e.a} gives up facet ${e.b}.`;
+      case C.merged: return `Region ${e.a} merges into region ${e.b}${e.sub ? `, on a ${K[e.sub - 1]} fitted on both` : `, on region ${e.b}'s surface`}.`;
+      case C.refit: return `Region ${e.a} fitted again as a ${K[e.sub]} on ${e.b} facets: ${e.c ? 'kept (it holds every facet)' : 'dropped (some facet off it)'}; its worst corner ${e.x.toFixed(2)} × tolerance; ${ms(e.y)}.`;
+      case C.cloud: return `${e.a === NONE ? 'The explored region' : `Region ${e.a}`}'s cloud: facet ${e.b} ${['added', `takes the place of facet ${e.c} (the closest pair's)`, 'dropped'][e.sub]}.`;
+      case C.cloud_set: return `Region ${e.a}'s cloud picked whole: ${e.c} facets.`;
+      case C.explore_begun: return `Exploring begins from facet ${e.b}.`;
+      case C.explore_joined: return `Facet ${e.b} joins the explored region (${e.a} facets now).`;
+      case C.explore_reached: return `Facet ${e.b} (beside ${e.c}) put on the explored region's border; score ${e.x.toFixed(4)}.`;
+      case C.explore_refused: return `Facet ${e.b} (beside ${e.c}) not on the explored region's border: ${why(e)}.`;
+      case C.explore_fit: return `${K[e.sub]} fitted on the ${e.b} facets explored: its farthest corner ${e.x.toFixed(2)} × tolerance, ${e.c} facets facing off it: ${e.d ? 'ALIVE' : 'dead'}; ${ms(e.y)}.`;
+      case C.explore_verdict: return `At ${e.a} facets: ${e.sub ? `a ${K[e.sub - 1]} alive` : 'no kind alive'}: ${s[e.b]}.`;
+      case C.explore_ended: return `Exploring from facet ${e.b} ends: a ${K[e.sub]} on ${e.a} of the ${e.c} facets it grew over.`;
+      case C.phase: return `${e.sub ? 'Begins' : 'Ends'}: ${s[e.a]}.`;
+      case C.fitted: return `A ${K[e.sub]} fitted on ${e.a} facets: ${s[e.b]}; ${ms(e.y)}.`;
+      case C.tried: return `${e.sub ? '✓' : '✗'} ${s[e.c]}: region ${e.a}${e.b !== NONE ? ` with region ${e.b}` : ''} (${Math.round(e.x)} ${s[e.c] === 'overfill' ? 'facets claimed' : 'facets'}): ${s[e.d]}; ${ms(e.y)}.`;
+      default: return `event ${info.codes[e.code] ?? e.code}`;
+    }
+  }
+
+  // ── the panel ───────────────────────────────────────────────────────────────
+  labPanel('Debugger', `
+    <div class="dbg-ctl">
+      <button id="dbgFirst" title="The start">⏮</button>
+      <button id="dbgBack" title="One decision back">◀</button>
+      <button id="dbgPlay" title="Play / pause">▶</button>
+      <button id="dbgStep" title="One decision on">▶|</button>
+      <select id="dbgSpeed" title="Decisions a second while playing">
+        <option value="2">2/s</option><option value="10">10/s</option><option value="50" selected>50/s</option><option value="300">300/s</option><option value="3000">3000/s</option><option value="1e9">as fast as it goes</option>
+      </select>
+    </div>
+    <div class="dbg-ctl">
+      <select id="dbgKind" title="Run on to the next decision of this kind">${info.codes.map((c, i) => `<option value="${i}">${c.replace(/_/g, ' ')}</option>`).join('')}</select>
+      <button id="dbgNext" title="Run on to the next decision of the kind chosen (and the facet, the region, when given)">Next ⏭</button>
+    </div>
+    <div class="dbg-ctl small">
+      <label>facet <input type="number" id="dbgFacet" min="0" style="width:6em" title="Only decisions about this facet (click one in the preview)"></label>
+      <label>region <input type="number" id="dbgRegion" min="0" style="width:4em" title="Only decisions about this region"></label>
+    </div>
+    <div id="dbgSay" class="dbg-say"></div>
+    <div id="dbgWhere" class="small"></div>
+    <div id="dbgFacetLog" class="small dbg-log"></div>
+    <div class="small dbg-key">
+      <span class="sw" style="background:#ff00d4"></span>the facet decided
+      <span class="sw" style="background:#00d0ff"></span>beside it
+      <span class="sw" style="background:#ff9f1c"></span>explored
+      <span class="sw" style="background:#ffe08a"></span>its border
+      <span class="sw" style="background:#fff4c2"></span>on a region's border
+      <span class="sw" style="background:#8fa3b8"></span>set aside; a colour each region; ● the cloud
+    </div>`);
+  function showNow() {
+    const e = cur();
+    $('dbgSay').textContent = say(e);
+    $('dbgWhere').textContent = e ? `decision ${e.seq.toLocaleString()} of ${count.toLocaleString()} · ${timeOf(e.seq).toFixed(4)} s · ${st.stages.join(' › ') || 'between stages'}` : `${count.toLocaleString()} decisions in all`;
+    showCloud(e);
+    // the decision selected kept in view: the view follows it when it leaves
+    if (e && (where(e.seq) < v0 || where(e.seq) > v1)) { const span = v1 - v0, u = where(e.seq); v0 = Math.min(Math.max(0, u - span / 2), 1 - span); v1 = v0 + span; }
+    drawTimeline();
+  }
+
+  // ── stepping and playing ────────────────────────────────────────────────────
+  let playing = null;
+  async function forward(k = 1) {
+    if (at + k > rec.ev.length) {
+      if (rec.loaded >= count || rec.truncated) { k = rec.ev.length - at; if (k <= 0) { pause(); return false; } }
+      else { const here = at; if (!(await load(Math.min(count, rec.loaded + CHUNK)))) return false; st = fresh(); at = 0; goTo(here); }
+    }
+    const touched = new Set(hl);
+    let all = false;
+    for (let i = 0; i < k; i++) {
+      const r = step1();
+      if (r === true) all = true; else if (Array.isArray(r)) for (const f of r) touched.add(f);
+      const e = cur();
+      if (e && facetEvent(e)) { touched.add(e.b); if (e.code !== C.given) touched.add(e.c); }
+    }
+    hl = highlightOf(cur());
+    if (all) repaintAll();
+    else { for (const f of touched) if (f >= 0 && f < n) paint(f); for (const f of hl) paint(f); colors.needsUpdate = true; showNow(); }
+    return true;
+  }
+  const filters = () => ({ facet: $('dbgFacet').value === '' ? null : +$('dbgFacet').value, region: $('dbgRegion').value === '' ? null : +$('dbgRegion').value });
+  const about = (e, { facet, region }) => (facet === null || (facetEvent(e) && (e.b === facet || e.c === facet))) && (region === null || ([C.reached, C.not_reached, C.given, C.released, C.refit, C.cloud, C.cloud_set, C.region_added].includes(e.code) && e.a === region) || ((e.code === C.merged || e.code === C.tried) && (e.a === region || e.b === region)));
+  async function next() {
+    const kind = +$('dbgKind').value, f = filters();
+    for (;;) {
+      let i = at;
+      while (i < rec.ev.length && !(rec.ev[i].code === kind && about(rec.ev[i], f))) i++;
+      if (i < rec.ev.length) { goTo(i + 1); return; }
+      if (rec.loaded >= count || rec.truncated) { labStatus('Debugger: no such decision further on.'); return; }
+      const here = at;
+      if (!(await load(Math.min(count, rec.loaded + CHUNK)))) return;
+      at = 0; st = fresh(); goTo(here);
+    }
+  }
+  function pause() { if (playing) cancelAnimationFrame(playing.raf); playing = null; $('dbgPlay').textContent = '▶'; }
+  function play() {
+    if (playing) { pause(); return; }
+    $('dbgPlay').textContent = '⏸';
+    playing = { last: performance.now(), owed: 0 };
+    const f = filters();
+    const tick = async (now) => {
+      if (!playing) return;
+      const rate = +$('dbgSpeed').value;
+      playing.owed += Math.min(rate * (now - playing.last) / 1000, 20000);
+      playing.last = now;
+      let k = Math.floor(playing.owed);
+      playing.owed -= k;
+      // a breakpoint: a facet or a region given stops the playing at its next decision
+      if (k > 0 && (f.facet !== null || f.region !== null)) {
+        let i = at, j = 0;
+        while (j < k && i < rec.ev.length && !about(rec.ev[i], f)) { i++; j++; }
+        if (j < k && i < rec.ev.length) { await forward(j + 1); pause(); return; }
+      }
+      if (k > 0 && !(await forward(k))) { pause(); return; }
+      if (playing) playing.raf = requestAnimationFrame(tick);
+    };
+    playing.raf = requestAnimationFrame(tick);
+  }
+  $('dbgFirst').onclick = () => { pause(); goTo(0); };
+  $('dbgBack').onclick = () => { pause(); goTo(at - 1); };
+  $('dbgStep').onclick = () => { pause(); forward(1); };
+  $('dbgPlay').onclick = play;
+  $('dbgNext').onclick = () => { pause(); next(); };
+
+  // a facet clicked: its decisions (those loaded), each a jump
+  const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+  let down = null;
+  const onDown = (e) => { down = [e.clientX, e.clientY]; };
+  const onUp = (e) => {
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+    const r = renderer.domElement.getBoundingClientRect();
+    ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const hit = ray.intersectObject(mesh, false)[0];
+    if (!hit) return;
+    const f = hit.faceIndex;
+    $('dbgFacet').value = f;
+    const mine = [];
+    for (let i = 0; i < rec.ev.length && mine.length < 200; i++) { const x = rec.ev[i]; if (facetEvent(x) && (x.b === f || x.c === f)) mine.push(i); }
+    $('dbgFacetLog').innerHTML = `<b>Facet ${f}</b>: ${st.owner[f] >= 0 ? `region ${st.owner[f]}` : st.aside[f] ? 'set aside' : 'no region'} now; ${mine.length} decisions loaded about it${mine.length === 200 ? ' (the first 200)' : ''}:` +
+      `<ol>${mine.map((i) => `<li><a href="#" data-i="${i}">${rec.ev[i].seq.toLocaleString()}</a> ${say(rec.ev[i])}</li>`).join('')}</ol>`;
+    for (const a of $('dbgFacetLog').querySelectorAll('a[data-i]')) a.onclick = (ev) => { ev.preventDefault(); pause(); goTo(+a.dataset.i + 1); };
+  };
+  renderer.domElement.addEventListener('pointerdown', onDown);
+  renderer.domElement.addEventListener('pointerup', onUp);
+
+  // ── the timeline ────────────────────────────────────────────────────────────
+  // the whole painting by time (or by decision number), its rows top to bottom: the stages and their phases (a band
+  // each, by depth); the attempts (a bar each, from start to end: a merge tried, a simpler kind, a refit, an exploring
+  // fit; green done, red not); every fit of a region's facets as a kind (a bar each, by kind; pale when none came
+  // out); the fill's decisions and exploring's (a mark each, zoomed in far enough); what is loaded in full. The wheel
+  // zooms round the pointer, a drag pans, a double click shows it all. The pointer names what is under it: a mark, a
+  // bar, or a stretch with nothing recorded (how long, between which decisions, inside which stage); a click
+  // selects it. ← → step, + − zoom, 0 all, when the timeline has the focus.
+  const bar = document.createElement('div');
+  bar.className = 'dbg-bar';
+  bar.innerHTML = `<canvas tabindex="0"></canvas><div class="dbg-axis">
+    <label><input type="checkbox" id="dbgByTime" checked> by time</label>
+    <button id="dbgZoomOut" title="Zoom out (−)">−</button><button id="dbgZoomIn" title="Zoom in round the decision selected (+)">+</button><button id="dbgZoomAll" title="All of it (0, or a double click)">all</button>
+    <span id="dbgSpan" class="small"></span><span id="dbgHover" class="small dbg-hover"></span></div>`;
+  ctx.stage.appendChild(bar);
+  const cv = bar.querySelector('canvas');
+  const byTime = () => $('dbgByTime').checked;
+  let v0 = 0, v1 = 1; // the stretch [v0, v1] of the whole (0..1) in view
+  const MARKS = 30000; // the most decisions drawn a mark each
+  const BANDS = 4; // band rows (stages, then phases)
+  const ROW = { attempts: BANDS, fits: BANDS + 1, fill: BANDS + 2, explore: BANDS + 3, loaded: BANDS + 4 };
+  const ROWS = BANDS + 5;
+  const where = (seq) => (byTime() ? timeOf(seq) / Math.max(tEnd, 1e-12) : seq / Math.max(count, 1));
+  const whereAt = (t) => t / Math.max(tEnd, 1e-12); // a time (seconds from the start) on the whole
+  // the decision number at a point of the whole (fractional; by time between the clock's readings)
+  const seqAt = (u) => {
+    if (!byTime()) return u * count;
+    const t = u * tEnd + t0;
+    if (!tSeq.length) return 0;
+    if (t <= tAt[0]) return tSeq[0];
+    let lo = 0, hi = tSeq.length - 1;
+    if (t >= tAt[hi]) return tSeq[hi];
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (tAt[m] <= t) lo = m; else hi = m; }
+    return tSeq[lo] + ((t - tAt[lo]) / Math.max(tAt[hi] - tAt[lo], 1e-15)) * (tSeq[hi] - tSeq[lo]);
+  };
+  // the rows' captions take a gutter on the left; the timeline the rest
+  const GUTTER = () => 72 * devicePixelRatio;
+  const toX = (u, w) => GUTTER() + ((u - v0) / (v1 - v0)) * (w - GUTTER());
+  const xOf = (seq, w) => toX(where(seq), w);
+  const uOfX = (x, w) => v0 + ((x - GUTTER()) / (w - GUTTER())) * (v1 - v0);
+  // the first of `list` (by sequence number) at or past `seq`
+  const firstIn = (list, seq) => { let lo = 0, hi = list.length; while (lo < hi) { const m = (lo + hi) >> 1; if (list[m].seq < seq) lo = m + 1; else hi = m; } return lo; };
+  const firstAt = (seq) => (rec ? firstIn(rec.ev, seq) : 0);
+  // a timed event's span on the whole: by time from its start to its end, by number a point
+  const spanOf = (e) => (byTime() ? [whereAt(Math.max(0, timeOf(e.seq) - e.y)), where(e.seq)] : [where(e.seq), where(e.seq)]);
+  const BAND = ['#5b8def', '#e8a33d', '#4bb57c', '#c45bd6', '#d65b5b', '#5bc4d6'];
+  const KIND_COL = ['#7f8c8d', '#2f6fdb', '#e67e22', '#8e44ad', '#16a085'];
+  const MARK = {
+    stage: ['#555', 'fill'], set_aside: ['#5f7891', 'fill'], fill_begun: ['#000', 'fill'], region_added: ['#1a7f37', 'fill'], reached: ['#2f9a3c', 'fill'],
+    not_reached: ['#b05a5a', 'fill'], given: ['#2f6fdb', 'fill'], released: ['#d65b5b', 'fill'], merged: ['#8e44ad', 'fill'], cloud: ['#8a4fd0', 'fill'],
+    cloud_set: ['#8e5ed6', 'fill'], explore_begun: ['#ff7b00', 'explore'], explore_joined: ['#ff9f1c', 'explore'], explore_reached: ['#d99a00', 'explore'],
+    explore_refused: ['#9a6a45', 'explore'], explore_verdict: ['#c0392b', 'explore'], explore_ended: ['#ff7b00', 'explore'],
+  };
+  const okOf = (e) => (e.code === C.tried ? e.sub === 1 : e.code === C.refit ? e.c === 1 : e.code === C.explore_fit ? e.d === 1 : e.c === 1);
+  // a band's label for `room` pixels: its full name, else (a stage) its number alone, else the name cut short with
+  // an ellipsis; none when not even a letter and the ellipsis fit (the pointer still names it)
+  function fitted(g, s, room) {
+    const fits_ = (t) => g.measureText(t).width <= room;
+    if (fits_(s.name)) return s.name;
+    const number = s.phase ? null : s.name.split(' ')[0];
+    const cut = (t) => {
+      let lo = 1, hi = t.length - 1, best = null;
+      while (lo <= hi) { const m = (lo + hi) >> 1, c = t.slice(0, m).trimEnd() + '…'; if (fits_(c)) { best = c; lo = m + 1; } else hi = m - 1; }
+      return best;
+    };
+    if (number && fits_(number)) { const longer = cut(s.name); return longer && longer.length > number.length + 2 ? longer : number; }
+    return cut(number ?? s.name);
+  }
+  let hover = null; // what the pointer is on: { e, from: 'rec' | 'index' } or null
+  function drawTimeline() {
+    const w = (cv.width = cv.clientWidth * devicePixelRatio), h = (cv.height = cv.clientHeight * devicePixelRatio);
+    const g = cv.getContext('2d');
+    g.clearRect(0, 0, w, h);
+    const row = h / ROWS;
+    // the text in the page's own colour (its theme's: dark on light, light on dark)
+    const TEXT = getComputedStyle(document.documentElement).getPropertyValue('--text').trim() || '#222';
+    g.font = `bold ${Math.round(Math.min(row * 0.68, 13 * devicePixelRatio))}px sans-serif`;
+    // the stages and phases, a row a depth
+    for (const s of stages) {
+      if (s.depth >= BANDS) continue;
+      const a = xOf(s.from, w), b = xOf(s.to, w);
+      if (b < GUTTER() || a > w) continue;
+      const x0 = Math.max(GUTTER(), a), x1 = Math.min(w + 2, Math.max(a + 1, b));
+      g.fillStyle = s.phase ? '#9aa5b1' : BAND[s.depth % BAND.length];
+      g.globalAlpha = 0.8;
+      g.fillRect(x0, s.depth * row, x1 - x0, row * 0.92);
+      g.globalAlpha = 1;
+      const room = Math.min(x1, w) - x0 - 6, text = fitted(g, s, room);
+      if (text) {
+        // white, edged dark so it stands out on the pale bands too
+        g.lineWidth = 3 * devicePixelRatio; g.lineJoin = 'round'; g.strokeStyle = 'rgba(0,0,0,0.55)';
+        g.strokeText(text, x0 + 3, s.depth * row + row * 0.72);
+        g.fillStyle = '#fff'; g.fillText(text, x0 + 3, s.depth * row + row * 0.72);
+      }
+    }
+    // the attempts and the fits, a bar each (by time: as long as each took)
+    const bars = (list, r, col) => {
+      const from = Math.max(0, firstIn(list, Math.floor(seqAt(v0))) - 1), to = Math.min(list.length, firstIn(list, Math.ceil(seqAt(v1)) + 1) + 1);
+      for (let i = from; i < to; i++) {
+        const e = list[i], [a, b] = spanOf(e);
+        const x0 = toX(a, w), x1 = toX(b, w);
+        if (x1 < 0 || x0 > w) continue;
+        g.fillStyle = col(e);
+        g.globalAlpha = okOf(e) ? 0.9 : 0.4;
+        g.fillRect(x0, r * row + 1, Math.max(1, x1 - x0), row - 2);
+      }
+      g.globalAlpha = 1;
+    };
+    bars(attempts, ROW.attempts, (e) => (okOf(e) ? '#2e9e4f' : '#d64545'));
+    bars(fits, ROW.fits, (e) => KIND_COL[e.sub] ?? '#888');
+    // the decisions: a mark each when few enough are in view, else the explorations' ticks and a word
+    const from = firstAt(Math.floor(seqAt(v0))), to = firstAt(Math.ceil(seqAt(v1)) + 1);
+    if (rec && to - from <= MARKS) {
+      for (let i = from; i < to; i++) {
+        const e = rec.ev[i], m = MARK[info.codes[e.code]];
+        if (!m) continue;
+        g.fillStyle = m[0];
+        g.fillRect(Math.floor(xOf(e.seq, w)), ROW[m[1]] * row + 1, Math.max(1, Math.min(6 * devicePixelRatio, w / Math.max(1, to - from) - 1)), row - 2);
+      }
+    } else {
+      g.fillStyle = '#888';
+      for (const q of explores) { const x = xOf(q, w); if (x >= 0 && x <= w) g.fillRect(x, ROW.explore * row, 1, row * 0.8); }
+      g.fillStyle = TEXT;
+      g.fillText(`${(to - from).toLocaleString()} decisions in view: zoom in (wheel) for each`, 4, ROW.fill * row + row * 0.75);
+    }
+    if (rec) { g.fillStyle = '#5b9be6'; const x = xOf(Math.max(0, rec.loaded - 1), w); g.fillRect(GUTTER(), ROW.loaded * row + 2, Math.max(0, Math.min(w, x) - GUTTER()), row - 4); }
+    g.clearRect(0, BANDS * row, GUTTER(), (ROWS - BANDS) * row);
+    g.fillStyle = TEXT;
+    g.fillText('steps', 4, row * 0.72);
+    g.fillText('phases', 4, (BANDS - 1) * row + row * 0.72);
+    for (const [r, caption] of [[ROW.attempts, 'attempts'], [ROW.fits, 'fits'], [ROW.fill, 'the fill'], [ROW.explore, 'exploring'], [ROW.loaded, 'loaded']]) {
+      g.fillStyle = TEXT;
+      g.fillText(caption, 4, r * row + row * 0.72);
+    }
+    // what the pointer is on, and the decision selected (where the playing is)
+    if (hover?.e) {
+      const [a, b] = hover.e.y && [C.tried, C.refit, C.explore_fit, C.fitted].includes(hover.e.code) ? spanOf(hover.e) : [where(hover.e.seq), where(hover.e.seq)];
+      g.strokeStyle = '#00a0d0'; g.lineWidth = 2 * devicePixelRatio;
+      g.strokeRect(toX(a, w) - 3, BANDS * row, Math.max(6, toX(b, w) - toX(a, w) + 6), (ROWS - BANDS - 1) * row);
+    } else if (hover?.gap) {
+      g.fillStyle = 'rgba(0,160,208,0.15)';
+      g.fillRect(toX(hover.gap[0], w), BANDS * row, Math.max(1, toX(hover.gap[1], w) - toX(hover.gap[0], w)), (ROWS - BANDS - 1) * row);
+    }
+    const e = rec && cur();
+    if (e) { const x = xOf(e.seq, w); g.fillStyle = '#ff00d4'; g.fillRect(x - devicePixelRatio, 0, 2 * devicePixelRatio, h); }
+    const span = seqAt(v1) - seqAt(v0);
+    $('dbgSpan').textContent = v1 - v0 < 1 ? `×${(1 / (v1 - v0)).toFixed(v1 - v0 > 0.1 ? 1 : 0)} · ${Math.round(span).toLocaleString()} decisions${byTime() ? `, ${ms((v1 - v0) * tEnd)}` : ''}` : '';
+  }
+  // what is at pixel (x, y): a bar of the attempts' or the fits' row, a decision's mark, else the stretch with nothing
+  // recorded round it
+  function at_(x, y, w, h) {
+    if (x < GUTTER()) return null;
+    const r = Math.floor((y / h) * ROWS), u = uOfX(x, w), tol = (v1 - v0) * (4 * devicePixelRatio / w);
+    const onBar = (list) => {
+      const i = firstIn(list, Math.floor(seqAt(u)));
+      for (const k of [i - 1, i, i + 1, i + 2]) { const e = list[k]; if (!e) continue; const [a, b] = spanOf(e); if (u >= a - tol && u <= b + tol) return e; }
+      return null;
+    };
+    // a band: its stage or phase
+    if (r < BANDS) {
+      const seq = seqAt(u), band = stages.find((q) => q.depth === r && q.from <= seq && seq <= q.to);
+      if (band) return { band };
+    }
+    if (r === ROW.attempts) { const e = onBar(attempts); if (e) return { e, from: 'index' }; }
+    if (r === ROW.fits) { const e = onBar(fits); if (e) return { e, from: 'index' }; }
+    // a mark: on the decisions' rows only, the row's own kinds
+    if (rec && (r === ROW.fill || r === ROW.explore)) {
+      const mine = (e) => MARK[info.codes[e.code]] && ROW[MARK[info.codes[e.code]][1]] === r;
+      const from = firstAt(Math.floor(seqAt(v0))), to = firstAt(Math.ceil(seqAt(v1)) + 1);
+      if (to - from <= MARKS) {
+        const i = firstAt(seqAt(u));
+        let best = null, bd = 6 * devicePixelRatio;
+        for (let k = Math.max(from, i - 40); k < Math.min(to, i + 40); k++) { if (!mine(rec.ev[k])) continue; const d = Math.abs(xOf(rec.ev[k].seq, w) - x); if (d < bd) { bd = d; best = rec.ev[k]; } }
+        if (best) return { e: best, from: 'rec' };
+      }
+    }
+    // nothing there: the stretch between the decisions round it (loaded: every decision; past them: the index's)
+    const seq = seqAt(u);
+    const list = rec && seq < rec.loaded ? rec.ev : coarse;
+    const k = firstIn(list, seq);
+    const before = list[k - 1], after = list[k];
+    if (!before || !after) return null;
+    const ta = timeOf(before.seq), tb = timeOf(after.seq);
+    return { gap: byTime() ? [whereAt(ta), whereAt(tb)] : [where(before.seq), where(after.seq)], before, after, list, dt: tb - ta };
+  }
+  const xyAt = (ev) => { const r = cv.getBoundingClientRect(); return [((ev.clientX - r.left) / r.width) * cv.width, ((ev.clientY - r.top) / r.height) * cv.height]; };
+  function zoom(factor, u) {
+    const span = Math.min(1, Math.max((v1 - v0) * factor, 8 / Math.max(count, 8), 1e-7));
+    let a = u - (u - v0) * (span / (v1 - v0));
+    a = Math.min(Math.max(0, a), 1 - span);
+    v0 = a; v1 = a + span;
+    drawTimeline();
+  }
+  const selectedU = () => (rec && cur() ? where(cur().seq) : (v0 + v1) / 2);
+  const kindOf = (e) => info.codes[e.code].replace(/_/g, ' ');
+  function describe(hit, x, w) {
+    if (!hit) return '';
+    if (hit.band) {
+      const b = hit.band, dt = timeOf(b.to) - timeOf(b.from);
+      const inside = (list) => firstIn(list, b.to) - firstIn(list, b.from);
+      return `${b.phase ? 'phase' : 'step'} ${b.name}: ${ms(dt)} (${(100 * dt / Math.max(tEnd, 1e-12)).toFixed(1)}% of the painting), decisions ${b.from.toLocaleString()}–${b.to.toLocaleString()}; ${inside(attempts)} attempts, ${inside(fits)} fits taking ${ms(fits.slice(firstIn(fits, b.from), firstIn(fits, b.to)).reduce((t, e) => t + e.y, 0))}`;
+    }
+    if (hit.e) { const s = hit.from === 'index' ? strings : rec.strings; return `${hit.e.seq.toLocaleString()} · ${timeOf(hit.e.seq).toFixed(6)} s · ${say(hit.e, s)}`; }
+    const seq = Math.round(seqAt(uOfX(x, w)));
+    const inside = stages.filter((q) => q.from <= seq && seq <= q.to).sort((a, b) => a.depth - b.depth).map((q) => q.name).join(' › ');
+    const bars = [...attempts, ...fits].filter((e) => { const [a, b] = spanOf(e); const u = uOfX(x, w); return u >= a && u <= b; });
+    const busy = bars.length ? ` · inside: ${bars.map((e) => (e.code === C.tried ? strings[e.c] : kindOf(e))).join(' › ')}` : '';
+    const known = hit.list === coarse && rec && seq >= rec.loaded ? ' (decisions past the loaded ones not shown: click to load them)' : '';
+    return `nothing recorded for ${ms(hit.dt)}: between ${hit.before.seq.toLocaleString()} (${kindOf(hit.before)}) and ${hit.after.seq.toLocaleString()} (${kindOf(hit.after)}) · in ${inside || 'no stage'}${busy}${known}`;
+  }
+  // selects decision `seq` (its state just after it), recording further first when it is past the loaded ones
+  async function selectSeq(seq) {
+    pause();
+    if (seq >= rec.loaded && rec.loaded < count) { if (!(await load(Math.min(count, seq + CHUNK)))) return; at = 0; st = fresh(); }
+    goTo(firstAt(seq) + 1);
+  }
+  cv.addEventListener('wheel', (ev) => { ev.preventDefault(); zoom(Math.exp(ev.deltaY * (ev.deltaMode ? 0.05 : 0.0015)), uOfX(xyAt(ev)[0], cv.width)); }, { passive: false });
+  let drag = null;
+  cv.addEventListener('pointerdown', (ev) => { drag = { x: ev.clientX, v0, v1, moved: false }; cv.setPointerCapture(ev.pointerId); });
+  cv.addEventListener('pointermove', (ev) => {
+    const [x, y] = xyAt(ev);
+    if (drag) {
+      const dx = ((ev.clientX - drag.x) / cv.getBoundingClientRect().width) * (drag.v1 - drag.v0);
+      if (Math.abs(ev.clientX - drag.x) > 3) drag.moved = true;
+      if (drag.moved) { const s = drag.v1 - drag.v0; v0 = Math.min(Math.max(0, drag.v0 - dx), 1 - s); v1 = v0 + s; }
+    }
+    hover = at_(x, y, cv.width, cv.height);
+    $('dbgHover').textContent = describe(hover, x, cv.width);
+    $('dbgHover').title = $('dbgHover').textContent;
+    drawTimeline();
+  });
+  cv.addEventListener('pointerleave', () => { hover = null; drawTimeline(); });
+  cv.addEventListener('pointerup', async (ev) => {
+    const d = drag; drag = null;
+    if (!d || d.moved) return;
+    const [x, y] = xyAt(ev);
+    const hit = at_(x, y, cv.width, cv.height);
+    // a mark or a bar: that decision; a stretch with nothing: zoomed onto it (and the decision before it selected)
+    if (hit?.e) { await selectSeq(hit.e.seq); return; }
+    if (hit?.band) { v0 = where(hit.band.from); v1 = Math.max(where(hit.band.to), v0 + 1e-7); drawTimeline(); return; }
+    if (hit?.gap) {
+      const pad = (hit.gap[1] - hit.gap[0]) * 0.15;
+      const a = Math.max(0, hit.gap[0] - pad), b = Math.min(1, hit.gap[1] + pad);
+      if (b - a < v1 - v0) { v0 = a; v1 = Math.max(b, a + 1e-7); }
+      await selectSeq(hit.before.seq);
+      return;
+    }
+    await selectSeq(Math.round(seqAt(uOfX(x, cv.width))));
+  });
+  cv.addEventListener('dblclick', () => { v0 = 0; v1 = 1; drawTimeline(); });
+  cv.addEventListener('keydown', (ev) => {
+    const k = { ArrowLeft: () => { pause(); goTo(at - 1); }, ArrowRight: () => { pause(); forward(1); }, '+': () => zoom(0.5, selectedU()), '=': () => zoom(0.5, selectedU()), '-': () => zoom(2, selectedU()), 0: () => { v0 = 0; v1 = 1; drawTimeline(); } }[ev.key];
+    if (k) { ev.preventDefault(); k(); }
+  });
+  $('dbgZoomIn').onclick = () => zoom(0.25, selectedU());
+  $('dbgZoomOut').onclick = () => zoom(4, selectedU());
+  $('dbgZoomAll').onclick = () => { v0 = 0; v1 = 1; drawTimeline(); };
+  $('dbgByTime').onchange = () => { v0 = 0; v1 = 1; drawTimeline(); };
+
+  // ── go ───────────────────────────────────────────────────────────────────────
+  const themed = new MutationObserver(() => drawTimeline());
+  themed.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  lab.cleanup = () => {
+    themed.disconnect();
+    pause();
+    bar.remove();
+    renderer.domElement.removeEventListener('pointerdown', onDown);
+    renderer.domElement.removeEventListener('pointerup', onUp);
+    lab.cleanup = null;
+  };
+  if (!(await load(Math.min(count, CHUNK)))) return;
+  goTo(0);
+
+  // the 40-byte records (web/wasm/src/debug.rs), decoded
+  function decode(buffer) {
+    const dv = new DataView(buffer), out = new Array(Math.floor(buffer.byteLength / REC));
+    for (let i = 0; i < out.length; i++) {
+      const o = i * REC;
+      out[i] = {
+        seq: dv.getUint32(o, true) + dv.getUint32(o + 4, true) * 4294967296,
+        code: dv.getUint16(o + 8, true), sub: dv.getUint16(o + 10, true),
+        a: dv.getUint32(o + 12, true), b: dv.getUint32(o + 16, true), c: dv.getUint32(o + 20, true), d: dv.getUint32(o + 24, true),
+        x: dv.getFloat32(o + 28, true), y: dv.getFloat32(o + 32, true),
+      };
+    }
+    return out;
+  }
+}

@@ -43,6 +43,7 @@ pub mod potential_field;
 pub mod scaffold;
 pub mod similarity;
 pub mod sketch;
+pub mod steps;
 pub mod surface;
 pub mod validate;
 pub mod watch;

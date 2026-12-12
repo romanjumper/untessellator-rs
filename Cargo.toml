@@ -29,6 +29,9 @@ untessellator-solidcraft = { path = "crates/untessellator-solidcraft", version =
 # the viewer's construction geometry and competition (untessellator-core's `trace`): the CLI writes them in its HTML
 default = ["trace"]
 trace = ["untessellator-core/trace"]
+# the painting's decisions recorded step by step (untessellator-core's `steps`): for its test (tests/steps.rs) and
+# the web page's debug build; never in the CLI's default build
+steps = ["untessellator-core/steps"]
 
 # the first SIGINT/SIGTERM/SIGHUP cancels the run (the watch), a second ends it; WebAssembly has no signals
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

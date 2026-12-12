@@ -11,6 +11,7 @@
 
 use super::geom::{V3, dot, eigen3, norm, sub};
 use super::mesh::Mesh;
+use super::steps::CloudChange;
 use super::watch::Watch;
 
 /// The most points of a cloud on a region of up to CLOUD_SMALL_REGION facets.
@@ -138,37 +139,41 @@ impl Cloud {
 
     /// Facet `t` joined the region (of `count` facets now): added while the cloud is under its cap; at it, it takes
     /// the place of a point of the closest pair when it lies farther from every point than they lie from each other.
-    /// Returns whether the cloud changed.
-    pub fn offer(&mut self, mesh: &Mesh, t: usize, count: usize) -> bool {
-        let Some(&p) = mesh.centroids.get(t) else { return false };
+    /// Returns how the cloud changed (None: it did not).
+    pub fn offer(&mut self, mesh: &Mesh, t: usize, count: usize) -> Option<CloudChange> {
+        let p = *mesh.centroids.get(t)?;
         if self.facets.contains(&t) {
-            return false;
+            return None;
         }
         if self.facets.len() < cap(count) {
             self.push(t, p);
-            return true;
+            return Some(CloudChange::Added);
         }
         // the closest pair's point, and whether t lies farther from every point than it from its nearest (looked at
         // until a point lies nearer: most facets joining lie inside the cloud)
-        let Some((k, gap)) = self.near.iter().map(|n| n.1).enumerate().min_by(|a, b| a.1.total_cmp(&b.1)) else { return false };
+        let (k, gap) = self.near.iter().map(|n| n.1).enumerate().min_by(|a, b| a.1.total_cmp(&b.1))?;
         if self.at.iter().any(|q| norm(sub(*q, p)) <= gap) {
-            return false;
+            return None;
         }
+        let old = self.facets.get(k).copied()?;
         self.take(k);
         self.push(t, p);
-        true
+        Some(CloudChange::Replaced(old))
     }
 
-    /// The cloud's facets that `keep` says are still the region's; the rest taken out.
-    pub fn retain(&mut self, keep: impl Fn(usize) -> bool) {
+    /// The cloud's facets that `keep` says are still the region's; the rest taken out (returned).
+    pub fn retain(&mut self, keep: impl Fn(usize) -> bool) -> Vec<usize> {
+        let mut gone = Vec::new();
         let mut k = 0;
         while k < self.facets.len() {
             if keep(self.facets[k]) {
                 k += 1;
             } else {
+                gone.push(self.facets[k]);
                 self.take(k);
             }
         }
+        gone
     }
 
     /// The bytes it holds.

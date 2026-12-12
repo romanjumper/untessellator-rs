@@ -18,11 +18,17 @@
 //! input, as the CI's plane check does: at the tolerance given, else the bends'. Its outputs: `planes_ptr`/
 //! `planes_len` (each facet's plane, a little-endian u32; u32::MAX for none) and the info (JSON).
 //!
+//! The debug build (the `steps` feature: pkg/untessellator_web_debug.wasm) adds `steps(..)`: the painting recorded
+//! decision by decision for the page's debugger (see debug.rs).
+//!
 //! Exported by name, with plain numbers only, so no glue is needed: the page asks for an input buffer
 //! (`input(len)`: where to write the file's bytes in the module's memory), writes the file there, calls
 //! `paint(tol, face)`, then reads each output by its pointer and length (`glb_ptr`/`glb_len`, `report_ptr`/
 //! `report_len`, `info_ptr`/`info_len`). Every buffer stays where it is until the next call that changes it.
 #![deny(unsafe_code)]
+
+#[cfg(feature = "steps")]
+pub mod debug;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::pipeline::{self, Options, Untessellated};
@@ -41,6 +47,13 @@ struct State {
     fields: Vec<u8>,
     triangles: Vec<u8>,
     clouds: Vec<u8>,
+    // the debug build's recording (debug.rs)
+    #[cfg(feature = "steps")]
+    steps: Vec<u8>,
+    #[cfg(feature = "steps")]
+    step_lists: Vec<u8>,
+    #[cfg(feature = "steps")]
+    step_times: Vec<u8>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -53,6 +66,12 @@ static STATE: Mutex<State> = Mutex::new(State {
     fields: Vec::new(),
     triangles: Vec::new(),
     clouds: Vec::new(),
+    #[cfg(feature = "steps")]
+    steps: Vec::new(),
+    #[cfg(feature = "steps")]
+    step_lists: Vec::new(),
+    #[cfg(feature = "steps")]
+    step_times: Vec::new(),
 });
 
 fn state() -> MutexGuard<'static, State> {
@@ -219,6 +238,13 @@ getters! {
     fields_ptr, fields_len, fields;
     triangles_ptr, triangles_len, triangles;
     clouds_ptr, clouds_len, clouds;
+}
+// the debug build's recording (debug.rs)
+#[cfg(feature = "steps")]
+getters! {
+    steps_ptr, steps_len, steps;
+    step_lists_ptr, step_lists_len, step_lists;
+    step_times_ptr, step_times_len, step_times;
 }
 
 /// The plane detection alone (PD) on the file's bytes, on every facet but the degenerate, at the tolerance given (mm),
@@ -434,6 +460,21 @@ fn page_clock() -> f64 {
 /// step with what it did and its seconds by `clock` when given). `tell` is given each event as it happens (JSON, with
 /// `"t"` what it is): `begun` (a step: `n`, `name`), `step` (one ended: `n`, `name`, `said`, `s`), `note` (`said`),
 /// `done` (`stage`, `done` of `total`: at most once per thousandth).
+/// The file's bytes painted under `watch` (its recorder, its clock; the debug build), nothing kept but the facets'
+/// count: what the recorder recorded is the output.
+#[cfg_attr(not(feature = "steps"), allow(dead_code, reason = "the debug build's (the steps feature)"))]
+fn run_with_watch(data: &[u8], tol: Option<f64>, face: Option<f64>, watch: &Watch) -> Result<usize, String> {
+    let positions = if ctm::is_ctm(data) { ctm::parse(data)? } else { stl::parse(data)? };
+    if positions.is_empty() {
+        return Err("no facets in the file".into());
+    }
+    let mesh = Mesh::new_watched(positions, watch).map_err(|e| e.to_string())?;
+    let count = mesh.count;
+    let options = Options { tol, settings: painting::Settings { face_tol: face, ..painting::Settings::default() }, solid: false };
+    pipeline::untessellate(mesh, &options, watch, &Trace::off()).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
 pub fn run(
     data: &[u8],
     tol: Option<f64>,

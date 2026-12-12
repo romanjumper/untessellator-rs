@@ -291,6 +291,7 @@ impl StepTimer<'_, '_> {
             _ => None,
         };
         let said = said();
+        self.watch.record_coarse(|| super::steps::Event::Stage { number: self.number.clone(), name: self.name, begun: false });
         (self.watch.progress)(Progress::Step(StepDone { number: &self.number, name: self.name, said: &said, seconds }));
     }
 }
@@ -310,6 +311,10 @@ pub struct Watch<'a> {
     quota: Option<usize>,
     /// The quota was passed: the error the work stops with.
     over: Mutex<Option<Error>>,
+    /// The recorder of the work's decisions (steps.rs; only with the `steps` feature), if any.
+    // only with the feature: without it the watch is as it was, the work's code the same (not merely the same output)
+    #[cfg(feature = "steps")]
+    steps: Option<&'a super::steps::Steps>,
 }
 
 /// Never cancelled, told nothing.
@@ -332,6 +337,71 @@ impl<'a> Watch<'a> {
             ledger: Ledger::default(),
             quota: None,
             over: Mutex::new(None),
+            #[cfg(feature = "steps")]
+            steps: None,
+        }
+    }
+
+    /// This watch, recording the work's decisions in `steps` (with the `steps` feature; without it, nothing).
+    #[cfg_attr(not(feature = "steps"), allow(unused_mut, unused_variables, reason = "nothing kept without the feature"))]
+    pub fn with_steps(mut self, steps: &'a super::steps::Steps) -> Self {
+        #[cfg(feature = "steps")]
+        {
+            self.steps = Some(steps);
+        }
+        self
+    }
+
+    /// Whether it records the work's decisions: given a recorder, and the `steps` feature built in.
+    #[inline]
+    pub fn steps_on(&self) -> bool {
+        #[cfg(feature = "steps")]
+        {
+            self.steps.is_some()
+        }
+        #[cfg(not(feature = "steps"))]
+        {
+            false
+        }
+    }
+
+    /// Records the fine decision `make` builds (a facet, a fit), when recording: `make` is called only when the
+    /// recorder keeps it (inside its window). Without the `steps` feature, nothing: compiled out.
+    #[inline]
+    #[cfg_attr(not(feature = "steps"), allow(unused_variables, reason = "nothing recorded without the feature"))]
+    pub fn record_step(&self, make: impl FnOnce() -> super::steps::Event) {
+        #[cfg(feature = "steps")]
+        if let Some(steps) = self.steps {
+            steps.record(false, make, self.clock);
+        }
+    }
+
+    /// Records the coarse decision `make` builds (a stage, a region, an exploration begun or ended: kept whatever the
+    /// recorder's window), when recording. Without the `steps` feature, nothing: compiled out.
+    #[inline]
+    #[cfg_attr(not(feature = "steps"), allow(unused_variables, reason = "nothing recorded without the feature"))]
+    pub fn record_coarse(&self, make: impl FnOnce() -> super::steps::Event) {
+        #[cfg(feature = "steps")]
+        if let Some(steps) = self.steps {
+            steps.record(true, make, self.clock);
+        }
+    }
+
+    /// The clock's reading for a timed operation, when recording with a clock (0 otherwise).
+    #[inline]
+    pub fn step_clock(&self) -> f64 {
+        match (self.steps_on(), self.clock) {
+            (true, Some(clock)) => clock(),
+            _ => 0.0,
+        }
+    }
+
+    /// Facets of the decisions recorded from now on numbered by `map` (a stage on part of the mesh), when recording.
+    #[cfg_attr(not(feature = "steps"), allow(unused_variables, reason = "nothing recorded without the feature"))]
+    pub fn map_step_facets(&self, map: impl FnOnce() -> Option<Vec<usize>>) {
+        #[cfg(feature = "steps")]
+        if let Some(steps) = self.steps {
+            steps.map_facets(map());
         }
     }
 
@@ -350,6 +420,7 @@ impl<'a> Watch<'a> {
     /// ([`Progress::Begun`]) and when its [`StepTimer::done`] ends it, timed by the clock when there is one.
     pub fn begin(&self, number: impl Into<String>, name: &'static str) -> StepTimer<'_, 'a> {
         let number = number.into();
+        self.record_coarse(|| super::steps::Event::Stage { number: number.clone(), name, begun: true });
         (self.progress)(Progress::Begun { number: &number, name });
         StepTimer { watch: self, number, name, started: self.clock.map(|clock| clock()) }
     }
