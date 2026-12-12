@@ -571,6 +571,8 @@ async function showBuild() {
   if (!b) return;
   const el = $('build'), short = (b.commit ?? '').slice(0, 7), day = (b.date ?? '').slice(0, 10);
   const gh = b.repo ? `https://github.com/${b.repo}` : '';
+  // the bar's GitHub link: the repository the page was built from
+  if (gh) $('github').href = gh;
   const link = (text, href) => { if (!href) return document.createTextNode(text); const a = document.createElement('a'); a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = text; return a; };
   el.replaceChildren();
   if (b.tag) el.append(link(b.tag, gh && `${gh}/releases/tag/${b.tag}`), ' · ');
