@@ -5,7 +5,7 @@
 //! where one fit holds both, facets claimed past it where they fit it better or make the two more compact. The regions
 //! go to the painting as those passes leave them.
 
-use super::cloud::{Cloud, cap as cloud_cap};
+use super::cloud::Cloud;
 use super::fit::{Fit, fit_region_as as fit_freely};
 use super::geom::*;
 use super::measurements::{
@@ -1143,16 +1143,12 @@ impl Fill {
         }
     }
 
-    /// Facet `t` joined region `i`: its cloud built again over all its facets once they have doubled since it was
-    /// built (or the region grew past a cap: cloud::cap), else `t` offered to it (Cloud::offer).
-    fn cloud_gain(&mut self, i: usize, t: usize, mesh: &Mesh, watch: &Watch) {
+    /// Facet `t` joined region `i`: offered to its cloud (Cloud::offer: added, or taking the place of a point of its
+    /// closest pair, or not).
+    fn cloud_gain(&mut self, i: usize, t: usize, mesh: &Mesh) {
         let n = self.count.get(i).copied().unwrap_or(0);
-        let Some(built) = self.clouds.get(i).map(|c| c.built_at) else { return };
-        if n >= 2 * built.max(1) || cloud_cap(n) != cloud_cap(built) {
-            let all = self.facets(i, watch);
-            self.clouds[i] = Cloud::build(mesh, &all, watch);
-        } else {
-            self.clouds[i].offer(mesh, t, n);
+        if let Some(c) = self.clouds.get_mut(i) {
+            c.offer(mesh, t, n);
         }
     }
 
@@ -1245,7 +1241,7 @@ impl Fill {
     }
 
     /// Facet `u` goes to region `i` whoever has it (the overfill), and the facets beside it it holds join the border.
-    fn claim(&mut self, u: usize, i: usize, mesh: &Mesh, bar: &Barriers, watch: &Watch) {
+    fn claim(&mut self, u: usize, i: usize, mesh: &Mesh, bar: &Barriers) {
         let Some(&was) = self.owner.get(u) else { return };
         if was == i {
             return;
@@ -1267,7 +1263,7 @@ impl Fill {
         if let Some(c) = self.clouds.get_mut(was) {
             c.retain(|t| t != u);
         }
-        self.cloud_gain(i, u, mesh, watch);
+        self.cloud_gain(i, u, mesh);
         self.reach(u, mesh, bar);
         // both to be fitted again, the one that gains it and the one that loses it, once the claims settle
         // (Fill::settle: one fit each, however many facets moved)
@@ -1294,7 +1290,7 @@ impl Fill {
             self.give(u, i);
             let c = self.count.get(i).copied().unwrap_or(0);
             self.set_count(i, c + 1);
-            self.cloud_gain(i, u, mesh, watch);
+            self.cloud_gain(i, u, mesh);
             self.reach(u, mesh, bar);
             if self.refits && self.count.get(i).zip(self.fitted_at.get(i)).is_some_and(|(&c, &f)| c >= 2 * f) {
                 self.refit(i, mesh, bar, watch);
@@ -1487,7 +1483,7 @@ impl Game {
             {
                 *l = j;
             }
-            self.fill.claim(u, i, mesh, &self.bar, watch);
+            self.fill.claim(u, i, mesh, &self.bar);
             // and on: each neighbour of it another region has that this region's surface holds (decided as it comes up)
             if let Some(a) = self.fill.regions.get(i) {
                 let curved = a.surface.kind().curved();

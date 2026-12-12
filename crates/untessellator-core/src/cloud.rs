@@ -1,16 +1,15 @@
-//! A region's sparse cloud: a few of its facets spread as evenly as they can be over it, for fitting and testing the
-//! region cheaply as it grows or merges (a fit on the cloud's facets, their corners and normals, stands for the
-//! region's whole extent, not only where it is densely faceted).
+//! A region's sparse cloud: a few of its facets spread fairly evenly over it, for fitting and testing the region
+//! cheaply as it grows or merges (a fit on the cloud's facets, their corners and normals, stands for the region's whole
+//! extent, not only where it is densely faceted).
 //!
-//! The cloud is picked by farthest-point sampling on the facets' centroids ([`Cloud::build`]): from a first facet,
-//! each next one the facet farthest from every one picked, until [`cap`] are picked; its spacing is how far the
-//! farthest facet left lies from every point (every facet of the region lies that near a point, and no two points lie
-//! nearer each other). As the
-//! region grows, a facet that joins farther than the spacing from every point is added ([`Cloud::offer`]) while the
-//! cloud is under its cap; the owner builds it again over the region's facets as they double, so the points spread
-//! again over all of it.
+//! A region's first cloud is picked by farthest-point sampling on the facets' centroids ([`Cloud::build`]): from a
+//! first facet, each next one the facet farthest from every one picked, until [`cap`] are picked. As the region grows
+//! the cloud is adjusted a facet at a time, never built again ([`Cloud::offer`]): a facet joining is added while the
+//! cloud is under its cap; at its cap, it takes the place of one of the two points nearest each other when it lies
+//! farther from every point than they lie from each other. So the cloud spreads out after the region a step at a time
+//! (each step widening its closest gap), at the cost of one look over its points a join, not a sampling over the region.
 
-use super::geom::{V3, norm, sub};
+use super::geom::{V3, dot, eigen3, norm, sub};
 use super::mesh::Mesh;
 use super::watch::Watch;
 
@@ -26,41 +25,37 @@ pub fn cap(facets: usize) -> usize {
     if facets <= CLOUD_SMALL_REGION { CLOUD_SMALL } else { CLOUD_LARGE }
 }
 
-/// A region's sparse cloud: its facets, and the spacing they were picked at.
+/// A region's sparse cloud: its facets, each with its centroid and its nearest other point.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cloud {
-    /// The facets picked, in the order picked (the first: the one the sampling started from).
+    /// The facets in it.
     pub facets: Vec<usize>,
-    /// How far the farthest facet of the region lay from every point when built (0: every facet picked).
-    pub spacing: f64,
-    /// How many facets the region had when the cloud was last built.
-    pub built_at: usize,
+    /// Each one's centroid.
+    at: Vec<V3>,
+    /// Each one's nearest other point (its index) and how far it lies (infinite: no other point).
+    near: Vec<(usize, f64)>,
 }
 
 impl Cloud {
     /// The cloud of the region of `facets` (of `mesh`): [`cap`] of them at most, by farthest-point sampling on their
     /// centroids from the first. Empty once the watch says to stop.
     pub fn build(mesh: &Mesh, facets: &[usize], watch: &Watch) -> Cloud {
-        Cloud::sample(mesh, facets, cap(facets.len()), facets.len(), watch)
+        Cloud::sample(mesh, facets, cap(facets.len()), watch)
     }
 
     /// The cloud of two regions joined (of `count` facets in all), picked from their two clouds alone (as evenly as
-    /// they let it, at no cost of the region's size): the owner builds it over all the facets again once they double.
+    /// they let it, at no cost of the region's size).
     pub fn merged(mesh: &Mesh, a: &Cloud, b: &Cloud, count: usize, watch: &Watch) -> Cloud {
         let mut both = a.facets.clone();
         both.extend(b.facets.iter().copied().filter(|t| !a.facets.contains(t)));
-        let mut c = Cloud::sample(mesh, &both, cap(count), count, watch);
-        c.built_at = a.built_at.max(b.built_at).max(1);
-        // the facets between the points lie as far as either cloud let them
-        c.spacing = c.spacing.max(a.spacing).max(b.spacing);
-        c
+        Cloud::sample(mesh, &both, cap(count), watch)
     }
 
-    /// At most `most` of `facets`, by farthest-point sampling on their centroids from the first; built at `count`.
-    fn sample(mesh: &Mesh, facets: &[usize], most: usize, count: usize, watch: &Watch) -> Cloud {
+    /// At most `most` of `facets`, by farthest-point sampling on their centroids from the first.
+    fn sample(mesh: &Mesh, facets: &[usize], most: usize, watch: &Watch) -> Cloud {
         let at: Vec<V3> = watch.watched(facets).filter_map(|&t| mesh.centroids.get(t).copied()).collect();
         let most = most.min(at.len());
-        let mut cloud = Cloud { facets: Vec::with_capacity(most), spacing: 0.0, built_at: count };
+        let mut cloud = Cloud::default();
         if most == 0 || at.len() != facets.len() {
             return cloud;
         }
@@ -71,8 +66,8 @@ impl Cloud {
             if watch.stopped() {
                 return Cloud::default();
             }
+            cloud.push(facets[pick], at[pick]);
             let p = at[pick];
-            cloud.facets.push(facets[pick]);
             let (mut far, mut farthest) = (0.0f64, None);
             for (k, q) in watch.watched(at.iter().enumerate()) {
                 near[k] = near[k].min(norm(sub(*q, p)));
@@ -84,38 +79,167 @@ impl Cloud {
             }
             // every facet on a point already (none farther than 0): no more to pick
             let Some(next) = farthest else { break };
-            cloud.spacing = far;
             pick = next;
-        }
-        // every facet picked: none lies off a point
-        if cloud.facets.len() == at.len() {
-            cloud.spacing = 0.0;
         }
         cloud
     }
 
-    /// Facet `t` joined the region (of `count` facets now): added to the cloud when it is under its cap and `t` lies
-    /// farther than the spacing from every point. Returns whether it was added.
-    pub fn offer(&mut self, mesh: &Mesh, t: usize, count: usize) -> bool {
-        let Some(&p) = mesh.centroids.get(t) else { return false };
-        if self.facets.len() >= cap(count) || self.facets.contains(&t) {
-            return false;
-        }
-        let far = self.facets.iter().filter_map(|&u| mesh.centroids.get(u)).all(|&q| norm(sub(q, p)) > self.spacing);
-        if far {
-            self.facets.push(t);
-        }
-        far
+    /// The distance between the two points nearest each other (infinite: fewer than two).
+    pub fn spacing(&self) -> f64 {
+        self.near.iter().map(|n| n.1).fold(f64::INFINITY, f64::min)
     }
 
-    /// The cloud's facets that `keep` says are still the region's; the rest dropped.
+    /// `t` (at `p`) added, the points' nearest kept.
+    fn push(&mut self, t: usize, p: V3) {
+        let k = self.at.len();
+        let mut mine = (usize::MAX, f64::INFINITY);
+        for (j, q) in self.at.iter().enumerate() {
+            let d = norm(sub(*q, p));
+            if d < self.near[j].1 {
+                self.near[j] = (k, d);
+            }
+            if d < mine.1 {
+                mine = (j, d);
+            }
+        }
+        self.facets.push(t);
+        self.at.push(p);
+        self.near.push(mine);
+    }
+
+    /// Point `k` taken out; the points whose nearest it was look again (each over the points).
+    fn take(&mut self, k: usize) {
+        if k >= self.at.len() {
+            return;
+        }
+        let last = self.at.len() - 1;
+        self.facets.swap_remove(k);
+        self.at.swap_remove(k);
+        self.near.swap_remove(k);
+        for j in 0..self.near.len() {
+            // the last point moved into k
+            if self.near[j].0 == last {
+                self.near[j].0 = k;
+            } else if self.near[j].0 == k {
+                self.near[j] = (usize::MAX, f64::INFINITY);
+            }
+        }
+        for j in 0..self.at.len() {
+            if self.near[j].0 != usize::MAX {
+                continue;
+            }
+            let p = self.at[j];
+            self.near[j] = self.at.iter().enumerate().filter(|&(i, _)| i != j).fold((usize::MAX, f64::INFINITY), |m, (i, q)| {
+                let d = norm(sub(*q, p));
+                if d < m.1 { (i, d) } else { m }
+            });
+        }
+    }
+
+    /// Facet `t` joined the region (of `count` facets now): added while the cloud is under its cap; at it, it takes
+    /// the place of a point of the closest pair when it lies farther from every point than they lie from each other.
+    /// Returns whether the cloud changed.
+    pub fn offer(&mut self, mesh: &Mesh, t: usize, count: usize) -> bool {
+        let Some(&p) = mesh.centroids.get(t) else { return false };
+        if self.facets.contains(&t) {
+            return false;
+        }
+        if self.facets.len() < cap(count) {
+            self.push(t, p);
+            return true;
+        }
+        // the closest pair's point, and whether t lies farther from every point than it from its nearest (looked at
+        // until a point lies nearer: most facets joining lie inside the cloud)
+        let Some((k, gap)) = self.near.iter().map(|n| n.1).enumerate().min_by(|a, b| a.1.total_cmp(&b.1)) else { return false };
+        if self.at.iter().any(|q| norm(sub(*q, p)) <= gap) {
+            return false;
+        }
+        self.take(k);
+        self.push(t, p);
+        true
+    }
+
+    /// The cloud's facets that `keep` says are still the region's; the rest taken out.
     pub fn retain(&mut self, keep: impl Fn(usize) -> bool) {
-        self.facets.retain(|&t| keep(t));
+        let mut k = 0;
+        while k < self.facets.len() {
+            if keep(self.facets[k]) {
+                k += 1;
+            } else {
+                self.take(k);
+            }
+        }
     }
 
     /// The bytes it holds.
     pub fn bytes(&self) -> usize {
-        self.facets.capacity() * size_of::<usize>()
+        self.facets.capacity() * size_of::<usize>() + self.at.capacity() * size_of::<V3>() + self.near.capacity() * size_of::<(usize, f64)>()
+    }
+}
+
+/// How a set of facets (a cloud's, mostly) spreads, for telling at a glance which kinds of surface it cannot lie on:
+/// see the rules on its methods.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spread {
+    /// The facets summed.
+    pub count: usize,
+    /// The corners' spread along their three principal axes: the root of each eigenvalue of their covariance,
+    /// ascending (the last: along the set's length; the first: across its thickness).
+    pub axes: [f64; 3],
+    /// The farthest corner from the corners' best plane (through their mean, across the first axis).
+    pub bulge: f64,
+    /// The facets' normals' second moment's eigenvalues, ascending (summing to 1): one near 1 and two near 0, the
+    /// normals all parallel (a plane); one near 0, they lie round a great circle (a cylinder, about its axis);
+    /// none near 0, they spread every way (a sphere, a torus, a cone's apex region).
+    pub normals: [f64; 3],
+}
+
+impl Spread {
+    /// The spread of `facets` of `mesh` (degenerate facets' normals left out). Default once the watch says to stop.
+    pub fn of(mesh: &Mesh, facets: &[usize], watch: &Watch) -> Spread {
+        let mut n = 0.0f64;
+        let mut mean = [0.0; 3];
+        let corners = |t: usize| (0..3).map(move |k| mesh.corner(t, k));
+        for &t in watch.watched(facets) {
+            for c in corners(t) {
+                n += 1.0;
+                for a in 0..3 {
+                    mean[a] += c[a];
+                }
+            }
+        }
+        if n == 0.0 || watch.stopped() {
+            return Spread::default();
+        }
+        mean = mean.map(|m| m / n);
+        let (mut cov, mut nn, mut faces) = ([0.0f64; 6], [0.0f64; 6], 0.0f64);
+        let add = |m: &mut [f64; 6], v: V3, w: f64| {
+            let k = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
+            for (i, &(a, b)) in k.iter().enumerate() {
+                m[i] += w * v[a] * v[b];
+            }
+        };
+        for &t in watch.watched(facets) {
+            for c in corners(t) {
+                add(&mut cov, sub(c, mean), 1.0 / n);
+            }
+            if !mesh.degenerate.get(t).copied().unwrap_or(true)
+                && let Some(&v) = mesh.normals.get(t)
+            {
+                add(&mut nn, v, 1.0);
+                faces += 1.0;
+            }
+        }
+        let (values, vectors) = eigen3(cov);
+        let across = vectors[0];
+        let mut bulge = 0.0f64;
+        for &t in watch.watched(facets) {
+            for c in corners(t) {
+                bulge = bulge.max(dot(sub(c, mean), across).abs());
+            }
+        }
+        let normals = if faces > 0.0 { eigen3(nn.map(|x| x / faces)).0 } else { [0.0; 3] };
+        Spread { count: facets.len(), axes: values.map(|v| v.max(0.0).sqrt()), bulge, normals }
     }
 }
 
@@ -142,7 +266,6 @@ mod tests {
         let all: Vec<usize> = (0..m.count).collect();
         let c = Cloud::build(&m, &all, &Watch::none());
         assert_eq!(c.facets.len(), 8);
-        assert_eq!(c.spacing, 0.0);
     }
 
     #[test]
@@ -162,15 +285,48 @@ mod tests {
         let m = grid(16);
         let all: Vec<usize> = (0..m.count).collect();
         let c = Cloud::build(&m, &all, &Watch::none());
-        assert!(c.spacing > 1.0 && c.spacing < 5.0, "{}", c.spacing);
         let d = |a: usize, b: usize| norm(sub(m.centroids[a], m.centroids[b]));
+        let gap = c.spacing();
+        assert!(gap > 1.0 && gap < 5.0, "{gap}");
         for &t in &all {
-            assert!(c.facets.iter().any(|&u| d(t, u) <= c.spacing + 1e-9));
+            assert!(c.facets.iter().any(|&u| d(t, u) <= 2.0 * gap + 1e-9));
         }
-        for (k, &a) in c.facets.iter().enumerate() {
-            for &b in &c.facets[k + 1..] {
-                assert!(d(a, b) >= c.spacing - 1e-9);
+    }
+
+    #[test]
+    fn the_cloud_spreads_out_after_a_growing_region() {
+        // facets joining in rows from one corner of a 16 x 16 square: the first 32 fill the cloud bunched in the
+        // first row; the rest move it out over the square, its closest gap widening
+        let m = grid(16);
+        let mut order: Vec<usize> = (0..m.count).collect();
+        order.sort_by(|&a, &b| m.centroids[a][0].total_cmp(&m.centroids[b][0]).then(m.centroids[a][1].total_cmp(&m.centroids[b][1])));
+        let mut c = Cloud::default();
+        let mut bunched = 0.0;
+        for (n, &t) in order.iter().enumerate() {
+            c.offer(&m, t, n + 1);
+            if n + 1 == CLOUD_SMALL {
+                bunched = c.spacing();
             }
+        }
+        assert_eq!(c.facets.len(), CLOUD_SMALL);
+        assert!(c.spacing() > 3.0 * bunched, "{bunched} -> {}", c.spacing());
+        // every quarter of the square has points
+        for (x, y) in [(0.0, 0.0), (8.0, 0.0), (0.0, 8.0), (8.0, 8.0)] {
+            let inside = |t: &usize| (x..x + 8.0).contains(&m.centroids[*t][0]) && (y..y + 8.0).contains(&m.centroids[*t][1]);
+            assert!(c.facets.iter().any(inside), "none in the quarter at {x}, {y}");
+        }
+    }
+
+    #[test]
+    fn a_point_taken_out_leaves_its_neighbours_their_nearest() {
+        let m = grid(4);
+        let all: Vec<usize> = (0..m.count).collect();
+        let mut c = Cloud::build(&m, &all, &Watch::none());
+        let gone = c.facets[3];
+        c.retain(|t| t != gone);
+        for (k, &(j, d)) in c.near.iter().enumerate() {
+            let best = c.at.iter().enumerate().filter(|&(i, _)| i != k).map(|(_, q)| norm(sub(*q, c.at[k]))).fold(f64::INFINITY, f64::min);
+            assert!(j < c.at.len() && (d - best).abs() < 1e-12);
         }
     }
 
@@ -185,18 +341,5 @@ mod tests {
         assert_eq!(c.facets.len(), CLOUD_SMALL);
         assert!(c.facets.iter().any(|t| left.contains(t)) && c.facets.iter().any(|t| right.contains(t)));
         assert!(c.facets.iter().all(|t| a.facets.contains(t) || b.facets.contains(t)));
-    }
-
-    #[test]
-    fn a_far_facet_joins_a_near_one_does_not() {
-        let m = grid(4);
-        let mut c = Cloud::build(&m, &[0, 1, 2, 3], &Watch::none());
-        assert_eq!(c.facets.len(), 4);
-        c.spacing = 1.0;
-        // facet 31: the far corner square; facet 0 is in already
-        assert!(c.offer(&m, 31, 5));
-        assert!(!c.offer(&m, 0, 5));
-        c.retain(|t| t != 31);
-        assert!(!c.facets.contains(&31));
     }
 }
