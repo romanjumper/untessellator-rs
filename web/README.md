@@ -27,3 +27,8 @@ The painting runs on one thread (WebAssembly here has none of the CLI's pool), s
 (Actions > Pages > Run workflow), which deploys the latest release again. A release from before `web/` has no page. Once, in the repository's Settings > Pages, set Source to "GitHub Actions".
 The site is then at `https://<owner>.github.io/untessellator-rs/`. `web/site.sh [folder]` builds the same site
 locally (default `web/site/`).
+
+The page shows what it was built from under its title: the release tag (or the version, unreleased), the commit
+(`+changes` when the tree had uncommitted changes) and its date, linked to GitHub; the tooltip adds the build time.
+`web/build.sh` writes it to `pkg/build.json` (the one-file page carries it inside); the tag is `UNTESSELLATOR_TAG`
+when set (the Pages workflow sets the release's), else the tag on the commit.

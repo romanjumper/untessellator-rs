@@ -480,5 +480,25 @@ function showPicked() {
     ${surf}<br>deviation: ${VERDICTS[d.verdict]?.[1] ?? '–'}, worst ${fmt(d.max)}, RMS ${fmt(d.rms)}${d.tol ? `, its tolerance ${fmt(d.tol)}` : ''}`;
 }
 
+// what was built: under the title, the release (or the version and the commit) linked to it on GitHub; its full
+// description (commit, dates) as the tooltip
+async function showBuild() {
+  let b = ONE?.build;
+  if (!b) {
+    try { const r = await fetch(new URL('pkg/build.json', import.meta.url)); if (r.ok) b = await r.json(); } catch { /* none */ }
+  }
+  if (!b) return;
+  const el = $('build'), short = (b.commit ?? '').slice(0, 7), day = (b.date ?? '').slice(0, 10);
+  const gh = b.repo ? `https://github.com/${b.repo}` : '';
+  const link = (text, href) => { if (!href) return document.createTextNode(text); const a = document.createElement('a'); a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = text; return a; };
+  el.replaceChildren();
+  if (b.tag) el.append(link(b.tag, gh && `${gh}/releases/tag/${b.tag}`), ' · ');
+  else if (b.version) el.append(`${b.version} (unreleased) · `);
+  if (short) el.append(link(short + (b.dirty ? '+changes' : ''), gh && `${gh}/commit/${b.commit}`));
+  if (day) el.append(` · ${day}`);
+  el.title = `version ${b.version || '?'}${b.tag ? `, release ${b.tag}` : ', no release tag'}\ncommit ${b.commit || '?'}${b.dirty ? ' (with uncommitted changes)' : ''}, ${b.date || '?'}\nbuilt ${b.built || '?'}`;
+}
+showBuild();
+
 // started: the status says so (until now it read "Starting…", from the page)
 status('Ready: open an STL or OpenCTM file.');

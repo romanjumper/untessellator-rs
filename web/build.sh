@@ -23,6 +23,31 @@ for f in build/three.module.js examples/jsm/controls/OrbitControls.js examples/j
     curl -fsSL "$three/$f" -o "$out"
   fi
 done
+# what was built, shown on the page: the release tag (UNTESSELLATOR_TAG, set by the Pages workflow, or the tag on the
+# commit), the version, the commit and its date, whether the tree had changes, and when it was built
+root="$(cd "$here/.." && pwd)"
+UNTESSELLATOR_TAG="${UNTESSELLATOR_TAG:-$(git -C "$root" describe --tags --exact-match 2> /dev/null || true)}" \
+UNTESSELLATOR_REPO="${UNTESSELLATOR_REPO:-${GITHUB_REPOSITORY:-}}" python3 - "$root" "$here/pkg/build.json" <<'PY'
+import datetime, json, os, re, subprocess, sys
+root, out = sys.argv[1], sys.argv[2]
+git = lambda *a: subprocess.run(['git', '-C', root, *a], capture_output=True, text=True).stdout.strip()
+version = re.search(r'^version\s*=\s*"([^"]+)"', open(os.path.join(root, 'Cargo.toml')).read(), re.M)
+repo = os.environ.get('UNTESSELLATOR_REPO') or ''
+if not repo:
+    m = re.search(r'github\.com[:/]([^/]+/[^/]+?)(\.git)?$', git('remote', 'get-url', 'origin'))
+    repo = m.group(1) if m else ''
+info = {
+    'version': version.group(1) if version else '',
+    'tag': os.environ.get('UNTESSELLATOR_TAG', ''),
+    'commit': git('rev-parse', 'HEAD'),
+    'date': git('log', '-1', '--format=%cI'),
+    'dirty': bool(git('status', '--porcelain', '--untracked-files=no')),
+    'built': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    'repo': repo,
+}
+json.dump(info, open(out, 'w'))
+print('build', json.dumps(info))
+PY
 echo "built $here/pkg/untessellator_web.wasm ($(wc -c < "$here/pkg/untessellator_web.wasm") bytes)"
 # the one-file page: everything inside one HTML file, opened from disk
 python3 "$here/bundle.py"

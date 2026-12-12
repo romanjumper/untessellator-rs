@@ -39,6 +39,8 @@ jobs:
           curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_120/binaryen-version_120-x86_64-linux.tar.gz | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/binaryen-version_120/bin" >> "$GITHUB_PATH"
       - run: web/site.sh "$RUNNER_TEMP/site"
+        env:
+          UNTESSELLATOR_TAG: ${{ steps.release.outputs.tag }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/site

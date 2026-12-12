@@ -28,6 +28,7 @@ page = (web / 'index.html').read_text(encoding='utf-8')
 style = (web / 'style.css').read_text(encoding='utf-8')
 app = (web / 'app.js').read_text(encoding='utf-8')
 worker = (web / 'worker.js').read_text(encoding='utf-8')
+build = json.loads((web / 'pkg' / 'build.json').read_text(encoding='utf-8'))
 wasm = base64.b64encode((web / 'pkg' / 'untessellator_web.wasm').read_bytes()).decode('ascii')
 
 
@@ -37,7 +38,7 @@ def script_text(s: str) -> str:
 
 
 boot = f"""
-window.UNTESSELLATOR = {{ wasm: {json.dumps(wasm)}, worker: {json.dumps(worker)} }};
+window.UNTESSELLATOR = {{ wasm: {json.dumps(wasm)}, worker: {json.dumps(worker)}, build: {json.dumps(build)} }};
 // three.js: each module as a Blob, an import map naming them, then the page's own module
 (() => {{
   const sources = {json.dumps(sources)};

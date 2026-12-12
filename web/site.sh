@@ -8,7 +8,7 @@ out="${1:-$here/site}"
 "$here/build.sh"
 mkdir -p "$out/pkg" "$out/vendor"
 cp "$here/index.html" "$here/app.js" "$here/worker.js" "$here/style.css" "$out/"
-cp "$here/pkg/untessellator_web.wasm" "$out/pkg/"
+cp "$here/pkg/untessellator_web.wasm" "$here/pkg/build.json" "$out/pkg/"
 cp -r "$here/vendor/three" "$out/vendor/"
 cp "$here/dist/untessellator.html" "$out/untessellator.html"
 # no Jekyll on the files as they are
