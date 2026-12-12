@@ -2,31 +2,31 @@
 # Written by tests/gallery/planes.rs (simple; what the numbers are), run by ci/check.sh. A STEP plane is found when
 # one detected plane holds 90% of its facets; a detected plane is wrong when under 90% of its facets lie on the
 # STEP's plane faces. Times are this run's (CPU seconds, summed over the parts).
-all	4770/6322 STEP planes found (75.5%), 4758 planes detected, 79 wrong (1.7%), 10 parts; detection 1.90 s CPU, in all 6.46 s CPU
-small	311/543 STEP planes found (57.3%), 362 planes detected, 51 wrong (14.1%), 4 parts; detection 0.28 s CPU, in all 0.46 s CPU
-medium	713/1035 STEP planes found (68.9%), 696 planes detected, 6 wrong (0.9%), 4 parts; detection 0.98 s CPU, in all 1.58 s CPU
-large	3746/4744 STEP planes found (79.0%), 3700 planes detected, 22 wrong (0.6%), 2 parts; detection 0.64 s CPU, in all 4.43 s CPU
-gallery	606/729 STEP planes found (83.1%), 656 planes detected, 50 wrong (7.6%), 4 parts; detection 1.19 s CPU, in all 1.59 s CPU
-private	4164/5593 STEP planes found (74.5%), 4102 planes detected, 29 wrong (0.7%), 6 parts; detection 0.71 s CPU, in all 4.87 s CPU
-time	this stage 5.6 s in process (wall, the parts at once), detection 1.90 s CPU, loading and labelling 4.56 s CPU
+all	4770/6322 STEP planes found (75.5%), 4758 planes detected, 79 wrong (1.7%), 10 parts; detection 2.89 s CPU, in all 9.63 s CPU
+small	311/543 STEP planes found (57.3%), 362 planes detected, 51 wrong (14.1%), 4 parts; detection 0.36 s CPU, in all 0.61 s CPU
+medium	713/1035 STEP planes found (68.9%), 696 planes detected, 6 wrong (0.9%), 4 parts; detection 1.61 s CPU, in all 2.38 s CPU
+large	3746/4744 STEP planes found (79.0%), 3700 planes detected, 22 wrong (0.6%), 2 parts; detection 0.92 s CPU, in all 6.64 s CPU
+gallery	606/729 STEP planes found (83.1%), 656 planes detected, 50 wrong (7.6%), 4 parts; detection 1.86 s CPU, in all 2.40 s CPU
+private	4164/5593 STEP planes found (74.5%), 4102 planes detected, 29 wrong (0.7%), 6 parts; detection 1.03 s CPU, in all 7.23 s CPU
+time	this stage 8.6 s in process (wall, the parts at once), detection 2.89 s CPU, loading and labelling 6.74 s CPU
 
 # parts with fewer STEP planes found than the STEP has (8 of 10):
 part	group	found/STEP planes	detected	wrong	detection s
-gallery 00002311_011	small	65/87	109	44	0.11
-gallery 00003840_000	small	49/150	55	6	0.14
-private 00000503_000	large	364/559	307	12	0.50
-private 00000506_003	medium	6/180	6	4	0.01
+gallery 00002311_011	small	65/87	109	44	0.15
+gallery 00003840_000	small	49/150	55	6	0.18
+private 00000503_000	large	364/559	307	12	0.70
+private 00000506_003	medium	6/180	6	4	0.02
 private 00000537_000	small	118/176	120	0	0.01
-private 00000592_005	medium	215/363	198	2	0.03
-private 00000762_009	large	3382/4185	3393	10	0.15
+private 00000592_005	medium	215/363	198	2	0.06
+private 00000762_009	large	3382/4185	3393	10	0.22
 private 00001083_006	small	79/130	78	1	0.02
 
 # parts with wrongly detected planes (7 of 10):
 part	group	wrong/detected	found/STEP planes	detection s
-gallery 00002311_011	small	44/109	65/87	0.11
-gallery 00003840_000	small	6/55	49/150	0.14
-private 00000503_000	large	12/307	364/559	0.50
-private 00000506_003	medium	4/6	6/180	0.01
-private 00000592_005	medium	2/198	215/363	0.03
-private 00000762_009	large	10/3393	3382/4185	0.15
+gallery 00002311_011	small	44/109	65/87	0.15
+gallery 00003840_000	small	6/55	49/150	0.18
+private 00000503_000	large	12/307	364/559	0.70
+private 00000506_003	medium	4/6	6/180	0.02
+private 00000592_005	medium	2/198	215/363	0.06
+private 00000762_009	large	10/3393	3382/4185	0.22
 private 00001083_006	small	1/78	79/130	0.02

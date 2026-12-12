@@ -5,7 +5,7 @@
 //! where one fit holds both, facets claimed past it where they fit it better or make the two more compact. The regions
 //! go to the painting as those passes leave them.
 
-use super::cloud::Cloud;
+use super::cloud::{CLOUD_SMALL, Cloud};
 use super::fit::{Fit, fit_region_as as fit_freely};
 use super::geom::*;
 use super::measurements::{
@@ -1189,6 +1189,14 @@ impl Fill {
         c.facets.iter().copied().filter(|&t| self.owner.get(t) == Some(&i)).collect()
     }
 
+    /// The facets region `i` (its facets now, `mine`) is fitted on: its cloud once it has more than a small cloud's
+    /// points (a few facets spread evenly over it: where it is densely faceted, its many facets do not outweigh the
+    /// rest), else all of them. A surface fitted on it is then held to every facet.
+    fn fit_set(&self, i: usize, mine: &[usize]) -> Vec<usize> {
+        let cloud = if mine.len() > CLOUD_SMALL { self.cloud(i) } else { Vec::new() };
+        if cloud.len() >= CURVED_SEED { cloud } else { mine.to_vec() }
+    }
+
     /// Region `i`'s facets now, sorted.
     fn facets(&self, i: usize, watch: &Watch) -> Vec<usize> {
         let Some(m) = self.members.get(i) else { return Vec::new() };
@@ -1208,8 +1216,8 @@ impl Fill {
         }
     }
 
-    /// FITTED AGAIN. Region `i`'s kind fitted on all its facets now, kept when it holds every one of them (at the
-    /// region's tolerance, facing along); then its facets beside a facet no region has reach again, so the facets the new
+    /// FITTED AGAIN. Region `i`'s kind fitted on its facets now (its cloud once large: fit_set), kept when it holds
+    /// every one of them (at the region's tolerance, facing along); then its facets beside a facet no region has reach again, so the facets the new
     /// surface holds join the border (it only grows).
     fn refit(&mut self, i: usize, mesh: &Mesh, bar: &Barriers, watch: &Watch) {
         if let Some(c) = self.count.get(i).copied() {
@@ -1220,14 +1228,13 @@ impl Fill {
         if support.len() < CURVED_SEED || watch.stopped() {
             return;
         }
-        // fitted on its cloud, a few facets spread evenly over the whole region (where it is densely faceted, its
-        // many facets do not outweigh the rest), the surface then held to every facet: the cloud first, at a glance
-        let cloud = self.cloud(i);
-        let on = if cloud.len() >= CURVED_SEED { &cloud } else { &support };
+        // fitted on its cloud once large (fit_set), the surface then held to those facets first, at a glance, then to
+        // every facet
+        let on = self.fit_set(i, &support);
         let t0 = watch.step_clock();
-        let fit = fit_region_as(v.surface.kind(), on, mesh, watch);
+        let fit = fit_region_as(v.surface.kind(), &on, mesh, watch);
         let held = fit.as_ref().is_some_and(|fit| {
-            holds_all_faces(&fit.surface, &cloud, mesh, v.tol, self.face_tol, watch)
+            holds_all_faces(&fit.surface, &on, mesh, v.tol, self.face_tol, watch)
                 && holds_all_faces(&fit.surface, &support, mesh, v.tol, self.face_tol, watch)
         });
         watch.record_coarse(|| {
@@ -1775,6 +1782,7 @@ impl Game {
                 });
             };
             let farthest = |s: &Surface| watch.watched(&mine).map(|&t| face_distance(t, mesh, s)).fold(0.0, f64::max);
+            let on = self.fill.fit_set(i, &mine);
             let now = farthest(&surface);
             // within its tolerance everywhere: no simpler kind lies much closer
             if now <= tol {
@@ -1783,7 +1791,7 @@ impl Game {
                 continue;
             }
             let simpler = KINDS.into_iter().filter(|k| k.rank() < kind.rank()).find_map(|k| {
-                let fit = fit_region_as(k, &mine, mesh, watch)?;
+                let fit = fit_region_as(k, &on, mesh, watch)?;
                 (super::scaffold::surface_plausible(&fit.surface, mesh)
                     && holds_all_faces(&fit.surface, &mine, mesh, tol, face_tol, watch)
                     && farthest(&fit.surface) < now)
@@ -1936,11 +1944,12 @@ impl Game {
         let v = self.fill.regions.get(i)?;
         let face_tol = self.fill.face_tol;
         let mut best: Option<(Surface, Vec<usize>)> = None;
+        let on = self.fill.fit_set(i, mine);
         for kind in KINDS {
             if kind == v.surface.kind() || watch.stopped() {
                 continue;
             }
-            let Some(fit) = fit_region_as(kind, mine, mesh, watch) else { continue };
+            let Some(fit) = fit_region_as(kind, &on, mesh, watch) else { continue };
             if !super::scaffold::surface_plausible(&fit.surface, mesh) {
                 continue;
             }
@@ -2109,9 +2118,11 @@ impl Game {
                     }
                     continue;
                 }
-                let both: Vec<usize> = if near { mine.iter().chain(&theirs).copied().collect() } else { Vec::new() };
-                let clouds: Vec<usize> = cloud_i.iter().chain(&cloud_j).copied().collect();
-                let surface = if near { merged_fit(&clouds, &both, mesh, face_tol, watch) } else { None };
+                // fitted on each region's cloud when it is large, its facets when small (a small region's few facets
+                // count as they are beside a large one's cloud)
+                let on: Vec<usize> =
+                    if near { self.fill.fit_set(i, &mine).into_iter().chain(self.fill.fit_set(j, &theirs)).collect() } else { Vec::new() };
+                let surface = if near { merged_fit(&on, &[mine.as_slice(), &theirs].concat(), mesh, face_tol, watch) } else { None };
                 let Some(surface) = surface else {
                     tried(
                         false,
@@ -2491,19 +2502,18 @@ fn inner_corners(kind: Kind) -> usize {
     }
 }
 
-/// Regions merged as one (Game::merge_neighbours): `tris` fitted as every kind, on `clouds` (the two regions' clouds:
-/// a few facets spread evenly over each; all of `tris` when they are too few to fit); of the fits holding every facet
+/// Regions merged as one (Game::merge_neighbours): `tris` fitted as every kind, on `on` (each region's cloud when it
+/// is large, its facets when small: Fill::fit_set); of the fits holding every facet
 /// within the tolerance (facing along), the simplest, unless a more complex one is at least MERGE_DEVIATION_GAIN times
 /// closer (its worst corner); none tried past one within MERGE_NOISE of the tolerance.
-fn merged_fit(clouds: &[usize], tris: &[usize], mesh: &Mesh, face_tol: FaceTol, watch: &Watch) -> Option<Surface> {
+fn merged_fit(on: &[usize], tris: &[usize], mesh: &Mesh, face_tol: FaceTol, watch: &Watch) -> Option<Surface> {
     let tol = mesh.exact();
-    let on = if clouds.len() >= CURVED_SEED { clouds } else { tris };
     let mut surface: Option<(Surface, f64)> = None;
     for kind in KINDS {
         let Some(fit) = fit_region_as(kind, on, mesh, watch) else { continue };
-        // held to the clouds first, at a glance, then to every facet
+        // held to the facets it was fitted on first, at a glance, then to every facet
         if !super::scaffold::surface_plausible(&fit.surface, mesh)
-            || !holds_all_faces(&fit.surface, clouds, mesh, tol, face_tol, watch)
+            || !holds_all_faces(&fit.surface, on, mesh, tol, face_tol, watch)
             || !holds_all_faces(&fit.surface, tris, mesh, tol, face_tol, watch)
         {
             continue;

@@ -1,9 +1,7 @@
-private set (medium): 81 parts in 78 s (0 not annotated: their STEP is a mesh or has no faces): 66177 faces found whole of 71460 (92.6%), 23 parts painted face for face, mean clean 97.2%, typed 97.4%, 0 errors
+private set (medium): 81 parts in 93 s (0 not annotated: their STEP is a mesh or has no faces): 38790 faces found whole of 40226 (96.4%), 23 parts painted face for face, mean clean 98.7%, typed 98.9%, 2 errors
 
-to review (58):
-  00001028_000     clean   2.1%  whole 20126/20664 groups 20209  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+to review (56):
   00000384_005     clean  67.8%  whole  22/27  groups 286  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000985_008     clean  76.3%  whole 7261/10570 groups 13112  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00001148_003     clean  88.1%  whole 220/235 groups 222  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000457_005     clean  90.5%  whole 14173/14825 groups 15214  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000529_001     clean  91.4%  whole 13594/13977 groups 14267  doubtful 0.000%  wrong 0.000%  no surface 0.000%
@@ -59,4 +57,8 @@ to review (58):
   00000351_007     clean 100.0%  whole 211/211 groups 211  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000607_000     clean 100.0%  whole 998/998 groups 998  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000051_000     clean 100.0%  whole 117/117 groups 117  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+
+2 part(s) over a limit, written as empty rows (0%):
+  00000985_008: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 40784 triangles has (tests/common/timing.rs)
+  00001028_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 72576 triangles has (tests/common/timing.rs)
 wrote ci/private-baseline.tsv

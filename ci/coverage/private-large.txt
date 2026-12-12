@@ -1,11 +1,10 @@
-private set (large): 34 parts in 268 s (0 not annotated: their STEP is a mesh or has no faces): 26497 faces found whole of 31337 (84.6%), 9 parts painted face for face, mean clean 97.2%, typed 97.6%, 1 errors
+private set (large): 34 parts in 370 s (0 not annotated: their STEP is a mesh or has no faces): 25684 faces found whole of 30444 (84.4%), 8 parts painted face for face, mean clean 97.1%, typed 97.5%, 4 errors
 
-to review (24):
+to review (22):
   00000933_000     clean  78.6%  whole  59/63  groups  59  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000698_001     clean  87.7%  whole 199/202 groups 217  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000697_000     clean  88.4%  whole 231/234 groups 251  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001089_012     clean  88.7%  whole 368/404 groups 470  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001088_011     clean  92.5%  whole 370/426 groups 427  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001089_012     clean  88.7%  whole 368/404 groups 459  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000189_000     clean  92.8%  whole 3848/5871 groups 4384  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000194_000     clean  92.8%  whole 3848/5870 groups 4384  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000052_001     clean  94.2%  whole  32/34  groups  32  doubtful 0.000%  wrong 0.000%  no surface 0.000%
@@ -18,14 +17,16 @@ to review (24):
   00000514_000     clean  99.6%  whole 1352/1510 groups 1378  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000503_000     clean  99.7%  whole 917/1024 groups 929  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000557_008     clean  99.8%  whole 400/403 groups 405  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000379_000     clean  99.9%  whole 177/178 groups 223  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000380_001     clean  99.9%  whole 405/411 groups 450  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000379_000     clean 100.0%  whole 177/178 groups 221  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000114_006     clean 100.0%  whole 379/405 groups 379  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000556_007     clean 100.0%  whole 201/202 groups 201  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000113_005     clean 100.0%  whole  98/98  groups  98  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000968_000     clean 100.0%  whole  72/72  groups  79  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000256_001     clean 100.0%  whole 157/157 groups 157  doubtful 0.000%  wrong 0.000%  no surface 0.000%
 
-1 part(s) over a limit, written as empty rows (0%):
+4 part(s) over a limit, written as empty rows (0%):
+  00000187_004: over its CPU budget: 60.1 s of CPU, past the 60 s a part of 1924794 triangles has (tests/common/timing.rs)
   00000188_005: over its CPU budget: 60.1 s of CPU, past the 60 s a part of 2327318 triangles has (tests/common/timing.rs)
+  00000380_001: over its CPU budget: 60.0 s of CPU, past the 60 s a part of 320566 triangles has (tests/common/timing.rs)
+  00001088_011: over its CPU budget: 60.0 s of CPU, past the 60 s a part of 354426 triangles has (tests/common/timing.rs)
 wrote ci/private-baseline.tsv
