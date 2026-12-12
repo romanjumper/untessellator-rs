@@ -316,9 +316,36 @@ pub fn chord_of_curve(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize,
     }
     all.sort_unstable();
     all.dedup();
-    [Kind::Cylinder, Kind::Cone].into_iter().any(|k| {
-        fit_region_as(k, &all, mesh, watch).is_some_and(|f| !f.start_only && watch.watched(&all).all(|&t| corner_dist(t, mesh, &f.surface) <= reach))
-    })
+    let holds = |set: &[usize]| {
+        [Kind::Cylinder, Kind::Cone].into_iter().any(|k| {
+            fit_region_as(k, set, mesh, watch)
+                .is_some_and(|f| !f.start_only && watch.watched(set).all(|&t| corner_dist(t, mesh, &f.surface) <= reach))
+        })
+    };
+    // a large plane: its band first, its facets on its outline and the facets beside it gently, where a curve it is a
+    // chord of shows (its inside lies flat on any such surface). Fitted on a few hundred facets rather than thousands:
+    // none holding the band is taken as none holding the whole. A band of half the facets or more is no cheaper: the
+    // whole fitted alone, as it is
+    let band = outline_band(mesh, facets, plane, id, &all, watch);
+    if band.len() * 2 < all.len() && !holds(&band) {
+        return false;
+    }
+    holds(&all)
+}
+
+/// The band round plane `id` (its `facets`; `plane` each facet's plane) within `all` (its facets and those beside it
+/// gently): its facets with a side on its outline (a neighbour of another plane or none, or a side with none), and
+/// the facets of `all` beside it. Sorted.
+fn outline_band(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, all: &[usize], watch: &Watch) -> Vec<usize> {
+    let mut band: Vec<usize> = all.iter().copied().filter(|&t| plane.get(t) != Some(&id)).collect();
+    for &t in watch.watched(facets) {
+        let sides = &mesh.adjacency[t];
+        if sides.len() < 3 || sides.iter().any(|e| plane.get(e.neighbor) != Some(&id)) {
+            band.push(t);
+        }
+    }
+    band.sort_unstable();
+    band
 }
 
 /// Whether plane `id` (its `facets`; `plane` each facet's plane) stands apart: every side of its outline a wall (a

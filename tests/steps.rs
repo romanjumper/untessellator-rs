@@ -93,6 +93,8 @@ fn the_events_played_back_give_every_region_its_facets() {
         "testdata/strip-fillet-A.stl",
         "testdata/strip-fillet-C.stl",
         "testdata/tangent-fillet.stl",
+        // the one large enough that its regions are fitted again as they grow (Refit)
+        "testdata/obj_1_Galaxy_Watch_Stand.step.stl",
     ] {
         for (k, n) in played_back(part) {
             *all.entry(k).or_insert(0) += n;
