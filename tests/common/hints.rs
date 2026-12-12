@@ -118,14 +118,13 @@ pub fn paint_full(
     let triangles = mesh.count;
     let budget = super::timing::budget(triangles).map(super::timing::CpuBudget::start);
     let spent = || budget.as_ref().is_some_and(|b| b.spent());
-    // the painting's notes (what each pass did), with UNTESSELLATOR_NOTES set; its progress untold
+    // the painting's notes and steps (what each stage and pass did: pipeline.rs), with UNTESSELLATOR_NOTES set; its
+    // progress untold (no clock: the steps untimed)
     let notes = std::env::var_os("UNTESSELLATOR_NOTES").is_some();
-    let told = |p: untessellator::watch::Progress| {
-        if let untessellator::watch::Progress::Note(note) = p
-            && notes
-        {
-            eprintln!("  note ({triangles} tris): {note}");
-        }
+    let told = |p: untessellator::watch::Progress| match p {
+        untessellator::watch::Progress::Note(note) if notes => eprintln!("  note ({triangles} tris): {note}"),
+        untessellator::watch::Progress::Step(s) if notes => eprintln!("  step {} {} ({triangles} tris): {}", s.number, s.name, s.said),
+        _ => {}
     };
     let watch = Watch::new(&spent, &told).with_quota(default_quota(mesh.count));
     let why = |e: untessellator::watch::Error| match (&e, &budget) {

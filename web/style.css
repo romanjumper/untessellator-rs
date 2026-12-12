@@ -36,3 +36,7 @@ button#paint:not(:disabled) { background: var(--hi); border-color: var(--hi); co
 #picked b { color: var(--text); }
 table { border-collapse: collapse; }
 td { padding: 1px 6px 1px 0; vertical-align: top; }
+.steps { margin-top: 8px; font-size: 12px; }
+.steps summary { cursor: pointer; color: #555; }
+.steps td.num { text-align: right; color: #555; white-space: nowrap; }
+.steps td.said { color: #777; padding-bottom: 4px; }

@@ -8,7 +8,7 @@ use std::time::Instant;
 use untessellator::scaffold::Trace;
 use untessellator::solidcraft::bodies;
 use untessellator::watch::{Error, Progress, Stage, Watch, default_quota};
-use untessellator::{export, measurements, mesh::Mesh, painting, scaffold_viewer, solidcraft, stl};
+use untessellator::{export, mesh::Mesh, painting, pipeline, scaffold_viewer, solidcraft, stl};
 
 /// SIGINT, SIGTERM and SIGHUP received: the first cancels the painting (it stops at its next check and the run ends
 /// with CANCELLED), a second ends the process at once.
@@ -258,6 +258,14 @@ fn run(
                 }
                 return;
             }
+            // each step of the flow as it ends (pipeline.rs), with the time it took by the clock below
+            Progress::Step(s) => {
+                if !quiet {
+                    let took = s.seconds.map_or(String::new(), |t| format!(" ({t:.2} s)"));
+                    eprintln!("{}step {} {}{took}: {}", if tty { "\r\x1b[K" } else { "" }, s.number, s.name, s.said);
+                }
+                return;
+            }
         };
         let mut last = last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !quiet && tty && (last.elapsed().as_millis() > 500 || done == of) {
@@ -270,74 +278,34 @@ fn run(
             *last = Instant::now();
         }
     };
-    let watch = Watch::new(&cancelled, &progress).with_quota(memory.unwrap_or_else(|| default_quota(positions.len() / 9)));
-    let mut mesh = Mesh::new_watched(positions, &watch).map_err(|e| match e {
+    // the steps' clock: the seconds since the run started (the core reads no clock of its own)
+    let clock = || started.elapsed().as_secs_f64();
+    let watch = Watch::new(&cancelled, &progress).with_clock(&clock).with_quota(memory.unwrap_or_else(|| default_quota(positions.len() / 9)));
+    let mesh = Mesh::new_watched(positions, &watch).map_err(|e| match e {
         untessellator::watch::Error::Refused(why) => format!("{}: {why}", input.display()).into(),
         e => e,
     })?;
-    if let Some(t) = tol {
-        mesh.set_tolerance(t)?;
-    }
-    // the first pass, before any other: the mesh's bends, and from them both tolerances, each where the caller gave
-    // none: the point tolerance and the least a facet's midpoints may stray
-    let mut settings = *settings;
-    if tol.is_none() || settings.face_tol.is_none() {
-        let (bends, both) = untessellator::bends::auto_tolerances(&mesh, &watch)?;
-        if !quiet {
-            say_bends(&bends);
-            if both.is_none() {
+    // THE FLOW, step by step (pipeline.rs): the tolerances, the tolerance game, the solid check, the regions, the
+    // painting, the measurement; each step told to `progress` above as it ends. The viewer's construction geometry
+    // (every surface each stage fits) recorded only when there is a viewer
+    let trace = if html { Trace::on() } else { Trace::off() };
+    let options = pipeline::Options { tol, settings: *settings, solid };
+    let done = pipeline::untessellate(mesh, &options, &watch, &trace).map_err(|e| match e {
+        // a solid asked of a mesh that is none (step 3), said of the file
+        Error::Refused(why) if why.starts_with("no solid: ") => Error::Refused(format!("{}: {why}", input.display())),
+        e => e,
+    })?;
+    let pipeline::Untessellated { mesh, settings, bends, no_chords, regions, painted, deviation: dev } = done;
+    let settings = &settings;
+    if !quiet {
+        if let Some(b) = &bends {
+            say_bends(b);
+            if no_chords {
                 eprintln!("bends: too few chords of curves to read the tolerances from");
             }
         }
-        if let Some((point, floor)) = both {
-            if tol.is_none() {
-                mesh.set_tolerance(point)?;
-            }
-            if settings.face_tol.is_none() {
-                settings.face_floor = Some(floor.max(mesh.exact()));
-            }
-        }
+        eprintln!("{}: {} triangles, tolerances {}", input.display(), mesh.count, pipeline::tolerances(&mesh, settings));
     }
-    let tolerances = |what: &str, mesh: &Mesh, settings: &untessellator::painting::Settings| {
-        let face = match (settings.face_tol, settings.face_floor) {
-            (Some(f), _) => format!("{f:.3e}"),
-            (None, Some(f)) => format!("each chord's own sag, at least {f:.3e}"),
-            (None, None) => "each chord's own sag".to_string(),
-        };
-        eprintln!("tolerances {what}: point {:.3e} ({:.1e} x the diagonal), face {face}", mesh.exact(), mesh.on_rel);
-    };
-    if !quiet {
-        tolerances("after the chords", &mesh, &settings);
-    }
-    // then the tolerance game (painting::calibrate): both tolerances widened while that lets trial regions hold more
-    if tol.is_none() {
-        untessellator::painting::calibrate(&mut mesh, true, &mut settings, &watch)?;
-        if !quiet {
-            tolerances("after the tolerance game", &mesh, &settings);
-        }
-    }
-    let settings = &settings;
-    if !quiet {
-        eprintln!("{}: {} triangles, tolerance {:.3e} ({:.1e} x the diagonal)", input.display(), mesh.count, mesh.exact(), mesh.on_rel);
-        match (settings.face_tol, settings.face_floor) {
-            (Some(f), _) => eprintln!("face tolerance {f:.3e}"),
-            (None, Some(f)) => eprintln!("face tolerance: each chord's own sag, at least {f:.3e}"),
-            (None, None) => eprintln!("face tolerance: each chord's own sag"),
-        }
-    }
-    // a solid asked for of a mesh that is no solid (open, not manifold): refused before it is painted
-    if solid {
-        match untessellator::brep::check_watched(&mesh, &watch) {
-            Err(Error::Refused(why)) => return Err(Error::Refused(format!("{}: no solid: {why}", input.display()))),
-            r => {
-                r?;
-            }
-        }
-    }
-    // the viewer's construction geometry: every surface each stage fits, recorded only when there is a viewer
-    let trace = if html { Trace::on() } else { Trace::off() };
-    let regions = painting::surfaces_set(&mesh, &watch, settings, &trace)?;
-    let painted = painting::painted_traced(&mesh, &regions, &watch, &trace)?;
     let secs = started.elapsed().as_secs_f64();
     if !quiet && tty {
         eprint!("\r\x1b[K");
@@ -347,8 +315,6 @@ fn run(
     let name = input.file_name().and_then(|s| s.to_str()).unwrap_or("part");
     let dir = out_dir.map(Path::to_path_buf).unwrap_or_else(|| input.parent().map(Path::to_path_buf).unwrap_or_default());
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let dev = measurements::measure(&mesh, &painted, &watch);
-    watch.check()?;
     let report = export::report_json(name, &mesh, &painted, &dev, secs, watch.peak(), watch.quota());
     let glb = export::glb(&mesh, &painted, &dev);
     let write = |ext: &str, data: &[u8]| {

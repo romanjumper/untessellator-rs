@@ -16,7 +16,8 @@ async function moduleOf(given) {
 
 // the painting on an instance of `module`: { glb, report, info, secs } or { error }
 async function paintWith(module, bytes, tol, face) {
-  const w = (await WebAssembly.instantiate(module, {})).exports;
+  // the page's clock for the steps' times (env.now, seconds): the core reads none of its own
+  const w = (await WebAssembly.instantiate(module, { env: { now: () => performance.now() / 1000 } })).exports;
   const at = w.input(bytes.length);
   new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
   const t0 = performance.now();

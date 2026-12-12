@@ -7,6 +7,12 @@
 //! count only rises; a report behind the furthest one is dropped, so reports from several threads arrive in order.
 //! The work reads no clock: how often to ask, and when to give up, are the caller's.
 //!
+//! The steps: the work tells `progress` each step of its flow as it ends ([`Progress::Step`]: its number, name and what
+//! it did; [`Watch::begin`] and [`StepTimer::done`]), so a reader can follow it step by step (pipeline.rs: the flow).
+//! With a clock ([`Watch::with_clock`]: a callback of the caller's, seconds from any start) each step says how long it
+//! took; without one, no step is timed. The clock is the caller's, as the cancel is: the work calls it, never reads
+//! time itself, and nothing it computes depends on it.
+//!
 //! How often it asks: a loop whose length grows with the input (facets, vertices, edges, groups, regions, points of an
 //! outline) runs in spans of at most [`ASK_EVERY`] iterations ([`Watch::spans`], or [`Watch::ticks`] for the
 //! iterations it is about to run), and each thread counts the iterations it runs, nested loops' together: it asks
@@ -252,12 +258,46 @@ pub enum Progress<'s> {
     Done { stage: Stage, done: usize, total: usize },
     /// A note on what the work did (what each pass of a stage changed), for a log.
     Note(&'s str),
+    /// A step of the flow ended (see the module).
+    Step(StepDone<'s>),
+}
+
+/// A step of the flow, ended: its number in the flow ("4.3"), its name, what it did, and the seconds it took by the
+/// watch's clock (None without one).
+#[derive(Clone, Copy, Debug)]
+pub struct StepDone<'s> {
+    pub number: &'s str,
+    pub name: &'s str,
+    pub said: &'s str,
+    pub seconds: Option<f64>,
+}
+
+/// A step begun ([`Watch::begin`]): told to the watch's `progress` when [`StepTimer::done`] ends it.
+pub struct StepTimer<'w, 'a> {
+    watch: &'w Watch<'a>,
+    number: String,
+    name: &'static str,
+    started: Option<f64>,
+}
+
+impl StepTimer<'_, '_> {
+    /// The step ended, having done what `said` says.
+    pub fn done(self, said: impl FnOnce() -> String) {
+        let seconds = match (self.started, self.watch.clock) {
+            (Some(t0), Some(clock)) => Some((clock() - t0).max(0.0)),
+            _ => None,
+        };
+        let said = said();
+        (self.watch.progress)(Progress::Step(StepDone { number: &self.number, name: self.name, said: &said, seconds }));
+    }
 }
 
 /// The caller's cancel and progress callbacks (see the module).
 pub struct Watch<'a> {
     cancelled: &'a (dyn Fn() -> bool + Sync),
     progress: &'a (dyn Fn(Progress<'_>) + Sync),
+    /// The caller's clock, seconds from any start (see the module); none: no step is timed.
+    clock: Option<&'a (dyn Fn() -> f64 + Sync)>,
     /// `cancelled` has said yes.
     stopped: AtomicBool,
     /// The furthest progress reported.
@@ -283,6 +323,7 @@ impl<'a> Watch<'a> {
         Watch {
             cancelled,
             progress,
+            clock: None,
             stopped: AtomicBool::new(false),
             furthest: Mutex::new(None),
             ledger: Ledger::default(),
@@ -294,6 +335,18 @@ impl<'a> Watch<'a> {
     /// Tells `progress` a note on what the work did ([`Progress::Note`]).
     pub fn note(&self, note: impl FnOnce() -> String) {
         (self.progress)(Progress::Note(&note()));
+    }
+
+    /// This watch, timing each step by `clock` (the caller's: seconds from any start; see the module).
+    pub fn with_clock(mut self, clock: &'a (dyn Fn() -> f64 + Sync)) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    /// A step of the flow begun: `number` its place in it ("4.3"), `name` what it is. Told to `progress` when its
+    /// [`StepTimer::done`] ends it, timed by the clock when there is one.
+    pub fn begin(&self, number: impl Into<String>, name: &'static str) -> StepTimer<'_, 'a> {
+        StepTimer { watch: self, number: number.into(), name, started: self.clock.map(|clock| clock()) }
     }
 
     /// This watch, stopping the work with Error::OverQuota once the memory held passes `bytes`.

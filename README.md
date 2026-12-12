@@ -224,6 +224,7 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `grow.rs`: crease barriers, low-poly tolerances | `regionGrow.js` (`paintFrom`) |
 | `measurements.rs`: corner levels, group verdicts, facet angles and distances, outlines (perimeter, turning) | `studio/studio.js` |
 | `sketch.rs`: the first pass: scaffold face planes and their outlines, axes, the sections (profiles and the rings where they turn), scaffold loop planes, fillet strips, scaffold plane trees | (not in the studio) |
+| `pipeline.rs`: the flow from a mesh to its measured painting, every step in order (`untessellate`): the tolerances, the tolerance game, the solid check, the regions (the painter's stages, numbered on in `painting.rs`), the painting, the measurement; each step told to the watch with what it did, timed by the caller's clock (`Watch::with_clock`) | (not in the studio) |
 | `painting.rs`: the regions, the painter; `paint.rs`: the painting's types | (not in the studio) |
 | `similarity/`: the likeness first stage: `similarity.rs` how alike two facets side by side are, `plane_detection.rs` (**PD**) the planes among a region's facets, found by the facets alone, `pocket.rs` the fills of alike facets on the rest, `examples.rs` its test patches | (not in the studio; the viewer's Similar game) |
 | `scaffold.rs`: the facet tests, and the construction geometry and regions the viewer draws; `scaffold_viewer.rs` (untessellator-export) draws them | (not in the studio) |

@@ -452,7 +452,19 @@ function summarize() {
     <tr><td>Outline</td><td>${fmt(r.outline.turns)} turns, perimeter ${fmt(r.outline.perimeter)}</td></tr>
     <tr><td>On surface</td><td>${pct(d.on)} of the area, doubtful ${pct(d.maybe)}, likely wrong ${pct(d.off)}, none ${pct(d.none)}</td></tr>
     <tr><td>Deviation</td><td>worst ${fmt(d.worstRel)}, RMS ${fmt(d.rmsRel)} of the diagonal (${fmt(r.diagonal)} mm)</td></tr>
-    <tr><td>Time</td><td>${S.secs.toFixed(1)} s</td></tr></table>`;
+    <tr><td>Time</td><td>${S.secs.toFixed(1)} s</td></tr></table>${stepsList(i.steps ?? [])}`;
+}
+// the flow's steps as the core told them (pipeline.rs), each with its time by the page's clock, nested by number
+function stepsList(steps) {
+  if (!steps.length) return '';
+  const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+  const rows = steps.map((s) => {
+    const depth = s.n.split('.').length - 1;
+    const took = s.s == null ? '' : `${s.s.toFixed(2)} s`;
+    return `<tr><td style="padding-left:${depth * 10}px;white-space:nowrap">${esc(s.n)} ${esc(s.name)}</td><td class="num">${took}</td></tr>
+      <tr><td colspan="2" class="said" style="padding-left:${depth * 10 + 10}px">${esc(s.said)}</td></tr>`;
+  });
+  return `<details class="steps"><summary>Steps (${steps.length}), as the core ran them</summary><table>${rows.join('')}</table></details>`;
 }
 
 // ── picking a group ─────────────────────────────────────────────────────────
