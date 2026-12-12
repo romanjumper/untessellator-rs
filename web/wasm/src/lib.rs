@@ -6,6 +6,10 @@
 //! reads none of its own). While it runs, the page is told what it is doing (the import `env.tell(ptr, len)`: a JSON
 //! event in the module's memory): each step as it begins and ends, the notes, and how far the painting is.
 //!
+//! With the painting, `clouds_ptr`/`clouds_len`: the regions' sparse clouds (untessellator_core::cloud), 20 bytes a
+//! point, little-endian: its facet's centroid (three f32), its region (u32, numbered as the flow's regions) and the
+//! painted group its facet is in (u32; u32::MAX for none).
+//!
 //! `triangles()` reads the input alone (STL or OpenCTM) for the page's preview: `triangles_ptr`/`triangles_len`, each
 //! facet's three corners as nine little-endian f32, in the order every other output counts the facets.
 //!
@@ -36,6 +40,7 @@ struct State {
     edges: Vec<u8>,
     fields: Vec<u8>,
     triangles: Vec<u8>,
+    clouds: Vec<u8>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -47,6 +52,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     edges: Vec::new(),
     fields: Vec::new(),
     triangles: Vec::new(),
+    clouds: Vec::new(),
 });
 
 fn state() -> MutexGuard<'static, State> {
@@ -73,14 +79,16 @@ pub extern "C" fn paint(tol: f64, face: f64) -> u32 {
     let out = run(&data, given(tol), given(face), Some(&page_clock), &page_tell);
     let mut st = state();
     match out {
-        Ok((glb, report, info)) => {
+        Ok((glb, report, info, clouds)) => {
             st.glb = glb;
+            st.clouds = clouds;
             st.report = report.into_bytes();
             st.info = info.into_bytes();
             0
         }
         Err(e) => {
             st.glb = Vec::new();
+            st.clouds = Vec::new();
             st.report = Vec::new();
             st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
             1
@@ -210,6 +218,7 @@ getters! {
     edges_ptr, edges_len, edges;
     fields_ptr, fields_len, fields;
     triangles_ptr, triangles_len, triangles;
+    clouds_ptr, clouds_len, clouds;
 }
 
 /// The plane detection alone (PD) on the file's bytes, on every facet but the degenerate, at the tolerance given (mm),
@@ -431,7 +440,7 @@ pub fn run(
     face: Option<f64>,
     clock: Option<&(dyn Fn() -> f64 + Sync)>,
     tell: &(dyn Fn(&str) + Sync),
-) -> Result<(Vec<u8>, String, String), String> {
+) -> Result<(Vec<u8>, String, String, Vec<u8>), String> {
     let positions = if ctm::is_ctm(data) { ctm::parse(data)? } else { stl::parse(data)? };
     if positions.is_empty() {
         return Err("no facets in the file".into());
@@ -467,7 +476,7 @@ pub fn run(
     };
     let mesh = Mesh::new_watched(positions, &watch).map_err(|e| e.to_string())?;
     let options = Options { tol, settings: painting::Settings { face_tol: face, ..painting::Settings::default() }, solid: false };
-    let Untessellated { mesh, settings, bends, no_chords, painted, deviation: dev, .. } =
+    let Untessellated { mesh, settings, bends, no_chords, painted, deviation: dev, regions, .. } =
         pipeline::untessellate(mesh, &options, &watch, &Trace::off()).map_err(|e| e.to_string())?;
     let from_bends = bends.is_some() && !no_chords;
     // no clock here: the page times the painting
@@ -486,7 +495,25 @@ pub fn run(
         from_bends,
         steps.into_inner().unwrap_or_else(PoisonError::into_inner).join(",")
     );
-    Ok((glb, report, info))
+    Ok((glb, report, info, clouds_of(&mesh, &regions, &painted.owner)))
+}
+
+/// The regions' sparse clouds as the page draws them: each point its facet's centroid (three f32), its region (u32) and
+/// its facet's painted group (u32; u32::MAX for none), little-endian.
+fn clouds_of(mesh: &Mesh, regions: &[painting::Region], owner: &[i64]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (r, v) in regions.iter().enumerate() {
+        for &t in &v.cloud {
+            let Some(c) = mesh.centroids.get(t) else { continue };
+            for x in c {
+                out.extend((*x as f32).to_le_bytes());
+            }
+            out.extend(u32::try_from(r).unwrap_or(u32::MAX).to_le_bytes());
+            let group = owner.get(t).and_then(|&g| u32::try_from(g).ok()).unwrap_or(u32::MAX);
+            out.extend(group.to_le_bytes());
+        }
+    }
+    out
 }
 
 /// `s` as a JSON string's contents.
@@ -510,7 +537,9 @@ mod tests {
         let clock = || ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as f64;
         let events = std::sync::Mutex::new(Vec::new());
         let tell = |e: &str| events.lock().unwrap().push(e.to_string());
-        let (glb, report, info) = super::run(data, None, None, Some(&clock), &tell).expect("painted");
+        let (glb, report, info, clouds) = super::run(data, None, None, Some(&clock), &tell).expect("painted");
+        // the regions' clouds: 20 bytes a point, some points, each at most 64 to a region
+        assert!(!clouds.is_empty() && clouds.len().is_multiple_of(20));
         assert_eq!(&glb[..4], b"glTF");
         assert!(report.contains("\"groups\""));
         assert!(info.contains("\"tol\""));

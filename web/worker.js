@@ -36,7 +36,9 @@ async function paintWith(module, bytes, tol, face, told = () => {}) {
   if (failed) return { error: info.error ?? 'the painting failed' };
   const glb = take(w.glb_ptr(), w.glb_len());
   const report = JSON.parse(text(w.report_ptr(), w.report_len()));
-  return { glb: glb.buffer, report, info, secs };
+  // the regions' sparse clouds (20 bytes a point: its centroid, three f32; its region, a u32; its group, a u32)
+  const clouds = take(w.clouds_ptr(), w.clouds_len()).buffer;
+  return { glb: glb.buffer, report, info, secs, clouds };
 }
 
 // experimental: the plane detection alone (PD) on an instance of `module`: { owner (each facet's plane, a Uint32Array's
@@ -121,7 +123,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
         return;
       }
       const out = await paintWith(await moduleOf(module), bytes, tol, face, (event) => self.postMessage({ event }));
-      self.postMessage(out, out.glb ? [out.glb] : []);
+      self.postMessage(out, [out.glb, out.clouds].filter(Boolean));
     } catch (err) {
       // a trap (the module stopped) or a load failure
       self.postMessage({ error: String(err?.message ?? err) });

@@ -5,6 +5,7 @@
 //! where one fit holds both, facets claimed past it where they fit it better or make the two more compact. The regions
 //! go to the painting as those passes leave them.
 
+use super::cloud::{Cloud, cap as cloud_cap};
 use super::fit::{Fit, fit_region_as as fit_freely};
 use super::geom::*;
 use super::measurements::{
@@ -28,6 +29,9 @@ pub struct Region {
     pub support: Vec<usize>,
     pub tol: f64,
     pub kept: bool,
+    /// Its sparse cloud (cloud.rs): a few of its facets spread evenly over it, kept as it filled (Fill); empty for a
+    /// region that never filled.
+    pub cloud: Vec<usize>,
 }
 
 /// Facets between two progress reports.
@@ -176,7 +180,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     let mut regions: Vec<Region> = watch.map(&planes, |f| {
         let mut support = f.tris.clone();
         support.sort_unstable();
-        Region { surface: f.surface, support, tol, kept: true }
+        Region { surface: f.surface, support, tol, kept: true, cloud: Vec::new() }
     });
     drop(planes);
     watch.hold(Holder::Sketch, 0)?;
@@ -315,7 +319,7 @@ impl Taken<'_> {
         for &f in watch.watched(&support) {
             self.held[f] = true;
         }
-        let v = Region { surface, support, tol: own, kept };
+        let v = Region { surface, support, tol: own, kept, cloud: Vec::new() };
         self.regions_held += region_bytes(&v);
         watch.hold(Holder::Regions, self.regions_held)?;
         watch.hold(Holder::Mesh, self.mesh.bytes())?;
@@ -566,7 +570,7 @@ pub fn similar_regions(
         let mut support = p.facets;
         support.sort_unstable();
         let surface = Surface::Plane { origin: p.point, normal: p.normal };
-        let v = Region { surface, tol: own(&support, &surface), support: support.clone(), kept: true };
+        let v = Region { surface, tol: own(&support, &surface), support: support.clone(), kept: true, cloud: Vec::new() };
         trace.record(|| built(Step::Seeding, surface, &support, format!("plane by likeness, on its {} facets", support.len()), Outcome::Taken));
         planes_taken += 1;
         out.push((v, support));
@@ -596,7 +600,7 @@ pub fn similar_regions(
             fills_left += 1;
             continue;
         };
-        let v = Region { surface, tol: own(&support, &surface), support: support.clone(), kept: false };
+        let v = Region { surface, tol: own(&support, &surface), support: support.clone(), kept: false, cloud: Vec::new() };
         trace.record(|| {
             built(
                 Step::Seeding,
@@ -984,6 +988,8 @@ pub struct Fill {
     /// in it.
     queue: std::collections::BTreeSet<(usize, std::cmp::Reverse<usize>)>,
     queued: Vec<bool>,
+    /// Each region's sparse cloud (cloud.rs), kept as it gains and loses facets (Fill::cloud_gain).
+    clouds: Vec<Cloud>,
 }
 
 impl Fill {
@@ -1004,6 +1010,7 @@ impl Fill {
             left: vec![usize::MAX; mesh.count],
             queue: Default::default(),
             queued: Vec::new(),
+            clouds: Vec::new(),
         }
     }
 
@@ -1054,6 +1061,7 @@ impl Fill {
                 mine.push(t);
             }
         }
+        self.clouds.push(Cloud::build(mesh, &mine, watch));
         self.members.push(mine.clone());
         self.count.push(mine.len());
         self.queued.push(false);
@@ -1091,6 +1099,11 @@ impl Fill {
         let (n, at) = (self.count.get(j).copied().unwrap_or(0), self.count.get(i).copied().unwrap_or(0));
         self.set_count(i, at + n);
         self.set_count(j, 0);
+        // the cloud of the two as one, from their two clouds (built over all the facets once they double)
+        let theirs_cloud = self.clouds.get_mut(j).map(std::mem::take).unwrap_or_default();
+        if let Some(c) = self.clouds.get_mut(i) {
+            *c = Cloud::merged(mesh, c, &theirs_cloud, at + n, watch);
+        }
         let from = match (surface, self.regions.get_mut(i)) {
             (Some(s), Some(v)) => {
                 v.surface = s;
@@ -1123,6 +1136,23 @@ impl Fill {
             && let Some(o) = self.outline.get_mut(i)
         {
             *o = (0.0, 0.0);
+        }
+        let owner = &self.owner;
+        if let Some(c) = self.clouds.get_mut(i) {
+            c.retain(|t| owner.get(t) == Some(&i));
+        }
+    }
+
+    /// Facet `t` joined region `i`: its cloud built again over all its facets once they have doubled since it was
+    /// built (or the region grew past a cap: cloud::cap), else `t` offered to it (Cloud::offer).
+    fn cloud_gain(&mut self, i: usize, t: usize, mesh: &Mesh, watch: &Watch) {
+        let n = self.count.get(i).copied().unwrap_or(0);
+        let Some(built) = self.clouds.get(i).map(|c| c.built_at) else { return };
+        if n >= 2 * built.max(1) || cloud_cap(n) != cloud_cap(built) {
+            let all = self.facets(i, watch);
+            self.clouds[i] = Cloud::build(mesh, &all, watch);
+        } else {
+            self.clouds[i].offer(mesh, t, n);
         }
     }
 
@@ -1203,7 +1233,7 @@ impl Fill {
     }
 
     /// Facet `u` goes to region `i` whoever has it (the overfill), and the facets beside it it holds join the border.
-    fn claim(&mut self, u: usize, i: usize, mesh: &Mesh, bar: &Barriers) {
+    fn claim(&mut self, u: usize, i: usize, mesh: &Mesh, bar: &Barriers, watch: &Watch) {
         let Some(&was) = self.owner.get(u) else { return };
         if was == i {
             return;
@@ -1222,6 +1252,10 @@ impl Fill {
         if let Some(&c) = self.count.get(was) {
             self.set_count(was, c.saturating_sub(1));
         }
+        if let Some(c) = self.clouds.get_mut(was) {
+            c.retain(|t| t != u);
+        }
+        self.cloud_gain(i, u, mesh, watch);
         self.reach(u, mesh, bar);
         // both to be fitted again, the one that gains it and the one that loses it, once the claims settle
         // (Fill::settle: one fit each, however many facets moved)
@@ -1248,6 +1282,7 @@ impl Fill {
             self.give(u, i);
             let c = self.count.get(i).copied().unwrap_or(0);
             self.set_count(i, c + 1);
+            self.cloud_gain(i, u, mesh, watch);
             self.reach(u, mesh, bar);
             if self.refits && self.count.get(i).zip(self.fitted_at.get(i)).is_some_and(|(&c, &f)| c >= 2 * f) {
                 self.refit(i, mesh, bar, watch);
@@ -1262,6 +1297,7 @@ impl Fill {
             + (self.owner.len() + self.left.len()) * std::mem::size_of::<usize>()
             + self.members.iter().map(|m| m.len() * std::mem::size_of::<usize>()).sum::<usize>()
             + (self.queue.len() + self.queued.len()) * 2 * std::mem::size_of::<usize>()
+            + self.clouds.iter().map(Cloud::bytes).sum::<usize>()
     }
 
     /// The regions, each on the facets it filled (sorted), in the order they joined.
@@ -1272,7 +1308,15 @@ impl Fill {
                 list.push(t);
             }
         }
-        watch.watched(self.regions.into_iter().zip(on)).map(|(v, support)| Region { support, ..v }).collect()
+        let owner = &self.owner;
+        let clouds = self.clouds;
+        watch
+            .watched(self.regions.into_iter().zip(on).enumerate())
+            .map(|(i, (v, support))| {
+                let cloud = clouds.get(i).map(|c| c.facets.iter().copied().filter(|&t| owner.get(t) == Some(&i)).collect()).unwrap_or_default();
+                Region { support, cloud, ..v }
+            })
+            .collect()
     }
 }
 
@@ -1370,7 +1414,7 @@ impl Game {
         // crease, and fitted again there, a cone would bend onto the cylinder beside it): the fill refits it on the
         // facets it takes
         let own = start;
-        let v = Region { surface, support: Vec::new(), tol: own, kept: false };
+        let v = Region { surface, support: Vec::new(), tol: own, kept: false, cloud: Vec::new() };
         // the rewind: the fill starts again from the facet clicked alone, knowing its surface (fitted again as its
         // facets double past those it was picked on)
         Some(self.fill.add(v, &[t], seed.len(), mesh, &self.bar, watch))
@@ -1431,7 +1475,7 @@ impl Game {
             {
                 *l = j;
             }
-            self.fill.claim(u, i, mesh, &self.bar);
+            self.fill.claim(u, i, mesh, &self.bar, watch);
             // and on: each neighbour of it another region has that this region's surface holds (decided as it comes up)
             if let Some(a) = self.fill.regions.get(i) {
                 let curved = a.surface.kind().curved();
@@ -1591,7 +1635,7 @@ impl Game {
             } else {
                 let tol = mesh.exact();
                 let surface = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
-                let v = Region { surface, support: Vec::new(), tol, kept: false };
+                let v = Region { surface, support: Vec::new(), tol, kept: false, cloud: Vec::new() };
                 self.fill.add(v, &[t], 1, mesh, &self.bar, watch);
             }
             self.run(mesh, charge, watch);

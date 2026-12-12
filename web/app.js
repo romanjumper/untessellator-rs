@@ -211,7 +211,7 @@ async function open(file) {
     return;
   }
   if (!bytes.length) { status(`${file.name}: the file is empty (0 bytes read).`, 'error'); return; }
-  S.file = file; S.bytes = bytes; S.corners = null; S.report = null; S.info = null; S.meshes = []; S.picked = null;
+  S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null;
   $('fileName').textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
   $('fileName').title = file.name;
   $('hint').hidden = true;
@@ -351,7 +351,7 @@ async function finish(out) {
   const { error, glb, report, info, secs } = out;
   liveEnd(!!error);
   if (error) { status(`Painting failed: ${error}`, 'error'); return; }
-  S.report = report; S.info = info; S.secs = secs;
+  S.report = report; S.info = info; S.secs = secs; S.clouds = out.clouds ? new DataView(out.clouds) : null;
   await showPainting(glb);
   status(`Painted in ${secs.toFixed(1)} s.`);
 }
@@ -422,6 +422,7 @@ async function showPainting(glb) {
     S.meshes.push(mesh);
   });
   addEdges();
+  addClouds();
   frame(root);
   setModes(true);
   setMode(S.mode === 'mesh' ? 'group' : S.mode);
@@ -466,6 +467,41 @@ function addEdges() {
   }
   for (const m of root.children) if (m.isMesh) { m.material.polygonOffset = true; m.material.polygonOffsetFactor = 1; m.material.polygonOffsetUnits = 1; }
 }
+// the regions' sparse clouds (S.clouds: 20 bytes a point, its centroid then its region and group) as points, each
+// region its own colour, shown as the Points toggle says
+function addClouds() {
+  const d = S.clouds, n = d ? Math.floor(d.byteLength / 20) : 0;
+  $('clouds').disabled = !n;
+  if (!n) return;
+  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3);
+  const regions = new Set();
+  for (let k = 0; k < n; k++) {
+    for (let a = 0; a < 3; a++) pos[3 * k + a] = d.getFloat32(20 * k + 4 * a, true);
+    const r = d.getUint32(20 * k + 12, true);
+    regions.add(r);
+    planeColor(r).toArray(col, 3 * k);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  // round dots: a disc as each point's texture, the corners cut away
+  const disc = document.createElement('canvas'); disc.width = disc.height = 32;
+  const g = disc.getContext('2d'); g.fillStyle = '#fff'; g.beginPath(); g.arc(16, 16, 15, 0, 2 * Math.PI); g.fill();
+  const map = new THREE.CanvasTexture(disc);
+  const halo = new THREE.Points(geo, new THREE.PointsMaterial({ size: 10, sizeAttenuation: false, color: 0x000000, map, alphaTest: 0.5 }));
+  const dots = new THREE.Points(geo, new THREE.PointsMaterial({ size: 7, sizeAttenuation: false, vertexColors: true, map, alphaTest: 0.5 }));
+  for (const p of [halo, dots]) {
+    // drawn nearer the eye than the surface they lie on by about a dot's width on screen (scale: half the view's
+    // height in pixels; projectionMatrix[1][1]: 1 / tan of half the field of view), so a tilted surface does not cut
+    // them in half, the dot in front of its halo; a point behind a wall stays hidden
+    const px = p === dots ? 16 : 15;
+    p.material.onBeforeCompile = (sh) => { sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>\n  gl_Position = projectionMatrix * vec4(mvPosition.xyz * (1.0 - ${px}.0 / (projectionMatrix[1][1] * scale)), 1.0);`); };
+    p.material.customProgramCacheKey = () => `cloud-${px}`;
+    p.raycast = () => {}; p.userData.clouds = true; p.visible = $('clouds').checked; root.add(p);
+  }
+  $('clouds').closest('label').title = `Each region's sparse cloud: ${n} points on ${regions.size} regions (at most 32 a region of up to 512 facets, 64 a larger one), coloured by region`;
+}
+$('clouds').addEventListener('change', (e) => { for (const o of root.children) if (o.userData.clouds) o.visible = e.target.checked; });
 $('edges').addEventListener('change', (e) => { for (const o of [...root.children, ...labRoot.children]) if (o.userData.edges) o.visible = e.target.checked; });
 
 // ── the views ───────────────────────────────────────────────────────────────

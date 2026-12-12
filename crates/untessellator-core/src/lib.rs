@@ -24,6 +24,7 @@
 
 pub mod bends;
 pub mod brep;
+pub mod cloud;
 pub mod edge_detection;
 pub mod fit;
 pub mod freeform;
