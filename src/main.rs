@@ -258,6 +258,8 @@ fn run(
                 }
                 return;
             }
+            // a step begun: told when it ends
+            Progress::Begun { .. } => return,
             // each step of the flow as it ends (pipeline.rs), with the time it took by the clock below
             Progress::Step(s) => {
                 if !quiet {

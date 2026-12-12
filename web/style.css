@@ -40,3 +40,11 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .steps summary { cursor: pointer; color: #555; }
 .steps td.num { text-align: right; color: #555; white-space: nowrap; }
 .steps td.said { color: #777; padding-bottom: 4px; }
+.live { margin: 6px 0 10px; font-size: 12px; }
+.live #live-now { font-weight: 600; }
+.live .bar { height: 4px; background: #e4e4ea; border-radius: 2px; margin: 4px 0; overflow: hidden; }
+.live #live-bar { height: 100%; width: 0; background: #2f6fde; transition: width 0.2s; }
+.live ol { list-style: none; margin: 4px 0 0; padding: 0; max-height: 220px; overflow-y: auto; }
+.live li { display: flex; gap: 6px; color: #555; padding: 1px 0; }
+.live li .t { margin-left: auto; color: #888; white-space: nowrap; }
+.live li .said { color: #888; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }

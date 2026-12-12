@@ -3,7 +3,8 @@
 //! (untessellator_core::pipeline: the tolerances from the bends where none is given, the tolerance game, the regions,
 //! the painting, the measurement), then the report (JSON) and the painted mesh (glTF binary) the page draws. Each step
 //! of the flow is in the info, with the seconds it took by the page's clock (the import `env.now`, seconds: the core
-//! reads none of its own).
+//! reads none of its own). While it runs, the page is told what it is doing (the import `env.tell(ptr, len)`: a JSON
+//! event in the module's memory): each step as it begins and ends, the notes, and how far the painting is.
 //!
 //! Exported by name, with plain numbers only, so no glue is needed: the page asks for an input buffer
 //! (`input(len)`: where to write the file's bytes in the module's memory), writes the file there, calls
@@ -48,7 +49,7 @@ pub extern "C" fn input(len: usize) -> usize {
 pub extern "C" fn paint(tol: f64, face: f64) -> u32 {
     let given = |x: f64| (x.is_finite() && x > 0.0).then_some(x);
     let data = std::mem::take(&mut state().input);
-    let out = run(&data, given(tol), given(face), Some(&page_clock));
+    let out = run(&data, given(tol), given(face), Some(&page_clock), &page_tell);
     let mut st = state();
     match out {
         Ok((glb, report, info)) => {
@@ -102,6 +103,24 @@ fn page_clock() -> f64 {
     }
 }
 
+/// Tells the page an event (JSON): `env.tell(ptr, len)`, the text where it is in the module's memory.
+#[cfg(target_arch = "wasm32")]
+fn page_tell(event: &str) {
+    #[allow(unsafe_code, reason = "the page's progress: an import declared, taking an address and a length")]
+    #[link(wasm_import_module = "env")]
+    unsafe extern "C" {
+        fn tell(ptr: *const u8, len: usize);
+    }
+    #[allow(unsafe_code, reason = "the page's progress: the text stays alive and unchanged for the call; the page only reads it")]
+    unsafe {
+        tell(event.as_ptr(), event.len())
+    }
+}
+
+/// No page natively (the tests): told nothing.
+#[cfg(not(target_arch = "wasm32"))]
+fn page_tell(_event: &str) {}
+
 /// No page natively (the tests): no time.
 #[cfg(not(target_arch = "wasm32"))]
 fn page_clock() -> f64 {
@@ -109,19 +128,41 @@ fn page_clock() -> f64 {
 }
 
 /// The core's flow on the file's bytes: the glTF binary, the report, and the info (JSON: the tolerances used, and each
-/// step with what it did and its seconds by `clock` when given).
-pub fn run(data: &[u8], tol: Option<f64>, face: Option<f64>, clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<(Vec<u8>, String, String), String> {
+/// step with what it did and its seconds by `clock` when given). `tell` is given each event as it happens (JSON, with
+/// `"t"` what it is): `begun` (a step: `n`, `name`), `step` (one ended: `n`, `name`, `said`, `s`), `note` (`said`),
+/// `done` (`stage`, `done` of `total`: at most once per thousandth).
+pub fn run(
+    data: &[u8],
+    tol: Option<f64>,
+    face: Option<f64>,
+    clock: Option<&(dyn Fn() -> f64 + Sync)>,
+    tell: &(dyn Fn(&str) + Sync),
+) -> Result<(Vec<u8>, String, String), String> {
     let positions = if ctm::is_ctm(data) { ctm::parse(data)? } else { stl::parse(data)? };
     if positions.is_empty() {
         return Err("no facets in the file".into());
     }
-    // each step of the flow, as it ends: a JSON object for the info
+    // each step of the flow, as it ends: a JSON object for the info; and every event told to the page as it happens
     let steps = Mutex::new(Vec::<String>::new());
-    let told = |p: Progress<'_>| {
-        if let Progress::Step(s) = p {
+    let shown = Mutex::new(None::<(String, usize)>);
+    let told = |p: Progress<'_>| match p {
+        Progress::Begun { number, name } => tell(&format!("{{\"t\":\"begun\",\"n\":\"{}\",\"name\":\"{}\"}}", esc(number), esc(name))),
+        Progress::Step(s) => {
             let secs = s.seconds.filter(|t| t.is_finite()).map_or("null".to_string(), |t| format!("{t:e}"));
-            let step = format!("{{\"n\":\"{}\",\"name\":\"{}\",\"said\":\"{}\",\"s\":{secs}}}", esc(s.number), esc(s.name), esc(s.said));
-            steps.lock().unwrap_or_else(PoisonError::into_inner).push(step);
+            let step = format!("\"n\":\"{}\",\"name\":\"{}\",\"said\":\"{}\",\"s\":{secs}", esc(s.number), esc(s.name), esc(s.said));
+            tell(&format!("{{\"t\":\"step\",{step}}}"));
+            steps.lock().unwrap_or_else(PoisonError::into_inner).push(format!("{{{step}}}"));
+        }
+        Progress::Note(note) => tell(&format!("{{\"t\":\"note\",\"said\":\"{}\"}}", esc(note))),
+        Progress::Done { stage, done, total } => {
+            // at most once per thousandth of each stage
+            let stage = format!("{stage:?}").to_lowercase();
+            let mille = done.saturating_mul(1000) / total.max(1);
+            let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
+            if shown.as_ref() != Some(&(stage.clone(), mille)) {
+                tell(&format!("{{\"t\":\"done\",\"stage\":\"{stage}\",\"done\":{done},\"total\":{total}}}"));
+                *shown = Some((stage, mille));
+            }
         }
     };
     let never = || false;
@@ -173,16 +214,22 @@ mod tests {
         let data = include_bytes!("../../../testdata/SampleBracket.stl");
         let ticks = std::sync::atomic::AtomicUsize::new(0);
         let clock = || ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as f64;
-        let (glb, report, info) = super::run(data, None, None, Some(&clock)).expect("painted");
+        let events = std::sync::Mutex::new(Vec::new());
+        let tell = |e: &str| events.lock().unwrap().push(e.to_string());
+        let (glb, report, info) = super::run(data, None, None, Some(&clock), &tell).expect("painted");
         assert_eq!(&glb[..4], b"glTF");
         assert!(report.contains("\"groups\""));
         assert!(info.contains("\"tol\""));
         // every step of the flow, timed
         assert!(info.contains("\"n\":\"1\"") && info.contains("\"n\":\"6\"") && !info.contains("\"s\":null"));
+        // told as it ran: the first step begun first, the last ended last
+        let events = events.into_inner().unwrap();
+        assert!(events.first().is_some_and(|e| e.starts_with("{\"t\":\"begun\",\"n\":\"1\"")));
+        assert!(events.last().is_some_and(|e| e.starts_with("{\"t\":\"step\",\"n\":\"6\"")));
     }
 
     #[test]
     fn a_broken_file_is_an_error() {
-        assert!(super::run(b"solid nothing", None, None, None).is_err());
+        assert!(super::run(b"solid nothing", None, None, None, &|_| {}).is_err());
     }
 }

@@ -14,10 +14,16 @@ async function moduleOf(given) {
   return compiled;
 }
 
-// the painting on an instance of `module`: { glb, report, info, secs } or { error }
-async function paintWith(module, bytes, tol, face) {
-  // the page's clock for the steps' times (env.now, seconds): the core reads none of its own
-  const w = (await WebAssembly.instantiate(module, { env: { now: () => performance.now() / 1000 } })).exports;
+// the painting on an instance of `module`: { glb, report, info, secs } or { error }; `told` is given each event the
+// module tells as it runs (env.tell: a step begun or ended, a note, how far the painting is)
+async function paintWith(module, bytes, tol, face, told = () => {}) {
+  let w = null;
+  const env = {
+    // the page's clock for the steps' times (seconds): the core reads none of its own
+    now: () => performance.now() / 1000,
+    tell: (ptr, len) => { try { told(JSON.parse(new TextDecoder().decode(new Uint8Array(w.memory.buffer, ptr, len)))); } catch { /* a progress line lost */ } },
+  };
+  w = (await WebAssembly.instantiate(module, { env })).exports;
   const at = w.input(bytes.length);
   new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
   const t0 = performance.now();
@@ -37,7 +43,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   self.onmessage = async (e) => {
     const { bytes, tol, face, module } = e.data;
     try {
-      const out = await paintWith(await moduleOf(module), bytes, tol, face);
+      const out = await paintWith(await moduleOf(module), bytes, tol, face, (event) => self.postMessage({ event }));
       self.postMessage(out, out.glb ? [out.glb] : []);
     } catch (err) {
       // a trap (the module stopped) or a load failure

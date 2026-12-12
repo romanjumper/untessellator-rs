@@ -20,6 +20,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   are the command line's: the tolerances from the mesh's bends, the tolerance game, the painting, the measurements,
   the report (JSON) and the painted mesh (glTF binary, with each corner's deviation and face distances).
 - `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker.
+  While it paints, the module tells the page what it is doing (`env.tell`: each step as it begins and ends, how far
+  a counted stage is), and the page shows the running step and the steps done, each with its time.
 - `index.html`, `app.js`, `style.css`: the page.
 
 The painting runs on one thread (WebAssembly here has none of the CLI's pool), so it takes longer than the CLI's.

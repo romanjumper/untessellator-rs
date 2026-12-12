@@ -197,6 +197,29 @@ mod tests {
     }
 
     #[test]
+    fn each_step_is_told_as_it_begins_then_as_it_ends() {
+        use super::super::watch::Progress;
+        let told = Mutex::new(Vec::new());
+        let progress = |p: Progress<'_>| match p {
+            Progress::Begun { number, .. } => told.lock().unwrap().push(format!("+{number}")),
+            Progress::Step(s) => told.lock().unwrap().push(format!("-{}", s.number)),
+            _ => {}
+        };
+        let never = || false;
+        let watch = Watch::new(&never, &progress);
+        untessellate(cube(), &Options::default(), &watch, &Trace::off()).unwrap();
+        let told = told.into_inner().unwrap();
+        // each step begins once, before it ends, and ends once; the flow's first step begins first and its last ends last
+        for (i, t) in told.iter().enumerate().filter(|(_, t)| t.starts_with('-')) {
+            let begun = format!("+{}", &t[1..]);
+            assert_eq!(told[..i].iter().filter(|b| **b == begun).count(), 1, "{t} begun once before it ends");
+            assert_eq!(told.iter().filter(|e| *e == t).count(), 1, "{t} ends once");
+        }
+        assert_eq!(told.iter().filter(|t| t.starts_with('+')).count(), told.iter().filter(|t| t.starts_with('-')).count());
+        assert_eq!((told.first().map(String::as_str), told.last().map(String::as_str)), (Some("+1"), Some("-6")));
+    }
+
+    #[test]
     fn without_a_clock_no_step_is_timed() {
         let seconds = Mutex::new(Vec::new());
         let progress = |p: super::super::watch::Progress<'_>| {

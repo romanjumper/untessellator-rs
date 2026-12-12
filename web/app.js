@@ -253,7 +253,7 @@ function stopWorker() {
   $('cancel').disabled = true;
   $('paint').disabled = !S.bytes;
 }
-$('cancel').addEventListener('click', () => { stopWorker(); status('Cancelled.'); });
+$('cancel').addEventListener('click', () => { stopWorker(); liveEnd(true); status('Cancelled.'); });
 // the one-file page (web/build.sh's dist/untessellator.html) carries the module and the worker inside it
 // (window.UNTESSELLATOR: the module in base64, the worker's source); served, the worker is worker.js beside the page
 const ONE = window.UNTESSELLATOR ?? null;
@@ -273,10 +273,53 @@ async function paintHere(module, bytes, tol, face) {
     if (!ONE) throw new Error('no worker could start');
     (0, eval)(ONE.worker);
   }
-  return self.untessellatorPaint(module, bytes, tol, face);
+  return self.untessellatorPaint(module, bytes, tol, face, told);
+}
+// ── what the painting is doing, as the module tells it (env.tell) ───────────
+const live = { name: '', running: [], started: 0, file: '' };
+function liveStart(file) {
+  Object.assign(live, { running: [], started: performance.now(), file });
+  $('live-log').innerHTML = ''; $('live-now').textContent = 'Starting…'; liveBar(null);
+  $('live').hidden = false;
+}
+function liveEnd(keep) { if (!keep) $('live').hidden = true; }
+// the bar: how far a stage that counts its work is (the facets explored), hidden when none is counting
+function liveBar(share) {
+  $('live-bar').parentElement.hidden = share == null;
+  $('live-bar').style.width = `${(100 * (share ?? 0)).toFixed(1)}%`;
+}
+function liveLine(cls, html) {
+  const log = $('live-log'), li = document.createElement('li');
+  li.className = cls; li.innerHTML = html;
+  const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  log.append(li);
+  if (atEnd) log.scrollTop = log.scrollHeight;
+}
+const escHtml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+function liveNow() {
+  const top = live.running.at(-1);
+  const secs = ((performance.now() - live.started) / 1000).toFixed(0);
+  $('live-now').textContent = top ? `Step ${top.n} ${top.name}…` : 'Starting…';
+  status(`Painting ${live.file}… ${secs} s`, 'busy');
+}
+function told(e) {
+  if (e.t === 'begun') {
+    live.running.push(e);
+  } else if (e.t === 'step') {
+    live.running = live.running.filter((r) => r.n !== e.n);
+    liveBar(null);
+    const depth = e.n.split('.').length - 1;
+    liveLine('step', `<span style="padding-left:${depth * 10}px">✓ ${escHtml(e.n)} ${escHtml(e.name)}</span>` +
+      `<span class="said" title="${escHtml(e.said)}">${escHtml(e.said)}</span><span class="t">${e.s == null ? '' : e.s.toFixed(2) + ' s'}</span>`);
+  } else if (e.t === 'done' && e.total > 0) {
+    liveBar(e.done < e.total ? e.done / e.total : null);
+  }
+  // the notes (what each pass did to each region) are many: the log keeps to the steps
+  liveNow();
 }
 async function finish(out) {
   const { error, glb, report, info, secs } = out;
+  liveEnd(!!error);
   if (error) { status(`Painting failed: ${error}`, 'error'); return; }
   S.report = report; S.info = info; S.secs = secs;
   await showPainting(glb);
@@ -288,8 +331,8 @@ $('paint').addEventListener('click', async () => {
   const tol = num('tol'), face = num('face');
   stopWorker();
   $('paint').disabled = true;
-  const started = performance.now();
   status(`Painting ${S.file.name}…`, 'busy');
+  liveStart(S.file.name);
   let module;
   try { module = await wasmModule(); } catch (err) { stopWorker(); status(`The WebAssembly module did not load: ${err.message ?? err}`, 'error'); return; }
   const onThread = async () => {
@@ -298,24 +341,26 @@ $('paint').addEventListener('click', async () => {
     $('paint').disabled = true;
     status(`Painting ${S.file.name} on the page's thread (no worker could start; the page is still until it ends)…`, 'busy');
     await new Promise((r) => setTimeout(r, 50));
-    try { await finish(await paintHere(module, S.bytes.slice(), tol, face)); } catch (err) { status(`Painting failed: ${err.message ?? err}`, 'error'); }
+    try { await finish(await paintHere(module, S.bytes.slice(), tol, face)); } catch (err) { liveEnd(true); status(`Painting failed: ${err.message ?? err}`, 'error'); }
     $('paint').disabled = false;
   };
   let worker;
   try { worker = newWorker(); } catch { onThread(); return; }
   S.worker = worker;
   $('cancel').disabled = false;
-  var tick = setInterval(() => { if (S.worker === worker) status(`Painting ${S.file.name}… ${((performance.now() - started) / 1000).toFixed(0)} s`, 'busy'); }, 1000);
+  var tick = setInterval(() => { if (S.worker === worker) liveNow(); }, 1000);
   let answered = false;
   worker.onmessage = async (e) => {
     answered = true;
+    // what the painting is doing, while it runs
+    if (e.data.event) { if (S.worker === worker) told(e.data.event); return; }
     clearInterval(tick);
     if (S.worker !== worker) return;
     stopWorker();
     await finish(e.data);
   };
   // a worker that fails before it answers (refused on a page opened from disk): the page's own thread instead
-  worker.onerror = (e) => { if (S.worker !== worker) return; if (!answered) { e.preventDefault?.(); onThread(); return; } clearInterval(tick); stopWorker(); status(`Painting failed: ${e.message}`, 'error'); };
+  worker.onerror = (e) => { if (S.worker !== worker) return; if (!answered) { e.preventDefault?.(); onThread(); return; } clearInterval(tick); stopWorker(); liveEnd(true); status(`Painting failed: ${e.message}`, 'error'); };
   // a copy: the bytes stay here for the next painting
   worker.postMessage({ bytes: S.bytes.slice(), tol, face, module });
 });

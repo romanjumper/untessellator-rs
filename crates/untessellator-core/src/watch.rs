@@ -7,8 +7,9 @@
 //! count only rises; a report behind the furthest one is dropped, so reports from several threads arrive in order.
 //! The work reads no clock: how often to ask, and when to give up, are the caller's.
 //!
-//! The steps: the work tells `progress` each step of its flow as it ends ([`Progress::Step`]: its number, name and what
-//! it did; [`Watch::begin`] and [`StepTimer::done`]), so a reader can follow it step by step (pipeline.rs: the flow).
+//! The steps: the work tells `progress` each step of its flow as it begins ([`Progress::Begun`]: its number and name)
+//! and as it ends ([`Progress::Step`]: what it did too; [`Watch::begin`] and [`StepTimer::done`]), so a reader can
+//! follow it step by step (pipeline.rs: the flow), and a page can say which step is running.
 //! With a clock ([`Watch::with_clock`]: a callback of the caller's, seconds from any start) each step says how long it
 //! took; without one, no step is timed. The clock is the caller's, as the cancel is: the work calls it, never reads
 //! time itself, and nothing it computes depends on it.
@@ -258,6 +259,8 @@ pub enum Progress<'s> {
     Done { stage: Stage, done: usize, total: usize },
     /// A note on what the work did (what each pass of a stage changed), for a log.
     Note(&'s str),
+    /// A step of the flow begun: its number in the flow ("4.3") and its name.
+    Begun { number: &'s str, name: &'s str },
     /// A step of the flow ended (see the module).
     Step(StepDone<'s>),
 }
@@ -343,10 +346,12 @@ impl<'a> Watch<'a> {
         self
     }
 
-    /// A step of the flow begun: `number` its place in it ("4.3"), `name` what it is. Told to `progress` when its
-    /// [`StepTimer::done`] ends it, timed by the clock when there is one.
+    /// A step of the flow begun: `number` its place in it ("4.3"), `name` what it is. Told to `progress` now
+    /// ([`Progress::Begun`]) and when its [`StepTimer::done`] ends it, timed by the clock when there is one.
     pub fn begin(&self, number: impl Into<String>, name: &'static str) -> StepTimer<'_, 'a> {
-        StepTimer { watch: self, number: number.into(), name, started: self.clock.map(|clock| clock()) }
+        let number = number.into();
+        (self.progress)(Progress::Begun { number: &number, name });
+        StepTimer { watch: self, number, name, started: self.clock.map(|clock| clock()) }
     }
 
     /// This watch, stopping the work with Error::OverQuota once the memory held passes `bytes`.
