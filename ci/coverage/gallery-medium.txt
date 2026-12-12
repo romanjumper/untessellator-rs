@@ -1,6 +1,6 @@
-gallery (medium): 218 parts in 82 s (1 not annotated: their STEP is a mesh or has no faces): 8964 faces found whole of 9122 (98.3%), 164 parts painted face for face, mean clean 99.5%, typed 99.6%, 2 errors
+gallery (medium): 218 parts in 69 s (1 not annotated: their STEP is a mesh or has no faces): 9111 faces found whole of 9279 (98.2%), 164 parts painted face for face, mean clean 99.5%, typed 99.6%, 0 errors
 
-to review (44):
+to review (45):
   00007881_009     clean  76.9%  whole   8/8   groups   8  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00008178_017     clean  87.9%  whole 225/225 groups 225  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   p-00008178_017   clean  87.9%  whole 225/225 groups 225  doubtful 0.000%  wrong 0.000%  no surface 0.000%
@@ -24,6 +24,7 @@ to review (44):
   00003456_007     clean  99.4%  whole  65/77  groups 100  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00004361_022     clean  99.4%  whole  24/24  groups  39  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00005828_013     clean  99.4%  whole 114/116 groups 123  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00005260_009     clean  99.5%  whole 141/146 groups 148  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00003395_000     clean  99.6%  whole 154/162 groups 190  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00007170_010     clean  99.7%  whole  40/42  groups  64  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00004906_000     clean  99.8%  whole  29/32  groups  34  doubtful 0.000%  wrong 0.000%  no surface 0.000%
@@ -45,8 +46,4 @@ to review (44):
   00004062_001     clean 100.0%  whole   6/6   groups   6  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00003994_029     clean 100.0%  whole  36/36  groups  36  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00002468_000     clean 100.0%  whole  27/27  groups  27  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-
-2 part(s) over a limit, written as empty rows (0%):
-  00005260_009: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 36956 triangles has (tests/common/timing.rs)
-  00008269_002: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 25278 triangles has (tests/common/timing.rs)
 wrote ci/gallery-baseline.tsv

@@ -3,13 +3,11 @@
 //! reached from), across no wall (a bend of Settings::wall or more), and none less alike than Settings::stop; then the
 //! next fill from the largest facet still left, until every one is in a fill. A sliver (a facet narrower than the
 //! reach: a seam of no width, where a quad was split unevenly) is stepped over: it is scored by how alike the facets
-//! beyond it are to the facet the fill reached it from, and the facets beyond scored against that facet, not it. A
-//! seed in a pocket one fill closes (its facets left joined across sides that are no wall, closed by walls and that
-//! fill, larger by area) starts no fill: that fill takes the pocket ([`closing_fill`], as the viewer's game does).
-//! Last, in POCKET_PASSES passes, a pocket (fills joined across sides that are no wall, of any size,
-//! each facet beside the fill or a wall) that one larger fill and walls close all round joins that fill, however alike
-//! its facets are ([`absorb_pockets`]): a single facet the fill surrounds, a few at the fill's end where it meets a
-//! crease, or a band between the two.
+//! beyond it are to the facet the fill reached it from, and the facets beyond scored against that facet, not it.
+//! With a fit ([`paint_fitted`]), each fill, once grown, is fitted and grown on its surface (any facet on it, however
+//! unlike, across no wall), fitted again and grown, before the next seed starts a fill (the viewer's game's rounds).
+//! As in the viewer's game, no pocket is taken in: a facet left inside a fill, unlike it and on none of its surface,
+//! starts a fill of its own (the passes claim it later).
 
 use super::super::mesh::Mesh;
 use super::super::plane_detection::Plane;
@@ -26,12 +24,36 @@ pub struct Fill {
     pub scores: Vec<f64>,
 }
 
+/// How many times at most a fill is fitted again and grown on its surface ([`paint_fitted`]).
+pub const REFITS: usize = 10;
+
 /// The facets of `facets` (a region of `mesh`) on none of `planes`, painted into fills; degenerate facets and those
 /// off the mesh left out. Empty once the watch says to stop.
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so; Error::Refused past its memory quota.
 pub fn paint(mesh: &Mesh, facets: &[usize], planes: &[Plane], settings: &Settings, watch: &Watch) -> Result<Vec<Fill>, Error> {
+    let fills = paint_fitted(mesh, facets, planes, settings, |_: &[usize]| None::<()>, |_: &(), _| true, watch)?;
+    Ok(fills.into_iter().map(|(f, _)| f).collect())
+}
+
+/// The facets of `facets` painted into fills as [`paint`] does, each fill, once grown by likeness, fitted (`fit`: a
+/// surface holding its facets, or none) and grown on: from each of its facets, across no wall, any facet left that lies
+/// on its surface (`on`), however unlike; then fitted again on all of them and grown on, up to REFITS times, until a fit
+/// fails or it grows no more. Only then does the next seed start a fill: a fill on a surface takes what lies on it
+/// before a fill seeded beside it can. Each fill with the surface it last grew on (none if it was never fitted).
+///
+/// # Errors
+/// Error::Cancelled once `watch` says so; Error::Refused past its memory quota.
+pub fn paint_fitted<S>(
+    mesh: &Mesh,
+    facets: &[usize],
+    planes: &[Plane],
+    settings: &Settings,
+    mut fit: impl FnMut(&[usize]) -> Option<S>,
+    on: impl Fn(&S, usize) -> bool,
+    watch: &Watch,
+) -> Result<Vec<(Fill, Option<S>)>, Error> {
     // each facet: left (in the region, on no plane, in no fill yet) or not
     let mut left = vec![false; mesh.count];
     let mut held = watch.charge("similarity: the pocket fills");
@@ -53,6 +75,8 @@ pub fn paint(mesh: &Mesh, facets: &[usize], planes: &[Plane], settings: &Setting
     order.dedup();
     watch.check()?;
     let mut fills: Vec<Fill> = Vec::new();
+    // each fill's surface, as fitted last
+    let mut surfaces: Vec<Option<S>> = Vec::new();
     // each facet taken stands for itself; a sliver for the facet the fill reached it from (as that one stands)
     let reach = settings.reach(mesh);
     let sliver = |t: usize| is_sliver(mesh, t, reach);
@@ -62,30 +86,8 @@ pub fn paint(mesh: &Mesh, facets: &[usize], planes: &[Plane], settings: &Setting
     // bits order as they do
     let mut border: BinaryHeap<(u64, Reverse<u64>, usize, usize)> = BinaryHeap::new();
     let mut reached = 0u64;
-    // each facet's fill (usize::MAX for none), and the facets whose pocket was walked (each walked once)
-    let (mut owner, mut looked) = (vec![usize::MAX; mesh.count], vec![false; mesh.count]);
-    held.at(0, || vec_bytes(&left) + vec_bytes(&proxy) + vec_bytes(&owner) + vec_bytes(&looked));
     for &seed in watch.watched(&order) {
         if !left[seed] {
-            continue;
-        }
-        // a seed in a pocket a fill closes starts no fill: that fill takes the pocket
-        if !looked[seed]
-            && let Some((i, pocket)) = closing_fill(mesh, seed, &left, &owner, &fills, &mut looked, settings, watch)
-        {
-            for &t in &pocket {
-                let best = mesh.adjacency[t].iter().filter(|e| owner.get(e.neighbor) == Some(&i)).map(|e| score(mesh, t, e.neighbor));
-                let best = best.fold(0.0, f64::max);
-                if let Some(f) = fills.get_mut(i) {
-                    f.facets.push(t);
-                    f.scores.push(best);
-                }
-            }
-            for &t in &pocket {
-                left[t] = false;
-                owner[t] = i;
-                proxy[t] = t;
-            }
             continue;
         }
         left[seed] = false;
@@ -125,258 +127,52 @@ pub fn paint(mesh: &Mesh, facets: &[usize], planes: &[Plane], settings: &Setting
             fill.scores.push(s);
             offer(u, proxy[u], &mut border, &left);
         }
-        held.at(fills.len(), || vec_bytes(&left) * 2 + vec_bytes(&owner) * 2 + fills.iter().map(|f| vec_bytes(&f.facets) * 2).sum::<usize>());
+        // fitted, and grown on its surface from all its facets: any facet on it, however unlike; again while it grows
+        let mut surface = None;
+        for _ in 0..REFITS {
+            if watch.stopped() {
+                break;
+            }
+            let Some(s) = fit(&fill.facets) else { break };
+            let before = fill.facets.len();
+            border.clear();
+            for i in watch.indices(before) {
+                let t = fill.facets[i];
+                offer(t, proxy[t], &mut border, &left);
+            }
+            while let Some((bits, _, u, p)) = border.pop() {
+                if watch.ticks(1) {
+                    break;
+                }
+                if !left[u] || !on(&s, u) {
+                    continue;
+                }
+                left[u] = false;
+                proxy[u] = if sliver(u) { p } else { u };
+                fill.facets.push(u);
+                fill.scores.push(f64::from_bits(bits));
+                offer(u, proxy[u], &mut border, &left);
+            }
+            surface = Some(s);
+            if fill.facets.len() == before {
+                break;
+            }
+        }
+        held.at(fills.len(), || vec_bytes(&left) + vec_bytes(&proxy) + fills.iter().map(|f| vec_bytes(&f.facets) * 2).sum::<usize>());
         if watch.stopped() {
             return Ok(Vec::new());
         }
-        for &t in &fill.facets {
-            owner[t] = fills.len();
-        }
         fills.push(fill);
+        surfaces.push(surface);
     }
     watch.check()?;
-    // pockets taken in one pass (POCKET_PASSES)
-    for _ in 0..POCKET_PASSES {
-        if absorb_pockets(mesh, &mut fills, settings, watch) == 0 {
-            break;
-        }
-        watch.check()?;
-    }
-    watch.check()?;
-    Ok(fills.into_iter().filter(|f| !f.facets.is_empty()).collect())
+    Ok(fills.into_iter().zip(surfaces).filter(|(f, _)| !f.facets.is_empty()).collect())
 }
-
-/// The pocket facet `seed` (one left) is in, when a fill closes it: the facets left joined to it across sides that are
-/// no wall, every other side of theirs across a wall or into one fill (`owner`: each facet's fill), none onto a facet
-/// of no fill (a plane's, or outside the region) nor the mesh's edge, and that fill larger by area than the pocket.
-/// The seeding asks it before each fill: a seed there starts none, the fill around takes the pocket (what a fill left
-/// inside it, not a surface of its own). Marks the facets walked in `looked`. None once the watch says to stop.
-#[allow(clippy::too_many_arguments)] // reason: the mesh, the seed, the facets left and their fills, the fills, what was walked, the settings, the watch
-fn closing_fill(
-    mesh: &Mesh,
-    seed: usize,
-    left: &[bool],
-    owner: &[usize],
-    fills: &[Fill],
-    looked: &mut [bool],
-    settings: &Settings,
-    watch: &Watch,
-) -> Option<(usize, Vec<usize>)> {
-    let mut pocket = vec![seed];
-    if let Some(l) = looked.get_mut(seed) {
-        *l = true;
-    }
-    let (mut around, mut closed, mut area) = (usize::MAX, true, 0.0);
-    let mut i = 0;
-    while i < pocket.len() {
-        if watch.ticks(1) {
-            return None;
-        }
-        let t = pocket[i];
-        i += 1;
-        area += mesh.areas.get(t).copied().unwrap_or(0.0);
-        if mesh.adjacency[t].len() < 3 {
-            closed = false;
-        }
-        for e in &mesh.adjacency[t] {
-            let u = e.neighbor;
-            if bend(mesh, t, u) >= settings.wall {
-                continue;
-            }
-            if left.get(u) == Some(&true) {
-                if looked.get(u) == Some(&false) {
-                    looked[u] = true;
-                    pocket.push(u);
-                }
-                continue;
-            }
-            let o = owner.get(u).copied().unwrap_or(usize::MAX);
-            if o == usize::MAX || (around != usize::MAX && o != around) {
-                closed = false;
-            }
-            around = o;
-        }
-    }
-    let fill_area: f64 = fills.get(around)?.facets.iter().map(|&t| mesh.areas.get(t).copied().unwrap_or(0.0)).sum();
-    (closed && fill_area > area && !watch.stopped()).then_some((around, pocket))
-}
-
-/// The most pocket passes (a pocket taken may close another, taken at the next).
-pub const POCKET_PASSES: usize = 1;
 
 /// Whether facet `t` is a sliver: narrower than `reach` (twice its area over its longest side), with some length.
 pub fn is_sliver(mesh: &Mesh, t: usize, reach: f64) -> bool {
     let long = super::similarity::sides(mesh, t)[2];
     long > reach && mesh.areas.get(t).is_some_and(|&a| 2.0 * a / long < reach)
-}
-
-/// Each pocket moved into the fill that closes it, however large. A pocket: fills joined across sides that are no
-/// wall (a bend below Settings::wall), whose every other side is a wall or borders one fill, the closer, larger than
-/// each of them (and one side at least does), larger by area than all of them together, and a band: each of its
-/// facets with a side into the closer or across a wall. Found from each fill, the smallest first: while the fills beside it
-/// (across sides that are no wall) are more than one, the smallest of them joins it, as long as it is smaller than
-/// the largest; none is a pocket on a tie, beside a facet of no fill (a plane's, or outside the region) or on the
-/// mesh's edge (a facet of fewer than three neighbours). Each facet moved is scored by its best likeness to the
-/// closer's facets beside it (0 beside none). The fills a pocket leaves are left empty. Returns how many facets moved
-/// (0 once the watch says to stop).
-pub fn absorb_pockets(mesh: &Mesh, fills: &mut [Fill], settings: &Settings, watch: &Watch) -> usize {
-    const NONE: usize = usize::MAX;
-    let mut fill_of = vec![NONE; mesh.count];
-    let mut held = watch.charge("similarity: the pockets");
-    for (i, f) in watch.watched(fills.iter().enumerate()) {
-        held.at(i, || vec_bytes(&fill_of) + fills.len() * 2);
-        for &t in &f.facets {
-            if let Some(x) = fill_of.get_mut(t) {
-                *x = i;
-            }
-        }
-    }
-    let size = |fills: &[Fill], i: usize| fills.get(i).map_or(0, |f| f.facets.len());
-    let mut order: Vec<usize> = watch.indices(fills.len()).filter(|&i| !fills[i].facets.is_empty()).collect();
-    order.sort_unstable_by_key(|&i| (fills[i].facets.len(), i));
-    // the pocket being grown: per fill, in it and beside it (every fill ever put beside it in `border`, to clear
-    // them); the fills beside it and not in it kept by size both ways (entries of fills since taken in are skipped);
-    // how many fills are beside it, and its largest fill's size
-    struct Growing {
-        inside: Vec<bool>,
-        beside: Vec<bool>,
-        pocket: Vec<usize>,
-        border: Vec<usize>,
-        smallest: BinaryHeap<Reverse<(usize, usize)>>,
-        largest: BinaryHeap<(usize, usize)>,
-        beside_count: usize,
-        largest_in: usize,
-    }
-    let mut g = Growing {
-        inside: vec![false; fills.len()],
-        beside: vec![false; fills.len()],
-        pocket: Vec::new(),
-        border: Vec::new(),
-        smallest: BinaryHeap::new(),
-        largest: BinaryHeap::new(),
-        beside_count: 0,
-        largest_in: 0,
-    };
-    let mut moved = 0;
-    for &start in watch.watched(&order) {
-        if fills[start].facets.is_empty() {
-            continue;
-        }
-        for &j in &g.pocket {
-            g.inside[j] = false;
-        }
-        for &j in &g.border {
-            g.beside[j] = false;
-        }
-        g.pocket.clear();
-        g.border.clear();
-        g.smallest.clear();
-        g.largest.clear();
-        (g.beside_count, g.largest_in) = (0, 0);
-        // a facet with every side into the pocket and none across a wall: never a band's, as the pocket only grows
-        let enclosed = |t: usize, inside: &[bool]| {
-            mesh.adjacency[t]
-                .iter()
-                .all(|e| bend(mesh, t, e.neighbor) < settings.wall && fill_of.get(e.neighbor).is_some_and(|&k| k != NONE && inside[k]))
-        };
-        // fill `j` joins the pocket: the fills beside its facets join the border; false on no pocket
-        let join = |j: usize, g: &mut Growing| -> bool {
-            g.inside[j] = true;
-            g.pocket.push(j);
-            g.largest_in = g.largest_in.max(size(fills, j));
-            if g.beside[j] {
-                g.beside_count = g.beside_count.saturating_sub(1);
-            }
-            for &t in &fills[j].facets {
-                if mesh.adjacency[t].len() < 3 || enclosed(t, &g.inside) {
-                    return false;
-                }
-                for e in &mesh.adjacency[t] {
-                    let u = e.neighbor;
-                    if bend(mesh, t, u) >= settings.wall {
-                        continue;
-                    }
-                    let Some(&k) = fill_of.get(u) else { return false };
-                    if k == NONE {
-                        return false;
-                    }
-                    // a facet of the pocket beside this one may be enclosed now
-                    if g.inside[k] && k != j && enclosed(u, &g.inside) {
-                        return false;
-                    }
-                    if !g.inside[k] && !g.beside[k] {
-                        g.beside[k] = true;
-                        g.border.push(k);
-                        g.beside_count += 1;
-                        g.smallest.push(Reverse((size(fills, k), k)));
-                        g.largest.push((size(fills, k), k));
-                    }
-                }
-            }
-            true
-        };
-        let mut closed = join(start, &mut g);
-        let mut closer = NONE;
-        while closed {
-            if watch.ticks(1) {
-                return 0;
-            }
-            while g.smallest.peek().is_some_and(|Reverse((_, k))| g.inside[*k]) {
-                g.smallest.pop();
-            }
-            while g.largest.peek().is_some_and(|(_, k)| g.inside[*k]) {
-                g.largest.pop();
-            }
-            let (Some(&Reverse((small_size, small))), Some(&(large_size, large))) = (g.smallest.peek(), g.largest.peek()) else {
-                closed = false;
-                break;
-            };
-            if g.beside_count == 1 {
-                closed = large_size > g.largest_in;
-                closer = large;
-                break;
-            }
-            if small_size >= large_size {
-                closed = false;
-                break;
-            }
-            closed = join(small, &mut g);
-        }
-        if !closed || closer == NONE {
-            continue;
-        }
-        // a band: each facet of the pocket beside the closer or a wall (a side into it or across one), so no open
-        // surface away from both joins
-        let banded =
-            |t: usize| mesh.adjacency[t].iter().any(|e| fill_of.get(e.neighbor) == Some(&closer) || bend(mesh, t, e.neighbor) >= settings.wall);
-        if !g.pocket.iter().all(|&j| fills[j].facets.iter().all(|&t| banded(t))) {
-            continue;
-        }
-        // a closer larger by area too: its facets may be far smaller than the pocket's (another tessellation of
-        // another surface, meeting it), so more of them can cover less
-        let area = |facets: &[usize]| facets.iter().map(|&t| mesh.areas.get(t).copied().unwrap_or(0.0)).sum::<f64>();
-        let inside: f64 = g.pocket.iter().map(|&j| area(&fills[j].facets)).sum();
-        if fills.get(closer).is_none_or(|f| area(&f.facets) <= inside) {
-            continue;
-        }
-        for &j in &g.pocket {
-            let facets = std::mem::take(&mut fills[j].facets);
-            fills[j].scores.clear();
-            for &t in &facets {
-                let best = mesh.adjacency[t].iter().filter(|e| fill_of.get(e.neighbor) == Some(&closer)).map(|e| score(mesh, t, e.neighbor));
-                let best = best.fold(0.0, f64::max);
-                if let Some(f) = fills.get_mut(closer) {
-                    f.facets.push(t);
-                    f.scores.push(best);
-                }
-            }
-            for &t in &facets {
-                fill_of[t] = closer;
-            }
-            moved += facets.len();
-        }
-    }
-    if watch.stopped() { 0 } else { moved }
 }
 
 #[cfg(test)]
@@ -415,6 +211,32 @@ mod tests {
         let fills = paint(&m, &all, &[plane], &Settings::default(), &Watch::none()).unwrap();
         assert_eq!(fills.iter().map(|f| f.facets.len()).sum::<usize>(), 5);
     }
+
+    #[test]
+    fn a_fitted_fill_grows_on_its_surface_past_unlike_facets() {
+        // the large facet seeds first, alone by likeness; once fitted (the plane all lie on) it takes the strip too,
+        // however unlike, before the strip seeds a fill of its own
+        let m = strip();
+        let all: Vec<usize> = (0..m.count).collect();
+        let fit = |facets: &[usize]| Some(facets.len());
+        let fills = paint_fitted(&m, &all, &[], &Settings::default(), fit, |_: &usize, _| true, &Watch::none()).unwrap();
+        assert_eq!(fills.len(), 1);
+        assert_eq!(fills[0].0.facets.len(), 9);
+        // fitted on its one facet, then on all nine (grown no more): the last fit on nine
+        assert_eq!(fills[0].1, Some(9));
+    }
+
+    #[test]
+    fn a_fill_grows_only_on_facets_on_its_surface() {
+        // a surface holding the large facet and the strip's last square alone: the fill stops there
+        let m = strip();
+        let all: Vec<usize> = (0..m.count).collect();
+        let on = |_: &(), t: usize| t >= 6;
+        let fills = paint_fitted(&m, &all, &[], &Settings::default(), |_: &[usize]| Some(()), on, &Watch::none()).unwrap();
+        let mut first = fills[0].0.facets.clone();
+        first.sort_unstable();
+        assert_eq!(first, vec![6, 7, 8]);
+    }
 }
 
 #[cfg(test)]
@@ -446,125 +268,12 @@ mod examples {
         // taken by likeness: one neighbour scores 0.79, past the stop
         with_its_neighbours(&Settings::default());
     }
-
-    #[test]
-    fn a_single_facet_the_fill_surrounds_joins_it() {
-        // facet 2577 alone in a fill of its own, its neighbours in another: it joins theirs, scored by its best
-        // likeness to them (0.84)
-        let m = Mesh::new(PATCH_2577.to_vec()).unwrap();
-        let all: Vec<usize> = (0..m.count).collect();
-        let mut fills = paint(&m, &all, &[], &Settings::default(), &Watch::none()).unwrap();
-        let t = PATCH_2577_FACET;
-        let home = fill_of(&fills, t).unwrap();
-        let at = fills[home].facets.iter().position(|&u| u == t).unwrap();
-        fills[home].facets.remove(at);
-        fills[home].scores.remove(at);
-        fills.push(Fill { facets: vec![t], scores: vec![1.0] });
-        absorb_pockets(&m, &mut fills, &Settings::default(), &Watch::none());
-        assert_eq!(fill_of(&fills, t), Some(home));
-        assert!(fills.last().is_some_and(|f| f.facets.is_empty()));
-        let s = fills[home].scores[fills[home].facets.len() - 1];
-        assert!((s - 0.845).abs() < 1e-3, "{s}");
-    }
-
-    #[test]
-    fn a_facet_on_the_edge_is_surrounded_by_nothing() {
-        // a fan's facet with a side on the mesh's edge stays alone
-        let m = Mesh::new(PATCH_2577.to_vec()).unwrap();
-        let edge = (0..m.count).find(|&t| m.adjacency[t].len() < 3).unwrap();
-        let rest: Vec<usize> = (0..m.count).filter(|&u| u != edge).collect();
-        let mut fills = vec![Fill { facets: rest.clone(), scores: vec![1.0; rest.len()] }, Fill { facets: vec![edge], scores: vec![1.0] }];
-        absorb_pockets(&m, &mut fills, &Settings::default(), &Watch::none());
-        assert_eq!(fills[1].facets, vec![edge]);
-    }
-}
-
-#[cfg(test)]
-mod pockets {
-    use super::super::examples::{PATCH_1602, PATCH_1602_FILL, PATCH_1602_POCKET};
-    use super::*;
-
-    #[test]
-    fn a_pocket_the_fill_and_a_crease_close_joins_the_fill() {
-        // three facets at a fillet's end, unlike the fill's (0) and walled from the plane by a crease of 50 degrees
-        let m = Mesh::new(PATCH_1602.to_vec()).unwrap();
-        let all: Vec<usize> = (0..m.count).collect();
-        let fills = paint(&m, &all, &[], &Settings::default(), &Watch::none()).unwrap();
-        let of = |t: usize| fills.iter().position(|f| f.facets.contains(&t));
-        let home = of(PATCH_1602_FILL[0]);
-        assert!(home.is_some());
-        assert_eq!(of(PATCH_1602_FILL[1]), home);
-        for t in PATCH_1602_POCKET {
-            assert_eq!(of(t), home, "the pocket's facet {t} in another fill");
-        }
-        assert!(fills.iter().all(|f| !f.facets.is_empty()));
-    }
-
-    #[test]
-    fn a_pocket_joined_only_across_a_wall_stays() {
-        // a strip of three unit squares in z = 0, a fourth folded up by 90 degrees off its end: the folded square's two
-        // facets are walled from the strip on every side but their own, so no fill takes them
-        let mut p = Vec::new();
-        for i in 0..3 {
-            let x = i as f64;
-            p.extend_from_slice(&[x, 0.0, 0.0, x + 1.0, 0.0, 0.0, x + 1.0, 1.0, 0.0]);
-            p.extend_from_slice(&[x, 0.0, 0.0, x + 1.0, 1.0, 0.0, x, 1.0, 0.0]);
-        }
-        p.extend_from_slice(&[3.0, 0.0, 0.0, 3.0, 0.0, 1.0, 3.0, 1.0, 1.0]);
-        p.extend_from_slice(&[3.0, 0.0, 0.0, 3.0, 1.0, 1.0, 3.0, 1.0, 0.0]);
-        let m = Mesh::new(p).unwrap();
-        let all: Vec<usize> = (0..m.count).collect();
-        let fills = paint(&m, &all, &[], &Settings::default(), &Watch::none()).unwrap();
-        let of = |t: usize| fills.iter().position(|f| f.facets.contains(&t));
-        assert_ne!(of(6), of(0));
-        assert_ne!(of(7), of(0));
-        assert_eq!(of(6), of(7));
-    }
 }
 
 #[cfg(test)]
 mod rows {
     use super::super::examples::{PATCH_51, PATCH_51_PAIR, PATCH_51_REACH};
     use super::*;
-
-    // a closed cylinder (radius 1, 16 sides, capped at both ends): a ring of long facets 10 high, and below it a short
-    // band 0.15 high of three rows of small facets, more of them than the ring has, though covering far less
-    fn ring_and_band() -> (Mesh, usize, usize) {
-        let n = 16;
-        let at = |i: usize, z: f64| {
-            let a = (i % n) as f64 * std::f64::consts::TAU / n as f64;
-            [a.cos(), a.sin(), z]
-        };
-        let mut v: Vec<f64> = Vec::new();
-        let mut tri = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| v.extend_from_slice(&[a, b, c].concat());
-        let zs = [-0.15, -0.1, -0.05, 0.0, 10.0];
-        for w in zs.windows(2) {
-            for i in 0..n {
-                let (a, b, c, d) = (at(i, w[0]), at(i + 1, w[0]), at(i + 1, w[1]), at(i, w[1]));
-                tri(a, b, c);
-                tri(a, c, d);
-            }
-        }
-        for i in 0..n {
-            tri([0.0, 0.0, 10.0], at(i, 10.0), at(i + 1, 10.0));
-            tri([0.0, 0.0, -0.15], at(i + 1, -0.15), at(i, -0.15));
-        }
-        // the ring's first facet, and the band's first (its bottom row's)
-        (Mesh::new(v).unwrap(), 3 * 2 * n, 0)
-    }
-
-    #[test]
-    fn a_ring_larger_than_the_band_beside_it_is_no_pocket() {
-        // the ring: smaller than the band by its facets, every facet of it beside the band or the cap's crease, so a
-        // pocket by both; but larger by area, so the band closes nothing: the two stay apart
-        let (m, ring, band) = ring_and_band();
-        let all: Vec<usize> = (0..m.count).collect();
-        let fills = paint(&m, &all, &[], &Settings::default(), &Watch::none()).unwrap();
-        let of = |t: usize| fills.iter().position(|f| f.facets.contains(&t));
-        assert!(of(ring).is_some() && of(band).is_some());
-        assert_eq!(fills[of(ring).unwrap()].facets.len(), 32);
-        assert_ne!(of(ring), of(band));
-    }
 
     #[test]
     fn a_fill_takes_the_wider_row_of_an_unevenly_cut_arc() {
@@ -615,70 +324,5 @@ mod slivers {
         let [a, b] = PATCH_17651_SIDES;
         assert_eq!(of(PATCH_17651_SLIVER), of(a));
         assert_eq!(of(b), of(a));
-    }
-}
-#[cfg(test)]
-mod bands {
-    use super::super::examples::{PATCH_1567, PATCH_1567_FILL, PATCH_1567_ROW};
-    use super::*;
-
-    #[test]
-    fn a_band_the_fill_and_a_crease_close_joins_the_fill() {
-        // nine facets in a row, more than a few, unlike the fill and mostly each other, between it and a crease
-        let m = Mesh::new(PATCH_1567.to_vec()).unwrap();
-        let all: Vec<usize> = (0..m.count).collect();
-        let s = Settings { reach: Some(0.0174927), ..Settings::default() };
-        let fills = paint(&m, &all, &[], &s, &Watch::none()).unwrap();
-        let of = |t: usize| fills.iter().position(|f| f.facets.contains(&t));
-        let home = of(PATCH_1567_FILL);
-        assert!(home.is_some());
-        for t in PATCH_1567_ROW {
-            assert_eq!(of(t), home, "the row's facet {t} in another fill");
-        }
-    }
-}
-
-#[cfg(test)]
-mod open {
-    use super::*;
-
-    // a grid of unit squares in z = 0 (two facets each), `n` along x and `k` along y: its outer ring one fill, each
-    // square inside one of its own; how many facets the pocket pass moves
-    fn ring_and_middle(n: usize, k: usize) -> usize {
-        let mut p = Vec::new();
-        for i in 0..n {
-            for j in 0..k {
-                let (x, y) = (i as f64, j as f64);
-                p.extend_from_slice(&[x, y, 0.0, x + 1.0, y, 0.0, x + 1.0, y + 1.0, 0.0]);
-                p.extend_from_slice(&[x, y, 0.0, x + 1.0, y + 1.0, 0.0, x, y + 1.0, 0.0]);
-            }
-        }
-        let m = Mesh::new(p).unwrap();
-        let at = |i: usize, j: usize| [2 * (i * k + j), 2 * (i * k + j) + 1];
-        let mut ring = Vec::new();
-        let mut fills = Vec::new();
-        for i in 0..n {
-            for j in 0..k {
-                if i == 0 || j == 0 || i == n - 1 || j == k - 1 {
-                    ring.extend(at(i, j));
-                } else {
-                    fills.push(Fill { facets: at(i, j).to_vec(), scores: vec![1.0; 2] });
-                }
-            }
-        }
-        fills.push(Fill { scores: vec![1.0; ring.len()], facets: ring });
-        absorb_pockets(&m, &mut fills, &Settings::default(), &Watch::none())
-    }
-
-    #[test]
-    fn a_band_inside_the_ring_joins_it() {
-        // 6 x 3: the middle row of four squares (8 facets), each facet with a side on the ring
-        assert_eq!(ring_and_middle(6, 3), 8);
-    }
-
-    #[test]
-    fn an_open_surface_is_no_pocket() {
-        // 6 x 6: the middle 4 x 4 is closed by the ring, but its inner squares touch neither it nor a wall
-        assert_eq!(ring_and_middle(6, 6), 0);
     }
 }

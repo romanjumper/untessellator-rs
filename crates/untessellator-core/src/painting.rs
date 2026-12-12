@@ -485,8 +485,9 @@ pub const LIKENESS_MIN_COVER: f64 = 0.1;
 pub const LIKENESS_FILL_LEFT: usize = 10;
 
 /// THE FIRST STAGE, from the facets' likeness (similarity): among `free` (facets of `mesh` no region has), the planes
-/// (plane_detection), each a plane region; then the fills of alike facets on the rest (similarity::pocket), each
-/// fitted as the simplest kind (KINDS) that holds every facet of it (within SHORT_REACH x the mesh's tolerance, by
+/// (plane_detection), each a plane region; then the fills of alike facets on the rest (similarity::pocket::paint_fitted:
+/// each fill, once grown by likeness, fitted and grown on its primitive before the next starts, as the viewer's game
+/// does), each fitted as the simplest kind (KINDS) that holds every facet of it (within SHORT_REACH x the mesh's tolerance, by
 /// `face_tol` too), its tolerance a little over its farthest corner; a fill of LIKENESS_FILL_LEFT facets or fewer, a strip
 /// (no facet inside it: a row of a faceted curve, a sliver along a crease), or one no kind holds,
 /// is left to the passes (the facets no region takes are seeded at each pass's end). With `planes_only`, the planes
@@ -506,7 +507,7 @@ pub fn similar_regions(
     watch: &Watch,
 ) -> Result<(Vec<(Region, Vec<usize>)>, usize), Error> {
     use super::plane_detection::planes;
-    use super::similarity::{Settings as Likeness, pocket::paint};
+    use super::similarity::{Settings as Likeness, pocket::paint_fitted};
     let likeness = Likeness::default();
     let tol = mesh.exact();
     let reach = SHORT_REACH * tol;
@@ -516,21 +517,45 @@ pub fn similar_regions(
     if let Some(step) = step {
         step.done(|| format!("{} planes on {} facets", flat.len(), flat.iter().map(|p| p.facets.len()).sum::<usize>()));
     }
-    // the fills of alike facets on the rest, each fitted as the simplest primitive holding it
-    let step = steps.map(|n| watch.begin(format!("{n}.2"), "fills of alike facets"));
-    let fills = if planes_only { Vec::new() } else { paint(mesh, free, &flat, &likeness, watch)? };
+    // the fills of alike facets on the rest, each fitted as the simplest primitive holding it and grown on it as it goes
+    // (the walk fits each fill once grown by likeness and grows it on its surface before the next seed starts one)
+    let step = steps.map(|n| watch.begin(format!("{n}.2"), "fills of alike facets, grown on their primitives"));
+    let mut fitted = 0usize;
+    let fills = if planes_only {
+        Vec::new()
+    } else {
+        let fit = |facets: &[usize]| -> Option<Surface> {
+            // too few facets, or a strip (each on its outline), is fitted on nothing (see below)
+            if facets.len() <= LIKENESS_FILL_LEFT {
+                return None;
+            }
+            let mut support = facets.to_vec();
+            support.sort_unstable();
+            let inside = |t: usize| support.binary_search(&t).is_ok();
+            if watch.watched(&support).all(|&t| mesh.adjacency[t].len() < 3 || mesh.adjacency[t].iter().any(|e| !inside(e.neighbor))) {
+                return None;
+            }
+            let sample = even_sample(&support, LIKENESS_FIT_SAMPLE, watch);
+            KINDS.into_iter().find_map(|k| {
+                fitted += sample.len();
+                let fit = fit_freely(k, &sample, mesh, watch).filter(|f| !f.start_only)?;
+                holds_all_faces(&fit.surface, &support, mesh, reach, face_tol, watch).then_some(fit.surface)
+            })
+        };
+        let on = |s: &Surface, t: usize| holds_all_faces(s, &[t], mesh, reach, face_tol, watch);
+        paint_fitted(mesh, free, &flat, &likeness, fit, on, watch)?
+    };
     watch.check()?;
     let own = |support: &[usize], surface: &Surface| {
         let far = watch.watched(support).map(|&u| corner_dist(u, mesh, surface)).fold(0.0, f64::max);
         (WIDEN_MARGIN * far).clamp(tol, reach)
     };
     let mut out = Vec::new();
-    let mut fitted = 0usize;
     let (mut planes_taken, mut fills_taken, mut fills_left, mut singles, mut rows) = (0usize, 0usize, 0usize, 0usize, 0usize);
     // each facet's fill (usize::MAX for none), to tell a fill's outline
     let mut fill_of = vec![usize::MAX; if planes_only { 0 } else { mesh.count }];
     watch.hold(Holder::Regions, fill_of.len() * size_of::<usize>())?;
-    for (i, f) in watch.watched(fills.iter().enumerate()) {
+    for (i, (f, _)) in watch.watched(fills.iter().enumerate()) {
         for &t in watch.watched(&f.facets) {
             if let Some(x) = fill_of.get_mut(t) {
                 *x = i;
@@ -546,7 +571,7 @@ pub fn similar_regions(
         planes_taken += 1;
         out.push((v, support));
     }
-    for (i, f) in watch.watched(fills.into_iter().enumerate()) {
+    for (i, (f, grown_on)) in watch.watched(fills.into_iter().enumerate()) {
         let mut support = f.facets;
         // a fill of LIKENESS_FILL_LEFT facets or fewer is no region: its facets are left to the passes, claimed by a
         // neighbour or seeded
@@ -564,13 +589,9 @@ pub fn similar_regions(
             continue;
         }
         support.sort_unstable();
-        // a large fill fitted on an even sample of its facets, and held whole
-        let sample = even_sample(&support, LIKENESS_FIT_SAMPLE, watch);
-        let held = KINDS.into_iter().find_map(|k| {
-            fitted += sample.len();
-            let fit = fit_freely(k, &sample, mesh, watch).filter(|f| !f.start_only)?;
-            holds_all_faces(&fit.surface, &support, mesh, reach, face_tol, watch).then_some(fit.surface)
-        });
+        // the surface the walk fitted it on and grew it on (a fill fits nothing when the walk's fit failed on these
+        // same facets: fitted once, there); held whole, as fitted
+        let held = grown_on.filter(|s| holds_all_faces(s, &support, mesh, reach, face_tol, watch));
         let Some(surface) = held else {
             fills_left += 1;
             continue;
