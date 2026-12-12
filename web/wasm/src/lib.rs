@@ -6,8 +6,8 @@
 //! reads none of its own). While it runs, the page is told what it is doing (the import `env.tell(ptr, len)`: a JSON
 //! event in the module's memory): each step as it begins and ends, the notes, and how far the painting is.
 //!
-//! Experimental (the page's experimental bar): `planes` and `edges` run the plane detection (PD) and the edge
-//! detection (ED) alone; see each. `planes(tol)` runs the plane detection alone (PD: untessellator_core::plane_detection) on the
+//! Experimental (the page's experimental bar): `planes`, `edges` and `fields` run the plane detection (PD), the edge
+//! detection (ED) and the potential fields (PF) alone; see each. `planes(tol)` runs the plane detection alone (PD: untessellator_core::plane_detection) on the
 //! input, as the CI's plane check does: at the tolerance given, else the bends'. Its outputs: `planes_ptr`/
 //! `planes_len` (each facet's plane, a little-endian u32; u32::MAX for none) and the info (JSON).
 //!
@@ -20,7 +20,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::pipeline::{self, Options, Untessellated};
 use untessellator_core::watch::{Progress, Watch};
-use untessellator_core::{bends, edge_detection, mesh::Mesh, painting, plane_detection, scaffold::Trace, similarity};
+use untessellator_core::{bends, edge_detection, mesh::Mesh, painting, plane_detection, potential_field, scaffold::Trace, similarity};
 use untessellator_export::{ctm, report, stl};
 
 /// The buffers the page reads and writes.
@@ -31,10 +31,18 @@ struct State {
     info: Vec<u8>,
     planes: Vec<u8>,
     edges: Vec<u8>,
+    fields: Vec<u8>,
 }
 
-static STATE: Mutex<State> =
-    Mutex::new(State { input: Vec::new(), glb: Vec::new(), report: Vec::new(), info: Vec::new(), planes: Vec::new(), edges: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State {
+    input: Vec::new(),
+    glb: Vec::new(),
+    report: Vec::new(),
+    info: Vec::new(),
+    planes: Vec::new(),
+    edges: Vec::new(),
+    fields: Vec::new(),
+});
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -124,6 +132,33 @@ pub extern "C" fn edges(tol: f64, with_planes: u32, min_angle: f64) -> u32 {
     }
 }
 
+/// Experimental: the potential fields on the input ([`potential_fields`]), the walls found as [`edges`] finds them.
+/// 0 when made (fields, edges, planes and info set), 1 on an error (info: {"error": ...}).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn fields(tol: f64, with_planes: u32, min_angle: f64) -> u32 {
+    let given = (tol.is_finite() && tol > 0.0).then_some(tol);
+    let data = std::mem::take(&mut state().input);
+    let out = potential_fields(&data, given, with_planes != 0, min_angle, Some(&page_clock));
+    let mut st = state();
+    match out {
+        Ok((fields, edges, owner, info)) => {
+            st.fields = fields;
+            st.edges = edges;
+            st.planes = owner.iter().flat_map(|o| o.to_le_bytes()).collect();
+            st.info = info.into_bytes();
+            0
+        }
+        Err(e) => {
+            st.fields = Vec::new();
+            st.edges = Vec::new();
+            st.planes = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
+            1
+        }
+    }
+}
+
 macro_rules! getters {
     ($($ptr:ident, $len:ident, $field:ident;)*) => {$(
         #[doc = concat!("The address of the last painting's ", stringify!($field), ".")]
@@ -146,6 +181,7 @@ getters! {
     info_ptr, info_len, info;
     planes_ptr, planes_len, planes;
     edges_ptr, edges_len, edges;
+    fields_ptr, fields_len, fields;
 }
 
 /// The plane detection alone (PD) on the file's bytes, on every facet but the degenerate, at the tolerance given (mm),
@@ -233,18 +269,14 @@ pub fn detect_edges(
     min_angle: f64,
     clock: Option<&(dyn Fn() -> f64 + Sync)>,
 ) -> Result<(Vec<u8>, Vec<u32>, String), String> {
-    edges_on(data, tol, with_planes, min_angle, clock).map(|(_, _, out, owner, info)| (out, owner, info))
+    edges_on(data, tol, with_planes, min_angle, clock).map(|(_, _, _, out, owner, info)| (out, owner, info))
 }
 
-/// [`detect_edges`], with the mesh and the edges found too.
-#[allow(clippy::type_complexity, reason = "the mesh, its edges, their bytes, each facet's plane and the info, for the two callers")]
-fn edges_on(
-    data: &[u8],
-    tol: Option<f64>,
-    with_planes: bool,
-    min_angle: f64,
-    clock: Option<&(dyn Fn() -> f64 + Sync)>,
-) -> Result<(Mesh, Vec<edge_detection::FoundEdge>, Vec<u8>, Vec<u32>, String), String> {
+/// What [`edges_on`] gives: the mesh, the planes (none without), the edges, their bytes, each facet's plane, the info.
+type Edged = (Mesh, Vec<plane_detection::Plane>, Vec<edge_detection::FoundEdge>, Vec<u8>, Vec<u32>, String);
+
+/// [`detect_edges`], with the mesh, the planes and the edges found too.
+fn edges_on(data: &[u8], tol: Option<f64>, with_planes: bool, min_angle: f64, clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<Edged, String> {
     let mesh = mesh_of(data)?;
     let (mesh, found, owner, planes_info) =
         if with_planes { planes_on(mesh, tol, clock)? } else { (mesh, Vec::new(), Vec::new(), "null".to_string()) };
@@ -277,7 +309,45 @@ fn edges_on(
         count(|e| e.open),
         num(seconds)
     );
-    Ok((mesh, edges, out, owner, info))
+    Ok((mesh, found, edges, out, owner, info))
+}
+
+/// Experimental: the potential fields (PF: untessellator_core::potential_field) from the walls the edge detection finds
+/// ([`detect_edges`], with its arguments; `with_planes`: the planes' facets left out of the fields, their outlines walls): each facet's jumps to the nearest wall and its shortest distance to one,
+/// 8 bytes a facet (a little-endian u32, u32::MAX none; then an f32, infinite none); the edges, each facet's plane and
+/// the info (JSON: the edge detection's, and the fields' largest values, the facets they reach and their seconds).
+#[allow(clippy::type_complexity, reason = "the fields' bytes, the edges' bytes, each facet's plane and the info")]
+pub fn potential_fields(
+    data: &[u8],
+    tol: Option<f64>,
+    with_planes: bool,
+    min_angle: f64,
+    clock: Option<&(dyn Fn() -> f64 + Sync)>,
+) -> Result<(Vec<u8>, Vec<u8>, Vec<u32>, String), String> {
+    let (mesh, planes, walls, edges, owner, edges_info) = edges_on(data, tol, with_planes, min_angle, clock)?;
+    let t0 = clock.map(|c| c());
+    // the planes' facets left out of the fields (with_planes: their outlines are walls too)
+    let f = potential_field::fields(&mesh, &walls, with_planes.then_some(&planes[..]), &Watch::none()).map_err(|e| e.to_string())?;
+    let on_planes: usize = planes.iter().map(|p| p.facets.len()).sum();
+    let seconds = clock.zip(t0).map(|(c, t0)| c() - t0);
+    let mut out = Vec::with_capacity(mesh.count * 8);
+    for (j, d) in f.jumps.iter().zip(&f.distance) {
+        out.extend(j.to_le_bytes());
+        out.extend((*d as f32).to_le_bytes());
+    }
+    let reached = f.jumps.iter().filter(|&&j| j != u32::MAX).count();
+    let max_jumps = f.jumps.iter().filter(|&&j| j != u32::MAX).max().copied().unwrap_or(0);
+    let max_distance = f.distance.iter().filter(|d| d.is_finite()).fold(0.0f64, |m, &d| m.max(d));
+    let num = |x: Option<f64>| x.filter(|v| v.is_finite()).map_or("null".to_string(), |v| format!("{v:e}"));
+    let info = format!(
+        "{{\"triangles\":{},\"walls\":{},\"reached\":{reached},\"onPlanes\":{on_planes},\"maxJumps\":{max_jumps},\"maxDistance\":{},\"diagonal\":{},\"seconds\":{},\"edges\":{edges_info}}}",
+        mesh.count,
+        walls.len(),
+        num(Some(max_distance)),
+        num(Some(mesh.diagonal)),
+        num(seconds)
+    );
+    Ok((out, edges, owner, info))
 }
 
 /// The page's clock: `env.now`, seconds from any start (the worker gives performance.now() / 1000).
@@ -438,6 +508,16 @@ mod tests {
         // the planes' outlines added to the creases
         assert!(with.len() >= alone.len() && !owner.is_empty(), "{info}");
         assert!(info.contains("\"planes\":{"), "{info}");
+    }
+
+    #[test]
+    fn makes_the_sample_brackets_fields() {
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let (fields, edges, _, info) = super::potential_fields(data, None, true, 30.0, None).expect("made");
+        assert!(!edges.is_empty() && fields.len().is_multiple_of(8), "{info}");
+        // some facet a wall bounds (0 jumps), and one farther
+        let jumps: Vec<u32> = fields.as_chunks::<8>().0.iter().map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        assert!(jumps.contains(&0) && jumps.iter().any(|&j| j > 0 && j != u32::MAX), "{info}");
     }
 
     #[test]

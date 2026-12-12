@@ -624,6 +624,7 @@ function labOpened() {
   labStop();
   $('labPlanes').disabled = false;
   $('labEdges').disabled = false;
+  $('labFields').disabled = false;
   labStatus('');
 }
 // runs `kind` in a worker (the page's own thread when none can start) with `args`: its answer
@@ -706,6 +707,76 @@ function showPlanes(owner, info, secs) {
   labStatus(`Planes (PD): ${info.planes} planes, ${pct(info.held, info.free)} of the facets, in ${secs.toFixed(2)} s.`);
 }
 $('labClear').addEventListener('click', labClear);
+
+// Fields (PF): the potential fields from the edges (ED) as walls: each facet coloured by its jumps to the nearest wall
+// or its distance to one (the panel switches), on the heat ramp from the walls (blue) to the farthest (red)
+$('labFields').addEventListener('click', async () => {
+  if (!S.bytes) return;
+  if (/\.ctm$/i.test(S.file.name)) { labStatus('Fields (PF): an STL only for now (an OpenCTM file has no preview to colour).', 'error'); return; }
+  const args = edgeArgs();
+  $('labFields').disabled = true;
+  labStatus(`Making the potential fields (PF) from the edges (ED)${args.withPlanes ? ' and planes (PD)' : ''} of ${S.file.name}…`, 'busy');
+  let out;
+  try { out = await labRun('fields', args); } catch (err) { out = { error: err.message ?? String(err) }; }
+  $('labFields').disabled = false;
+  if (out.error) { labStatus(`Fields (PF) failed: ${out.error}`, 'error'); return; }
+  lab.fields = { fields: new DataView(out.fields), edges: out.edges, owner: args.withPlanes ? new Uint32Array(out.owner) : null, info: out.info, secs: out.secs, which: lab.fields?.which ?? 'jumps', walls: lab.fields?.walls ?? true };
+  showFields();
+});
+// a plane's facets, left out of the fields: near white
+const ON_PLANE = new THREE.Color(0xf4f3f7);
+// the heat ramp at `x` in 0..1
+function rampAt(x, out) {
+  const t = Math.min(HEAT_RGB.length - 1, Math.max(0, x * (HEAT_RGB.length - 1)));
+  const i = Math.min(HEAT_RGB.length - 2, Math.floor(t));
+  return out.copy(HEAT_RGB[i]).lerp(HEAT_RGB[i + 1], t - i);
+}
+function showFields() {
+  const F = lab.fields, info = F.info, n = F.fields.byteLength / 8;
+  if (!labMesh(null, 'Fields (PF)')) return;
+  lab.view = 'fields';
+  // each facet's colour: its field over the largest; grey where no wall is reached
+  const mesh = labRoot.children.find((o) => o.isMesh);
+  if (mesh.geometry.getAttribute('position').count / 3 !== n) { labStatus(`Fields (PF): the preview has ${mesh.geometry.getAttribute('position').count / 3} facets, the fields ${n}: not shown.`, 'error'); return; }
+  const jumps = F.which === 'jumps', top = jumps ? Math.max(1, info.maxJumps) : Math.max(1e-12, info.maxDistance);
+  const colors = mesh.geometry.getAttribute('color'), c = new THREE.Color();
+  for (let f = 0; f < n; f++) {
+    const j = F.fields.getUint32(f * 8, true), d = F.fields.getFloat32(f * 8 + 4, true);
+    if (F.owner && F.owner[f] !== 0xffffffff) c.copy(ON_PLANE);
+    else if (j === 0xffffffff || !Number.isFinite(d)) c.copy(PREVIEW);
+    else rampAt((jumps ? j : d) / top, c);
+    for (let k = 0; k < 3; k++) colors.setXYZ(f * 3 + k, c.r, c.g, c.b);
+  }
+  colors.needsUpdate = true;
+  // the colours lit partly by themselves, so a field reads the same on a facet turned from the light (the shading
+  // still shows the shape)
+  mesh.material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += 0.6 * vColor;');
+  };
+  mesh.material.customProgramCacheKey = () => 'field-glow';
+  mesh.material.needsUpdate = true;
+  // the walls, bold, as the edge detection found them
+  if (F.walls) {
+    const { pos, col } = edgeSegments(F.edges);
+    labRoot.add(wideSegments(pos, new THREE.Color(0x111114), EDGE_HALO, 1));
+    labRoot.add(wideSegments(pos, col, EDGE_WIDTH, 2));
+  }
+  const e = info.edges, p = e.planes;
+  const fmt = (x) => Number(x).toPrecision(3);
+  const stops = HEAT_STOPS.map((h, i) => `<span>${jumps ? Math.round(top * i / (HEAT_STOPS.length - 1)) : fmt(top * i / (HEAT_STOPS.length - 1))}</span>`).join('');
+  labPanel('Fields (PF)', `<div class="seg lab-seg"><button data-field="jumps" aria-pressed="${jumps}">Jumps</button><button data-field="distance" aria-pressed="${!jumps}">Distance</button>
+      <label class="small"><input type="checkbox" id="labWalls" ${F.walls ? 'checked' : ''}> walls</label></div>
+    <div class="small">${jumps ? 'Jumps: the fewest steps from facet to neighbouring facet to a facet a wall bounds (0 on one).' : "Distance (mm): the shortest way along the surface to a wall, from the facet's centroid, centroid to centroid."}</div>
+    <div class="ramp" style="background:linear-gradient(90deg,${HEAT_STOPS.join(',')})"></div><div class="ramp-labels">${stops}</div>
+    <div class="key">${swatch('#' + PREVIEW.getHexString(THREE.SRGBColorSpace))}<span>No wall reached</span><span>${info.triangles - info.reached - info.onPlanes}</span>
+      ${F.owner ? `${swatch('#' + ON_PLANE.getHexString(THREE.SRGBColorSpace))}<span>On a plane (PD): left out</span><span>${info.onPlanes}</span>` : ''}</div>
+    <div class="small" style="margin-top:8px">${info.walls} walls: the edges (ED) whose facets turn apart by ${e.minAngle}° or more, the open edges${p ? `, and the outlines of ${p.planes} planes (PD)` : ''}.
+    The largest: ${info.maxJumps} jumps, ${fmt(info.maxDistance)} mm (${fmt(info.maxDistance / info.diagonal)} of the diagonal).
+    The fields ${info.seconds == null ? '' : info.seconds.toFixed(2) + ' s'}, the edges ${e.seconds == null ? '' : e.seconds.toFixed(2) + ' s'}${p?.seconds != null ? `, the planes ${p.seconds.toFixed(2)} s` : ''}; ${F.secs.toFixed(2)} s in all.</div>`);
+  for (const b of document.querySelectorAll('#labPanel [data-field]')) b.addEventListener('click', () => { F.which = b.dataset.field; showFields(); });
+  $('labWalls').addEventListener('change', (ev) => { F.walls = ev.target.checked; showFields(); });
+  labStatus(`Fields (PF): ${info.reached} of ${info.triangles} facets reached from ${info.walls} walls${F.owner ? `, ${info.onPlanes} on planes left out` : ''}; at most ${info.maxJumps} jumps, ${fmt(info.maxDistance)} mm; in ${F.secs.toFixed(2)} s.`);
+}
 
 // Edges (ED): the edge detection, with the planes (PD) first or not: the edges drawn over the mesh by what they are
 const EDGE_KINDS = [

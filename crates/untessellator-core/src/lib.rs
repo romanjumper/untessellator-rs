@@ -38,6 +38,7 @@ pub mod painting;
 mod par;
 pub mod pipeline;
 pub mod plane_detection;
+pub mod potential_field;
 pub mod scaffold;
 pub mod similarity;
 pub mod sketch;

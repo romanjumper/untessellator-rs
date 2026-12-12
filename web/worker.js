@@ -73,10 +73,27 @@ async function edgesWith(module, bytes, tol, withPlanes, minAngle) {
   return { edges: take(w.edges_ptr(), w.edges_len()).buffer, owner: take(w.planes_ptr(), w.planes_len()).buffer, info, secs };
 }
 
+// experimental: the potential fields (PF) from the edges (ED) as edgesWith finds them: { fields (8 bytes a facet: its
+// jumps to the nearest wall, a u32, 0xffffffff none; then its distance, an f32, infinite none), edges, owner, info, secs }
+async function fieldsWith(module, bytes, tol, withPlanes, minAngle) {
+  const env = { now: () => performance.now() / 1000, tell: () => {} };
+  const w = (await WebAssembly.instantiate(module, { env })).exports;
+  const at = w.input(bytes.length);
+  new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+  const t0 = performance.now();
+  const failed = w.fields(tol, withPlanes ? 1 : 0, minAngle);
+  const secs = (performance.now() - t0) / 1000;
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the potential fields failed' };
+  return { fields: take(w.fields_ptr(), w.fields_len()).buffer, edges: take(w.edges_ptr(), w.edges_len()).buffer, owner: take(w.planes_ptr(), w.planes_len()).buffer, info, secs };
+}
+
 // an experiment by its kind: its answer, and the buffers to hand over
 async function labWith(kind, module, bytes, a) {
-  const out = kind === 'edges' ? await edgesWith(module, bytes, a.tol, a.withPlanes, a.minAngle) : await planesWith(module, bytes, a.tol);
-  return [out, [out.owner, out.edges].filter(Boolean)];
+  const out = kind === 'fields' ? await fieldsWith(module, bytes, a.tol, a.withPlanes, a.minAngle)
+    : kind === 'edges' ? await edgesWith(module, bytes, a.tol, a.withPlanes, a.minAngle) : await planesWith(module, bytes, a.tol);
+  return [out, [out.owner, out.edges, out.fields].filter(Boolean)];
 }
 
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {

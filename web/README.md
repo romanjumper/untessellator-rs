@@ -37,6 +37,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     with the rest) by what they are (a crease, a plane's outline, both, open),
     the facets coloured by their plane. The module's `edges(tol, with_planes, min_angle)` (28 bytes an edge in
     `edges_ptr`/`edges_len`: its ends as six f32, then a u32, 1 crease, 2 outline, 4 open). An STL only for now.
+  - **Fields (PF)**: the potential fields (`potential_field.rs`) from the edges ED finds (with its options) as walls:
+    each facet's jumps to the nearest wall, or its shortest distance along the surface to one (the panel switches),
+    on the heat ramp from the walls to the farthest, the walls drawn over it (the panel's "walls" hides them). The
+    With "with planes (PD)" the planes' facets are left out of the fields (near white) and their outlines are walls. The
+    module's `fields(tol, with_planes, min_angle)` (8 bytes a facet in `fields_ptr`/`fields_len`: the jumps, a u32,
+    u32::MAX none; the distance, an f32, infinite none; and the edges and planes as `edges` gives them).
 
 The painting runs on one thread (WebAssembly here has none of the CLI's pool), so it takes longer than the CLI's.
 

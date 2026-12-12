@@ -212,7 +212,8 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 In `crates/untessellator-core/src/` unless said:
 
 A file may have a shortcut name, in bold after it, to refer to it by (in issues, commits, conversation):
-**PD** is `plane_detection.rs`, the plane detection; **ED** is `edge_detection.rs`, the edge detection.
+**PD** is `plane_detection.rs`, the plane detection; **ED** is `edge_detection.rs`, the edge detection; **PF** is
+`potential_field.rs`, the potential fields.
 
 | Rust | From (Untessellator `js/`) |
 |---|---|
@@ -227,6 +228,7 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `pipeline.rs`: the flow from a mesh to its measured painting, every step in order (`untessellate`): the tolerances, the tolerance game, the solid check, the regions (the painter's stages, numbered on in `painting.rs`), the painting, the measurement; each step told to the watch with what it did, timed by the caller's clock (`Watch::with_clock`) | (not in the studio) |
 | `plane_detection.rs` (**PD**): the planes among a region's facets, found by the facets alone (the first stage's first part, 4.4.1) | (not in the studio) |
 | `edge_detection.rs` (**ED**): the edges where the surface creases (facets turning apart by 30 degrees or more), where the mesh ends, and (given PD's planes) every plane's outline; experimental: only the web page's experimental bar uses it | (not in the studio) |
+| `potential_field.rs` (**PF**): two fields on the facets from ED's edges as walls: each facet's jumps (facet to neighbouring facet) to the nearest wall, and its shortest distance along the surface to one (centroid to centroid), neither crossing a wall; given PD's planes, their facets are left out; experimental: only the web page's experimental bar uses it | (not in the studio) |
 | `painting.rs`: the regions, the painter; `paint.rs`: the painting's types | (not in the studio) |
 | `similarity/`: the likeness first stage: `similarity.rs` how alike two facets side by side are, `pocket.rs` the fills of alike facets on the rest, `examples.rs` its test patches | (not in the studio; the viewer's Similar game) |
 | `scaffold.rs`: the facet tests, and the construction geometry and regions the viewer draws; `scaffold_viewer.rs` (untessellator-export) draws them | (not in the studio) |
