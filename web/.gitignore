@@ -3,3 +3,4 @@ wasm/target/
 vendor/
 dist/
 site/
+__pycache__/

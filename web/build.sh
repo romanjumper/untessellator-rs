@@ -4,12 +4,16 @@
 # module cannot load from file://), e.g. (or open web/dist/untessellator.html, the one-file page, from disk):
 #
 #   web/build.sh && python3 -m http.server -d web 8080      # then open http://localhost:8080
+#
+# --dev: the module only, quickly (no wasm-opt, no one-file page): what web/dev.sh rebuilds with.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+dev=0
+[[ "${1:-}" == "--dev" ]] && dev=1
 cargo build --release --target wasm32-unknown-unknown --manifest-path "$here/wasm/Cargo.toml"
 mkdir -p "$here/pkg"
 built="$here/wasm/target/wasm32-unknown-unknown/release/untessellator_web.wasm"
-if command -v wasm-opt > /dev/null; then
+if [[ $dev == 0 ]] && command -v wasm-opt > /dev/null; then
   wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals "$built" -o "$here/pkg/untessellator_web.wasm"
 else
   cp "$built" "$here/pkg/untessellator_web.wasm"
@@ -50,4 +54,4 @@ print('build', json.dumps(info))
 PY
 echo "built $here/pkg/untessellator_web.wasm ($(wc -c < "$here/pkg/untessellator_web.wasm") bytes)"
 # the one-file page: everything inside one HTML file, opened from disk
-python3 "$here/bundle.py"
+[[ $dev == 1 ]] || python3 "$here/bundle.py"

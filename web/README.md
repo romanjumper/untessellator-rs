@@ -7,6 +7,10 @@ by group, type, fit verdict, deviation and face distance, as the command line's 
     web/build.sh                          # builds web/wasm into web/pkg/untessellator_web.wasm
     python3 -m http.server -d web 8080    # then open http://localhost:8080
 
+While working on the page, `web/dev.sh [port]` (default 8080) serves it and reloads the open page by itself on every
+change: at once for the page's own files, after a quick rebuild of the module (`build.sh --dev`: no wasm-opt) for the
+Rust (`crates/`, `web/wasm/`). A build that fails is shown in the terminal and the page is left as it was.
+
 It must be served over HTTP: a worker and its module do not load from `file://`. build.sh fetches three.js (0.160)
 once into `web/vendor/`, so the page loads nothing from elsewhere.
 
