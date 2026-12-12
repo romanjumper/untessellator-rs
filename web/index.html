@@ -45,6 +45,11 @@
 <div class="lab" id="lab" hidden>
   <span class="lab-tag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7 15h10"/></svg><span>Experimental</span></span>
   <button id="labPlanes" disabled title="Plane detection alone (PD: plane_detection.rs), no painting: each plane found its own colour, at the point tolerance above (empty: the bends')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15l6-8h12l-6 8z"/><path d="M9 21l3-4"/></svg><span>Planes (PD)</span></button>
+  <span class="lab-sep"></span>
+  <button id="labEdges" disabled title="Edge detection (ED: edge_detection.rs), no painting: every edge whose facets turn apart by the angle or more, every open edge, and (with planes) every edge of a plane's outline"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8" stroke-width="2.4"/></svg><span>Edges (ED)</span></button>
+  <label class="lab-opt" title="Detect the planes (PD) first and add their outlines to the edges"><input type="checkbox" id="labWithPlanes" checked> with planes (PD)</label>
+  <label class="lab-opt" title="The crease angle: two facets whose normals turn apart by this much or more crease the edge between them">≥ <input type="number" id="labAngle" value="30" min="0.1" max="180" step="any">°</label>
+  <span class="lab-sep"></span>
   <button id="labClear" disabled title="Back to the view">Clear</button>
   <span id="labStatus" class="small"></span>
 </div>

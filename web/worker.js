@@ -56,13 +56,36 @@ async function planesWith(module, bytes, tol) {
   return { owner: take(w.planes_ptr(), w.planes_len()).buffer, info, secs };
 }
 
+// experimental: the edge detection (ED) on an instance of `module`, the planes (PD) first when `withPlanes`:
+// { edges (28 bytes an edge: its ends, six f32, then a u32: 1 crease, 2 a plane's outline, 4 open), owner (each
+// facet's plane, when detected), info, secs } or { error }
+async function edgesWith(module, bytes, tol, withPlanes, minAngle) {
+  const env = { now: () => performance.now() / 1000, tell: () => {} };
+  const w = (await WebAssembly.instantiate(module, { env })).exports;
+  const at = w.input(bytes.length);
+  new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+  const t0 = performance.now();
+  const failed = w.edges(tol, withPlanes ? 1 : 0, minAngle);
+  const secs = (performance.now() - t0) / 1000;
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the edge detection failed' };
+  return { edges: take(w.edges_ptr(), w.edges_len()).buffer, owner: take(w.planes_ptr(), w.planes_len()).buffer, info, secs };
+}
+
+// an experiment by its kind: its answer, and the buffers to hand over
+async function labWith(kind, module, bytes, a) {
+  const out = kind === 'edges' ? await edgesWith(module, bytes, a.tol, a.withPlanes, a.minAngle) : await planesWith(module, bytes, a.tol);
+  return [out, [out.owner, out.edges].filter(Boolean)];
+}
+
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
   self.onmessage = async (e) => {
     const { bytes, tol, face, module, kind } = e.data;
     try {
-      if (kind === 'planes') {
-        const out = await planesWith(await moduleOf(module), bytes, tol);
-        self.postMessage(out, out.owner ? [out.owner] : []);
+      if (kind) {
+        const [out, moved] = await labWith(kind, await moduleOf(module), bytes, e.data);
+        self.postMessage(out, moved);
         return;
       }
       const out = await paintWith(await moduleOf(module), bytes, tol, face, (event) => self.postMessage({ event }));
@@ -75,5 +98,5 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
 } else {
   // on the page's own thread (no worker could start): the same painting, called directly
   self.untessellatorPaint = paintWith;
-  self.untessellatorPlanes = planesWith;
+  self.untessellatorLab = async (kind, module, bytes, a) => (await labWith(kind, module, bytes, a))[0];
 }

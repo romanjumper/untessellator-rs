@@ -31,6 +31,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     at the point tolerance given, else the bends'. Each plane found its own colour, the facets on none grey; the
     panel lists the planes, largest first, with their normals and facets, and the time. The module's `planes(tol)`
     (each facet's plane in `planes_ptr`/`planes_len`, a u32 each). An STL only for now.
+  - **Edges (ED)**: the edge detection (`edge_detection.rs`): every edge whose facets turn apart by the angle given
+    (30° by default) or more, every open edge, and, with "with planes (PD)" ticked, the planes found first and every
+    edge of their outlines. The edges drawn bold over the mesh (each over a dark halo; three.js's wide lines, vendored
+    with the rest) by what they are (a crease, a plane's outline, both, open),
+    the facets coloured by their plane. The module's `edges(tol, with_planes, min_angle)` (28 bytes an edge in
+    `edges_ptr`/`edges_len`: its ends as six f32, then a u32, 1 crease, 2 outline, 4 open). An STL only for now.
 
 The painting runs on one thread (WebAssembly here has none of the CLI's pool), so it takes longer than the CLI's.
 

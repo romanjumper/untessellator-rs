@@ -5,6 +5,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 
 const $ = (id) => document.getElementById(id);
 window.untessellatorReady = true;
@@ -31,9 +34,12 @@ const sun = new THREE.DirectionalLight(0xffffff, 1.6);
 camera.add(sun); sun.position.set(1, 1, 2); scene.add(camera);
 const root = new THREE.Group();
 scene.add(root);
+// the wide lines' materials (their width is in pixels: they need the canvas's size)
+const wideLines = new Set();
 function resize() {
   const w = view.clientWidth, h = view.clientHeight;
   renderer.setSize(w, h, false);
+  for (const m of wideLines) m.resolution.set(w, h);
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
 }
@@ -603,7 +609,7 @@ function labStatus(text, kind = '') { const el = $('labStatus'); el.textContent 
 function labStop() { lab.worker?.terminate(); lab.worker = null; }
 function labClear() {
   labStop();
-  labRoot.traverse((o) => { o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
+  labRoot.traverse((o) => { if (o.userData.wide) wideLines.delete(o.userData.wide); o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
   labRoot.clear();
   root.visible = true;
   lab.view = null;
@@ -617,14 +623,15 @@ function labOpened() {
   if (lab.view) labClear();
   labStop();
   $('labPlanes').disabled = false;
+  $('labEdges').disabled = false;
   labStatus('');
 }
-// runs `kind` in a worker (the page's own thread when none can start): its answer
-async function labRun(kind, tol) {
+// runs `kind` in a worker (the page's own thread when none can start) with `args`: its answer
+async function labRun(kind, args) {
   const module = await wasmModule();
   const here = async () => {
-    if (!self.untessellatorPlanes) { if (!ONE) throw new Error('no worker could start'); (0, eval)(ONE.worker); }
-    return self.untessellatorPlanes(module, S.bytes.slice(), tol);
+    if (!self.untessellatorLab) { if (!ONE) throw new Error('no worker could start'); (0, eval)(ONE.worker); }
+    return self.untessellatorLab(kind, module, S.bytes.slice(), args);
   };
   let worker;
   try { worker = newWorker(); } catch { return here(); }
@@ -632,7 +639,7 @@ async function labRun(kind, tol) {
   return new Promise((done, fail) => {
     worker.onmessage = (e) => { if (lab.worker === worker) labStop(); done(e.data); };
     worker.onerror = (e) => { e.preventDefault?.(); labStop(); here().then(done, fail); };
-    worker.postMessage({ kind, bytes: S.bytes.slice(), tol, module });
+    worker.postMessage({ kind, bytes: S.bytes.slice(), module, ...args });
   });
 }
 
@@ -644,53 +651,135 @@ $('labPlanes').addEventListener('click', async () => {
   $('labPlanes').disabled = true;
   labStatus(`Detecting planes (PD) on ${S.file.name}…`, 'busy');
   let out;
-  try { out = await labRun('planes', tol); } catch (err) { out = { error: err.message ?? String(err) }; }
+  try { out = await labRun('planes', { tol }); } catch (err) { out = { error: err.message ?? String(err) }; }
   $('labPlanes').disabled = false;
   if (out.error) { labStatus(`Planes (PD) failed: ${out.error}`, 'error'); return; }
   showPlanes(new Uint32Array(out.owner), out.info, out.secs);
 });
 // a colour for plane `i`: hues apart by the golden angle
 const planeColor = (i) => new THREE.Color().setHSL((i * 0.618033988749895) % 1, 0.62, 0.55, THREE.SRGBColorSpace);
-function showPlanes(owner, info, secs) {
+// an experiment's view of the mesh: each facet coloured by its plane (`owner`; none: all grey), the mesh's edges as the
+// Edges toggle says; in place of the last experiment's view, the painting hidden. False (and said) when the preview's
+// facets are not the detection's
+function labMesh(owner, what) {
   const geo = new STLLoader().parse(S.bytes.buffer.slice(0));
   const n = geo.getAttribute('position').count / 3;
-  if (n !== owner.length) { labStatus(`Planes (PD): the preview has ${n} facets, the detection ${owner.length}: not shown.`, 'error'); return; }
-  const none = PREVIEW.clone();
+  if (owner && n !== owner.length) { labStatus(`${what}: the preview has ${n} facets, the detection ${owner.length}: not shown.`, 'error'); return false; }
   const colors = new Float32Array(n * 9), c = new THREE.Color();
   for (let f = 0; f < n; f++) {
-    c.copy(owner[f] === 0xffffffff ? none : planeColor(owner[f]));
+    c.copy(!owner || owner[f] === 0xffffffff ? PREVIEW : planeColor(owner[f]));
     for (let k = 0; k < 3; k++) colors.set([c.r, c.g, c.b], f * 9 + k * 3);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   if (lab.view) labClear();
   const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, roughness: 0.7 }));
+  mesh.material.polygonOffset = true; mesh.material.polygonOffsetFactor = 2; mesh.material.polygonOffsetUnits = 4;
   labRoot.add(mesh);
   const lines = new THREE.LineSegments(new THREE.WireframeGeometry(geo), new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
   lines.raycast = () => {}; lines.userData.edges = true; lines.visible = $('edges').checked;
-  mesh.material.polygonOffset = true; mesh.material.polygonOffsetFactor = 1; mesh.material.polygonOffsetUnits = 1;
   labRoot.add(lines);
   if (!root.children.length) frame(labRoot);
   root.visible = false;
-  lab.view = 'planes';
   $('labClear').disabled = false;
   for (const b of modeButtons) b.setAttribute('aria-pressed', 'false');
+  return true;
+}
+function labPanel(title, html) {
+  $('labPanel').innerHTML = html + '<div class="small" style="margin-top:8px">Experimental. Clear, or any view above, goes back.</div>';
+  $('labPanel').hidden = false;
+  $('side').classList.add('lab-on');
+  $('side-title').textContent = title;
+  sidePanel(true);
+}
+const swatch = (col) => `<span class="sw" style="background:${typeof col === 'string' ? col : '#' + col.getHexString(THREE.SRGBColorSpace)}"></span>`;
+function showPlanes(owner, info, secs) {
+  if (!labMesh(owner, 'Planes (PD)')) return;
+  lab.view = 'planes';
   // the side panel: what was found, the largest planes first
   const pct = (a, b) => `${(100 * a / Math.max(1, b)).toFixed(1)}%`;
   const num = (x) => (x == null ? '–' : Number(x).toPrecision(3));
-  const sw = (col) => `<span class="sw" style="background:#${col.getHexString(THREE.SRGBColorSpace)}"></span>`;
-  const top = info.list.slice(0, 15).map((p, i) => `${sw(planeColor(i))}<span>plane ${i + 1} <span class="small">(${p.normal.map((x) => x.toFixed(2)).join(', ')})</span></span><span>${p.facets}</span>`).join('');
-  $('labPanel').innerHTML = `<div class="small">${info.planes} planes holding ${info.held} of ${info.free} facets (${pct(info.held, info.free)}); the rest grey.
+  const top = info.list.slice(0, 15).map((p, i) => `${swatch(planeColor(i))}<span>plane ${i + 1} <span class="small">(${p.normal.map((x) => x.toFixed(2)).join(', ')})</span></span><span>${p.facets}</span>`).join('');
+  labPanel('Planes (PD)', `<div class="small">${info.planes} planes holding ${info.held} of ${info.free} facets (${pct(info.held, info.free)}); the rest grey.
     Point tolerance ${num(info.tol)} mm (${num(info.tolRel)} of the diagonal, ${info.tolGiven ? 'as given' : info.fromBends ? "the bends'" : 'the default'}).
     Detection ${info.seconds == null ? '' : info.seconds.toFixed(2) + ' s'}${info.tolSeconds ? `, the tolerance ${info.tolSeconds.toFixed(2)} s` : ''}; ${secs.toFixed(2)} s in all.</div>
-    <div class="key">${top}</div>${info.list.length > 15 ? `<div class="small">and ${info.list.length - 15} more</div>` : ''}
-    <div class="small" style="margin-top:8px">Experimental. Clear, or any view above, goes back.</div>`;
-  $('labPanel').hidden = false;
-  $('side').classList.add('lab-on');
-  $('side-title').textContent = 'Planes (PD)';
-  sidePanel(true);
+    <div class="key">${top}</div>${info.list.length > 15 ? `<div class="small">and ${info.list.length - 15} more</div>` : ''}`);
   labStatus(`Planes (PD): ${info.planes} planes, ${pct(info.held, info.free)} of the facets, in ${secs.toFixed(2)} s.`);
 }
 $('labClear').addEventListener('click', labClear);
+
+// Edges (ED): the edge detection, with the planes (PD) first or not: the edges drawn over the mesh by what they are
+const EDGE_KINDS = [
+  { bits: 1, test: (k) => (k & 3) === 1, color: '#ff2a1f', name: 'Crease (facets turn apart by the angle or more)' },
+  { bits: 2, test: (k) => (k & 3) === 2, color: '#00b7ff', name: "A plane's outline, no crease" },
+  { bits: 3, test: (k) => (k & 3) === 3, color: '#ffe100', name: "Both: a crease on a plane's outline" },
+  { bits: 4, test: (k) => (k & 4) !== 0 && (k & 3) === 0, color: '#ff8c00', name: 'Open: one facet alone (the mesh ends)' },
+];
+// the edges' widths (pixels): each drawn bold in its colour over a dark halo, so it stands out on any facet's colour
+const EDGE_WIDTH = 3.5, EDGE_HALO = 7;
+// segments `pos` (six numbers each), coloured `col` (one colour: a THREE.Color; else six numbers a segment), `width`
+// pixels wide, drawn after the mesh
+function wideSegments(pos, col, width, order) {
+  const geo = new LineSegmentsGeometry().setPositions(pos);
+  if (!(col instanceof THREE.Color)) geo.setColors(col);
+  const mat = new LineMaterial({ linewidth: width, vertexColors: !(col instanceof THREE.Color), color: col instanceof THREE.Color ? col : 0xffffff, worldUnits: false });
+  mat.resolution.set(view.clientWidth, view.clientHeight);
+  // a halo (one colour, drawn first) writes no depth: the coloured lines drawn after it are never hidden by it
+  if (col instanceof THREE.Color) mat.depthWrite = false;
+  wideLines.add(mat);
+  const lines = new LineSegments2(geo, mat);
+  lines.raycast = () => {};
+  lines.renderOrder = order;
+  lines.userData.wide = mat;
+  return lines;
+}
+// the edge detection's arguments, from the bar: the point tolerance (0: the bends'), with the planes, the crease angle
+function edgeArgs() {
+  const v = parseFloat($('tol').value), tol = Number.isFinite(v) && v > 0 ? v : 0;
+  const a = parseFloat($('labAngle').value), minAngle = Number.isFinite(a) && a > 0 ? a : 30;
+  return { tol, withPlanes: $('labWithPlanes').checked, minAngle };
+}
+$('labEdges').addEventListener('click', async () => {
+  if (!S.bytes) return;
+  if (/\.ctm$/i.test(S.file.name)) { labStatus('Edges (ED): an STL only for now (an OpenCTM file has no preview to draw on).', 'error'); return; }
+  const { tol, withPlanes, minAngle } = edgeArgs();
+  $('labEdges').disabled = true;
+  labStatus(`Detecting edges (ED)${withPlanes ? ', the planes (PD) first' : ''} on ${S.file.name}…`, 'busy');
+  let out;
+  try { out = await labRun('edges', { tol, withPlanes, minAngle }); } catch (err) { out = { error: err.message ?? String(err) }; }
+  $('labEdges').disabled = false;
+  if (out.error) { labStatus(`Edges (ED) failed: ${out.error}`, 'error'); return; }
+  showEdges(out.edges, withPlanes ? new Uint32Array(out.owner) : null, out.info, out.secs);
+});
+// the edges (28 bytes each: their ends, six f32, then what they are) as wide segments: their ends, and a colour each by
+// its kind; with the count of each kind
+function edgeSegments(buffer) {
+  const dv = new DataView(buffer), n = buffer.byteLength / 28;
+  const pos = new Float32Array(n * 6), col = new Float32Array(n * 6), c = new THREE.Color(), counts = EDGE_KINDS.map(() => 0);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < 6; j++) pos[i * 6 + j] = dv.getFloat32(i * 28 + j * 4, true);
+    const at = Math.max(0, EDGE_KINDS.findIndex((k) => k.test(dv.getUint32(i * 28 + 24, true))));
+    counts[at]++;
+    c.set(EDGE_KINDS[at].color);
+    col.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6);
+  }
+  return { pos, col, counts };
+}
+function showEdges(buffer, owner, info, secs) {
+  if (!labMesh(owner, 'Edges (ED)')) return;
+  lab.view = 'edges';
+  // each edge's ends and its colour by what it is
+  const { pos, col, counts } = edgeSegments(buffer);
+  // the halo first, then the colours over it
+  labRoot.add(wideSegments(pos, new THREE.Color(0x111114), EDGE_HALO, 1));
+  labRoot.add(wideSegments(pos, col, EDGE_WIDTH, 2));
+  const p = info.planes;
+  const key = EDGE_KINDS.map((k, i) => `${swatch(k.color)}<span>${k.name}</span><span>${counts[i]}</span>`).join('');
+  labPanel('Edges (ED)', `<div class="small">${info.edges} edges of ${info.triangles} facets: every edge whose facets turn apart by ${info.minAngle}° or more,
+    every open edge${p ? `, and the outlines of ${p.planes} planes (PD, point tolerance ${Number(p.tol).toPrecision(3)} mm, ${p.tolGiven ? 'as given' : p.fromBends ? "the bends'" : 'the default'})` : ' (no planes: tick “with planes” for their outlines)'}.
+    Detection ${info.seconds == null ? '' : info.seconds.toFixed(2) + ' s'}${p?.seconds != null ? `, the planes ${p.seconds.toFixed(2)} s` : ''}; ${secs.toFixed(2)} s in all.</div>
+    <div class="key">${key}</div>${p ? '<div class="small" style="margin-top:6px">The facets coloured by their plane; on none, grey.</div>' : ''}`);
+  labStatus(`Edges (ED): ${info.edges} edges (${info.creases} creases${p ? `, ${info.outlines} on planes' outlines` : ''}, ${info.open} open), in ${secs.toFixed(2)} s.`);
+}
 
 // started: the status says so (until now it read "Starting…", from the page)
 status('Ready: open an STL or OpenCTM file.');

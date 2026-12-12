@@ -16,12 +16,17 @@ modules = {
     'three/addons/loaders/GLTFLoader.js': three / 'examples' / 'jsm' / 'loaders' / 'GLTFLoader.js',
     'three/addons/loaders/STLLoader.js': three / 'examples' / 'jsm' / 'loaders' / 'STLLoader.js',
     'three/addons/utils/BufferGeometryUtils.js': three / 'examples' / 'jsm' / 'utils' / 'BufferGeometryUtils.js',
+    'three/addons/lines/LineSegments2.js': three / 'examples' / 'jsm' / 'lines' / 'LineSegments2.js',
+    'three/addons/lines/LineSegmentsGeometry.js': three / 'examples' / 'jsm' / 'lines' / 'LineSegmentsGeometry.js',
+    'three/addons/lines/LineMaterial.js': three / 'examples' / 'jsm' / 'lines' / 'LineMaterial.js',
 }
 sources = {}
 for name, path in modules.items():
     text = path.read_text(encoding='utf-8')
     # a relative import cannot resolve from a Blob URL: by the name it is mapped as instead
     text = text.replace("'../utils/BufferGeometryUtils.js'", "'three/addons/utils/BufferGeometryUtils.js'")
+    for line in ('LineSegments2', 'LineSegmentsGeometry', 'LineMaterial'):
+        text = text.replace(f"'../lines/{line}.js'", f"'three/addons/lines/{line}.js'").replace(f"'./{line}.js'", f"'three/addons/lines/{line}.js'")
     sources[name] = text
 
 page = (web / 'index.html').read_text(encoding='utf-8')

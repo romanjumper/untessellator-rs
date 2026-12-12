@@ -20,7 +20,7 @@ else
 fi
 # three.js, once, beside the page (it needs no CDN when served)
 three="https://cdn.jsdelivr.net/npm/three@0.160.0"
-for f in build/three.module.js examples/jsm/controls/OrbitControls.js examples/jsm/loaders/GLTFLoader.js examples/jsm/loaders/STLLoader.js examples/jsm/utils/BufferGeometryUtils.js; do
+for f in build/three.module.js examples/jsm/controls/OrbitControls.js examples/jsm/loaders/GLTFLoader.js examples/jsm/loaders/STLLoader.js examples/jsm/utils/BufferGeometryUtils.js examples/jsm/lines/LineSegments2.js examples/jsm/lines/LineSegmentsGeometry.js examples/jsm/lines/LineMaterial.js; do
   out="$here/vendor/three/$f"
   if [ ! -s "$out" ]; then
     mkdir -p "$(dirname "$out")"

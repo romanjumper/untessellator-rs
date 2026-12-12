@@ -240,10 +240,16 @@ pub fn exact_key(p: V3) -> [u64; 3] {
     [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()]
 }
 
-/// Facets across each edge, with the dihedral angle: corners welded to 1e-6 of the diagonal, and edges with more than
-/// two facets paired by their angular order round the edge (each facet to its neighbour in the same solid).
-/// Stopped by `watch`, its lists may be short: the caller checks the watch.
-fn build_adjacency(mesh: &Mesh, watch: &Watch) -> Vec<Vec<Edge>> {
+/// Each facet's corners as welded vertices (corners within 1e-6 of the diagonal are one), and the vertices: three ids
+/// per facet (a degenerate facet's all its first), and each vertex's position (the first corner welded to it).
+/// Stopped by `watch`, the ids may be short of the end: the caller checks the watch.
+pub fn welded(mesh: &Mesh, watch: &Watch) -> (Vec<u32>, Vec<V3>) {
+    let (idx, verts, _held) = welded_held(mesh, watch);
+    (idx, verts)
+}
+
+/// [`welded`], with the ledger's charge for them, held while the caller keeps it.
+fn welded_held<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>) -> (Vec<u32>, Vec<V3>, super::watch::Charge<'w, 'a>) {
     let n = mesh.count;
     let quant = if mesh.diagonal > 0.0 && mesh.diagonal.is_finite() { 1e6 / mesh.diagonal } else { 1e4 };
     let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
@@ -267,6 +273,16 @@ fn build_adjacency(mesh: &Mesh, watch: &Watch) -> Vec<Vec<Edge>> {
             idx[t * 3 + 2] = idx[t * 3];
         }
     }
+    (idx, verts, held)
+}
+
+/// Facets across each edge, with the dihedral angle: corners welded to 1e-6 of the diagonal, and edges with more than
+/// two facets paired by their angular order round the edge (each facet to its neighbour in the same solid).
+/// Stopped by `watch`, its lists may be short: the caller checks the watch.
+fn build_adjacency(mesh: &Mesh, watch: &Watch) -> Vec<Vec<Edge>> {
+    let n = mesh.count;
+    // the vertices' charge held while their edges are paired
+    let (idx, verts, _held) = welded_held(mesh, watch);
     let across = pair_edges(&idx, &verts, watch);
     let mut adjacency = vec![Vec::new(); n];
     // stopped: across may be short

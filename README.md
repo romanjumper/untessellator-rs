@@ -212,21 +212,23 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 In `crates/untessellator-core/src/` unless said:
 
 A file may have a shortcut name, in bold after it, to refer to it by (in issues, commits, conversation):
-**PD** is `similarity/plane_detection.rs`, the plane detection.
+**PD** is `plane_detection.rs`, the plane detection; **ED** is `edge_detection.rs`, the edge detection.
 
 | Rust | From (Untessellator `js/`) |
 |---|---|
 | `stl.rs` (untessellator-export): binary and ASCII STL loading | |
 | `geom.rs`: vectors, small linear solves, a direction square to another | `meshCore.js`, `gaussMap.js` |
-| `mesh.rs`: welding, edge pairing, dihedral adjacency, facet curvature, the tolerance | `meshCore.js`, `bodies.js` (`pairEdges`), `curvature.js` |
+| `mesh.rs`: welding (`welded`), edge pairing, dihedral adjacency, facet curvature, the tolerance | `meshCore.js`, `bodies.js` (`pairEdges`), `curvature.js` |
 | `surface.rs`: the analytic surfaces: distance, normal, type | `regionGrow.js` (`surfaceEval`) |
 | `fit.rs`: the five fitters, Levenberg–Marquardt refinement with Cauchy weights, start selection, the simplest-first classifier, a cache of fits by facet set | `gaussMap.js` |
 | `grow.rs`: crease barriers, low-poly tolerances | `regionGrow.js` (`paintFrom`) |
 | `measurements.rs`: corner levels, group verdicts, facet angles and distances, outlines (perimeter, turning) | `studio/studio.js` |
 | `sketch.rs`: the first pass: scaffold face planes and their outlines, axes, the sections (profiles and the rings where they turn), scaffold loop planes, fillet strips, scaffold plane trees | (not in the studio) |
 | `pipeline.rs`: the flow from a mesh to its measured painting, every step in order (`untessellate`): the tolerances, the tolerance game, the solid check, the regions (the painter's stages, numbered on in `painting.rs`), the painting, the measurement; each step told to the watch with what it did, timed by the caller's clock (`Watch::with_clock`) | (not in the studio) |
+| `plane_detection.rs` (**PD**): the planes among a region's facets, found by the facets alone (the first stage's first part, 4.4.1) | (not in the studio) |
+| `edge_detection.rs` (**ED**): the edges where the surface creases (facets turning apart by 30 degrees or more), where the mesh ends, and (given PD's planes) every plane's outline; experimental: only the web page's experimental bar uses it | (not in the studio) |
 | `painting.rs`: the regions, the painter; `paint.rs`: the painting's types | (not in the studio) |
-| `similarity/`: the likeness first stage: `similarity.rs` how alike two facets side by side are, `plane_detection.rs` (**PD**) the planes among a region's facets, found by the facets alone, `pocket.rs` the fills of alike facets on the rest, `examples.rs` its test patches | (not in the studio; the viewer's Similar game) |
+| `similarity/`: the likeness first stage: `similarity.rs` how alike two facets side by side are, `pocket.rs` the fills of alike facets on the rest, `examples.rs` its test patches | (not in the studio; the viewer's Similar game) |
 | `scaffold.rs`: the facet tests, and the construction geometry and regions the viewer draws; `scaffold_viewer.rs` (untessellator-export) draws them | (not in the studio) |
 | `on_surface.rs`: a pointer to `measurements.rs` | (not in the studio) |
 | `freeform.rs`: B-spline forms (extrusion, ruled, patch) as a library, used by nothing yet | (not in the studio) |
