@@ -65,7 +65,8 @@ export async function start(ctx) {
   let rec = null; // { ev (decoded), lists (Uint32Array), strings, loaded }
   async function load(to) {
     labStatus(`Debugger: recording the decisions up to ${to.toLocaleString()} of ${count.toLocaleString()}…`, 'busy');
-    const out = await labRun('steps', { tol, face, from: 0, to, sample: 1e12 });
+    let out;
+    try { out = await labRun('steps', { tol, face, from: 0, to, sample: 1e12 }); } catch (err) { out = { error: err.message ?? String(err) }; }
     if (out.error) { labStatus(`Debugger failed: ${out.error}`, 'error'); return false; }
     rec = { ev: decode(out.steps).filter((e) => e.seq < to), lists: new Uint32Array(out.lists), strings: out.info.strings, loaded: Math.min(to, count), truncated: out.info.truncated };
     keys.length = 0;
@@ -539,7 +540,7 @@ export async function start(ctx) {
   let down = null;
   const onDown = (e) => { down = [e.clientX, e.clientY]; };
   const onUp = (e) => {
-    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+    if (!rec || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
     const r = renderer.domElement.getBoundingClientRect();
     ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(ptr, camera);
@@ -918,9 +919,11 @@ export async function start(ctx) {
     lab.cloudsShown = null;
     faceGeo?.dispose();
   };
-  // the whole painting recorded (as far as it may be), the timeline at its end
-  if (!(await load(count))) return;
+  // the whole painting recorded (as far as it may be), the timeline at its end; too much for the module at once, the
+  // first CHUNK decisions (the rest loaded as the playing reaches them); none, the debugger closed
+  if (!(await load(count)) && !(count > CHUNK && (await load(CHUNK)))) { lab.cleanup?.(); return; }
   goTo(rec.ev.length);
+  if (rec.loaded < count) labStatus(`Debugger: the whole painting was too much to record at once: the first ${rec.ev.length.toLocaleString()} decisions loaded of ${count.toLocaleString()}, the rest as the playing reaches them.`);
 
   // the 40-byte records (web/wasm/src/debug.rs), decoded
   function decode(buffer) {
