@@ -39,10 +39,32 @@ async function paintWith(module, bytes, tol, face, told = () => {}) {
   return { glb: glb.buffer, report, info, secs };
 }
 
+// experimental: the plane detection alone (PD) on an instance of `module`: { owner (each facet's plane, a Uint32Array's
+// buffer; 0xffffffff none), info, secs } or { error }
+async function planesWith(module, bytes, tol) {
+  let w = null;
+  const env = { now: () => performance.now() / 1000, tell: () => {} };
+  w = (await WebAssembly.instantiate(module, { env })).exports;
+  const at = w.input(bytes.length);
+  new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+  const t0 = performance.now();
+  const failed = w.planes(tol);
+  const secs = (performance.now() - t0) / 1000;
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the plane detection failed' };
+  return { owner: take(w.planes_ptr(), w.planes_len()).buffer, info, secs };
+}
+
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
   self.onmessage = async (e) => {
-    const { bytes, tol, face, module } = e.data;
+    const { bytes, tol, face, module, kind } = e.data;
     try {
+      if (kind === 'planes') {
+        const out = await planesWith(await moduleOf(module), bytes, tol);
+        self.postMessage(out, out.owner ? [out.owner] : []);
+        return;
+      }
       const out = await paintWith(await moduleOf(module), bytes, tol, face, (event) => self.postMessage({ event }));
       self.postMessage(out, out.glb ? [out.glb] : []);
     } catch (err) {
@@ -53,4 +75,5 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
 } else {
   // on the page's own thread (no worker could start): the same painting, called directly
   self.untessellatorPaint = paintWith;
+  self.untessellatorPlanes = planesWith;
 }

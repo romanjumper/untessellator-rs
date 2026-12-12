@@ -6,6 +6,10 @@
 //! reads none of its own). While it runs, the page is told what it is doing (the import `env.tell(ptr, len)`: a JSON
 //! event in the module's memory): each step as it begins and ends, the notes, and how far the painting is.
 //!
+//! Experimental: `planes(tol)` runs the plane detection alone (PD: untessellator_core::plane_detection) on the
+//! input, as the CI's plane check does: at the tolerance given, else the bends'. Its outputs: `planes_ptr`/
+//! `planes_len` (each facet's plane, a little-endian u32; u32::MAX for none) and the info (JSON).
+//!
 //! Exported by name, with plain numbers only, so no glue is needed: the page asks for an input buffer
 //! (`input(len)`: where to write the file's bytes in the module's memory), writes the file there, calls
 //! `paint(tol, face)`, then reads each output by its pointer and length (`glb_ptr`/`glb_len`, `report_ptr`/
@@ -15,7 +19,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::pipeline::{self, Options, Untessellated};
 use untessellator_core::watch::{Progress, Watch};
-use untessellator_core::{mesh::Mesh, painting, scaffold::Trace};
+use untessellator_core::{bends, mesh::Mesh, painting, plane_detection, scaffold::Trace, similarity};
 use untessellator_export::{ctm, report, stl};
 
 /// The buffers the page reads and writes.
@@ -24,9 +28,10 @@ struct State {
     glb: Vec<u8>,
     report: Vec<u8>,
     info: Vec<u8>,
+    planes: Vec<u8>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { input: Vec::new(), glb: Vec::new(), report: Vec::new(), info: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State { input: Vec::new(), glb: Vec::new(), report: Vec::new(), info: Vec::new(), planes: Vec::new() });
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -67,6 +72,29 @@ pub extern "C" fn paint(tol: f64, face: f64) -> u32 {
     }
 }
 
+/// Experimental: the plane detection alone on the input (`tol` the point tolerance, mm; 0 or less: the bends'). 0 when
+/// detected (planes and info set), 1 on an error (info: {"error": ...}).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn planes(tol: f64) -> u32 {
+    let given = (tol.is_finite() && tol > 0.0).then_some(tol);
+    let data = std::mem::take(&mut state().input);
+    let out = detect_planes(&data, given, Some(&page_clock));
+    let mut st = state();
+    match out {
+        Ok((owner, info)) => {
+            st.planes = owner.iter().flat_map(|o| o.to_le_bytes()).collect();
+            st.info = info.into_bytes();
+            0
+        }
+        Err(e) => {
+            st.planes = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
+            1
+        }
+    }
+}
+
 macro_rules! getters {
     ($($ptr:ident, $len:ident, $field:ident;)*) => {$(
         #[doc = concat!("The address of the last painting's ", stringify!($field), ".")]
@@ -87,6 +115,66 @@ getters! {
     glb_ptr, glb_len, glb;
     report_ptr, report_len, report;
     info_ptr, info_len, info;
+    planes_ptr, planes_len, planes;
+}
+
+/// The plane detection alone (PD) on the file's bytes, on every facet but the degenerate, at the tolerance given (mm),
+/// else the one read from the mesh's bends (no tolerance game: it paints): each facet's plane (u32::MAX: none), and
+/// the info (JSON: the tolerance, the planes found, the facets they hold, the seconds by `clock`, each plane's facets
+/// and normal, the largest first).
+pub fn detect_planes(data: &[u8], tol: Option<f64>, clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<(Vec<u32>, String), String> {
+    let positions = if ctm::is_ctm(data) { ctm::parse(data)? } else { stl::parse(data)? };
+    if positions.is_empty() {
+        return Err("no facets in the file".into());
+    }
+    let watch = Watch::none();
+    let mut mesh = Mesh::new_watched(positions, &watch).map_err(|e| e.to_string())?;
+    let started = clock.map(|c| c());
+    let mut from_bends = false;
+    match tol {
+        Some(t) => mesh.set_tolerance(t)?,
+        None => {
+            if let (_, Some((point, _))) = bends::auto_tolerances(&mesh, &watch).map_err(|e| e.to_string())? {
+                mesh.set_tolerance(point)?;
+                from_bends = true;
+            }
+        }
+    }
+    let read = clock.zip(started).map(|(c, t0)| c() - t0);
+    let free: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
+    let t1 = clock.map(|c| c());
+    let mut found = plane_detection::planes(&mesh, &free, &similarity::Settings::default(), &watch).map_err(|e| e.to_string())?;
+    let detection = clock.zip(t1).map(|(c, t0)| c() - t0);
+    found.sort_by_key(|p| std::cmp::Reverse(p.facets.len()));
+    let mut owner = vec![u32::MAX; mesh.count];
+    for (i, p) in found.iter().enumerate() {
+        for &f in &p.facets {
+            if let Some(o) = owner.get_mut(f) {
+                *o = u32::try_from(i).unwrap_or(u32::MAX);
+            }
+        }
+    }
+    let num = |x: Option<f64>| x.filter(|v| v.is_finite()).map_or("null".to_string(), |v| format!("{v:e}"));
+    let held: usize = found.iter().map(|p| p.facets.len()).sum();
+    let list: Vec<String> = found
+        .iter()
+        .map(|p| {
+            format!("{{\"facets\":{},\"normal\":[{},{},{}]}}", p.facets.len(), num(Some(p.normal[0])), num(Some(p.normal[1])), num(Some(p.normal[2])))
+        })
+        .collect();
+    let info = format!(
+        "{{\"triangles\":{},\"tol\":{},\"tolRel\":{},\"tolGiven\":{},\"fromBends\":{from_bends},\"planes\":{},\"held\":{held},\"free\":{},\"tolSeconds\":{},\"seconds\":{},\"list\":[{}]}}",
+        mesh.count,
+        num(Some(mesh.exact())),
+        num(Some(mesh.on_rel)),
+        tol.is_some(),
+        found.len(),
+        free.len(),
+        num(read),
+        num(detection),
+        list.join(",")
+    );
+    Ok((owner, info))
 }
 
 /// The page's clock: `env.now`, seconds from any start (the worker gives performance.now() / 1000).
@@ -226,6 +314,15 @@ mod tests {
         let events = events.into_inner().unwrap();
         assert!(events.first().is_some_and(|e| e.starts_with("{\"t\":\"begun\",\"n\":\"1\"")));
         assert!(events.last().is_some_and(|e| e.starts_with("{\"t\":\"step\",\"n\":\"6\"")));
+    }
+
+    #[test]
+    fn finds_the_sample_brackets_planes() {
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let (owner, info) = super::detect_planes(data, None, None).expect("detected");
+        let planes = owner.iter().filter(|&&o| o != u32::MAX).map(|&o| o as usize).max().map_or(0, |m| m + 1);
+        assert!(planes > 0, "{info}");
+        assert!(info.contains(&format!("\"planes\":{planes},")), "{info}");
     }
 
     #[test]

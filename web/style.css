@@ -1,13 +1,15 @@
 :root { color-scheme: light; --bg: #eceaf0; --panel: #ffffff; --float: rgba(255, 255, 255, .94); --text: #222; --muted: #6b6b75; --faint: #888;
   --soft: #555; --line: #dcdae2; --line-hover: #b9b6c4; --hover: #f1f0f5; --on: #e3ebfb; --hi: #2f6fe0; --track: #e4e4ea; --error: #c0392b;
-  --shadow: rgba(30, 20, 60, .08); --field: #ffffff; --top: 46px; }
+  --shadow: rgba(30, 20, 60, .08); --field: #ffffff; --top: 46px; --lab: #b0600f; --lab-bg: #fdf3e4; }
 /* the dark theme: chosen with the button on the bar (remembered), else the system's */
 :root[data-theme="dark"] { color-scheme: dark; --bg: #1b1b21; --panel: #24242c; --float: rgba(36, 36, 44, .94); --text: #e6e4ec; --muted: #a09fab;
   --faint: #8d8c98; --soft: #c2c0cc; --line: #3a3944; --line-hover: #55535f; --hover: #30303a; --on: #2c3a57; --hi: #4f8cf0; --track: #3a3944;
-  --error: #ff7b6b; --shadow: rgba(0, 0, 0, .35); --field: #1d1d24; }
+  --error: #ff7b6b; --shadow: rgba(0, 0, 0, .35); --field: #1d1d24; --lab: #f0a64a; --lab-bg: #2e281f; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; font: 13px/1.45 system-ui, sans-serif; color: var(--text); background: var(--bg); overflow: hidden; }
-body { display: grid; grid-template-rows: var(--top) 1fr; }
+body { display: flex; flex-direction: column; }
+body > .top { flex: none; height: var(--top); }
+body > .stage { flex: 1; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
 /* the bar on top: the name and build, the file, the tolerances and the painting, the status */
@@ -22,6 +24,19 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .tols input { width: 74px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
 .unit { color: var(--muted); }
 #theme { padding: 4px 7px; }
+.lab-toggle { margin-left: auto; padding: 4px 7px; }
+.lab-toggle[aria-pressed="true"] { background: var(--lab-bg); border-color: var(--lab); color: var(--lab); }
+/* the experimental bar, under the top bar */
+.lab { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: var(--lab-bg); border-bottom: 1px solid var(--line); white-space: nowrap; z-index: 3; }
+.lab[hidden] { display: none; }
+.lab-tag { display: inline-flex; align-items: center; gap: 5px; color: var(--lab); font-weight: 600; font-size: 12px; margin-right: 4px; }
+.lab-tag svg { width: 15px; height: 15px; }
+#labStatus { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#labStatus.busy::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border: 2px solid var(--lab); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
+#labStatus.error { color: var(--error); }
+/* the side panel in an experiment's view: its own content only */
+.side.lab-on > :not(.side-head):not(#labPanel) { display: none; }
+#labPanel table { margin-top: 6px; }
 .iconlink { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); text-decoration: none; }
 .iconlink:hover { border-color: var(--line-hover); }
 .iconlink svg.gh { width: 16px; height: 16px; fill: currentColor; stroke: none; }
@@ -89,7 +104,7 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .live li .said { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }
 
 /* narrow windows: the buttons' words dropped, their icons kept */
-@media (max-width: 1100px) { .modebar button span, .modebar .toggle span, .top button span, .top .iconlink span { display: none; } .build { display: none; } }
+@media (max-width: 1100px) { .modebar button span, .modebar .toggle span, .top button span, .top .iconlink span, .lab button span { display: none; } .build { display: none; } }
 #theme .sun { display: none; }
 :root[data-theme="dark"] #theme .sun { display: block; }
 :root[data-theme="dark"] #theme .moon { display: none; }

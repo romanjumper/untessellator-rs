@@ -25,6 +25,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 - `index.html`, `app.js`, `style.css`: the page: a bar on top (the name and build, Open, the tolerances, Paint, the
   status, the theme), the preview below it filling the window, the view modes on a bar over it and the chosen mode's
   panel (its key, the summary, the steps) on its left; a light and a dark theme (the system's, until one is chosen).
+- Experimental features: a bar of their own under the top bar, shown with the flask button (remembered). Each shows
+  its result in a view of its own (the painting hidden, not lost) and the side panel; Clear, or any mode, goes back.
+  - **Planes (PD)**: the plane detection alone (`plane_detection.rs`), no painting, as the CI's plane check runs it:
+    at the point tolerance given, else the bends'. Each plane found its own colour, the facets on none grey; the
+    panel lists the planes, largest first, with their normals and facets, and the time. The module's `planes(tol)`
+    (each facet's plane in `planes_ptr`/`planes_len`, a u32 each). An STL only for now.
 
 The painting runs on one thread (WebAssembly here has none of the CLI's pool), so it takes longer than the CLI's.
 

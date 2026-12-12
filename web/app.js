@@ -210,6 +210,7 @@ async function open(file) {
   $('fileName').title = file.name;
   $('hint').hidden = true;
   $('paint').disabled = false;
+  labOpened();
   $('used').textContent = ''; $('summary').innerHTML = ''; $('picked').innerHTML = '';
   setModes(false);
   clearRoot();
@@ -446,7 +447,7 @@ function addEdges() {
   }
   for (const m of root.children) if (m.isMesh) { m.material.polygonOffset = true; m.material.polygonOffsetFactor = 1; m.material.polygonOffsetUnits = 1; }
 }
-$('edges').addEventListener('change', (e) => { for (const o of root.children) if (o.userData.edges) o.visible = e.target.checked; });
+$('edges').addEventListener('change', (e) => { for (const o of [...root.children, ...labRoot.children]) if (o.userData.edges) o.visible = e.target.checked; });
 
 // ── the views ───────────────────────────────────────────────────────────────
 function setModes(painted) {
@@ -461,6 +462,8 @@ function sidePanel(shown) {
   $('sideToggle').setAttribute('aria-pressed', String(shown));
 }
 for (const b of modeButtons) b.addEventListener('click', () => {
+  // out of an experiment's view first: back to the mode's
+  if (lab.view) { labClear(); sidePanel(true); setMode(b.dataset.mode); return; }
   if (b.dataset.mode === S.mode) { sidePanel($('side').hidden); return; }
   sidePanel(true);
   setMode(b.dataset.mode);
@@ -582,6 +585,112 @@ async function showBuild() {
   el.title = `version ${b.version || '?'}${b.tag ? `, release ${b.tag}` : ', no release tag'}\ncommit ${b.commit || '?'}${b.dirty ? ' (with uncommitted changes)' : ''}, ${b.date || '?'}\nbuilt ${b.built || '?'}`;
 }
 showBuild();
+
+// ── experimental features (the bar under the top bar) ──────────────────────
+// shown with the flask button, remembered; each experiment shows its result in a view of its own (the painting
+// hidden, not lost) and its side panel; Clear, or any mode, goes back
+const lab = { view: null, worker: null };
+const labRoot = new THREE.Group();
+scene.add(labRoot);
+function labShown(on) {
+  $('lab').hidden = !on;
+  $('labToggle').setAttribute('aria-pressed', String(on));
+  try { localStorage.setItem('untessellator-lab', on ? '1' : ''); } catch { /* not remembered */ }
+}
+try { labShown(!!localStorage.getItem('untessellator-lab')); } catch { labShown(false); }
+$('labToggle').addEventListener('click', () => labShown($('lab').hidden));
+function labStatus(text, kind = '') { const el = $('labStatus'); el.textContent = text; el.className = 'small ' + kind; }
+function labStop() { lab.worker?.terminate(); lab.worker = null; }
+function labClear() {
+  labStop();
+  labRoot.traverse((o) => { o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
+  labRoot.clear();
+  root.visible = true;
+  lab.view = null;
+  $('labClear').disabled = true;
+  $('side').classList.remove('lab-on');
+  $('labPanel').hidden = true;
+  setMode(S.mode);
+}
+// a new file: no experiment's view left from the last
+function labOpened() {
+  if (lab.view) labClear();
+  labStop();
+  $('labPlanes').disabled = false;
+  labStatus('');
+}
+// runs `kind` in a worker (the page's own thread when none can start): its answer
+async function labRun(kind, tol) {
+  const module = await wasmModule();
+  const here = async () => {
+    if (!self.untessellatorPlanes) { if (!ONE) throw new Error('no worker could start'); (0, eval)(ONE.worker); }
+    return self.untessellatorPlanes(module, S.bytes.slice(), tol);
+  };
+  let worker;
+  try { worker = newWorker(); } catch { return here(); }
+  lab.worker = worker;
+  return new Promise((done, fail) => {
+    worker.onmessage = (e) => { if (lab.worker === worker) labStop(); done(e.data); };
+    worker.onerror = (e) => { e.preventDefault?.(); labStop(); here().then(done, fail); };
+    worker.postMessage({ kind, bytes: S.bytes.slice(), tol, module });
+  });
+}
+
+// Planes (PD): the plane detection alone, each plane found its own colour, the facets on none grey
+$('labPlanes').addEventListener('click', async () => {
+  if (!S.bytes) return;
+  if (/\.ctm$/i.test(S.file.name)) { labStatus('Planes (PD): an STL only for now (an OpenCTM file has no preview to colour).', 'error'); return; }
+  const v = parseFloat($('tol').value), tol = Number.isFinite(v) && v > 0 ? v : 0;
+  $('labPlanes').disabled = true;
+  labStatus(`Detecting planes (PD) on ${S.file.name}…`, 'busy');
+  let out;
+  try { out = await labRun('planes', tol); } catch (err) { out = { error: err.message ?? String(err) }; }
+  $('labPlanes').disabled = false;
+  if (out.error) { labStatus(`Planes (PD) failed: ${out.error}`, 'error'); return; }
+  showPlanes(new Uint32Array(out.owner), out.info, out.secs);
+});
+// a colour for plane `i`: hues apart by the golden angle
+const planeColor = (i) => new THREE.Color().setHSL((i * 0.618033988749895) % 1, 0.62, 0.55, THREE.SRGBColorSpace);
+function showPlanes(owner, info, secs) {
+  const geo = new STLLoader().parse(S.bytes.buffer.slice(0));
+  const n = geo.getAttribute('position').count / 3;
+  if (n !== owner.length) { labStatus(`Planes (PD): the preview has ${n} facets, the detection ${owner.length}: not shown.`, 'error'); return; }
+  const none = PREVIEW.clone();
+  const colors = new Float32Array(n * 9), c = new THREE.Color();
+  for (let f = 0; f < n; f++) {
+    c.copy(owner[f] === 0xffffffff ? none : planeColor(owner[f]));
+    for (let k = 0; k < 3; k++) colors.set([c.r, c.g, c.b], f * 9 + k * 3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  if (lab.view) labClear();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, roughness: 0.7 }));
+  labRoot.add(mesh);
+  const lines = new THREE.LineSegments(new THREE.WireframeGeometry(geo), new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
+  lines.raycast = () => {}; lines.userData.edges = true; lines.visible = $('edges').checked;
+  mesh.material.polygonOffset = true; mesh.material.polygonOffsetFactor = 1; mesh.material.polygonOffsetUnits = 1;
+  labRoot.add(lines);
+  if (!root.children.length) frame(labRoot);
+  root.visible = false;
+  lab.view = 'planes';
+  $('labClear').disabled = false;
+  for (const b of modeButtons) b.setAttribute('aria-pressed', 'false');
+  // the side panel: what was found, the largest planes first
+  const pct = (a, b) => `${(100 * a / Math.max(1, b)).toFixed(1)}%`;
+  const num = (x) => (x == null ? '–' : Number(x).toPrecision(3));
+  const sw = (col) => `<span class="sw" style="background:#${col.getHexString(THREE.SRGBColorSpace)}"></span>`;
+  const top = info.list.slice(0, 15).map((p, i) => `${sw(planeColor(i))}<span>plane ${i + 1} <span class="small">(${p.normal.map((x) => x.toFixed(2)).join(', ')})</span></span><span>${p.facets}</span>`).join('');
+  $('labPanel').innerHTML = `<div class="small">${info.planes} planes holding ${info.held} of ${info.free} facets (${pct(info.held, info.free)}); the rest grey.
+    Point tolerance ${num(info.tol)} mm (${num(info.tolRel)} of the diagonal, ${info.tolGiven ? 'as given' : info.fromBends ? "the bends'" : 'the default'}).
+    Detection ${info.seconds == null ? '' : info.seconds.toFixed(2) + ' s'}${info.tolSeconds ? `, the tolerance ${info.tolSeconds.toFixed(2)} s` : ''}; ${secs.toFixed(2)} s in all.</div>
+    <div class="key">${top}</div>${info.list.length > 15 ? `<div class="small">and ${info.list.length - 15} more</div>` : ''}
+    <div class="small" style="margin-top:8px">Experimental. Clear, or any view above, goes back.</div>`;
+  $('labPanel').hidden = false;
+  $('side').classList.add('lab-on');
+  $('side-title').textContent = 'Planes (PD)';
+  sidePanel(true);
+  labStatus(`Planes (PD): ${info.planes} planes, ${pct(info.held, info.free)} of the facets, in ${secs.toFixed(2)} s.`);
+}
+$('labClear').addEventListener('click', labClear);
 
 // started: the status says so (until now it read "Starting…", from the page)
 status('Ready: open an STL or OpenCTM file.');
