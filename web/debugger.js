@@ -14,7 +14,7 @@ const KEY = 1000; // events between snapshots
 const CHUNK = 400000; // events recorded at a time past the last loaded
 
 export async function start(ctx) {
-  const { THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, planeColor, PREVIEW, lab } = ctx;
+  const { THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab } = ctx;
   const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
   const tol = num('tol'), face = num('face');
 
@@ -347,14 +347,15 @@ export async function start(ctx) {
   // each, by depth); the attempts (a bar each, from start to end: a merge tried, a simpler kind, a refit, an exploring
   // fit; green done, red not); every fit of a region's facets as a kind (a bar each, by kind; pale when none came
   // out); the fill's decisions and exploring's (a mark each, zoomed in far enough); what is loaded in full. The wheel
-  // zooms round the pointer, a drag pans, a double click shows it all. The pointer names what is under it: a mark, a
+  // zooms round the pointer, a drag pans, a double click on a decision or a bar turns the view onto its facets (the
+  // camera looking at them face on, near). The pointer names what is under it: a mark, a
   // bar, or a stretch with nothing recorded (how long, between which decisions, inside which stage); a click
   // selects it. ← → step, + − zoom, 0 all, when the timeline has the focus.
   const bar = document.createElement('div');
   bar.className = 'dbg-bar';
   bar.innerHTML = `<canvas tabindex="0"></canvas><div class="dbg-axis">
     <label><input type="checkbox" id="dbgByTime" checked> by time</label>
-    <button id="dbgZoomOut" title="Zoom out (−)">−</button><button id="dbgZoomIn" title="Zoom in round the decision selected (+)">+</button><button id="dbgZoomAll" title="All of it (0, or a double click)">all</button>
+    <button id="dbgZoomOut" title="Zoom out (−)">−</button><button id="dbgZoomIn" title="Zoom in round the decision selected (+)">+</button><button id="dbgZoomAll" title="All of it (0)">all</button>
     <span id="dbgSpan" class="small"></span><span id="dbgHover" class="small dbg-hover"></span></div>`;
   ctx.stage.appendChild(bar);
   const cv = bar.querySelector('canvas');
@@ -591,7 +592,75 @@ export async function start(ctx) {
     }
     await selectSeq(Math.round(seqAt(uOfX(x, cv.width))));
   });
-  cv.addEventListener('dblclick', () => { v0 = 0; v1 = 1; drawTimeline(); });
+  // a decision or a bar double clicked: selected, and the view turned onto the facets it is about
+  cv.addEventListener('dblclick', async (ev) => {
+    const [x, y] = xyAt(ev);
+    const hit = at_(x, y, cv.width, cv.height);
+    if (!hit?.e) return;
+    await selectSeq(hit.e.seq);
+    // a fit: the attempt round it (its regions), else the region explored
+    let e = cur();
+    if (e && e.code === C.fitted) e = attempts.find((q) => { const [a, b] = spanOf(q); const u = where(e.seq); return q.seq >= e.seq && a <= u && u <= b; }) ?? e;
+    lookAt(featureOf(e));
+  });
+
+  // ── the view onto a feature ───────────────────────────────────────────────────
+  const regionFacets = (r) => { const out = []; for (let f = 0; f < n; f++) if (st.owner[f] === r) out.push(f); return out; };
+  // the facets decision `e` is about, in the state just after it
+  function featureOf(e) {
+    if (!e) return [];
+    const explored = () => (st.explore ? [...st.explore.facets] : []);
+    switch (e.code) {
+      case C.reached: case C.not_reached: case C.explore_reached: case C.explore_refused: return [e.b, e.c].filter((f) => f < n);
+      case C.given: case C.released: case C.cloud: return [e.b];
+      case C.region_added: case C.refit: case C.cloud_set: return regionFacets(e.a);
+      case C.merged: return regionFacets(e.b);
+      case C.tried: return [...regionFacets(e.a), ...(e.b !== NONE ? regionFacets(e.b) : [])];
+      case C.set_aside: return [...list(e.b, e.c)];
+      case C.explore_begun: case C.explore_ended: { const f = explored(); return f.length ? f : [e.b]; }
+      case C.explore_joined: case C.explore_fit: case C.explore_verdict: case C.fitted: return explored();
+      default: return [];
+    }
+  }
+  // the camera turned onto `facets`: looking at their middle along their area-weighted normal (from where it looks
+  // now when they face every way: a closed region), as near as fits them in view; moved there over a moment
+  let flight = null;
+  function lookAt(facets) {
+    if (!facets.length) return;
+    const box = new THREE.Box3(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), nsum = new THREE.Vector3();
+    for (const f of facets) {
+      a.fromBufferAttribute(pos, 3 * f); b.fromBufferAttribute(pos, 3 * f + 1); c.fromBufferAttribute(pos, 3 * f + 2);
+      box.expandByPoint(a); box.expandByPoint(b); box.expandByPoint(c);
+      nsum.add(b.clone().sub(a).cross(c.clone().sub(a))); // twice the area, along the normal
+    }
+    let area2 = 0;
+    for (const f of facets) { a.fromBufferAttribute(pos, 3 * f); b.fromBufferAttribute(pos, 3 * f + 1); c.fromBufferAttribute(pos, 3 * f + 2); area2 += b.clone().sub(a).cross(c.clone().sub(a)).length(); }
+    const mid = box.getCenter(new THREE.Vector3());
+    const r = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-9);
+    const now = camera.position.clone().sub(controls.target).normalize();
+    // facing one way: along it; facing every way (a closed region, a cylinder all round): as the camera looks now
+    const dir = nsum.length() > 0.3 * area2 ? nsum.normalize() : now;
+    // straight along the up axis the orbit is at its pole: tilted a little towards where the camera looks from now
+    if (Math.abs(dir.dot(camera.up)) > 0.98) {
+      const side = now.clone().projectOnPlane(camera.up);
+      if (side.lengthSq() > 1e-12) dir.addScaledVector(side.normalize(), 0.25).normalize();
+    }
+    const dist = (1.6 * r) / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2));
+    const from = { pos: camera.position.clone(), target: controls.target.clone() };
+    const to = { pos: mid.clone().addScaledVector(dir, dist), target: mid };
+    camera.near = Math.min(camera.near, dist / 50);
+    camera.updateProjectionMatrix();
+    if (flight) cancelAnimationFrame(flight);
+    const t0 = performance.now(), T = 450;
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / T), e = k * k * (3 - 2 * k);
+      camera.position.lerpVectors(from.pos, to.pos, e);
+      controls.target.lerpVectors(from.target, to.target, e);
+      controls.update();
+      flight = k < 1 ? requestAnimationFrame(step) : null;
+    };
+    flight = requestAnimationFrame(step);
+  }
   cv.addEventListener('keydown', (ev) => {
     const k = { ArrowLeft: () => { pause(); goTo(at - 1); }, ArrowRight: () => { pause(); forward(1); }, '+': () => zoom(0.5, selectedU()), '=': () => zoom(0.5, selectedU()), '-': () => zoom(2, selectedU()), 0: () => { v0 = 0; v1 = 1; drawTimeline(); } }[ev.key];
     if (k) { ev.preventDefault(); k(); }
@@ -606,6 +675,7 @@ export async function start(ctx) {
   themed.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   lab.cleanup = () => {
     themed.disconnect();
+    if (flight) cancelAnimationFrame(flight);
     pause();
     bar.remove();
     renderer.domElement.removeEventListener('pointerdown', onDown);

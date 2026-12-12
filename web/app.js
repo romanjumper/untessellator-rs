@@ -714,7 +714,7 @@ $('labDebug').addEventListener('click', async () => {
   $('labDebug').disabled = true;
   try {
     const { start } = await import('./debugger.js');
-    await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, planeColor, PREVIEW, lab, stage: $('drop') });
+    await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, stage: $('drop') });
     lab.view = 'debug';
   } catch (err) { labStatus(`Debugger failed: ${err.message ?? err}`, 'error'); }
   $('labDebug').disabled = false;
