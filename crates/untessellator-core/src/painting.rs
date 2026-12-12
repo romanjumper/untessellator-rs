@@ -1166,6 +1166,12 @@ impl Fill {
         }
     }
 
+    /// Region `i`'s cloud now (cloud.rs): the facets of it still its own, a few spread evenly over it.
+    fn cloud(&self, i: usize) -> Vec<usize> {
+        let Some(c) = self.clouds.get(i) else { return Vec::new() };
+        c.facets.iter().copied().filter(|&t| self.owner.get(t) == Some(&i)).collect()
+    }
+
     /// Region `i`'s facets now, sorted.
     fn facets(&self, i: usize, watch: &Watch) -> Vec<usize> {
         let Some(m) = self.members.get(i) else { return Vec::new() };
@@ -1197,8 +1203,14 @@ impl Fill {
         if support.len() < CURVED_SEED || watch.stopped() {
             return;
         }
-        let Some(fit) = fit_region_as(v.surface.kind(), &support, mesh, watch) else { return };
-        if !holds_all_faces(&fit.surface, &support, mesh, v.tol, self.face_tol, watch) {
+        // fitted on its cloud, a few facets spread evenly over the whole region (where it is densely faceted, its
+        // many facets do not outweigh the rest), the surface then held to every facet: the cloud first, at a glance
+        let cloud = self.cloud(i);
+        let on = if cloud.len() >= CURVED_SEED { &cloud } else { &support };
+        let Some(fit) = fit_region_as(v.surface.kind(), on, mesh, watch) else { return };
+        if !holds_all_faces(&fit.surface, &cloud, mesh, v.tol, self.face_tol, watch)
+            || !holds_all_faces(&fit.surface, &support, mesh, v.tol, self.face_tol, watch)
+        {
             return;
         }
         self.regions[i].surface = fit.surface;
@@ -1936,14 +1948,20 @@ impl Game {
                 let reaches = |s: &Surface, set: &[usize]| {
                     watch.watched(set).all(|&t| corner_dist(t, mesh, s) <= SHORT_REACH * tol && lies_along(t, mesh, s, SHORT_REACH * tol, face_tol))
                 };
+                // each surface tried on the other's cloud first: one that misses a facet of it misses one of the whole
+                let (cloud_i, cloud_j) = (self.fill.cloud(i), self.fill.cloud(j));
+                let reaches = |s: &Surface, cloud: &[usize], set: &[usize]| reaches(s, cloud) && reaches(s, set);
                 let strips = matches!((va.surface, vb.surface), (Surface::Plane { normal: na, .. }, Surface::Plane { normal: nb, .. })
                     if dot(na, nb) >= STRIP_BEND_MAX.to_radians().cos());
-                let near = strips || reaches(&va.surface, &theirs) || reaches(&vb.surface, &mine);
+                let near = strips || reaches(&va.surface, &cloud_j, &theirs) || reaches(&vb.surface, &cloud_i, &mine);
                 // the two as one, fitted as every kind; of the fits holding every facet of both, the simplest, unless
                 // a more complex one is at least MERGE_DEVIATION_GAIN times closer (its worst corner); none: no merge
                 // this region's own surface already holding every facet of the neighbour within the mesh's tolerance
                 // (facing along): it takes them on it, not fitted again (the fill refits it as it grows)
-                if near && holds_all_faces(&va.surface, &theirs, mesh, tol, face_tol, watch) {
+                if near
+                    && holds_all_faces(&va.surface, &cloud_j, mesh, tol, face_tol, watch)
+                    && holds_all_faces(&va.surface, &theirs, mesh, tol, face_tol, watch)
+                {
                     self.fill.merge(j, i, None, &theirs, mesh, &self.bar, watch);
                     self.merged += 1;
                     mine.extend_from_slice(&theirs);
@@ -1954,7 +1972,8 @@ impl Game {
                     continue;
                 }
                 let both: Vec<usize> = if near { mine.iter().chain(&theirs).copied().collect() } else { Vec::new() };
-                let surface = if near { merged_fit(&both, mesh, face_tol, watch) } else { None };
+                let clouds: Vec<usize> = cloud_i.iter().chain(&cloud_j).copied().collect();
+                let surface = if near { merged_fit(&clouds, &both, mesh, face_tol, watch) } else { None };
                 let Some(surface) = surface else {
                     let at = self.fill.count.get(j).copied().unwrap_or(0);
                     self.unmerged.insert((i, j), (at, a));
@@ -2293,15 +2312,21 @@ fn inner_corners(kind: Kind) -> usize {
     }
 }
 
-/// Regions merged as one (Game::merge_neighbours): `tris` fitted as every kind; of the fits holding every facet within
-/// the tolerance (facing along), the simplest, unless a more complex one is at least MERGE_DEVIATION_GAIN times closer
-/// (its worst corner); none tried past one within MERGE_NOISE of the tolerance.
-fn merged_fit(tris: &[usize], mesh: &Mesh, face_tol: FaceTol, watch: &Watch) -> Option<Surface> {
+/// Regions merged as one (Game::merge_neighbours): `tris` fitted as every kind, on `clouds` (the two regions' clouds:
+/// a few facets spread evenly over each; all of `tris` when they are too few to fit); of the fits holding every facet
+/// within the tolerance (facing along), the simplest, unless a more complex one is at least MERGE_DEVIATION_GAIN times
+/// closer (its worst corner); none tried past one within MERGE_NOISE of the tolerance.
+fn merged_fit(clouds: &[usize], tris: &[usize], mesh: &Mesh, face_tol: FaceTol, watch: &Watch) -> Option<Surface> {
     let tol = mesh.exact();
+    let on = if clouds.len() >= CURVED_SEED { clouds } else { tris };
     let mut surface: Option<(Surface, f64)> = None;
     for kind in KINDS {
-        let Some(fit) = fit_region_as(kind, tris, mesh, watch) else { continue };
-        if !super::scaffold::surface_plausible(&fit.surface, mesh) || !holds_all_faces(&fit.surface, tris, mesh, tol, face_tol, watch) {
+        let Some(fit) = fit_region_as(kind, on, mesh, watch) else { continue };
+        // held to the clouds first, at a glance, then to every facet
+        if !super::scaffold::surface_plausible(&fit.surface, mesh)
+            || !holds_all_faces(&fit.surface, clouds, mesh, tol, face_tol, watch)
+            || !holds_all_faces(&fit.surface, tris, mesh, tol, face_tol, watch)
+        {
             continue;
         }
         let worst = watch.watched(tris).map(|&t| corner_dist(t, mesh, &fit.surface)).fold(0.0, f64::max);

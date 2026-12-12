@@ -1,4 +1,4 @@
-private set (small): 489 parts in 34 s (1 not annotated: their STEP is a mesh or has no faces): 37855 faces found whole of 39682 (95.4%), 373 parts painted face for face, mean clean 98.6%, typed 98.8%, 0 errors
+private set (small): 489 parts in 30 s (1 not annotated: their STEP is a mesh or has no faces): 37855 faces found whole of 39682 (95.4%), 373 parts painted face for face, mean clean 98.6%, typed 98.8%, 0 errors
 
 to review (115):
   00000648_000     clean  35.9%  whole 635/863 groups 648  doubtful 0.000%  wrong 0.000%  no surface 0.000%
@@ -71,10 +71,9 @@ to review (115):
   00000734_000     clean  99.9%  whole  33/49  groups  33  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00001142_000     clean  99.9%  whole  41/41  groups  41  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000299_004     clean  99.9%  whole 890/906 groups 914  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000526_000     clean  99.9%  whole  58/60  groups  92  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000526_000     clean  99.9%  whole  58/60  groups  98  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000683_000     clean  99.9%  whole  27/31  groups  39  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000333_000     clean  99.9%  whole  24/25  groups  24  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000343_000     clean 100.0%  whole 668/669 groups 668  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00001132_004     clean 100.0%  whole  35/35  groups  35  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000032_012     clean 100.0%  whole  49/49  groups  50  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000684_000     clean 100.0%  whole  17/17  groups  18  doubtful 0.000%  wrong 0.000%  no surface 0.000%
@@ -88,6 +87,7 @@ to review (115):
   00001063_000     clean 100.0%  whole  61/69  groups  61  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000125_000     clean 100.0%  whole  53/54  groups  53  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000445_004     clean 100.0%  whole  33/33  groups  39  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000343_000     clean 100.0%  whole 668/669 groups 668  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000142_005     clean 100.0%  whole  19/19  groups  22  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000507_004     clean 100.0%  whole 1714/1716 groups 1776  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000874_014     clean 100.0%  whole  36/36  groups  36  doubtful 0.000%  wrong 0.000%  no surface 0.000%
