@@ -211,6 +211,9 @@ distance from its group's surface is divided by the part's diagonal, so parts of
 
 In `crates/untessellator-core/src/` unless said:
 
+A file may have a shortcut name, in bold after it, to refer to it by (in issues, commits, conversation):
+**PD** is `similarity/plane_detection.rs`, the plane detection.
+
 | Rust | From (Untessellator `js/`) |
 |---|---|
 | `stl.rs` (untessellator-export): binary and ASCII STL loading | |
@@ -222,6 +225,7 @@ In `crates/untessellator-core/src/` unless said:
 | `measurements.rs`: corner levels, group verdicts, facet angles and distances, outlines (perimeter, turning) | `studio/studio.js` |
 | `sketch.rs`: the first pass: scaffold face planes and their outlines, axes, the sections (profiles and the rings where they turn), scaffold loop planes, fillet strips, scaffold plane trees | (not in the studio) |
 | `painting.rs`: the regions, the painter; `paint.rs`: the painting's types | (not in the studio) |
+| `similarity/`: the likeness first stage: `similarity.rs` how alike two facets side by side are, `plane_detection.rs` (**PD**) the planes among a region's facets, found by the facets alone, `pocket.rs` the fills of alike facets on the rest, `examples.rs` its test patches | (not in the studio; the viewer's Similar game) |
 | `scaffold.rs`: the facet tests, and the construction geometry and regions the viewer draws; `scaffold_viewer.rs` (untessellator-export) draws them | (not in the studio) |
 | `on_surface.rs`: a pointer to `measurements.rs` | (not in the studio) |
 | `freeform.rs`: B-spline forms (extrusion, ruled, patch) as a library, used by nothing yet | (not in the studio) |

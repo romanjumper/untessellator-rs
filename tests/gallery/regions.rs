@@ -114,7 +114,7 @@ fn matched(mesh: &Mesh, truth: &Truth, tris_of: &[Vec<usize>], helpers: &[(Surfa
 }
 
 /// Each true face's triangles.
-fn face_tris(truth: &Truth) -> Vec<Vec<usize>> {
+pub(super) fn face_tris(truth: &Truth) -> Vec<Vec<usize>> {
     let mut tris_of: Vec<Vec<usize>> = vec![Vec::new(); truth.kind.len()];
     for (t, &f) in truth.label.iter().enumerate() {
         if let Some(f) = tris_of.get_mut(f) {
@@ -296,7 +296,7 @@ fn gallery_parts(only: Option<&str>, hints: &BTreeMap<String, hints::Hint>) -> V
 }
 
 /// Runs `work` on every part, on every core, each part on a thread of its own (its CPU time its own).
-fn each_part<T: Send>(parts: &[String], work: impl Fn(&str) -> T + Sync) -> BTreeMap<String, T> {
+pub(super) fn each_part<T: Send>(parts: &[String], work: impl Fn(&str) -> T + Sync) -> BTreeMap<String, T> {
     let next = AtomicUsize::new(0);
     let results = Mutex::new(BTreeMap::new());
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, parts.len().max(1));

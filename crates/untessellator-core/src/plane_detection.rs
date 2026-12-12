@@ -14,11 +14,11 @@
 //! larger plane may border alike facets: an evenly meshed face meets a gentle curve's facets of its own shape here and
 //! there.
 
-use super::super::geom::{V3, dot, norm, normalize, sub};
-use super::super::mesh::{Mesh, exact_key};
-use super::super::watch::{Error, Watch, vec_bytes};
-use super::Settings;
-use super::similarity::{bend, score};
+use super::geom::{V3, dot, norm, normalize, sub};
+use super::mesh::{Mesh, exact_key};
+use super::similarity::Settings;
+use super::similarity::similarity::{bend, score};
+use super::watch::{Error, Watch, vec_bytes};
 
 /// A plane: its facets (the first its seed) and the plane they lie on.
 #[derive(Clone, Debug, PartialEq)]
@@ -244,7 +244,7 @@ pub fn corner_kinds(mesh: &Mesh, facets: &[usize], normal: V3, tolerance: f64, w
     for (pa, pb) in watch.watched(next.values()) {
         let Some(&(_, pc)) = next.get(&exact_key(*pb)) else { continue };
         let (u, w) = (sub(*pb, *pa), sub(pc, *pb));
-        let turn = dot(normal, super::super::geom::cross(u, w)).atan2(dot(u, w)).to_degrees();
+        let turn = dot(normal, super::geom::cross(u, w)).atan2(dot(u, w)).to_degrees();
         let inside = 180.0 - turn;
         if (inside - 180.0).abs() > tolerance {
             angles.push(inside);
@@ -299,9 +299,9 @@ pub fn open_strip(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, set
 /// cone's flat panel and the panels either side have their corners on it, a chord's angle round; a flat face's corners
 /// spread over it, off any cylinder that holds a tangent fillet's first row beside it.
 pub fn chord_of_curve(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings, reach: f64, watch: &Watch) -> bool {
-    use super::super::fit::fit_region_as;
-    use super::super::measurements::corner_dist;
-    use super::super::surface::Kind;
+    use super::fit::fit_region_as;
+    use super::measurements::corner_dist;
+    use super::surface::Kind;
     let mut all: Vec<usize> = facets.to_vec();
     for &t in watch.watched(facets) {
         for e in &mesh.adjacency[t] {
@@ -439,7 +439,7 @@ mod tests {
 
     #[test]
     fn two_flat_facets_of_a_fillet_are_no_plane() {
-        use super::super::examples::{PATCH_1354, PATCH_1354_PAIR};
+        use super::super::similarity::examples::{PATCH_1354, PATCH_1354_PAIR};
         let m = Mesh::new(PATCH_1354.to_vec()).unwrap();
         assert!(!is_polygon(&m, &PATCH_1354_PAIR, 5.0));
         // the two alone, a region (the facets beside them on the mesh all the same); the reach on the whole part
@@ -464,7 +464,7 @@ mod tests {
 
     #[test]
     fn a_band_of_a_faceted_cone_is_no_plane() {
-        use super::super::examples::{PATCH_BAND, PATCH_BAND_FACETS, PATCH_BAND_REACH};
+        use super::super::similarity::examples::{PATCH_BAND, PATCH_BAND_FACETS, PATCH_BAND_REACH};
         let m = Mesh::new(PATCH_BAND.to_vec()).unwrap();
         let all: Vec<usize> = (0..m.count).collect();
         let s = Settings { reach: Some(PATCH_BAND_REACH), ..Settings::default() };
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn a_row_of_a_faceted_fillet_is_no_plane() {
-        use super::super::examples::{PATCH_STRIP, PATCH_STRIP_FACETS, PATCH_STRIP_REACH};
+        use super::super::similarity::examples::{PATCH_STRIP, PATCH_STRIP_FACETS, PATCH_STRIP_REACH};
         let m = Mesh::new(PATCH_STRIP.to_vec()).unwrap();
         let all: Vec<usize> = (0..m.count).collect();
         let s = Settings { reach: Some(PATCH_STRIP_REACH), ..Settings::default() };

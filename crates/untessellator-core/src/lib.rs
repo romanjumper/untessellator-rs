@@ -35,6 +35,7 @@ pub mod on_surface;
 pub mod paint;
 pub mod painting;
 mod par;
+pub mod plane_detection;
 pub mod scaffold;
 pub mod similarity;
 pub mod sketch;

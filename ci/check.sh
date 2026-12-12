@@ -9,6 +9,8 @@
 #   ci/check.sh --freeform              also the parts whose original STEP has freeform faces (B-spline, revolution,
 #                                       extrusion, offset): left out by default, as no freeform surface is fitted
 #   ci/check.sh --group all --update    regenerate the baselines of the groups run (intended changes only: AGENTS.md)
+#   ci/check.sh --planes full           the plane check over every gallery and private part (default: simple, the ten
+#                                       parts of ci/planes/simple-parts.txt; full with --group all; none to skip it)
 #   GALLERY_ONLY=00005663,p-0000 ci/check.sh    only the gallery and private parts whose id contains one of these
 #                                               (every group unless --group says), after a build: no other step
 #   GALLERY_JOBS=4 ci/check.sh          gallery and private parts painted at once (default: every core);
@@ -23,6 +25,10 @@
 # are all analytic run (tests/common/groups.rs; --freeform takes the others too). The groups run in order, small first, and the gate stops at the first
 # failing step, so a problem in the small parts stops it before the larger ones run.
 #
+# After the groups, the plane check (tests/gallery/planes.rs): the plane detection (PD) alone against each part's STEP
+# planes, its report written to ci/planes/<simple|full>.txt (git-tracked: a change shows in the diff). It fails only
+# when a part cannot be read.
+#
 # Before the groups: test data checksums, formatting, build without warnings, WebAssembly (the library built for the
 # browser and WASI, and a painting under Node's WASI the same as native), clippy (every warning an error), the unit
 # tests.
@@ -30,7 +36,7 @@ set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 
-quick=0 update=0 freeform=0 groups=""
+quick=0 update=0 freeform=0 groups="" planes=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --quick) quick=1 ;;
@@ -38,6 +44,8 @@ while [[ $# -gt 0 ]]; do
     --freeform) freeform=1 ;;
     --group) groups=${2:?--group needs small, medium, large or all}; shift ;;
     --group=*) groups=${1#--group=} ;;
+    --planes) planes=${2:?--planes needs simple, full or none}; shift ;;
+    --planes=*) planes=${1#--planes=} ;;
     *) echo "unknown argument: $1 (see the top of $0)" >&2; exit 2 ;;
   esac
   shift
@@ -49,6 +57,11 @@ run_groups=()
 for g in small medium large; do
   [[ ",$groups," == *",$g,"* || ",$groups," == *",all,"* ]] && run_groups+=("$g")
 done
+# the plane check: simple unless said, full with every group, none with GALLERY_ONLY
+if [[ -z $planes ]]; then
+  if [[ -n $only ]]; then planes=none; elif [[ ",$groups," == *",all,"* ]]; then planes=full; else planes=simple; fi
+fi
+[[ $planes =~ ^(simple|full|none)$ ]] || { echo "--planes: $planes is not simple, full or none" >&2; exit 2; }
 for g in ${groups//,/ }; do
   [[ $g =~ ^(small|medium|large|all)$ ]] || { echo "--group: $g is not small, medium, large or all" >&2; exit 2; }
 done
@@ -251,5 +264,12 @@ for g in "${run_groups[@]}"; do
   tests "the private set against ci/private-baseline.tsv ($g)" "$long" "${sel[@]}" "${upd[@]}" RAYON_NUM_THREADS=1 \
     --test gallery -- --ignored --exact private_against_the_baseline
 done
+
+# --- the plane check: the plane detection (PD) against the STEP's planes, its report in ci/planes/<run>.txt --------
+if [[ $planes != none ]]; then
+  limit=900; [[ $planes == full ]] && limit=14400
+  tests "planes: the plane detection against the STEP's planes ($planes, ci/planes/$planes.txt)" "$limit" \
+    RAYON_NUM_THREADS=1 UNTESSELLATOR_FREEFORM="$freeform" --test gallery -- --ignored --exact "planes::planes_$planes"
+fi
 
 printf '\n\033[32mCI passed\033[0m\n'

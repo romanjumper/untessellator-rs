@@ -402,7 +402,7 @@ pub const LIKENESS_MIN_COVER: f64 = 0.1;
 pub const LIKENESS_FILL_LEFT: usize = 10;
 
 /// THE FIRST STAGE, from the facets' likeness (similarity): among `free` (facets of `mesh` no region has), the planes
-/// (similarity::planes), each a plane region; then the fills of alike facets on the rest (similarity::pocket), each
+/// (plane_detection), each a plane region; then the fills of alike facets on the rest (similarity::pocket), each
 /// fitted as the simplest kind (KINDS) that holds every facet of it (within SHORT_REACH x the mesh's tolerance, by
 /// `face_tol` too), its tolerance a little over its farthest corner; a fill of LIKENESS_FILL_LEFT facets or fewer, a strip
 /// (no facet inside it: a row of a faceted curve, a sliver along a crease), or one no kind holds,
@@ -419,7 +419,8 @@ pub fn similar_regions(
     trace: &Trace,
     watch: &Watch,
 ) -> Result<(Vec<(Region, Vec<usize>)>, usize), Error> {
-    use super::similarity::{Settings as Likeness, planes::planes, pocket::paint};
+    use super::plane_detection::planes;
+    use super::similarity::{Settings as Likeness, pocket::paint};
     let likeness = Likeness::default();
     let tol = mesh.exact();
     let reach = SHORT_REACH * tol;

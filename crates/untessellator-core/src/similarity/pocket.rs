@@ -12,9 +12,9 @@
 //! crease, or a band between the two.
 
 use super::super::mesh::Mesh;
+use super::super::plane_detection::Plane;
 use super::super::watch::{Error, Watch, vec_bytes};
 use super::Settings;
-use super::planes::Plane;
 use super::similarity::{bend, score};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;

@@ -71,6 +71,18 @@ again to get a slower change through. They are rewritten with the baselines (`UP
    - The CLI on the test parts (`testdata/*.stl`), with its JSON, GLB and HTML checked.
    - The extended set, the gallery and the private set (see "The sets" below).
 
+7. After the groups, the plane check (`tests/gallery/planes.rs`): the plane detection (**PD**,
+   `crates/untessellator-core/src/plane_detection.rs`) alone, no painting, against each part's STEP planes. A STEP
+   plane is found when one detected plane holds 90% of its facets. `simple` (the default, before every commit) runs
+   the ten parts of `ci/planes/simple-parts.txt` (4 small, 4 medium, 2 large, gallery and private); `full` (with
+   `--group all`, or `--planes full`) every gallery and private part; `--planes none` skips it. Its report,
+   `ci/planes/<simple|full>.txt`, is tracked in git: the STEP planes found of all (in all, by group, by set), the
+   planes detected and of those the wrong ones (under 90% of their facets on the STEP's plane faces), the time spent (the stage's in-process time, and the CPU of the detection and of loading and
+   labelling), the parts with fewer planes found than their STEP has, and those with wrong planes. Commit it with a change that moves it. It
+   fails only when a part cannot be read. As the gallery test, it takes a part with freeform STEP faces only with
+   `--freeform`, and lists apart, uncounted, a part not annotated or whose mesh is not of its STEP. Its times differ
+   from run to run.
+
 Steps 1-5 run once, however many groups; `GALLERY_ONLY` skips them (a build instead) and every set but the gallery
 and the private set.
 

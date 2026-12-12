@@ -22,6 +22,7 @@
 mod groups;
 #[path = "../common/hints.rs"]
 mod hints;
+mod planes;
 mod regions;
 #[path = "../common/shared.rs"]
 mod shared;

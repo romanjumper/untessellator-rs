@@ -1,9 +1,8 @@
 //! Facets read by their likeness: how alike two facets side by side are in size and shape ([`similarity`]), the
-//! planes among a region's facets ([`planes`]), and the facets no plane holds painted into fills of alike facets
+//! planes among a region's facets (the core's [`plane_detection`](super::plane_detection)), and the facets no plane holds painted into fills of alike facets
 //! ([`pocket`]). Each works on a region: the facets it is given, on its mesh. Whether a mesh was remeshed (its facets
 //! made alike all over, so their likeness tells no surface from another) is read by [`remeshed`].
 
-pub mod planes;
 pub mod pocket;
 #[allow(clippy::module_inception)] // reason: the module's own score, named as the folder is (similarity::similarity)
 pub mod similarity;
@@ -17,7 +16,7 @@ pub struct Settings {
     pub plane_angle: f64,
     /// How far a corner may lie off a plane (mm); None: the mesh's tolerance x SHORT_REACH.
     pub reach: Option<f64>,
-    /// The fewest facets a plane needs, unless it stands apart (planes::stands_apart).
+    /// The fewest facets a plane needs, unless it stands apart (super::plane_detection::stands_apart).
     pub plane_min: usize,
     /// A smaller plane stands apart when no facet beside it is this alike or more (or when walled all round).
     pub apart: f64,
@@ -115,4 +114,5 @@ mod tests {
 }
 
 #[cfg(test)]
-mod examples;
+// the test patches, also for the plane detection (plane_detection.rs) beside this folder
+pub(super) mod examples;
