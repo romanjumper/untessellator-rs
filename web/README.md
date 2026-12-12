@@ -22,7 +22,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 - `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker.
   While it paints, the module tells the page what it is doing (`env.tell`: each step as it begins and ends, how far
   a counted stage is), and the page shows the running step and the steps done, each with its time.
-- `index.html`, `app.js`, `style.css`: the page.
+- `index.html`, `app.js`, `style.css`: the page: a bar on top (the name and build, Open, the tolerances, Paint, the
+  status, the theme), the preview below it filling the window, the view modes on a bar over it and the chosen mode's
+  panel (its key, the summary, the steps) on its left; a light and a dark theme (the system's, until one is chosen).
 
 The painting runs on one thread (WebAssembly here has none of the CLI's pool), so it takes longer than the CLI's.
 

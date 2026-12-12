@@ -15,7 +15,15 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 view.append(renderer.domElement);
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+// the preview's background: the theme's (--bg), again each time the theme changes
+const themeBackground = () => { scene.background = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()); };
+themeBackground();
+document.getElementById('theme').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('untessellator-theme', next); } catch { /* not remembered */ }
+  themeBackground();
+});
 const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 1e7);
 const controls = new OrbitControls(camera, renderer.domElement);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x404050, 1.6));
@@ -199,6 +207,8 @@ async function open(file) {
   if (!bytes.length) { status(`${file.name}: the file is empty (0 bytes read).`, 'error'); return; }
   S.file = file; S.bytes = bytes; S.report = null; S.info = null; S.meshes = []; S.picked = null;
   $('fileName').textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
+  $('fileName').title = file.name;
+  $('hint').hidden = true;
   $('paint').disabled = false;
   $('used').textContent = ''; $('summary').innerHTML = ''; $('picked').innerHTML = '';
   setModes(false);
@@ -440,13 +450,27 @@ $('edges').addEventListener('change', (e) => { for (const o of root.children) if
 
 // ── the views ───────────────────────────────────────────────────────────────
 function setModes(painted) {
-  for (const b of document.querySelectorAll('#modes button')) b.disabled = b.dataset.mode !== 'mesh' && !painted;
+  for (const b of modeButtons) b.disabled = b.dataset.mode !== 'mesh' && !painted;
   if (!painted) setMode('mesh');
 }
-for (const b of document.querySelectorAll('#modes button')) b.addEventListener('click', () => setMode(b.dataset.mode));
+// the mode bar over the preview: a mode chosen shows its panel (its key, the summary) on the left; the mode already
+// chosen, clicked again, hides or shows that panel
+const modeButtons = [...document.querySelectorAll('#modes button[data-mode]')];
+function sidePanel(shown) {
+  $('side').hidden = !shown;
+  $('sideToggle').setAttribute('aria-pressed', String(shown));
+}
+for (const b of modeButtons) b.addEventListener('click', () => {
+  if (b.dataset.mode === S.mode) { sidePanel($('side').hidden); return; }
+  sidePanel(true);
+  setMode(b.dataset.mode);
+});
+$('sideToggle').addEventListener('click', () => sidePanel($('side').hidden));
 function setMode(mode) {
   S.mode = mode;
-  for (const b of document.querySelectorAll('#modes button')) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+  for (const b of modeButtons) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+  $('side-title').textContent = modeButtons.find((b) => b.dataset.mode === mode)?.textContent.trim() ?? '';
+  $('side-empty').hidden = !!S.report;
   for (const m of S.meshes) {
     const u = m.userData, hi = S.picked !== null && u.group === S.picked;
     m.geometry = mode === 'face' && u.faceGeo ? u.faceGeo : u.base;
