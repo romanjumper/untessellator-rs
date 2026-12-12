@@ -316,6 +316,51 @@ export async function start(ctx) {
   }
   lab.cloudsShown = showClouds;
 
+  // the facet selected's region (when it has one) outlined: its edges with no facet of the region across, a black line
+  // 1.5 px wide, kept as the region changes
+  let nb = null; // each facet's three neighbours by its edges (corner k to k + 1; -1: none), made when first needed
+  function neighbours() {
+    if (nb) return nb;
+    const id = new Map(), vid = new Int32Array(3 * n);
+    for (let i = 0; i < 3 * n; i++) {
+      const key = `${pos.getX(i)},${pos.getY(i)},${pos.getZ(i)}`;
+      let v = id.get(key);
+      if (v === undefined) { v = id.size; id.set(key, v); }
+      vid[i] = v;
+    }
+    nb = new Int32Array(3 * n).fill(-1);
+    const open = new Map(), V = id.size;
+    for (let f = 0; f < n; f++) for (let k = 0; k < 3; k++) {
+      const a = vid[3 * f + k], b = vid[3 * f + (k + 1) % 3], key = Math.min(a, b) * V + Math.max(a, b);
+      const o = open.get(key);
+      if (o === undefined) open.set(key, 3 * f + k);
+      else { nb[3 * f + k] = Math.floor(o / 3); nb[o] = f; open.delete(key); }
+    }
+    return nb;
+  }
+  let outline = null;
+  function showOutline() {
+    const v = $('dbgFacet')?.value ?? '', f = v === '' ? -1 : +v;
+    const r = f >= 0 && f < n ? keyOf(f) : null;
+    if (outline) outline.visible = false;
+    if (r === null) return;
+    const adj = neighbours(), seg = [];
+    for (let t = 0; t < n; t++) {
+      if (keyOf(t) !== r) continue;
+      for (let k = 0; k < 3; k++) {
+        const u = adj[3 * t + k];
+        if (u >= 0 && keyOf(u) === r) continue;
+        const i = 3 * t + k, j = 3 * t + (k + 1) % 3;
+        seg.push(pos.getX(i), pos.getY(i), pos.getZ(i), pos.getX(j), pos.getY(j), pos.getZ(j));
+      }
+    }
+    if (!seg.length) return;
+    if (!outline) { outline = ctx.wideSegments(seg, new THREE.Color(0x000000), 1.5, 3); labRoot.add(outline); }
+    // a new geometry each time: three.js keeps an instanced geometry's count of segments from its first drawing
+    else { const g = new outline.geometry.constructor().setPositions(seg); outline.geometry.dispose(); outline.geometry = g; }
+    outline.visible = true;
+  }
+
   // ── the words for a decision ────────────────────────────────────────────────
   const reg = (r) => (r === NONE ? 'none' : `region ${r}`);
   const ms = (s) => (s >= 1 ? `${s.toFixed(2)} s` : `${(1000 * s).toFixed(2)} ms`);
@@ -417,6 +462,7 @@ export async function start(ctx) {
     legend();
     $('dbgWhere').textContent = e ? `decision ${e.seq.toLocaleString()} of ${count.toLocaleString()} · ${timeOf(e.seq).toFixed(4)} s · ${st.stages.join(' › ') || 'between stages'}` : `${count.toLocaleString()} decisions in all`;
     showCloud(e);
+    showOutline();
     // the decision selected kept in view: the view follows it when it leaves
     if (e && (where(e.seq) < v0 || where(e.seq) > v1)) { const span = v1 - v0, u = where(e.seq); v0 = Math.min(Math.max(0, u - span / 2), 1 - span); v1 = v0 + span; }
     drawTimeline();
@@ -485,6 +531,7 @@ export async function start(ctx) {
   $('dbgBack').onclick = () => { pause(); goTo(at - 1); };
   $('dbgStep').onclick = () => { pause(); forward(1); };
   $('dbgPlay').onclick = play;
+  $('dbgFacet').addEventListener('change', showOutline);
   $('dbgNext').onclick = () => { pause(); next(); };
 
   // a facet clicked: its decisions (those loaded), each a jump
@@ -500,6 +547,7 @@ export async function start(ctx) {
     if (!hit) return;
     const f = view === 'face' ? Math.floor(hit.faceIndex / 4) : hit.faceIndex;
     $('dbgFacet').value = f;
+    showOutline();
     const mine = [];
     for (let i = 0; i < rec.ev.length && mine.length < 200; i++) { const x = rec.ev[i]; if (facetEvent(x) && (x.b === f || x.c === f)) mine.push(i); }
     $('dbgFacetLog').innerHTML = `<b>Facet ${f}</b>: ${st.owner[f] >= 0 ? `region ${st.owner[f]}` : st.aside[f] ? 'set aside' : 'no region'} now; ${mine.length} decisions loaded about it${mine.length === 200 ? ' (the first 200)' : ''}:` +

@@ -739,7 +739,7 @@ $('labDebug').addEventListener('click', async () => {
     const view = S.mode === 'mesh' ? 'group' : S.mode;
     const views = { typeColor, VERDICTS, heatAt, HEAT, HEAT_STOPS, NO_SURFACE };
     const opened = () => { for (const b of modeButtons) b.disabled = false; pressMode(view); };
-    await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, cloudPoints, stage: $('drop') });
+    await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, cloudPoints, wideSegments, stage: $('drop') });
     lab.view = 'debug';
   } catch (err) { labStatus(`Debugger failed: ${err.message ?? err}`, 'error'); }
   $('labDebug').disabled = false;
