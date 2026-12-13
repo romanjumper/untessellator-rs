@@ -146,35 +146,6 @@ impl Event {
                 | Event::Tried { .. }
         )
     }
-
-    /// Its facet numbers, to change (by the recorder's facet map).
-    fn facets_mut(&mut self) -> Vec<&mut usize> {
-        match self {
-            Event::RegionAdded { facets, .. } | Event::CloudSet { facets, .. } => facets.iter_mut().collect(),
-            Event::Reached { facet, from, .. }
-            | Event::NotReached { facet, from, .. }
-            | Event::ExploreReached { facet, from, .. }
-            | Event::ExploreRefused { facet, from, .. } => vec![facet, from],
-            Event::Given { facet, .. } | Event::Released { facet, .. } | Event::ExploreJoined { facet, .. } => vec![facet],
-            Event::Cloud { facet, change, .. } => match change {
-                CloudChange::Replaced(old) => vec![facet, old],
-                _ => vec![facet],
-            },
-            Event::ExploreBegun { seed } | Event::ExploreEnded { seed, .. } => vec![seed],
-            Event::ExploreCheck { off, .. } => off.iter_mut().collect(),
-            Event::Stage { .. }
-            | Event::FillBegun
-            | Event::Merged { .. }
-            | Event::Refit { .. }
-            | Event::ExploreFit { .. }
-            | Event::ExploreLevel { .. }
-            | Event::ExploreVerdict { .. }
-            | Event::Phase { .. }
-            | Event::Fitted { .. }
-            | Event::Tried { .. }
-            | Event::Surfaced { .. } => Vec::new(),
-        }
-    }
 }
 
 /// The sequence numbers whose fine events a recorder keeps (from inclusive, to exclusive).
@@ -209,9 +180,6 @@ struct State {
     recorded: Recorded,
     /// Events since the clock was last read.
     since: u64,
-    /// Facet numbers to change events' facets by (a stage working on a part of the mesh: its facets' numbers in the
-    /// whole), when set.
-    map: Option<Vec<usize>>,
 }
 
 /// A recorder of the painting's decisions (see the module).
@@ -248,19 +216,8 @@ impl Steps {
             st.recorded.truncated = true;
             return;
         }
-        let mut event = make();
-        if let Some(map) = &st.map {
-            for f in event.facets_mut() {
-                *f = map.get(*f).copied().unwrap_or(*f);
-            }
-        }
+        let event = make();
         st.recorded.events.push((seq, event));
-    }
-
-    /// Facets of the events recorded from now on numbered by `map` (a stage on part of the mesh: `map[i]` its
-    /// facet `i`'s number in the whole); None: as they are.
-    pub(crate) fn map_facets(&self, map: Option<Vec<usize>>) {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).map = map;
     }
 
     /// Everything recorded.
@@ -345,18 +302,6 @@ mod tests {
         let at: Vec<u64> = r.times.iter().map(|t| t.0).collect();
         // the 3rd event (2), the coarse one (4), which starts the count again; then none 3 on from it
         assert_eq!(at, vec![2, 4]);
-    }
-
-    #[test]
-    fn facets_are_numbered_by_the_map() {
-        let s = Steps::new(Window::ALL, 1000, 100);
-        s.map_facets(Some(vec![10, 11, 12]));
-        s.record(false, || Event::Given { region: 0, facet: 2, was: None, how: Given::Grown }, None);
-        s.map_facets(None);
-        s.record(false, || Event::Given { region: 0, facet: 2, was: None, how: Given::Grown }, None);
-        let r = s.into_recorded();
-        assert!(matches!(r.events[0].1, Event::Given { facet: 12, .. }));
-        assert!(matches!(r.events[1].1, Event::Given { facet: 2, .. }));
     }
 
     #[test]

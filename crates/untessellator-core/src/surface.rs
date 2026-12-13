@@ -29,16 +29,6 @@ impl Kind {
     pub fn curved(self) -> bool {
         self != Kind::Plane
     }
-    /// Degrees of freedom (paintCore.DOF).
-    pub fn dof(self) -> usize {
-        match self {
-            Kind::Plane => 3,
-            Kind::Cylinder => 5,
-            Kind::Cone => 6,
-            Kind::Sphere => 4,
-            Kind::Torus => 7,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

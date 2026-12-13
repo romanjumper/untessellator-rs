@@ -21,7 +21,7 @@
 //! a fit returns none (and is not kept), and the stage's [`Watch::check`] returns the error. A loop whose length is a
 //! constant under ASK_EVERY (a facet's corners, a surface's parameters, the kinds) needs no span.
 //!
-//! It keeps a ledger of the memory the work holds: its large structures (the mesh, the sketch, the regions, the
+//! It keeps a ledger of the memory the work holds: its large structures (the mesh, the regions, the
 //! painting), each as the bytes its lengths take, set by the stage holding it
 //! ([`Watch::hold`]), and the arrays a loop fills while it runs ([`Watch::charge`]: set as the loop grows them, at its
 //! spans, and let go when the loop ends): the sum now, and its peak. Counted from lengths, the ledger is the same on
@@ -256,13 +256,13 @@ pub enum Progress<'s> {
     Done { stage: Stage, done: usize, total: usize },
     /// A note on what the work did (what each pass of a stage changed), for a log.
     Note(&'s str),
-    /// A step of the flow begun: its number in the flow ("4.3") and its name.
+    /// A step of the flow begun: its number in the flow ("4.2") and its name.
     Begun { number: &'s str, name: &'s str },
     /// A step of the flow ended (see the module).
     Step(StepDone<'s>),
 }
 
-/// A step of the flow, ended: its number in the flow ("4.3"), its name, what it did, and the seconds it took by the
+/// A step of the flow, ended: its number in the flow ("4.2"), its name, what it did, and the seconds it took by the
 /// watch's clock (None without one).
 #[derive(Clone, Copy, Debug)]
 pub struct StepDone<'s> {
@@ -393,15 +393,6 @@ impl<'a> Watch<'a> {
         }
     }
 
-    /// Facets of the decisions recorded from now on numbered by `map` (a stage on part of the mesh), when recording.
-    #[cfg_attr(not(feature = "steps"), allow(unused_variables, reason = "nothing recorded without the feature"))]
-    pub fn map_step_facets(&self, map: impl FnOnce() -> Option<Vec<usize>>) {
-        #[cfg(feature = "steps")]
-        if let Some(steps) = self.steps {
-            steps.map_facets(map());
-        }
-    }
-
     /// Tells `progress` a note on what the work did ([`Progress::Note`]).
     pub fn note(&self, note: impl FnOnce() -> String) {
         (self.progress)(Progress::Note(&note()));
@@ -413,7 +404,7 @@ impl<'a> Watch<'a> {
         self
     }
 
-    /// A step of the flow begun: `number` its place in it ("4.3"), `name` what it is. Told to `progress` now
+    /// A step of the flow begun: `number` its place in it ("4.2"), `name` what it is. Told to `progress` now
     /// ([`Progress::Begun`]) and when its [`StepTimer::done`] ends it, timed by the clock when there is one.
     pub fn begin(&self, number: impl Into<String>, name: &'static str) -> StepTimer<'_, 'a> {
         let number = number.into();

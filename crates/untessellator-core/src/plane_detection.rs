@@ -332,60 +332,6 @@ pub fn alike_beside(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, s
     })
 }
 
-/// How many kinds of corner the outline of `facets` (of one plane, its unit `normal`) has: the angle inside it at each
-/// corner of each loop of the outline (holes too; 0 to 360, the inside on the left of the facets' sides along it), a
-/// corner within `tolerance` degrees of straight (180) none, and corners within `tolerance` of the first of a kind
-/// that kind. Corners match by their exact position. A flat face's outline turns at a few kinds of corner (a
-/// rectangle's 90 degrees, a faceted circle's one angle again and again); a patch of a curve flat within the plane's
-/// tolerance ends wherever its facets stop lying on it, at corners of every angle. Watched: counts what it walked
-/// once the watch says to stop.
-pub fn corner_kinds(mesh: &Mesh, facets: &[usize], normal: V3, tolerance: f64, watch: &Watch) -> usize {
-    use std::collections::{HashMap, HashSet};
-    let key = |t: usize, k: usize| exact_key(mesh.corner(t, k));
-    // every side of the facets, by its corners; the outline's: those no other facet has the other way along
-    let mut all: HashSet<([u64; 3], [u64; 3])> = HashSet::new();
-    for &t in watch.watched(facets) {
-        if t < mesh.count {
-            for k in 0..3 {
-                all.insert((key(t, k), key(t, (k + 1) % 3)));
-            }
-        }
-    }
-    let mut next: HashMap<[u64; 3], (V3, V3)> = HashMap::new();
-    for &t in watch.watched(facets) {
-        if t >= mesh.count {
-            continue;
-        }
-        for k in 0..3 {
-            let (a, b) = (key(t, k), key(t, (k + 1) % 3));
-            if !all.contains(&(b, a)) {
-                next.insert(a, (mesh.corner(t, k), mesh.corner(t, (k + 1) % 3)));
-            }
-        }
-    }
-    // each outline corner's inside angle: from the side into it to the side out of it, turned about the normal
-    let mut angles: Vec<f64> = Vec::new();
-    for (pa, pb) in watch.watched(next.values()) {
-        let Some(&(_, pc)) = next.get(&exact_key(*pb)) else { continue };
-        let (u, w) = (sub(*pb, *pa), sub(pc, *pb));
-        let turn = dot(normal, super::geom::cross(u, w)).atan2(dot(u, w)).to_degrees();
-        let inside = 180.0 - turn;
-        if (inside - 180.0).abs() > tolerance {
-            angles.push(inside);
-        }
-    }
-    angles.sort_unstable_by(f64::total_cmp);
-    let mut kinds = 0;
-    let mut first = f64::NEG_INFINITY;
-    for &a in &angles {
-        if a - first > tolerance {
-            kinds += 1;
-            first = a;
-        }
-    }
-    kinds
-}
-
 /// The most of a plane's outline (its sides, by number) that may bend into its neighbours gently ([`gentle_outline`]).
 pub const GENTLE_MOST: f64 = 0.4;
 

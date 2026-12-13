@@ -175,21 +175,6 @@ impl Mesh {
         parts
     }
 
-    /// `f` of each distinct vertex of `tris`, in order of first appearance (its loop counted to `watch`).
-    pub fn vertex_values(&self, tris: &[usize], f: impl Fn(V3) -> f64, watch: &Watch) -> Vec<f64> {
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
-        for &t in watch.watched(tris) {
-            for k in 0..3 {
-                let q = self.corner(t, k);
-                if seen.insert(exact_key(q)) {
-                    out.push(f(q));
-                }
-            }
-        }
-        out
-    }
-
     /// Whether at least `need` vertices of `tris` are each a corner of 3 or more of them (a vertex inside the patch, the
     /// facets round it), counted until `need` are found (its loop counted to `watch`).
     pub fn shared_corners(&self, tris: &[usize], need: usize, watch: &Watch) -> bool {
@@ -235,14 +220,6 @@ fn bounds(p: &[f64], watch: &Watch) -> (V3, V3) {
 /// Exact key of a corner (its bits), for welding identical positions.
 pub fn exact_key(p: V3) -> [u64; 3] {
     [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()]
-}
-
-/// Each facet's corners as welded vertices (corners within 1e-6 of the diagonal are one), and the vertices: three ids
-/// per facet (a degenerate facet's all its first), and each vertex's position (the first corner welded to it).
-/// Stopped by `watch`, the ids may be short of the end: the caller checks the watch.
-pub fn welded(mesh: &Mesh, watch: &Watch) -> (Vec<u32>, Vec<V3>) {
-    let (idx, verts, _held) = welded_held(mesh, watch);
-    (idx, verts)
 }
 
 /// [`welded`], with the ledger's charge for them, held while the caller keeps it.

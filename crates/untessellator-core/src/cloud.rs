@@ -9,7 +9,7 @@
 //! farther from every point than they lie from each other. So the cloud spreads out after the region a step at a time
 //! (each step widening its closest gap), at the cost of one look over its points a join, not a sampling over the region.
 
-use super::geom::{V3, dot, eigen3, norm, sub};
+use super::geom::{V3, norm, sub};
 use super::mesh::Mesh;
 use super::steps::CloudChange;
 use super::watch::Watch;
@@ -85,8 +85,9 @@ impl Cloud {
         cloud
     }
 
-    /// The distance between the two points nearest each other (infinite: fewer than two).
-    pub fn spacing(&self) -> f64 {
+    /// The distance between the two points nearest each other (infinite: fewer than two): how evenly they spread.
+    #[cfg(test)]
+    fn spacing(&self) -> f64 {
         self.near.iter().map(|n| n.1).fold(f64::INFINITY, f64::min)
     }
 
@@ -184,72 +185,6 @@ impl Cloud {
     /// The bytes it holds.
     pub fn bytes(&self) -> usize {
         self.facets.capacity() * size_of::<usize>() + self.at.capacity() * size_of::<V3>() + self.near.capacity() * size_of::<(usize, f64)>()
-    }
-}
-
-/// How a set of facets (a cloud's, mostly) spreads, for telling at a glance which kinds of surface it cannot lie on:
-/// see the rules on its methods.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Spread {
-    /// The facets summed.
-    pub count: usize,
-    /// The corners' spread along their three principal axes: the root of each eigenvalue of their covariance,
-    /// ascending (the last: along the set's length; the first: across its thickness).
-    pub axes: [f64; 3],
-    /// The farthest corner from the corners' best plane (through their mean, across the first axis).
-    pub bulge: f64,
-    /// The facets' normals' second moment's eigenvalues, ascending (summing to 1): one near 1 and two near 0, the
-    /// normals all parallel (a plane); one near 0, they lie round a great circle (a cylinder, about its axis);
-    /// none near 0, they spread every way (a sphere, a torus, a cone's apex region).
-    pub normals: [f64; 3],
-}
-
-impl Spread {
-    /// The spread of `facets` of `mesh` (degenerate facets' normals left out). Default once the watch says to stop.
-    pub fn of(mesh: &Mesh, facets: &[usize], watch: &Watch) -> Spread {
-        let mut n = 0.0f64;
-        let mut mean = [0.0; 3];
-        let corners = |t: usize| (0..3).map(move |k| mesh.corner(t, k));
-        for &t in watch.watched(facets) {
-            for c in corners(t) {
-                n += 1.0;
-                for a in 0..3 {
-                    mean[a] += c[a];
-                }
-            }
-        }
-        if n == 0.0 || watch.stopped() {
-            return Spread::default();
-        }
-        mean = mean.map(|m| m / n);
-        let (mut cov, mut nn, mut faces) = ([0.0f64; 6], [0.0f64; 6], 0.0f64);
-        let add = |m: &mut [f64; 6], v: V3, w: f64| {
-            let k = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
-            for (i, &(a, b)) in k.iter().enumerate() {
-                m[i] += w * v[a] * v[b];
-            }
-        };
-        for &t in watch.watched(facets) {
-            for c in corners(t) {
-                add(&mut cov, sub(c, mean), 1.0 / n);
-            }
-            if !mesh.degenerate.get(t).copied().unwrap_or(true)
-                && let Some(&v) = mesh.normals.get(t)
-            {
-                add(&mut nn, v, 1.0);
-                faces += 1.0;
-            }
-        }
-        let (values, vectors) = eigen3(cov);
-        let across = vectors[0];
-        let mut bulge = 0.0f64;
-        for &t in watch.watched(facets) {
-            for c in corners(t) {
-                bulge = bulge.max(dot(sub(c, mean), across).abs());
-            }
-        }
-        let normals = if faces > 0.0 { eigen3(nn.map(|x| x / faces)).0 } else { [0.0; 3] };
-        Spread { count: facets.len(), axes: values.map(|v| v.max(0.0).sqrt()), bulge, normals }
     }
 }
 

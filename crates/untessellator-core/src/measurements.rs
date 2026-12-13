@@ -177,9 +177,6 @@ pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
 
 // ── a surface against facets ────────────────────────────────────────────────
 
-/// The most a facet may tilt from a curved surface it lies on (faces_along, faces_along_coarse), in degrees.
-const MAX_CHORD_TILT: f64 = 45.0;
-
 /// The angle (degrees) between facet `t`'s normal and `s`'s normal at the facet's centre, either way round (face
 /// based: a surface may pass through every corner and still lean against the facet). The viewer's face-angle view
 /// shows it, and the regions judge facets by it (faces_along). A degenerate facet: 0.
@@ -188,13 +185,6 @@ pub fn face_angle(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
         return 0.0;
     }
     dot(mesh.normals[t], s.normal(mesh.centroids[t])).abs().min(1.0).acos().to_degrees()
-}
-
-/// The widest angle (degrees) between `s`'s normals at facet `t`'s corners: how much of a curved surface the facet
-/// spans (0 on a plane).
-pub fn corner_spread(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
-    let n = [0, 1, 2].map(|k| s.normal(mesh.corner(t, k)));
-    (0..3).map(|k| dot(n[k], n[(k + 1) % 3]).clamp(-1.0, 1.0).acos()).fold(0.0, f64::max).to_degrees()
 }
 
 /// The distances from `s` of facet `t`'s six points: each corner, then the midpoint of the edge from it to the next
@@ -208,22 +198,6 @@ pub fn face_distances(t: usize, mesh: &Mesh, s: &Surface) -> [f64; 6] {
         d[2 * k + 1] = s.distance(scale(add(p[k], p[(k + 1) % 3]), 0.5)).abs();
     }
     d
-}
-
-/// A facet faces along `s`: its face angle (face_angle) within the angle whose cosine is `cos_tol`, or, on a curved
-/// surface, within the widest angle between the surface's normals at its corners (corner_spread), up to
-/// MAX_CHORD_TILT: a chord of a curved surface leans from the normal at its centre by up to the span between its
-/// corners (by a part of it on a fine mesh; on a coarse one, a facet across a quarter turn of a rim leans further). A
-/// cap across a cylinder, its corners on the rim, faces a quarter turn off and stays out.
-pub(crate) fn faces_along(t: usize, mesh: &Mesh, s: &Surface, cos_tol: f64) -> bool {
-    if mesh.degenerate[t] {
-        return true;
-    }
-    let angle = face_angle(t, mesh, s);
-    if angle <= cos_tol.clamp(-1.0, 1.0).acos().to_degrees() {
-        return true;
-    }
-    s.kind().curved() && angle <= corner_spread(t, mesh, s).min(MAX_CHORD_TILT)
 }
 
 /// How far a facet's edges' midpoints may lie from the surface holding it (lies_along).
@@ -353,17 +327,6 @@ pub(crate) fn holds_all_faces(s: &Surface, tris: &[usize], mesh: &Mesh, tol: f64
 /// The farthest of facet `t`'s six points (face_distances) from `s`.
 pub fn face_distance(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
     face_distances(t, mesh, s).into_iter().fold(0.0, f64::max)
-}
-
-/// The farthest of facet `t`'s edges' midpoints (face_distances) from `s`: a chord's sag, its corners not judged.
-pub fn midpoint_distance(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
-    let d = face_distances(t, mesh, s);
-    d[1].max(d[3]).max(d[5])
-}
-
-/// `s` holds facet `t`: its corners within `tol`, facing along it.
-pub fn holds_facet(t: usize, mesh: &Mesh, s: &Surface, tol: f64, cos_tol: f64) -> bool {
-    (0..3).all(|k| s.distance(mesh.corner(t, k)).abs() <= tol) && faces_along(t, mesh, s, cos_tol)
 }
 
 /// The distance of facet `t`'s farthest corner from `s` (corners at no number, NaN, left out).
@@ -579,7 +542,6 @@ mod tests {
         assert_eq!(corner_dist(0, &mesh, &Z_PLANE), 0.0);
         assert_eq!(face_angle(0, &mesh, &Z_PLANE), 0.0);
         assert_eq!(face_distances(0, &mesh, &Z_PLANE), [0.0; 6]);
-        assert!(holds_facet(0, &mesh, &Z_PLANE, 1e-9, 1.0f64.to_radians().cos()));
     }
 
     #[test]
@@ -589,9 +551,6 @@ mod tests {
         let mesh = mesh_of(&[[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, a.cos(), a.sin()]]]);
         assert!((face_angle(0, &mesh, &Z_PLANE) - 10.0).abs() < 1e-9);
         assert!((corner_dist(0, &mesh, &Z_PLANE) - a.sin()).abs() < 1e-12);
-        // within the corners' tolerance, but leaning past 5 degrees: not held
-        assert!(!holds_facet(0, &mesh, &Z_PLANE, 1.0, 5.0f64.to_radians().cos()));
-        assert!(holds_facet(0, &mesh, &Z_PLANE, 1.0, 15.0f64.to_radians().cos()));
     }
 
     #[test]
@@ -617,22 +576,6 @@ mod tests {
         let a = face_angle(0, &mesh, &CYLINDER);
         let centre = (20.0f64.to_radians().sin() / 3.0).atan2((2.0 + 20.0f64.to_radians().cos()) / 3.0).to_degrees();
         assert!((a - (10.0 - centre)).abs() < 1e-9, "{a}");
-        assert!((corner_spread(0, &mesh, &CYLINDER) - 20.0).abs() < 1e-9);
-        // a chord may lean as far as the span: held at a 1-degree limit all the same; a plane's facet not
-        assert!(faces_along(0, &mesh, &CYLINDER, 1.0f64.to_radians().cos()));
-        assert!(holds_facet(0, &mesh, &CYLINDER, 1e-9, 1.0f64.to_radians().cos()));
-    }
-
-    #[test]
-    fn a_coarse_fan_facet_leans_further_and_is_held_by_its_spread() {
-        // a quarter turn of the bottom rim to a point half way round on the top: a chord, its corners on the
-        // cylinder, leaning along the axis by more than a fine mesh's facets, less than its corners' spread
-        let p = |deg: f64, z: f64| [deg.to_radians().cos(), deg.to_radians().sin(), z];
-        let mesh = mesh_of(&[[p(0.0, 0.0), p(90.0, 0.0), p(45.0, 0.5)]]);
-        assert!(corner_dist(0, &mesh, &CYLINDER) < 1e-12);
-        let (a, spread) = (face_angle(0, &mesh, &CYLINDER), corner_spread(0, &mesh, &CYLINDER));
-        assert!(a > 10.0 && a < spread, "{a} {spread}");
-        assert!(faces_along(0, &mesh, &CYLINDER, 2.0f64.to_radians().cos()));
     }
 
     #[test]
@@ -643,8 +586,6 @@ mod tests {
         let mesh = mesh_of(&[[p(0.0), p(90.0), p(180.0)]]);
         assert!(corner_dist(0, &mesh, &CYLINDER) < 1e-12);
         assert!((face_angle(0, &mesh, &CYLINDER) - 90.0).abs() < 1e-6);
-        assert!(!faces_along(0, &mesh, &CYLINDER, 15.0f64.to_radians().cos()));
-        assert!(!holds_facet(0, &mesh, &CYLINDER, 1e-9, 15.0f64.to_radians().cos()));
         assert!(!all_face_along(&[0], &mesh, &CYLINDER, &Watch::none()));
     }
 
@@ -665,7 +606,6 @@ mod tests {
         // turned 10 degrees about the x axis: the edge up the slope has its midpoint sin(10) / 2 = 0.087 off the plane
         let a = 10.0f64.to_radians();
         let mesh = mesh_of(&[[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, a.cos(), a.sin()]]]);
-        assert!((midpoint_distance(0, &mesh, &Z_PLANE) - a.sin() / 2.0).abs() < 1e-12);
         assert!(!lies_along(0, &mesh, &Z_PLANE, 0.0, FaceTol::Within(0.08)));
         assert!(lies_along(0, &mesh, &Z_PLANE, 0.0, FaceTol::Within(0.09)));
         // never held tighter than the corners: a face tolerance under the tolerance is the tolerance
