@@ -166,12 +166,49 @@ struct CylinderBase {
     ddd: [[[f64; 3]; 3]; 3],
     /// and of w d_i d_j d_k d_l, for the algebraic residual (cylinder_algebraic)
     dddd: [[[[f64; 3]; 3]; 3]; 3],
+    /// What of those no axis changes, found once: sum of w |d|^4; of w |d|^2 d_j d_k; of w |d|^2 d; of w |d|^2; and
+    /// sum of w (d . a)^4 as a quartic in a, its 15 coefficients (QUARTIC's monomials)
+    pp: f64,
+    pz: [[f64; 3]; 3],
+    norm_d: V3,
+    trace: f64,
+    quartic: [f64; 15],
 }
+
+/// The monomials a0^p a1^q a2^r of a quartic in a (p + q + r = 4), and each one's multinomial count.
+const QUARTIC: [([usize; 3], f64); 15] = [
+    ([4, 0, 0], 1.0),
+    ([0, 4, 0], 1.0),
+    ([0, 0, 4], 1.0),
+    ([3, 1, 0], 4.0),
+    ([3, 0, 1], 4.0),
+    ([1, 3, 0], 4.0),
+    ([0, 3, 1], 4.0),
+    ([1, 0, 3], 4.0),
+    ([0, 1, 3], 4.0),
+    ([2, 2, 0], 6.0),
+    ([2, 0, 2], 6.0),
+    ([0, 2, 2], 6.0),
+    ([2, 1, 1], 12.0),
+    ([1, 2, 1], 12.0),
+    ([1, 1, 2], 12.0),
+];
 
 fn cylinder_base(g: &Gather) -> CylinderBase {
     let pos = positional(g);
     let origin = g.pmean;
-    let mut m = CylinderBase { w: 0.0, d: [0.0; 3], dd: [[0.0; 3]; 3], ddd: [[[0.0; 3]; 3]; 3], dddd: [[[[0.0; 3]; 3]; 3]; 3] };
+    let mut m = CylinderBase {
+        w: 0.0,
+        d: [0.0; 3],
+        dd: [[0.0; 3]; 3],
+        ddd: [[[0.0; 3]; 3]; 3],
+        dddd: [[[[0.0; 3]; 3]; 3]; 3],
+        pp: 0.0,
+        pz: [[0.0; 3]; 3],
+        norm_d: [0.0; 3],
+        trace: 0.0,
+        quartic: [0.0; 15],
+    };
     for (q, &w) in g.watch.watched(pos.p.iter().zip(pos.w)) {
         let d = sub(*q, origin);
         m.w += w;
@@ -190,6 +227,30 @@ fn cylinder_base(g: &Gather) -> CylinderBase {
                 }
             }
         }
+    }
+    for i in 0..3 {
+        m.trace += m.dd[i][i];
+        for j in 0..3 {
+            m.pp += m.dddd[i][i][j][j];
+            m.norm_d[j] += m.ddd[i][i][j];
+            for k in 0..3 {
+                m.pz[j][k] += m.dddd[i][i][j][k];
+            }
+        }
+    }
+    for (c, (e, n)) in m.quartic.iter_mut().zip(QUARTIC) {
+        // the moment with e[0] indices 0, e[1] indices 1, e[2] indices 2
+        let mut ix = [0usize; 4];
+        let mut at = 0;
+        for (axis, &times) in e.iter().enumerate() {
+            for _ in 0..times {
+                if let Some(slot) = ix.get_mut(at) {
+                    *slot = axis;
+                }
+                at += 1;
+            }
+        }
+        *c = n * m.dddd[ix[0]][ix[1]][ix[2]][ix[3]];
     }
     m
 }
@@ -210,12 +271,8 @@ fn cylinder_equations(m: &CylinderBase, axis: V3, xh: V3, yh: V3) -> ([[f64; 3];
         }
         s
     };
-    // sum of w |d|^2 d, and of w |d|^2
-    let mut norm_d = [0.0; 3];
-    for k in 0..3 {
-        norm_d[k] = (0..3).map(|i| m.ddd[i][i][k]).sum();
-    }
-    let trace: f64 = (0..3).map(|i| m.dd[i][i]).sum();
+    // sum of w |d|^2 d, and of w |d|^2 (cylinder_base)
+    let (norm_d, trace) = (m.norm_d, m.trace);
     // sum of w s u (s = |d|^2 - z^2, u = d . xh), and likewise along yh
     let su = dot(norm_d, xh) - cubic(axis, axis, xh);
     let sv = dot(norm_d, yh) - cubic(axis, axis, yh);
@@ -235,20 +292,16 @@ fn cylinder_algebraic(m: &CylinderBase, axis: V3) -> Option<f64> {
     let (xh, yh) = tangent_frame(axis);
     let (a, b) = cylinder_equations(m, axis, xh, yh);
     let sol = solve3(a, b)?;
-    // Sum w s^2, s = |d|^2 - z^2: Sum w |d|^4 - 2 Sum w |d|^2 z^2 + Sum w z^4
-    let (mut pp, mut pz, mut zz) = (0.0, 0.0, 0.0);
-    for i in 0..3 {
-        for j in 0..3 {
-            pp += m.dddd[i][i][j][j];
-            for k in 0..3 {
-                pz += m.dddd[i][i][j][k] * axis[j] * axis[k];
-                for l in 0..3 {
-                    zz += m.dddd[i][j][k][l] * axis[i] * axis[j] * axis[k] * axis[l];
-                }
-            }
+    // Sum w s^2, s = |d|^2 - z^2: Sum w |d|^4 - 2 Sum w |d|^2 z^2 + Sum w z^4, from what cylinder_base found once
+    let mut pz = 0.0;
+    for j in 0..3 {
+        for k in 0..3 {
+            pz += m.pz[j][k] * axis[j] * axis[k];
         }
     }
-    let ss = pp - 2.0 * pz + zz;
+    let pow = |x: f64, e: usize| (0..e).fold(1.0, |p, _| p * x);
+    let zz: f64 = m.quartic.iter().zip(QUARTIC).map(|(c, (e, _))| c * pow(axis[0], e[0]) * pow(axis[1], e[1]) * pow(axis[2], e[2])).sum();
+    let ss = m.pp - 2.0 * pz + zz;
     let e = (ss - (sol[0] * b[0] + sol[1] * b[1] + sol[2] * b[2])).max(0.0) / m.w;
     e.is_finite().then_some(e)
 }
@@ -551,12 +604,37 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
     if !(ext > 0.0) {
         return None;
     }
-    let probe = |r: f64, sgn: f64| -> Probe {
-        let q = |i: usize| sub(g.p[i], scale(g.nn[i], sgn * r));
-        let m = wmean_by(g.watch, q, &g.w, g.wsum);
-        let (values, vectors) = eigen3(wcov_by(g.watch, q, &g.w, g.wsum, m));
-        Probe { planar: values[0].max(0.0).sqrt(), axis: vectors[0], centre: m, r, sgn }
+    // the facets offset by s r along their normals, q = p - s r n: their mean and covariance are p's less s r n's, the
+    // covariance quadratic in s r (Cpp - s r (Cpn + Cnp) + r^2 Cnn), so every r is probed from these moments, found once
+    let (mp, mn) = (wmean(g.watch, &g.p, &g.w, g.wsum), wmean(g.watch, &g.nn, &g.w, g.wsum));
+    let (cpp, cnn) = (wcov(g.watch, &g.p, &g.w, g.wsum, mp), wcov(g.watch, &g.nn, &g.w, g.wsum, mn));
+    let mut cpn = [[0.0; 3]; 3];
+    for span in g.watch.spans(g.n) {
+        for i in span {
+            let (dp, dn) = (sub(g.p[i], mp), sub(g.nn[i], mn));
+            for a in 0..3 {
+                for b in 0..3 {
+                    cpn[a][b] += g.w[i] * dp[a] * dn[b];
+                }
+            }
+        }
+    }
+    let cpn = cpn.map(|row| row.map(|v| v / g.wsum));
+    const PAIRS: [(usize, usize); 6] = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
+    let cov = |r: f64, sgn: f64| {
+        let sr = sgn * r;
+        let mut c = [0.0; 6];
+        for (k, &(a, b)) in PAIRS.iter().enumerate() {
+            c[k] = cpp[k] - sr * (cpn[a][b] + cpn[b][a]) + r * r * cnn[k];
+        }
+        c
     };
+    // a probe in full (its plane's axis too); `flat` its flatness alone, for the scan and the search
+    let probe = |r: f64, sgn: f64| -> Probe {
+        let (values, vectors) = eigen3(cov(r, sgn));
+        Probe { planar: values[0].max(0.0).sqrt(), axis: vectors[0], centre: sub(mp, scale(mn, sgn * r)), r, sgn }
+    };
+    let flat = |r: f64, sgn: f64| least_eigenvalue(cov(r, sgn)).max(0.0).sqrt();
     let hint = g.kmajor.filter(|k| *k > 1e-12).map(|k| 1.0 / k);
     let mut best: Option<Probe> = None;
     let mut minima: Vec<Probe> = Vec::new();
@@ -573,24 +651,25 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
             continue;
         }
         let steps = 48;
-        let mut scan = Vec::with_capacity(steps + 1);
-        let mut bi: Option<Probe> = None;
+        // the scan by flatness alone, each probe in full only where kept (its least, its local minima)
+        let mut scan: Vec<(f64, f64)> = Vec::with_capacity(steps + 1);
+        let mut bi: Option<(f64, f64)> = None;
         for i in 0..=steps {
             let r = lo + (hi - lo) * (i as f64 / steps as f64);
-            let pr = probe(r, sgn);
-            if bi.is_none_or(|b| pr.planar < b.planar) {
+            let pr = (r, flat(r, sgn));
+            if bi.is_none_or(|b| pr.1 < b.1) {
                 bi = Some(pr);
             }
             scan.push(pr);
         }
         for i in 1..steps {
-            if scan[i].planar <= scan[i - 1].planar && scan[i].planar <= scan[i + 1].planar {
-                minima.push(scan[i]);
+            if scan[i].1 <= scan[i - 1].1 && scan[i].1 <= scan[i + 1].1 {
+                minima.push(probe(scan[i].0, sgn));
             }
         }
-        let Some(bi) = bi else { continue };
+        let Some((bi_r, _)) = bi else { continue };
         let span = (hi - lo) / steps as f64;
-        let r = golden(lo.max(bi.r - span), hi.min(bi.r + span), 1e-9 * ext, 40, &|x| probe(x, sgn).planar);
+        let r = golden(lo.max(bi_r - span), hi.min(bi_r + span), 1e-9 * ext, 40, &|x| flat(x, sgn));
         let pr = probe(r, sgn);
         if best.is_none_or(|b| pr.planar < b.planar) {
             best = Some(pr);
@@ -1362,14 +1441,19 @@ fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
     };
     let mut axis = normalize(axis0);
     let mut step = 0.2;
+    // a fit this close is exact (refine_best takes the first exact fit it meets): no search past it
+    let e = extent(g);
     // a cylinder's axis searched by the algebraic residual (no pass over the points; cylinder_algebraic), to the
     // search's finest step: the fit below is made once, on the axis found, and the search by fits has nothing left
     if kind != Kind::Cone {
         let m = g.cylinder.get_or_init(|| cylinder_base(g));
         let cost = |a: V3| cylinder_algebraic(m, a).unwrap_or(f64::INFINITY);
+        // exact: the algebraic residual about 4 R^2 times the squared distance, R at least about the extent, so below
+        // this every point lies within EXACT_REL of the extent of the circle (refine_best takes such a fit as found)
+        let exact = 4.0 * (EXACT_REL * e * e).powi(2);
         let mut best = cost(axis);
         let mut it = 0;
-        while it < 80 && step > 1e-7 {
+        while it < 80 && step > 1e-7 && !(best <= exact) {
             it += 1;
             let (t1, t2) = tangent_frame(axis);
             let mut improved = false;
@@ -1389,10 +1473,14 @@ fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
         if g.watch.stopped() {
             return None;
         }
+        // exact: the fit below on the axis found, no search by fits after it
+        if best <= exact {
+            step = 0.0;
+        }
     }
     let mut best = fit(axis, None);
     let mut it = 0;
-    while it < 80 && step > 1e-7 {
+    while it < 80 && step > 1e-7 && !best.as_ref().is_some_and(|f| f.residual <= EXACT_REL * e) {
         it += 1;
         let (t1, t2) = tangent_frame(axis);
         let mut improved = false;
@@ -1451,9 +1539,18 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Optio
         Kind::Cylinder | Kind::Cone => {
             let mut best: Option<Fit> = None;
             let mut found: Vec<Fit> = Vec::new();
-            // the axis searches are independent: in parallel, taken in seed order
+            // the axis searches in seed order, the rest not searched once one is exact (refine_best takes the first
+            // exact fit it meets)
             let seeds = axis_seeds(&g);
-            let searched = par_map(seeds.len(), |i| refine_axis(&g, seeds[i], kind));
+            let mut searched: Vec<Option<Fit>> = Vec::new();
+            for &s in &seeds {
+                let r = refine_axis(&g, s, kind);
+                let exact = r.as_ref().is_some_and(|f| f.residual <= EXACT_REL * ext);
+                searched.push(r);
+                if exact {
+                    break;
+                }
+            }
             for r in searched {
                 let Some(r) = r else {
                     continue;
