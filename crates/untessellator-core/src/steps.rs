@@ -38,6 +38,9 @@ pub enum Refused {
     Crease,
     /// The region's surface does not hold it: its farthest corner, in tolerances of the region.
     Off(f64),
+    /// Exploring's soft barrier: the facet's far corner this far (in tolerances of the mesh) off the curve the region's
+    /// bends show across the edge.
+    Soft(f64),
 }
 
 /// How a facet came to a region.
@@ -82,8 +85,9 @@ pub enum Event {
     /// Region `from`'s facets all went to `into`, on a surface fitted on both (`refitted`: its kind) or `into`'s own.
     Merged { from: usize, into: usize, refitted: Option<Kind> },
     /// Region `region` fitted again as its kind on `on` facets (its cloud's, or all), held by every facet or not; the
-    /// fit's worst corner (in tolerances of the region) and how long it took (seconds; 0 without a clock).
-    Refit { region: usize, kind: Kind, on: usize, held: bool, worst: f64, took: f64 },
+    /// fit's worst corner (in tolerances of the region) and how long it took (seconds; 0 without a clock); `why` it
+    /// was fitted again, `since` the facets it had at its last fit.
+    Refit { region: usize, kind: Kind, on: usize, held: bool, worst: f64, took: f64, why: &'static str, since: usize },
     /// Region `region`'s cloud (None: the region being explored) as facet `facet` joined or left.
     Cloud { region: Option<usize>, facet: usize, change: CloudChange },
     /// Region `region`'s cloud picked whole (its first, or a merge's from the two): these facets.
@@ -92,13 +96,20 @@ pub enum Event {
     ExploreBegun { seed: usize },
     /// A facet joined the region explored (of `size` facets now).
     ExploreJoined { facet: usize, size: usize },
-    /// A facet beside `from` put on the explored region's border, with its score.
-    ExploreReached { facet: usize, from: usize, score: f64 },
+    /// A facet beside `from` put on the explored region's border, with the bend of the edge between them (degrees).
+    ExploreReached { facet: usize, from: usize, bend: f64 },
     /// A facet beside `from` not put on the explored region's border, and why.
     ExploreRefused { facet: usize, from: usize, why: Refused },
     /// Kind `kind` fitted on `on` facets of the explored region (of `size`): its farthest corner (in tolerances of
-    /// the mesh), its facets not facing along, alive or not, and how long the fit took (seconds).
-    ExploreFit { kind: Kind, size: usize, on: usize, far: f64, away: usize, alive: bool, took: f64 },
+    /// the mesh), its facets not facing along, alive or not, `why` (held, or where and how it was refused), and how
+    /// long the fit took (seconds).
+    ExploreFit { kind: Kind, size: usize, on: usize, far: f64, away: usize, alive: bool, why: &'static str, took: f64 },
+    /// A level of exploring ended: the region of `size` facets walked until it met `soft` soft barriers, the nearest
+    /// `nearest` tolerances (of the mesh) past what the curve allows (infinite: none); `took` the walk's seconds.
+    ExploreLevel { size: usize, soft: usize, nearest: f64, took: f64 },
+    /// At a level's end, the `joined` facets joined since the last fit checked against its surface: all holding it
+    /// (`kept`: it stands, no fit), else `off` the first off it, `by` tolerances (of the mesh) from it; `took` seconds.
+    ExploreCheck { size: usize, joined: usize, off: Option<usize>, by: f64, kept: bool, took: f64 },
     /// What the explored region's size decided: the kind alive (none: `why` the region grows on or stops).
     ExploreVerdict { size: usize, alive: Option<Kind>, why: &'static str },
     /// Exploring ended: the kind picked, on `facets` facets of the `grown` the region grew to.
@@ -134,6 +145,8 @@ impl Event {
                 // the timed ones: kept in an index with the clock read at their ends, so their spans are exact
                 | Event::Refit { .. }
                 | Event::ExploreFit { .. }
+                | Event::ExploreLevel { .. }
+                | Event::ExploreCheck { .. }
                 | Event::Fitted { .. }
                 | Event::Tried { .. }
         )
@@ -153,11 +166,13 @@ impl Event {
                 _ => vec![facet],
             },
             Event::ExploreBegun { seed } | Event::ExploreEnded { seed, .. } => vec![seed],
+            Event::ExploreCheck { off, .. } => off.iter_mut().collect(),
             Event::Stage { .. }
             | Event::FillBegun
             | Event::Merged { .. }
             | Event::Refit { .. }
             | Event::ExploreFit { .. }
+            | Event::ExploreLevel { .. }
             | Event::ExploreVerdict { .. }
             | Event::Phase { .. }
             | Event::Fitted { .. }

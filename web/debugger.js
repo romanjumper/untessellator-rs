@@ -28,7 +28,7 @@ export async function start(ctx) {
   const C = Object.fromEntries(info.codes.map((n, i) => [n, i]));
   const K = info.kinds, R = info.refused;
   const T = new Float64Array(index.times);
-  const tSeq = new Float64Array(T.length / 2), tAt = new Float64Array(T.length / 2);
+  let tSeq = new Float64Array(T.length / 2), tAt = new Float64Array(T.length / 2);
   for (let i = 0; i < tSeq.length; i++) { tSeq[i] = T[2 * i]; tAt[i] = T[2 * i + 1]; }
   const t0 = tAt.length ? tAt[0] : 0, tEnd = tAt.length ? tAt[tAt.length - 1] - t0 : 1;
   // an event's time (seconds from the first reading), interpolated between the index's readings round it
@@ -38,7 +38,7 @@ export async function start(ctx) {
     if (seq <= tSeq[0]) return 0;
     if (seq >= tSeq[hi]) return tAt[hi] - t0;
     while (hi - lo > 1) { const m = (lo + hi) >> 1; if (tSeq[m] <= seq) lo = m; else hi = m; }
-    const f = (seq - tSeq[lo]) / Math.max(1, tSeq[hi] - tSeq[lo]);
+    const f = (seq - tSeq[lo]) / Math.max(1e-9, tSeq[hi] - tSeq[lo]);
     return tAt[lo] + f * (tAt[hi] - tAt[lo]) - t0;
   };
   // the index's coarse events, decoded: the timeline's stage bands and marks
@@ -58,8 +58,21 @@ export async function start(ctx) {
   const explores = coarse.filter((e) => e.code === C.explore_begun).map((e) => e.seq);
   // the timed events, each a bar from its start (its end less what it took) to its end: the attempts (a merge, a
   // simpler kind, a refit, an exploring fit) and, a row below, every fit of a region's facets as a kind
-  const attempts = coarse.filter((e) => e.code === C.tried || e.code === C.refit || e.code === C.explore_fit);
+  const attempts = coarse.filter((e) => [C.tried, C.refit, C.explore_fit, C.explore_level, C.explore_check].includes(e.code));
   const fits = coarse.filter((e) => e.code === C.fitted);
+  // the timed events' starts as readings too: the decisions before one (by number) were made before it began, so
+  // they are not spread over the time it took (the clock is read at its end, not between the decisions before it). A
+  // start goes just before its event's number; one round others (an attempt round its fits) begins before them, so
+  // its reading is raised to theirs: the readings never go back in time.
+  {
+    const pts = [];
+    for (let i = 0; i < tSeq.length; i++) pts.push([tSeq[i], tAt[i]]);
+    for (const e of [...attempts, ...fits]) if (e.y > 0) pts.push([e.seq - 0.5, timeOf(e.seq) + t0 - e.y]);
+    pts.sort((a, b) => a[0] - b[0]);
+    for (let i = 1; i < pts.length; i++) pts[i][1] = Math.max(pts[i][1], pts[i - 1][1]);
+    tSeq = Float64Array.from(pts, (p) => p[0]);
+    tAt = Float64Array.from(pts, (p) => p[1]);
+  }
 
   // ── the full recording, from the first event up to `loaded` ─────────────────
   let rec = null; // { ev (decoded), lists (Uint32Array), strings, loaded }
@@ -372,6 +385,7 @@ export async function start(ctx) {
     if (r === 'off') return `off the surface: its farthest corner ${e.x.toFixed(2)} × the region's tolerance`;
     if (r === 'wall') return 'a wall between them';
     if (r === 'crease') return 'their sizes differ too much across a curve (a size crease)';
+    if (r === 'soft') return `a soft barrier: its far corner ${e.x.toFixed(1)} tolerances off the curve the region's bends show`;
     return r;
   };
   // in words; `s` the strings of the recording it comes from (the index's or the full one's)
@@ -387,20 +401,22 @@ export async function start(ctx) {
       case C.given: return `Facet ${e.b} goes to region ${e.a}: ${e.sub ? 'claimed by an overfill' : 'the best-scored on its border'}${e.c !== NONE ? `, from region ${e.c}` : ''}.`;
       case C.released: return `Region ${e.a} gives up facet ${e.b}.`;
       case C.merged: return `Region ${e.a} merges into region ${e.b}${e.sub ? `, on a ${K[e.sub - 1]} fitted on both` : `, on region ${e.b}'s surface`}.`;
-      case C.refit: return `Region ${e.a} fitted again as a ${K[e.sub]} on ${e.b} facets: ${e.c ? 'kept (it holds every facet)' : 'dropped (some facet off it)'}; its worst corner ${e.x.toFixed(2)} × tolerance; ${ms(e.y)}.`;
+      case C.refit: return `Region ${e.a} fitted again as a ${K[e.sub & 0xff]} on ${e.b} facets, as ${s[e.d]} (${e.c} facets then): ${e.sub >> 8 ? 'kept (it holds every facet)' : 'dropped (some facet off it)'}; its worst corner ${e.x.toFixed(2)} × tolerance; ${ms(e.y)}.`;
       case C.cloud: return `${e.a === NONE ? 'The explored region' : `Region ${e.a}`}'s cloud: facet ${e.b} ${['added', `takes the place of facet ${e.c} (the closest pair's)`, 'dropped'][e.sub]}.`;
       case C.cloud_set: return `Region ${e.a}'s cloud picked whole: ${e.c} facets.`;
       case C.explore_begun: return `Exploring begins from facet ${e.b}.`;
       case C.explore_joined: return `Facet ${e.b} joins the explored region (${e.a} facets now).`;
-      case C.explore_reached: return `Facet ${e.b} (beside ${e.c}) put on the explored region's border; score ${e.x.toFixed(4)}.`;
+      case C.explore_reached: return `Facet ${e.b} (beside ${e.c}) put on the explored region's border: the edge bends ${e.x.toFixed(2)}°.`;
       case C.explore_refused: return `Facet ${e.b} (beside ${e.c}) not on the explored region's border: ${why(e)}.`;
-      case C.explore_fit: return `${K[e.sub]} fitted on the ${e.b} facets explored: its farthest corner ${e.x.toFixed(2)} × tolerance, ${e.c} facets facing off it: ${e.d ? 'ALIVE' : 'dead'}; ${ms(e.y)}.`;
+      case C.explore_level: return `Exploring's level ended on ${e.a} facets: ${e.b ? `the walk met ${e.b} soft barriers, the nearest ${e.x.toFixed(2)} × tolerance past what the curve allows` : 'no neighbour left to cross'}; ${ms(e.y)}.`;
+      case C.explore_check: return e.sub ? `The last result holds the ${e.b} facets joined since its fit: it stands on ${e.a} facets, no fit; ${ms(e.y)}.` : `Facet ${e.c} of the ${e.b} joined since the last fit lies ${e.x.toFixed(2)} × tolerance off it (or faces off it): fitted again on ${e.a} facets; ${ms(e.y)}.`;
+      case C.explore_fit: return `${K[e.sub & 0xff]} on the region of ${e.a} facets, fitted on ${e.b}: ${s[e.d]}; its farthest corner ${e.x.toFixed(2)} × tolerance, ${e.c} facets facing off it: ${e.sub >> 8 ? 'ALIVE' : 'dead'}; ${ms(e.y)}.`;
       case C.explore_verdict: return `At ${e.a} facets: ${e.sub ? `a ${K[e.sub - 1]} alive` : 'no kind alive'}: ${s[e.b]}.`;
       case C.explore_ended: return `Exploring from facet ${e.b} ends: a ${K[e.sub]} on ${e.a} of the ${e.c} facets it grew over.`;
       case C.phase: return `${e.sub ? 'Begins' : 'Ends'}: ${s[e.a]}.`;
-      case C.fitted: return `A ${K[e.sub]} fitted on ${e.a} facets: ${s[e.b]}; ${ms(e.y)}.`;
+      case C.fitted: return `${fitWords(e, s)} (on ${e.a} facets; ${ms(e.y)}).`;
       case C.surfaced: return `${e.a === NONE ? 'The facets set aside' : `Region ${e.a}`}: on a ${K[e.sub]} now, within ${numbersAt(e.b)[8].toPrecision(3)}.`;
-      case C.tried: return `${e.sub ? '✓' : '✗'} ${s[e.c]}: region ${e.a}${e.b !== NONE ? ` with region ${e.b}` : ''} (${Math.round(e.x)} ${s[e.c] === 'overfill' ? 'facets claimed' : 'facets'}): ${s[e.d]}; ${ms(e.y)}.`;
+      case C.tried: return `${e.sub ? '✓' : '✗'} ${s[e.c]}${e.a !== NONE ? `: region ${e.a}` : ''}${e.b !== NONE ? ` with region ${e.b}` : ''} (${Math.round(e.x)} ${s[e.c] === 'overfill' ? 'facets claimed' : 'facets'}): ${s[e.d]}; ${ms(e.y)}.`;
       default: return `event ${info.codes[e.code] ?? e.code}`;
     }
   }
@@ -611,8 +627,64 @@ export async function start(ctx) {
     not_reached: ['#b05a5a', 'fill'], given: ['#2f6fdb', 'fill'], released: ['#d65b5b', 'fill'], merged: ['#8e44ad', 'fill'], cloud: ['#8a4fd0', 'fill'],
     cloud_set: ['#8e5ed6', 'fill'], explore_begun: ['#ff7b00', 'explore'], explore_joined: ['#ff9f1c', 'explore'], explore_reached: ['#d99a00', 'explore'],
     explore_refused: ['#9a6a45', 'explore'], explore_verdict: ['#c0392b', 'explore'], explore_ended: ['#ff7b00', 'explore'],
+    explore_level: ['#d99a00', 'explore'], explore_check: ['#c0392b', 'explore'],
   };
-  const okOf = (e) => (e.code === C.tried ? e.sub === 1 : e.code === C.refit ? e.c === 1 : e.code === C.explore_fit ? e.d === 1 : e.c === 1);
+  // the attempt a fit was made for (an exploring fit, a refit, a merge or a try): attempts are recorded as they end,
+  // with the time they took; remembered by the fit's decision
+  const judgedBy = new Map();
+  const attemptOf = (e) => {
+    if (!judgedBy.has(e.seq)) {
+      // the innermost: the first to end after the fit whose time began before it (those round it end later)
+      const t = timeOf(e.seq);
+      let q = null;
+      for (let i = firstIn(attempts, e.seq), k = 0; i < attempts.length && k < 64 && !q; i++, k++) {
+        if (timeOf(attempts[i].seq) - attempts[i].y <= t + 1e-9) q = attempts[i];
+      }
+      judgedBy.set(e.seq, q);
+    }
+    return judgedBy.get(e.seq);
+  };
+  // the fits made inside each attempt (those it is the innermost attempt of), found once for all of them: an attempt's
+  // time less theirs is its own (its checks, its choosing)
+  let nestedMap = null;
+  const nestedOf = (q) => {
+    if (!nestedMap) { nestedMap = new Map(); for (const f of fits) { const a = attemptOf(f); if (a) { if (!nestedMap.has(a)) nestedMap.set(a, []); nestedMap.get(a).push(f); } } }
+    return nestedMap.get(q) ?? [];
+  };
+  // an attempt's time in the fits inside it, by kind, and its own
+  const nestedWords = (q) => {
+    const inner = nestedOf(q);
+    if (!inner.length || !q.y) return '';
+    const byKind = new Map();
+    for (const f of inner) byKind.set(f.sub, (byKind.get(f.sub) ?? 0) + f.y);
+    const inFits = inner.reduce((t, f) => t + f.y, 0);
+    const kinds = [...byKind].sort((a, b) => b[1] - a[1]).map(([k, t]) => `${ms(t)} the ${K[k]} fit${inner.filter((f) => f.sub === k).length > 1 ? 's' : ''}`).join(', ');
+    return ` Of its ${ms(q.y)}: ${ms(inFits)} (${(100 * inFits / q.y).toFixed(0)}%) in the ${inner.length} fit${inner.length > 1 ? 's' : ''} inside it (${kinds}), ${ms(Math.max(0, q.y - inFits))} its own.`;
+  };
+  // a fit's verdict: accepted, and why (the fitter's answer, then the attempt's that used it)
+  const fitVerdict = (e, s) => {
+    if (e.c !== 1) return [false, s[e.b]];
+    const q = attemptOf(e);
+    if (!q) return [true, 'fitted (not judged)'];
+    if (q.code === C.explore_fit) return q.sub >> 8 ? [true, `${strings[q.d]} (its farthest corner ${q.x.toFixed(2)} × tolerance)`] : [false, `${strings[q.d]} (its farthest corner ${q.x.toFixed(2)} × tolerance, ${q.c} facets facing off it)`];
+    if (q.code === C.refit) return q.sub >> 8 ? [true, 'it holds every facet of the region'] : [false, `some facet off it (its worst corner ${q.x.toFixed(2)} × tolerance)`];
+    return [q.sub === 1, `${strings[q.c]}: ${strings[q.d]}`];
+  };
+  // a fit in words: its kind, accepted or rejected, and why
+  // an attempt's words on its bar: what it was and its reason (the index's strings: attempts are coarse events)
+  const attemptWords = (e) => {
+    if (e.code === C.tried) return `${strings[e.c]}: ${strings[e.d]}`;
+    if (e.code === C.refit) return `refit ${K[e.sub & 0xff]}: ${strings[e.d]}`;
+    if (e.code === C.explore_fit) return `${K[e.sub & 0xff]}: ${strings[e.d]}`;
+    if (e.code === C.explore_level) return e.b ? `level ended: ${e.b} soft barriers, nearest ${e.x.toFixed(1)} tol past the curve` : 'level ended: no neighbour left';
+    if (e.code === C.explore_check) return e.sub ? `the last result holds the ${e.b} joined: no fit` : `facet ${e.c} off the last result by ${e.x.toFixed(1)} tol: fit`;
+    return info.codes[e.code].replace(/_/g, ' ');
+  };
+  const fitWords = (e, s) => {
+    const [ok, why] = fitVerdict(e, s);
+    return `${K[e.sub][0].toUpperCase()}${K[e.sub].slice(1)} ${ok ? '✓ accepted' : '✗ rejected'}: ${why}`;
+  };
+  const okOf = (e) => (e.code === C.tried ? e.sub === 1 : e.code === C.refit ? e.sub >> 8 === 1 : e.code === C.explore_fit ? e.sub >> 8 === 1 : e.code === C.explore_level ? true : e.code === C.explore_check ? e.sub === 1 : e.c === 1);
   // a band's label for `room` pixels: its full name, else (a stage) its number alone, else the name cut short with
   // an ellipsis; none when not even a letter and the ellipsis fit (the pointer still names it)
   function fitted(g, s, room) {
@@ -655,7 +727,7 @@ export async function start(ctx) {
       }
     }
     // the attempts and the fits, a bar each (by time: as long as each took)
-    const bars = (list, r, col) => {
+    const bars = (list, r, col, label) => {
       const from = Math.max(0, firstIn(list, Math.floor(seqAt(v0))) - 1), to = Math.min(list.length, firstIn(list, Math.ceil(seqAt(v1)) + 1) + 1);
       for (let i = from; i < to; i++) {
         const e = list[i], [a, b] = spanOf(e);
@@ -664,11 +736,37 @@ export async function start(ctx) {
         g.fillStyle = col(e);
         g.globalAlpha = okOf(e) ? 0.9 : 0.4;
         g.fillRect(x0, r * row + 1, Math.max(1, x1 - x0), row - 2);
+        g.globalAlpha = 1;
+        // an attempt: the fits inside it drawn over it in their kinds' colours, its own time left in its colour
+        if (r === ROW.attempts && byTime()) {
+          for (const f of nestedOf(e)) {
+            const [fa, fb] = spanOf(f), fx0 = toX(fa, w), fx1 = toX(fb, w);
+            if (fx1 - fx0 < 1) continue;
+            g.fillStyle = KIND_COL[f.sub] ?? '#888';
+            g.fillRect(fx0, r * row + 0.25 * row, fx1 - fx0, 0.5 * row);
+          }
+        }
+        // its words, cut to the bar, where it is wide enough for some
+        const room = Math.min(x1, w) - Math.max(x0, GUTTER()) - 6;
+        if (label && room > 24 * devicePixelRatio) {
+          let text = label(e);
+          if (g.measureText(text).width > room) {
+            let lo = 1, hi = text.length - 1, best = '';
+            while (lo <= hi) { const m = (lo + hi) >> 1, c = text.slice(0, m).trimEnd() + '…'; if (g.measureText(c).width <= room) { best = c; lo = m + 1; } else hi = m - 1; }
+            text = best;
+          }
+          if (text) {
+            const tx = Math.max(x0, GUTTER()) + 3, ty = r * row + row * 0.72;
+            g.lineWidth = 3 * devicePixelRatio; g.lineJoin = 'round'; g.strokeStyle = 'rgba(0,0,0,0.55)';
+            g.strokeText(text, tx, ty);
+            g.fillStyle = '#fff'; g.fillText(text, tx, ty);
+          }
+        }
       }
       g.globalAlpha = 1;
     };
-    bars(attempts, ROW.attempts, (e) => (okOf(e) ? '#2e9e4f' : '#d64545'));
-    bars(fits, ROW.fits, (e) => KIND_COL[e.sub] ?? '#888');
+    bars(attempts, ROW.attempts, (e) => (okOf(e) ? '#2e9e4f' : '#d64545'), attemptWords);
+    bars(fits, ROW.fits, (e) => KIND_COL[e.sub] ?? '#888', (e) => fitWords(e, strings));
     // the decisions: a mark each when few enough are in view, else the explorations' ticks and a word
     const from = firstAt(Math.floor(seqAt(v0))), to = firstAt(Math.ceil(seqAt(v1)) + 1);
     if (rec && to - from <= MARKS) {
@@ -695,7 +793,7 @@ export async function start(ctx) {
     }
     // what the pointer is on, and the decision selected (where the playing is)
     if (hover?.e) {
-      const [a, b] = hover.e.y && [C.tried, C.refit, C.explore_fit, C.fitted].includes(hover.e.code) ? spanOf(hover.e) : [where(hover.e.seq), where(hover.e.seq)];
+      const [a, b] = hover.e.y && [C.tried, C.refit, C.explore_fit, C.explore_level, C.explore_check, C.fitted].includes(hover.e.code) ? spanOf(hover.e) : [where(hover.e.seq), where(hover.e.seq)];
       g.strokeStyle = '#00a0d0'; g.lineWidth = 2 * devicePixelRatio;
       g.strokeRect(toX(a, w) - 3, BANDS * row, Math.max(6, toX(b, w) - toX(a, w) + 6), (ROWS - BANDS - 1) * row);
     } else if (hover?.gap) {
@@ -761,7 +859,11 @@ export async function start(ctx) {
       const inside = (list) => firstIn(list, b.to) - firstIn(list, b.from);
       return `${b.phase ? 'phase' : 'step'} ${b.name}: ${ms(dt)} (${(100 * dt / Math.max(tEnd, 1e-12)).toFixed(1)}% of the painting), decisions ${b.from.toLocaleString()}–${b.to.toLocaleString()}; ${inside(attempts)} attempts, ${inside(fits)} fits taking ${ms(fits.slice(firstIn(fits, b.from), firstIn(fits, b.to)).reduce((t, e) => t + e.y, 0))}`;
     }
-    if (hit.e) { const s = hit.from === 'index' ? strings : rec.strings; return `${hit.e.seq.toLocaleString()} · ${timeOf(hit.e.seq).toFixed(6)} s · ${say(hit.e, s)}`; }
+    if (hit.e) {
+      const s = hit.from === 'index' ? strings : rec.strings;
+      const nested = [C.tried, C.refit, C.explore_fit].includes(hit.e.code) ? nestedWords(hit.e) : '';
+      return `${hit.e.seq.toLocaleString()} · ${timeOf(hit.e.seq).toFixed(6)} s · ${say(hit.e, s)}${nested}`;
+    }
     const seq = Math.round(seqAt(uOfX(x, w)));
     const inside = stages.filter((q) => q.from <= seq && seq <= q.to).sort((a, b) => a.depth - b.depth).map((q) => q.name).join(' › ');
     const bars = [...attempts, ...fits].filter((e) => { const [a, b] = spanOf(e); const u = uOfX(x, w); return u >= a && u <= b; });
@@ -852,7 +954,7 @@ export async function start(ctx) {
       case C.surfaced: return e.a === NONE ? [] : regionFacets(e.a);
       case C.set_aside: return [...list(e.b, e.c)];
       case C.explore_begun: case C.explore_ended: { const f = explored(); return f.length ? f : [e.b]; }
-      case C.explore_joined: case C.explore_fit: case C.explore_verdict: case C.fitted: return explored();
+      case C.explore_joined: case C.explore_fit: case C.explore_verdict: case C.explore_level: case C.explore_check: case C.fitted: return explored();
       default: return [];
     }
   }

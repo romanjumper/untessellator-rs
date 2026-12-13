@@ -53,7 +53,7 @@ impl Cloud {
     }
 
     /// At most `most` of `facets`, by farthest-point sampling on their centroids from the first.
-    fn sample(mesh: &Mesh, facets: &[usize], most: usize, watch: &Watch) -> Cloud {
+    pub fn sample(mesh: &Mesh, facets: &[usize], most: usize, watch: &Watch) -> Cloud {
         let at: Vec<V3> = watch.watched(facets).filter_map(|&t| mesh.centroids.get(t).copied()).collect();
         let most = most.min(at.len());
         let mut cloud = Cloud::default();
@@ -141,11 +141,16 @@ impl Cloud {
     /// the place of a point of the closest pair when it lies farther from every point than they lie from each other.
     /// Returns how the cloud changed (None: it did not).
     pub fn offer(&mut self, mesh: &Mesh, t: usize, count: usize) -> Option<CloudChange> {
+        self.offer_up_to(mesh, t, cap(count))
+    }
+
+    /// Facet `t` joined the region, the cloud at most `most` points: as [`Cloud::offer`].
+    pub fn offer_up_to(&mut self, mesh: &Mesh, t: usize, most: usize) -> Option<CloudChange> {
         let p = *mesh.centroids.get(t)?;
         if self.facets.contains(&t) {
             return None;
         }
-        if self.facets.len() < cap(count) {
+        if self.facets.len() < most {
             self.push(t, p);
             return Some(CloudChange::Added);
         }

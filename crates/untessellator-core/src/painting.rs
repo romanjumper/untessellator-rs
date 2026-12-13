@@ -1,12 +1,12 @@
-//! Helper surfaces read straight from the facets, with nothing painted (experimental), played as the game
-//! ([`Game`]): each facet that no region holds yet, the largest first, seeds a region by exploring (the region round it
-//! grown best-joined first, each kind fitted as it doubles, the simplest kind alive at the last size any was); the
-//! regions fill from their seeds, fitted again as they double; then each region overfills, its neighbours merged whole
-//! where one fit holds both, facets claimed past it where they fit it better or make the two more compact. The regions
-//! go to the painting as those passes leave them.
+//! Helper surfaces read straight from the facets, with nothing painted (experimental), played as the game ([`Game`]):
+//! each facet that no region holds yet, the largest first, seeds a region by exploring (the region round it grown on
+//! its facets' normals, within the ranges of their angles it has, each kind fitted as it doubles, the simplest kind
+//! alive at the last size any was); the regions fill from their seeds, fitted again as they double; then each region
+//! overfills, its neighbours merged whole where one fit holds both, facets claimed past it where they fit it better or
+//! make the two more compact. The regions go to the painting as those passes leave them.
 
 use super::cloud::{CLOUD_SMALL, Cloud};
-use super::fit::{Fit, fit_region_as as fit_freely};
+use super::fit::{Fit, Rejected, fit_region_why};
 use super::geom::*;
 use super::measurements::{
     FaceTol, corner_dist, face_distance, grown_outline, holds_all_faces, holds_face, lies_along, outline_ratio, owners_perimeter, shared_edge,
@@ -42,8 +42,10 @@ const WATCH_EVERY: usize = 4096;
 /// mesh's rounding, compactness decides.
 const CLAIM_MARGIN: f64 = 0.1;
 const CURVED_SEED: usize = 6;
-/// A patch spreads across edges bending up to this (degrees); more is a crease between two surfaces.
-const BEND_MAX: f64 = 75.0;
+/// A curve is followed across edges bending up to this (degrees); more is a hard stop, a crease between two surfaces
+/// (exploring never crosses it, nor reads the curve across it: `curve_near`), so a walk past one begins afresh from
+/// another seed. A surface's faceting steps by less (a quarter turn in three chords or more).
+const BEND_MAX: f64 = 30.0;
 /// An edge is a size crease when one facet beside it is more than this many times as high across it as the other (the
 /// distance from the edge to the opposite corner), and its neighbourhood more than this many times as wide (see
 /// local_width): a mesher keeps a curved face's facets about as large as their neighbours (within 3x on all but a few
@@ -285,7 +287,7 @@ fn painted_on(
     let mut game = Game::playing(mesh, sketched.axes, bar.clone(), face_tol);
     watch.record_coarse(|| Event::FillBegun);
     for (v, seed) in watch.watched(regions.into_iter().zip(&seeds)) {
-        game.fill.add(v, seed, seed.len(), mesh, bar, watch);
+        game.fill.add(v, seed, seed.len(), None, mesh, bar, watch);
     }
     drop(seeds);
     work += game.play(mesh, &order, budget - work as f64, passes, watch);
@@ -815,8 +817,21 @@ impl Fill {
     }
 
     /// Region `v` joins the fill from `seed`: the facets of it no region has yet are its, the facets beside them on the
-    /// border. Returns its number.
-    fn add(&mut self, v: Region, seed: &[usize], fitted_on: usize, mesh: &Mesh, bar: &Barriers, watch: &Watch) -> usize {
+    /// border. Its cloud `cloud` (exploring's, grown over the facets it explored: the fill taking them again offers it
+    /// only those it does not hold), else one built on its facets. Returns its number.
+    #[allow(clippy::too_many_arguments)] // reason: the region, its seed, its fit's size and cloud, the mesh, the walls, the watch
+    fn add(&mut self, v: Region, seed: &[usize], fitted_on: usize, cloud: Option<Cloud>, mesh: &Mesh, bar: &Barriers, watch: &Watch) -> usize {
+        let i = self.add_still(v, seed, fitted_on, cloud, mesh, watch);
+        // in the order they were taken
+        let mine = self.members.get(i).cloned().unwrap_or_default();
+        for &t in watch.watched(&mine) {
+            self.reach(t, mesh, bar, watch);
+        }
+        i
+    }
+
+    /// [`Fill::add`] without its border: the region is not grown by the fill (none of the facets beside it queued).
+    fn add_still(&mut self, v: Region, seed: &[usize], fitted_on: usize, cloud: Option<Cloud>, mesh: &Mesh, watch: &Watch) -> usize {
         let i = self.regions.len();
         self.regions.push(v);
         self.outline.push((0.0, 0.0));
@@ -832,21 +847,19 @@ impl Fill {
         if let Some(v) = self.regions.get(i) {
             surfaced(watch, Some(i), v, mesh);
         }
-        self.clouds.push(Cloud::build(mesh, &mine, watch));
+        self.clouds.push(cloud.unwrap_or_else(|| Cloud::build(mesh, &mine, watch)));
         watch.record_step(|| Event::CloudSet { region: i, facets: self.clouds.last().map(|c| c.facets.clone()).unwrap_or_default() });
         self.members.push(mine.clone());
         self.count.push(mine.len());
         self.queued.push(false);
         self.fitted_at.push(fitted_on.max(mine.len()).max(1));
-        for &t in watch.watched(&mine) {
-            self.reach(t, mesh, bar, watch);
-        }
         i
     }
 
     /// Region `j`'s facets (`theirs`) all go to region `i`, on `surface` (fitted on both) or its own (None): its region
     /// the two joined, the edges between them off the perimeter; `j` left with none. Then the facets beside a facet no
-    /// region has reach again: those it took, or all of its with a new surface.
+    /// region has reach again: those it took, or all of its with a new surface; on its own surface, fitted again once
+    /// its facets have doubled since its last fit ([`Fill::refit`]).
     #[allow(clippy::too_many_arguments)] // reason: the fill's own state, the two regions and what moves between them
     fn merge(&mut self, j: usize, i: usize, surface: Option<Surface>, theirs: &[usize], mesh: &Mesh, bar: &Barriers, watch: &Watch) {
         let between: f64 = watch
@@ -890,6 +903,16 @@ impl Fill {
             if mesh.adjacency[t].iter().any(|e| self.owner.get(e.neighbor) == Some(&usize::MAX)) {
                 self.reach(t, mesh, bar, watch);
             }
+        }
+        // fitted on both: fitted at its size now; taken on its own surface, fitted again once its facets double since
+        // its last fit, as it grows facet by facet (Fill::step): a surface read on a few facets, holding many more
+        // within the tolerance, is no closer for them until fitted on them
+        if surface.is_some() {
+            if let Some(f) = self.fitted_at.get_mut(i) {
+                *f = (at + n).max(1);
+            }
+        } else if self.refits && self.fitted_at.get(i).is_some_and(|&f| at + n >= 2 * f) {
+            self.refit(i, "a merge doubled its facets since its last fit", mesh, bar, watch);
         }
     }
 
@@ -936,7 +959,7 @@ impl Fill {
             if watch.stopped() {
                 return;
             }
-            self.refit(i, mesh, bar, watch);
+            self.refit(i, "it gained or lost facets to claims", mesh, bar, watch);
         }
     }
 
@@ -975,8 +998,9 @@ impl Fill {
 
     /// FITTED AGAIN. Region `i`'s kind fitted on its facets now (its cloud once large: fit_set), kept when it holds
     /// every one of them (at the region's tolerance, facing along); then its facets beside a facet no region has reach again, so the facets the new
-    /// surface holds join the border (it only grows).
-    fn refit(&mut self, i: usize, mesh: &Mesh, bar: &Barriers, watch: &Watch) {
+    /// surface holds join the border (it only grows). `why`: what asked for it (recorded).
+    fn refit(&mut self, i: usize, why: &'static str, mesh: &Mesh, bar: &Barriers, watch: &Watch) {
+        let since = self.fitted_at.get(i).copied().unwrap_or(0);
         if let Some(c) = self.count.get(i).copied() {
             self.fitted_at[i] = c.max(1);
         }
@@ -998,7 +1022,7 @@ impl Fill {
             let worst = fit.as_ref().map_or(f64::INFINITY, |f| {
                 watch.watched(&support).map(|&t| corner_dist(t, mesh, &f.surface)).fold(0.0, f64::max) / v.tol.max(f64::MIN_POSITIVE)
             });
-            Event::Refit { region: i, kind: v.surface.kind(), on: on.len(), held, worst, took: (watch.step_clock() - t0).max(0.0) }
+            Event::Refit { region: i, kind: v.surface.kind(), on: on.len(), held, worst, took: (watch.step_clock() - t0).max(0.0), why, since }
         });
         let Some(fit) = fit else { return };
         if !held {
@@ -1111,7 +1135,7 @@ impl Fill {
             self.cloud_gain(i, u, mesh, watch);
             self.reach(u, mesh, bar, watch);
             if self.refits && self.count.get(i).zip(self.fitted_at.get(i)).is_some_and(|(&c, &f)| c >= 2 * f) {
-                self.refit(i, mesh, bar, watch);
+                self.refit(i, "growing, its facets doubled since its last fit", mesh, bar, watch);
             }
             return Some((u, i));
         }
@@ -1223,16 +1247,17 @@ impl Game {
     }
 
     /// A region seeded at facet `t` (one no region has), its kind found by exploring ([`explore`]): the region grown
-    /// from it, best-joined first, with no surface yet; at each size every kind fitted on it, alive while it holds all
-    /// of it; at the last size any kind is alive, the simplest of those. Then (the rewind: the exploring took nothing)
-    /// the region on the surface fitted on the facets it was picked on, its tolerance a little over their farthest
-    /// corner (at most SHORT_REACH x the mesh's), and the fill starts again from `t` alone, knowing its surface. Returns its number, None when `t` is taken.
+    /// from it, on its facets' normals, with no surface yet; at each size every kind fitted on it, alive while it holds
+    /// all of it; at the last size any kind is alive, the simplest of those. Then (the rewind: the exploring took
+    /// nothing) the region on the surface fitted on the facets it was picked on, its tolerance a little over their
+    /// farthest corner (at most SHORT_REACH x the mesh's), and the fill starts again from `t` alone, knowing its
+    /// surface. Returns its number, None when `t` is taken.
     fn seed(&mut self, mesh: &Mesh, t: usize, watch: &Watch) -> Option<usize> {
         if self.fill.owner.get(t) != Some(&usize::MAX) || mesh.degenerate.get(t) != Some(&false) {
             return None;
         }
         let tol = mesh.exact();
-        let (surface, seed) = explore(t, mesh, &self.fill.owner, &self.axes, &self.bar, self.fill.face_tol, watch);
+        let (surface, seed, cloud) = explore_cloud(t, mesh, &self.fill.owner, &self.axes, &self.bar, self.fill.face_tol, watch);
         self.explored = seed.len();
         let far = watch.watched(&seed).map(|&u| corner_dist(u, mesh, &surface)).fold(0.0, f64::max);
         let start = (WIDEN_MARGIN * far).clamp(tol, SHORT_REACH * tol);
@@ -1241,9 +1266,9 @@ impl Game {
         // facets it takes
         let own = start;
         let v = Region { surface, support: Vec::new(), tol: own, kept: false, cloud: Vec::new() };
-        // the rewind: the fill starts again from the facet clicked alone, knowing its surface (fitted again as its
-        // facets double past those it was picked on)
-        Some(self.fill.add(v, &[t], seed.len(), mesh, &self.bar, watch))
+        // the region is the facets explored, with the cloud exploring grew over them: exploring takes the place of
+        // the regrow from `t` and of the fill over them (neither run again)
+        Some(self.fill.add_still(v, &seed, seed.len(), Some(cloud).filter(|c| !c.facets.is_empty()), mesh, watch))
     }
 
     /// [`Game::step`], asking `watch`.
@@ -1500,7 +1525,7 @@ impl Game {
                 let tol = mesh.exact();
                 let surface = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
                 let v = Region { surface, support: Vec::new(), tol, kept: false, cloud: Vec::new() };
-                self.fill.add(v, &[t], 1, mesh, &self.bar, watch);
+                self.fill.add(v, &[t], 1, None, mesh, &self.bar, watch);
             }
             self.run(mesh, charge, watch);
         }
@@ -1595,7 +1620,11 @@ impl Game {
             // each connected part on its own: each becomes a group of its own (parts_painted)
             let mine = self.fill.facets(i, watch);
             for part in mesh.parts(&mine, watch) {
-                if mesh.shared_corners(&part, inner_corners(kind), watch) && profile_seen(&surface, &part, mesh, watch) {
+                if mesh.shared_corners(&part, inner_corners(kind), watch)
+                    && profile_seen(&surface, &part, mesh, watch)
+                    && arcs_seen(&surface, &part, mesh, watch)
+                    && uncut(&surface, &part, mesh, watch)
+                {
                     continue;
                 }
                 watch.record_coarse(|| Event::Tried {
@@ -1943,69 +1972,145 @@ const MERGE_NOISE: f64 = 0.3;
 /// curved face faceted finely enough for a plane to hold a few strips of it (see `merge_neighbours`).
 const STRIP_BEND_MAX: f64 = 20.0;
 
-/// The most facets exploring grows over while no kind is alive yet (see [`explore`]).
-const EXPLORE_BLIND: usize = 96;
-/// Exploring grows on blind only while some kind's fit comes within this many times the reach (SHORT_REACH x the
-/// tolerance) of every corner at the first size: farther, the facets are no one surface's however many more join
-/// (several faces meeting at slight bends), and the region falls back to a plane on fewer (see [`explore`]).
-const BLIND_NEAR: f64 = 4.0;
-/// Exploring grows on blind only while the nearest fit comes no more than this many times farther from the farthest
-/// corner than at the size before: farther, the region has grown off whatever surface it began on (see [`explore`]).
-const BLIND_DRIFT: f64 = 2.0;
+/// While exploring follows the curve, the region is fitted each time it reaches a multiple of this many facets, not
+/// only when the walk stops: a surface found early takes over the growth (guided by the fit) before the walk drifts.
+const EXPLORE_FIT_EVERY: usize = 12;
 
-/// EXPLORING. From facet `t`, a region grown with no surface yet: the best-joined facet on its border first
-/// ([`join_score`]), across no wall, no edge bending more than BEND_MAX and no size crease, onto facets no region has
-/// (`owner`). At CURVED_SEED facets, then at each doubling, every kind is fitted on the region (freely, and a curved
-/// kind about each axis near it): alive while a fit holds all of it within SHORT_REACH times the tolerance. The
-/// region grows until no kind is alive after one was (none alive yet, up to EXPLORE_BLIND facets, and only while some
-/// fit comes within BLIND_NEAR times that of every corner at the first size and no more than BLIND_DRIFT times
-/// farther than at the size before), or it can grow no more. The pick: the simplest kind alive at the last size
-/// any was (a plane while the region is flat, a cylinder once it curves one way, ...); a region of fewer than
-/// CURVED_SEED facets, or none alive at the first size, a plane on fewer facets, down to the facet's own. Returns the
-/// surface and the facets it was picked on.
+/// A kind too few to tell yet (Rejected::TooFew) keeps exploring growing past the last result, the region at most this
+/// many times the last result's size: past it, the region shows enough of any kind it could be.
+const EXPLORE_WAIT: usize = 2;
+
+/// The clouds exploring keeps of its region (cloud.rs, [`Grown`]), each this many points, each a level once the region
+/// has more than twice as many facets.
+const EXPLORE_CLOUDS: [usize; 2] = [16, 32];
+
+/// Why an exploring fit (fit_grown) came out as it did, on the level last fitted on (a cloud of EXPLORE_CLOUDS points, by
+/// its points; none: the region's facets): `outcome` 0 held every level's facets, 1 too few to tell (Rejected::TooFew),
+/// 2 off the level's own facets, 3 refuted otherwise (Rejected::Misfit: it cuts through a facet).
+fn explore_fit_why(outcome: u8, cloud: Option<usize>) -> &'static str {
+    match (outcome, cloud) {
+        (0, Some(16)) => "held: fitted on the 16-point cloud, every level's facets on it",
+        (0, Some(_)) => "held: fitted on the 32-point cloud, every level's facets on it",
+        (0, None) => "held: fitted on the region's facets, all on it",
+        (1, Some(16)) => "too few to tell on the 16-point cloud: none determined, or its shape not seen yet",
+        (1, Some(_)) => "too few to tell on the 32-point cloud: none determined, or its shape not seen yet",
+        (1, None) => "too few to tell on the region's facets: none determined, or its shape not seen yet",
+        (2, Some(16)) => "misfit: off the 16-point cloud it was fitted on",
+        (2, Some(_)) => "misfit: off the 32-point cloud it was fitted on",
+        (2, None) => "misfit: off the region's facets it was fitted on",
+        (_, Some(16)) => "misfit: it cuts through a facet of the 16-point cloud",
+        (_, Some(_)) => "misfit: it cuts through a facet of the 32-point cloud",
+        (_, None) => "misfit: it cuts through a facet of the region",
+    }
+}
+
+/// A region as exploring grows it: its facets in the order they joined, and its clouds as a mipmap (EXPLORE_CLOUDS),
+/// each grown with it from its first facet: offered each facet as it joins (Cloud::offer_up_to), never sampled again.
+#[derive(Default)]
+struct Grown {
+    facets: Vec<usize>,
+    clouds: [Cloud; EXPLORE_CLOUDS.len()],
+}
+
+impl Grown {
+    /// Facet `u` joined: in the region, and offered to each cloud.
+    fn push(&mut self, u: usize, mesh: &Mesh) {
+        self.facets.push(u);
+        for (c, &most) in self.clouds.iter_mut().zip(&EXPLORE_CLOUDS) {
+            c.offer_up_to(mesh, u, most);
+        }
+    }
+
+    /// The levels a fit is made and checked on, coarsest first: each cloud, then the region's own facets while it has
+    /// no more than twice the largest cloud's points. The last is the one a fit must hold.
+    /// Each with whether it is a cloud (else the region's facets).
+    fn levels(&self) -> Vec<(&[usize], bool)> {
+        let n = self.facets.len();
+        let mut levels: Vec<(&[usize], bool)> =
+            self.clouds.iter().zip(&EXPLORE_CLOUDS).filter(|&(_, &most)| n > 2 * most).map(|(c, _)| (c.facets.as_slice(), true)).collect();
+        if EXPLORE_CLOUDS.last().is_none_or(|&most| self.facets.len() <= 2 * most) {
+            levels.push((&self.facets, false));
+        }
+        levels
+    }
+}
+
+/// EXPLORING. From facet `t`, a region grown with no surface yet, following the curve its facets show. Each edge
+/// between two facets is a hinge ([`hinge`]): cut across, the two facets are two chords (each its height off the
+/// edge) meeting at the bend, and the circle through their three points is the surface's curve across the edge, its
+/// curvature signed convex or concave. The region's bends near a facet, those not flat, give its curvature in each
+/// direction ([`curve_near`]: the least that shows them, so a cylinder's strips give a curve round the axis and none
+/// along it); a neighbour across an edge joins when its far corner lies within the tolerance of where that curve
+/// puts it, over the facet's own height off the edge (a flat edge always: one flat piece). Past it is a soft barrier.
+/// Across no wall and no edge bending more than BEND_MAX, onto facets no region has (`owner`). By levels: each grown
+/// until no neighbour follows the curve (the first a plane: no bends yet), the soft barriers the region has grown to
+/// follow crossed in it; at its end the region fitted (each kind in one run on its cloud mipmap: Grown, fit_grown), from two facets (every kind, freely and a curved kind about
+/// each axis near it; a plane only on fewer than CURVED_SEED, too few for a curved kind): the simplest kind holding all
+/// of it within SHORT_REACH times the tolerance the result so far (promoted); a result grown guided by its surface (every
+/// open neighbour of the border it holds joins, until none does), standing at that size (the checkpoint), and the walk
+/// carried on from the facets joined; when nothing more joins, the next level the best soft
+/// barrier crossed, each taken on trial (`trial`, `Prospect::rank`: the one keeping the region's bends nearest one
+/// curve, then the one whose curve carries on furthest beyond it), its bend a curve to follow; none holding it, back
+/// to the last result (reverted), and it stops (on fewer than CURVED_SEED, it grows on). The pick: the last result, on the facets it was fitted on; none, a plane on
+/// fewer facets, down to the facet's own. Returns the surface and the facets it was picked on.
 fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers, face_tol: FaceTol, watch: &Watch) -> (Surface, Vec<usize>) {
-    use std::cmp::Reverse;
+    let (surface, seed, _) = explore_cloud(t, mesh, owner, axes, bar, face_tol, watch);
+    (surface, seed)
+}
+
+/// [`explore`], with the largest of its clouds (EXPLORE_CLOUDS) as it stood at the result picked, grown with the
+/// region: a region seeded with the result starts with it (Fill::add), not grown again over the facets explored. Empty
+/// when the pick is not a result of exploring's (a plane on fewer facets).
+fn explore_cloud(
+    t: usize,
+    mesh: &Mesh,
+    owner: &[usize],
+    axes: &[Axis],
+    bar: &Barriers,
+    face_tol: FaceTol,
+    watch: &Watch,
+) -> (Surface, Vec<usize>, Cloud) {
     let tol = mesh.exact();
     let reach = SHORT_REACH * tol;
-    let mut region = vec![t];
-    let mut inside: HashSet<usize> = HashSet::from([t]);
-    let mut border: std::collections::BinaryHeap<(u64, Reverse<u64>, usize)> = std::collections::BinaryHeap::new();
-    let mut reached = 0u64;
-    let mut outline = grown_outline((0.0, 0.0), t, mesh, |_| false);
     watch.record_coarse(|| Event::ExploreBegun { seed: t });
-    let mut push = |f: usize, border: &mut std::collections::BinaryHeap<(u64, Reverse<u64>, usize)>, inside: &HashSet<usize>, outline: (f64, f64)| {
-        for (k, e) in mesh.adjacency[f].iter().enumerate() {
-            let u = e.neighbor;
-            // the tests in order, the first failing one the reason (recorded: steps.rs); a facet inside is none
-            if inside.contains(&u) {
-                continue;
-            }
-            let why = match owner.get(u).copied() {
-                Some(o) if o != usize::MAX => Some(Refused::Taken(o)),
-                None => Some(Refused::Taken(usize::MAX)),
-                _ if mesh.degenerate[u] => Some(Refused::Degenerate),
-                _ if e.angle > BEND_MAX => Some(Refused::Bend(e.angle)),
-                _ if bar.blocks(f, k) => Some(Refused::Wall),
-                _ if size_crease(f, u, mesh) => Some(Refused::Crease),
-                _ => None,
-            };
-            if let Some(why) = why {
-                watch.record_step(|| Event::ExploreRefused { facet: u, from: f, why });
-                continue;
-            }
-            let (area, perimeter) = grown_outline(outline, u, mesh, |n| inside.contains(&n));
-            let score = join_score(e.angle, f, u, mesh) * compact_score(area, perimeter);
-            watch.record_step(|| Event::ExploreReached { facet: u, from: f, score });
-            border.push((score.max(0.0).to_bits(), Reverse(reached), u));
-            reached += 1;
+    let mut grown = Grown::default();
+    grown.push(t, mesh);
+    let mut inside: HashSet<usize> = HashSet::from([t]);
+    // how far the far corner of `u`, across the edge from `f` in the region, lies off the curve the region shows at
+    // `f`, less the tolerance (at most 0: it follows); `curve` the region's curvature at `f`, found once for its edges
+    let past = |f: usize, u: usize, angle: f64, inside: &HashSet<usize>, track: &Track, curve: &mut Option<(usize, CurveAt)>| -> f64 {
+        let Some(h) = hinge(f, u, angle, mesh) else { return f64::INFINITY };
+        if h.flat(tol) {
+            return f64::NEG_INFINITY;
         }
+        if curve.as_ref().is_none_or(|c| c.0 != f) {
+            *curve = Some((f, curve_near(f, mesh, inside, &track.prior(f), tol, false, watch)));
+        }
+        curve.as_ref().map_or(f64::INFINITY, |c| h.over(&c.1, tol))
     };
-    push(t, &mut border, &inside, outline);
-    // each kind's best fit on `tris`: (the fit, its farthest corner, its facets not facing along); alive when it holds
-    let fitted = |kind: Kind, tris: &[usize]| -> Option<(Surface, f64, usize)> {
+    let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::from([t]);
+    // the soft barriers met: the facet, the one beside it in the region, the edge's bend (degrees), how far past what
+    // the curve allows its far corner lay when last looked at
+    let mut soft: Vec<(usize, usize, f64, f64)> = Vec::new();
+    // the curve the walk carries (Track): at each facet, where the bends near it show none
+    let mut track = Track::default();
+    track.join(t, None, &inside, mesh, tol, watch);
+    let join = |u: usize, f: usize, grown: &mut Grown, inside: &mut HashSet<usize>, track: &mut Track| {
+        if !inside.insert(u) {
+            return false;
+        }
+        track.join(u, Some(f), inside, mesh, tol, watch);
+        grown.push(u, mesh);
+        watch.record_step(|| Event::ExploreJoined { facet: u, size: grown.facets.len() });
+        true
+    };
+    // each kind's best fit on `tris`: (the fit, its farthest corner, its facets not facing along); alive when it holds.
+    // `cloud`: `tris` a cloud (facets spread apart: fit_checked asks no shared vertices of them)
+    // none found: why the free fit was refused (TooFew where it gives none: a fit about an axis, none plausible)
+    let fitted = |kind: Kind, tris: &[usize], cloud: bool| -> Result<(Surface, f64, usize), Rejected> {
         let near = if kind.curved() { axes_near(tris, mesh, axes, watch) } else { Vec::new() };
-        candidates(kind, tris, mesh, axes, &near, watch)
-            .into_iter()
+        let (fits, rejected) = candidates(kind, tris, mesh, axes, &near, !cloud, watch);
+        fits.into_iter()
             .filter(|(s, _)| super::scaffold::surface_plausible(s, mesh))
             .map(|(s, _)| {
                 let far = watch.watched(tris).map(|&u| corner_dist(u, mesh, &s)).fold(0.0, f64::max);
@@ -2013,91 +2118,360 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
                 (s, far, away)
             })
             .min_by(|a, b| a.2.cmp(&b.2).then(a.1.total_cmp(&b.1)))
+            .ok_or(rejected.unwrap_or(Rejected::TooFew))
     };
-    let mut last: Option<(usize, Surface)> = None;
-    let mut want = CURVED_SEED;
-    // the nearest any kind's fit came at the size before (BLIND_DRIFT)
-    let mut before = f64::INFINITY;
+    // exploring's own work between its fits, timed from `t0` and recorded as an attempt (steps.rs: on the timeline)
+    let spent = |what: &'static str, why: &'static str, count: usize, t0: f64| {
+        watch.record_coarse(|| Event::Tried {
+            what,
+            region: usize::MAX,
+            other: None,
+            ok: true,
+            why,
+            count,
+            took: (watch.step_clock() - t0).max(0.0),
+        });
+    };
+    // whether facet `u` holds surface `s` (as a fit must hold each of its region's facets)
+    let holds = |u: usize, s: &Surface| corner_dist(u, mesh, s) <= reach && lies_along(u, mesh, s, reach, face_tol);
+    // kind `kind` fitted on the region `grown`, in one run spending least on a kind that is refused: fitted on its
+    // coarsest level (Grown::levels), and refused at once when the fitter finds none there or that fit does not hold
+    // the level's own facets; held, checked on the finer levels' facets, coarsest first, each facet once, to the first
+    // off it, and fitted again on that facet's level (the facets not checked yet checked against the new fit). The fit
+    // holding every level's facets; recorded once (steps.rs)
+    let fit_grown = |kind: Kind, grown: &Grown| -> Result<Surface, Rejected> {
+        let mut levels = grown.levels();
+        // a torus never on the smallest cloud: too few points for its seven parameters to tell it from a cone or a
+        // cylinder across a band; on the next cloud, or the region's facets while it has none
+        if kind == Kind::Torus
+            && let Some(small) = grown.clouds.first()
+        {
+            levels.retain(|&(level, cloud)| !(cloud && std::ptr::eq(level.as_ptr(), small.facets.as_ptr())));
+        }
+        let t0 = watch.step_clock();
+        let mut at = 0;
+        let mut checked: Vec<usize> = Vec::new();
+        let mut verdict: (Option<Surface>, f64, usize, usize) = (None, f64::INFINITY, 0, 0);
+        // why it came out so: the outcome (explore_fit_why) and the cloud last fitted on (its index; none: the facets)
+        let mut why: (u8, Option<usize>) = (1, None);
+        'fit: while let Some(&(level, cloud)) = levels.get(at) {
+            if watch.stopped() {
+                break;
+            }
+            why.1 = cloud.then_some(level.len());
+            let (s, far, away) = match fitted(kind, level, cloud) {
+                Ok(f) => f,
+                Err(r) => {
+                    verdict.3 = level.len();
+                    why.0 = if r == Rejected::TooFew { 1 } else { 3 };
+                    break;
+                }
+            };
+            verdict = (None, far, away, level.len());
+            if far > reach || away > 0 {
+                why.0 = 2;
+                break;
+            }
+            checked.clear();
+            checked.extend_from_slice(level);
+            let mut farthest = far;
+            for (l, &(finer, _)) in levels.iter().enumerate().skip(at + 1) {
+                for &u in watch.watched(finer) {
+                    if checked.contains(&u) {
+                        continue;
+                    }
+                    if !holds(u, &s) {
+                        at = l;
+                        continue 'fit;
+                    }
+                    farthest = farthest.max(corner_dist(u, mesh, &s));
+                    checked.push(u);
+                }
+            }
+            verdict = (Some(s), farthest, 0, level.len());
+            why.0 = 0;
+            break;
+        }
+        let (alive, far, away, on) = verdict;
+        watch.record_coarse(|| Event::ExploreFit {
+            kind,
+            size: grown.facets.len(),
+            on,
+            far: far / tol.max(f64::MIN_POSITIVE),
+            away,
+            alive: alive.is_some(),
+            why: explore_fit_why(why.0, why.1),
+            took: (watch.step_clock() - t0).max(0.0),
+        });
+        alive.ok_or(if why.0 == 1 { Rejected::TooFew } else { Rejected::Misfit })
+    };
+    // the simplest kind holding all of the region (fit_grown); none, whether to grow on rather than go back to the last
+    // result: too few facets for a curved kind, or a kind too few to tell yet (Rejected::TooFew, none refuting it all)
+    // while `may_wait`
+    // `small`: too few facets for a curved kind (`kinds` the plane alone)
+    let fit_all = |grown: &Grown, kinds: &[Kind], small: bool, may_wait: bool| -> (Option<Surface>, bool) {
+        let mut too_few = false;
+        let alive = kinds.iter().find_map(|&kind| match fit_grown(kind, grown) {
+            Ok(s) => Some(s),
+            Err(r) => {
+                too_few |= r == Rejected::TooFew && kind.curved();
+                None
+            }
+        });
+        let early = alive.is_none() && !small && too_few && may_wait;
+        watch.record_step(|| Event::ExploreVerdict {
+            size: grown.facets.len(),
+            alive: alive.map(|s| s.kind()),
+            why: match (alive.is_some(), small, early) {
+                (true, ..) => "the simplest kind holding it all: the result so far, grown on",
+                (false, true, _) => "too few for a curved kind, no plane holds it: grown on",
+                (false, false, true) => "a curved kind too few to tell yet, none holding it: grown on, the last result kept",
+                (false, false, false) => "no kind holds it all: back to the last result",
+            },
+        });
+        (alive, small || early)
+    };
+    // the last fit that held: the surface, the region's size then and its largest cloud then
+    let mut last: Option<(Surface, usize, Cloud)> = None;
+    // of the region's facets, how many the guided growth has started from under the last fit's surface (none: a new
+    // surface, every facet a start)
+    let mut guided = 0usize;
+    // whether a neighbour across edge `k` of `g` may join at all: no region's, not degenerate, no sharp bend, no wall
+    let open = |g: usize, k: usize| {
+        mesh.adjacency[g]
+            .get(k)
+            .is_some_and(|e| owner.get(e.neighbor) == Some(&usize::MAX) && !mesh.degenerate[e.neighbor] && e.angle <= BEND_MAX && !bar.blocks(g, k))
+    };
+    // the region's curvature at the facet last asked about (`past`)
+    let mut curve: Option<(usize, CurveAt)> = None;
+    // when the level's walk began (spent)
+    let mut walked = watch.step_clock();
+    // the size at which the walk next pauses for a fit (EXPLORE_FIT_EVERY), and whether it paused (the walk not done)
+    let mut next_fit = EXPLORE_FIT_EVERY;
     loop {
-        while region.len() < want {
+        let mut paused = false;
+        while let Some(f) = queue.pop_front() {
+            // `f`'s neighbours joining change the curve at the facets near them
+            curve = None;
             if watch.ticks(1) {
                 break;
             }
-            let Some((_, _, u)) = border.pop() else { break };
+            for (k, e) in mesh.adjacency[f].iter().enumerate() {
+                let u = e.neighbor;
+                // the tests in order, the first failing one the reason (recorded: steps.rs); a facet inside is none
+                if inside.contains(&u) {
+                    continue;
+                }
+                let why = match owner.get(u).copied() {
+                    Some(o) if o != usize::MAX => Some(Refused::Taken(o)),
+                    None => Some(Refused::Taken(usize::MAX)),
+                    _ if mesh.degenerate[u] => Some(Refused::Degenerate),
+                    _ if e.angle > BEND_MAX => Some(Refused::Bend(e.angle)),
+                    _ if bar.blocks(f, k) => Some(Refused::Wall),
+                    _ => None,
+                };
+                if let Some(why) = why {
+                    watch.record_step(|| Event::ExploreRefused { facet: u, from: f, why });
+                    continue;
+                }
+                let over = past(f, u, e.angle, &inside, &track, &mut curve);
+                if over > 0.0 {
+                    watch.record_step(|| Event::ExploreRefused { facet: u, from: f, why: Refused::Soft((over + tol) / tol.max(f64::MIN_POSITIVE)) });
+                    soft.push((u, f, e.angle, over));
+                    continue;
+                }
+                watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: e.angle.max(0.0) });
+                if join(u, f, &mut grown, &mut inside, &mut track) {
+                    queue.push_back(u);
+                    if grown.facets.len() >= next_fit {
+                        paused = true;
+                        break;
+                    }
+                }
+            }
+            if paused {
+                // `f`'s other neighbours looked at when the walk resumes
+                queue.push_front(f);
+                break;
+            }
+        }
+        if watch.stopped() {
+            break;
+        }
+        // paused for a fit: the soft barriers left for the walk's end
+        let mut crossed = false;
+        for (u, f, angle, _) in if paused { Vec::new() } else { std::mem::take(&mut soft) } {
+            if watch.ticks(1) {
+                break;
+            }
             if inside.contains(&u) {
                 continue;
             }
-            outline = grown_outline(outline, u, mesh, |n| inside.contains(&n));
-            inside.insert(u);
-            region.push(u);
-            watch.record_step(|| Event::ExploreJoined { facet: u, size: region.len() });
-            push(u, &mut border, &inside, outline);
+            let over = past(f, u, angle, &inside, &track, &mut curve);
+            if over <= 0.0 {
+                watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: angle.max(0.0) });
+                if join(u, f, &mut grown, &mut inside, &mut track) {
+                    queue.push_back(u);
+                    crossed = true;
+                    curve = None;
+                }
+            } else {
+                soft.push((u, f, angle, over));
+            }
         }
-        let ended = region.len() < want || watch.stopped();
-        if region.len() < CURVED_SEED {
-            break;
+        if crossed {
+            continue;
         }
-        let mut alive: Option<Surface> = None;
-        // the nearest any kind's fit comes to the farthest corner
-        let mut nearest = f64::INFINITY;
-        for kind in KINDS {
-            let t0 = watch.step_clock();
-            let fit = fitted(kind, &region);
-            watch.record_coarse(|| {
-                let (far, away) = fit.as_ref().map_or((f64::INFINITY, region.len()), |f| (f.1 / tol.max(f64::MIN_POSITIVE), f.2));
-                let alive = fit.as_ref().is_some_and(|f| f.1 <= reach && f.2 == 0);
-                Event::ExploreFit { kind, size: region.len(), on: region.len(), far, away, alive, took: (watch.step_clock() - t0).max(0.0) }
+        // the level's end (nothing within the ranges left), or the walk paused at EXPLORE_FIT_EVERY: the region fitted,
+        // from two facets; a kind holding it all the result so far (promoted), none, back to the last result (reverted)
+        let size = grown.facets.len();
+        next_fit = (size / EXPLORE_FIT_EVERY + 1) * EXPLORE_FIT_EVERY;
+        watch.record_coarse(|| Event::ExploreLevel {
+            size,
+            soft: soft.len(),
+            nearest: soft.iter().map(|b| b.3).fold(f64::INFINITY, f64::min) / tol.max(f64::MIN_POSITIVE),
+            took: (watch.step_clock() - walked).max(0.0),
+        });
+        // the facets joined since the last fit, against its surface: all holding it, it stands at this size, no fit
+        // (a kind holding them all holds the region; the simplest it was, no simpler holds more)
+        let checked = watch.step_clock();
+        let joined = last.as_ref().map_or(0, |l| size.saturating_sub(l.1));
+        let off = last
+            .as_ref()
+            .and_then(|(s, n, _)| watch.watched(&grown.facets[(*n).min(size)..]).find(|&&u| !holds(u, s)).map(|&u| (u, corner_dist(u, mesh, s))));
+        let kept = size >= 2 && last.as_ref().is_some_and(|l| l.1 != size) && off.is_none();
+        if last.as_ref().is_some_and(|l| l.1 != size) {
+            watch.record_coarse(|| Event::ExploreCheck {
+                size,
+                joined,
+                off: off.map(|o| o.0),
+                by: off.map_or(0.0, |o| o.1 / tol.max(f64::MIN_POSITIVE)),
+                kept,
+                took: (watch.step_clock() - checked).max(0.0),
             });
-            let Some((s, far, away)) = fit else { continue };
-            nearest = nearest.min(far);
-            if far <= reach && away == 0 {
-                // the simplest kind alive: the pick at this size (the kinds tried simplest first), the rest not tried
-                alive = Some(s);
-                break;
+        }
+        if kept && let Some(l) = last.as_mut() {
+            l.1 = size;
+            l.2 = grown.clouds.last().cloned().unwrap_or_default();
+        } else if size >= 2 && last.as_ref().is_none_or(|l| l.1 != size) {
+            guided = 0;
+            // fewer than CURVED_SEED facets: a plane only (too few for a curved kind); none holding it, no revert while
+            // too few to tell (fit_all)
+            let small = size < CURVED_SEED;
+            // from the kind that held last, by KINDS' order, never a simpler one: each simpler was refused on the
+            // smaller region it held (the simplest holding is the one taken)
+            let from = last.as_ref().and_then(|l| KINDS.iter().position(|&k| k == l.0.kind())).unwrap_or(0);
+            let kinds: &[Kind] = if small { &[Kind::Plane] } else { KINDS.get(from..).unwrap_or(&KINDS) };
+            // too few to tell: grown on (the last result kept) while the region is within EXPLORE_WAIT of the last
+            // result's size, or of EXPLORE_FIT_EVERY with none
+            let may_wait = size <= EXPLORE_WAIT * last.as_ref().map_or(EXPLORE_FIT_EVERY, |l| l.1.max(EXPLORE_FIT_EVERY));
+            match fit_all(&grown, kinds, small, may_wait) {
+                (Some(s), _) => last = Some((s, size, grown.clouds.last().cloned().unwrap_or_default())),
+                (None, true) => {}
+                (None, false) => break,
             }
         }
-        let verdict = |why: &'static str| watch.record_step(|| Event::ExploreVerdict { size: region.len(), alive: alive.map(|s| s.kind()), why });
-        match alive {
-            Some(s) => {
-                verdict("alive: the simplest kind holding it");
-                last = Some((region.len(), s));
+        // guided by the fit: from the region's border, every open neighbour its surface holds joins, until none does;
+        // then the same kind fitted again on the region grown (a surface on more of it, nearer the whole), and grown on
+        // by that, until a fit again adds none: only then the result stands at that size (the checkpoint), and the walk
+        // carries on from the facets joined, by the curve again
+        if let Some(mut s) = last.as_ref().filter(|l| l.1 == grown.facets.len()).map(|l| l.0) {
+            let start = grown.facets.len();
+            loop {
+                let t0 = watch.step_clock();
+                let before = grown.facets.len();
+                let mut at = guided.min(before);
+                while let Some(&f) = grown.facets.get(at) {
+                    at += 1;
+                    if watch.ticks(1) {
+                        break;
+                    }
+                    for (k, e) in mesh.adjacency[f].iter().enumerate() {
+                        let u = e.neighbor;
+                        if inside.contains(&u) || !open(f, k) || !holds(u, &s) {
+                            continue;
+                        }
+                        watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: e.angle.max(0.0) });
+                        join(u, f, &mut grown, &mut inside, &mut track);
+                    }
+                }
+                guided = grown.facets.len();
+                let joined = grown.facets.len() - before;
+                spent("exploring: guided by the fit", "every neighbour the surface holds joined, from the region's border", joined, t0);
+                if watch.stopped() || joined == 0 {
+                    break;
+                }
+                // the same kind again on the region grown: holding it, grown on from every facet by the new surface
+                match fit_grown(s.kind(), &grown) {
+                    Ok(again) => {
+                        s = again;
+                        guided = 0;
+                    }
+                    Err(_) => break,
+                }
             }
-            // dead after living: the region crossed into another surface, unless a curve holds it all but is not yet
-            // seen in it (curve_unseen: two bands of one curved face, each flat or conical); grown on
-            None if last.is_some() && !curve_unseen(&region, mesh, face_tol, watch) => {
-                verdict("dead after living: crossed onto another surface; stops");
+            if watch.stopped() {
                 break;
             }
-            None if last.is_some() => verdict("dead after living, but a curve holds it unseen: grows on"),
-            // none yet: a small region is read wrong as often as not (a strip along a fillet gives any axis);
-            // grown further, up to EXPLORE_BLIND, while some fit comes near it (BLIND_NEAR) at the first size
-            None if region.len() >= EXPLORE_BLIND => {
-                verdict("none alive yet, at EXPLORE_BLIND facets: stops");
-                break;
+            if grown.facets.len() > start {
+                last = Some((s, grown.facets.len(), grown.clouds.last().cloned().unwrap_or_default()));
+                queue.extend(grown.facets[start..].iter().copied());
+                curve = None;
+                walked = watch.step_clock();
+                next_fit = (grown.facets.len() / EXPLORE_FIT_EVERY + 1) * EXPLORE_FIT_EVERY;
+                continue;
             }
-            None if want == CURVED_SEED && nearest > BLIND_NEAR * reach => {
-                verdict("none alive at the first size, none near (BLIND_NEAR): stops");
-                break;
-            }
-            None if nearest > BLIND_DRIFT * before => {
-                verdict("none alive yet, the nearest drifting off (BLIND_DRIFT): stops");
-                break;
-            }
-            None => verdict("none alive yet, some near: grows on blind"),
         }
-        if ended {
+        // paused for a fit, the walk not done: on with it
+        if paused && !queue.is_empty() {
+            curve = None;
+            walked = watch.step_clock();
+            continue;
+        }
+        // the next level: of the soft barriers, first those on the result so far (a facet its surface holds: the good
+        // surface taken whole before any other), then the best step taken on trial (Prospect::rank: one curve still
+        // holding the region's bends near it, the curve carrying on furthest beyond it, the least misfit, the nearest),
+        // crossed
+        soft.retain(|b| !inside.contains(&b.0));
+        soft.sort_unstable_by_key(|a| (a.0, a.1));
+        soft.dedup_by(|a, b| (a.0, a.1) == (b.0, b.1));
+        let on_last = |u: usize| last.as_ref().is_some_and(|(s, ..)| corner_dist(u, mesh, s) <= reach && lies_along(u, mesh, s, reach, face_tol));
+        let mut best: Option<(usize, bool, Prospect)> = None;
+        let t0 = watch.step_clock();
+        for k in watch.indices(soft.len()) {
+            let (u, f, angle, _) = soft[k];
+            let Some(p) = trial(u, f, angle, &inside, &track.prior(f), &open, mesh, tol, watch) else { continue };
+            let on = on_last(u);
+            if best.as_ref().is_none_or(|b| (!on).cmp(&!b.1).then(p.rank(&b.2, tol)).is_lt()) {
+                best = Some((k, on, p));
+            }
+        }
+        spent("exploring: the trial steps", "each soft barrier taken on trial, the best next step picked", soft.len(), t0);
+        walked = watch.step_clock();
+        if watch.stopped() {
             break;
         }
-        before = nearest;
-        want *= 2;
+        let Some((k, ..)) = best else {
+            break;
+        };
+        let (u, f, angle, _) = soft.swap_remove(k);
+        watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: angle.max(0.0) });
+        if join(u, f, &mut grown, &mut inside, &mut track) {
+            queue.push_back(u);
+            curve = None;
+        }
     }
-    let picked = last.map(|(n, s)| (s, region[..n].to_vec()));
-    let (surface, seed) = picked.unwrap_or_else(|| {
-        // too few facets, or nothing alive at the first size: a plane on fewer facets, down to the facet's own
+    let region = grown.facets;
+    let (alive, cloud) = match last {
+        Some((s, n, c)) => (Some((s, region[..n].to_vec())), c),
+        None => (None, Cloud::default()),
+    };
+    let (surface, seed) = alive.unwrap_or_else(|| {
+        // too few facets, or nothing holding them all: a plane on fewer facets, down to the facet's own
         let own = (Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] }, vec![t]);
         let plane = (2..CURVED_SEED.min(region.len() + 1)).rev().find_map(|n| {
             let tris = &region[..n];
-            let (s, far, away) = fitted(Kind::Plane, tris)?;
+            let (s, far, away) = fitted(Kind::Plane, tris, false).ok()?;
             (far <= reach && away == 0).then(|| (s, tris.to_vec()))
         });
         plane.unwrap_or(own)
@@ -2105,7 +2479,642 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
     let mut seed = seed;
     seed.sort_unstable();
     watch.record_coarse(|| Event::ExploreEnded { seed: t, kind: surface.kind(), facets: seed.len(), grown: region.len() });
-    (surface, seed)
+    (surface, seed, cloud)
+}
+
+/// The edge two facets share, cut across (EXPLORING): each facet a chord, its height off the edge, the two meeting at
+/// the edge's bend.
+struct Hinge {
+    /// The edge's two ends, and its direction (unit).
+    a: V3,
+    b: V3,
+    e: V3,
+    /// The two facets' corners off the edge.
+    near_corner: V3,
+    far_corner: V3,
+    /// Across the edge, in the two facets' mean plane (unit).
+    across: V3,
+    /// The bend (radians), signed: positive convex (the second facet falls away behind the first's plane), negative
+    /// concave.
+    bend: f64,
+    /// The first facet's height off the edge.
+    near: f64,
+    /// The second facet's height off the edge: how far its far corner swings for a bend.
+    far: f64,
+}
+
+impl Hinge {
+    /// No bend the facets' corners show: within `tol` at the farther one.
+    fn flat(&self, tol: f64) -> bool {
+        self.bend.abs() * self.near.max(self.far) <= tol
+    }
+
+    /// The bend at which both chords lie on a circle of curvature `k` (signed as the bend): each chord turns from the
+    /// circle's tangent at the edge by half the arc it spans.
+    fn bend_at(&self, k: f64) -> f64 {
+        (0.5 * self.near * k).clamp(-1.0, 1.0).asin() + (0.5 * self.far * k).clamp(-1.0, 1.0).asin()
+    }
+
+    /// The curvature (signed as the bend) of the circle through the three points of the cut: the edge and the two far
+    /// corners. The chord between the far corners faces the bend's supplement at the edge, so the circle's diameter is
+    /// that chord over the bend's sine.
+    fn curvature(&self) -> Option<f64> {
+        let c2 = self.near * self.near + self.far * self.far + 2.0 * self.near * self.far * self.bend.cos();
+        (c2 > 0.0).then(|| 2.0 * self.bend.sin() / c2.sqrt())
+    }
+
+    /// How far the second facet's far corner lies off where `curve` puts it: its height off the edge times the bend
+    /// it shows less the bend the curve has across the edge.
+    fn off(&self, curve: &CurveAt) -> f64 {
+        self.far * (self.bend - self.bend_at(curve.towards(self.across))).abs()
+    }
+
+    /// How far past what `curve` allows the far corner lies (at most 0: the facet follows the curve): within `tol` of
+    /// where the curve puts it, or its bend within CURVE_DRIFT of the curve's (a curve drifting as it goes, its
+    /// curvature read from a few chords; a corner, a tangent surface or a turn the other way changes it by more).
+    fn over(&self, curve: &CurveAt, tol: f64) -> f64 {
+        let expected = self.bend_at(curve.towards(self.across));
+        self.far * (self.bend - expected).abs() - tol.max(CURVE_DRIFT * self.far * expected.abs())
+    }
+}
+
+/// The share of the bend the curve shows across an edge that the facet beyond may bend more or less and still follow
+/// it (Hinge::over): a smooth curve's bend drifts from one chord to the next by far less; one that stops (a tangent
+/// plane: none; a corner; a turn the other way) changes it by all of it or more.
+const CURVE_DRIFT: f64 = 0.25;
+
+/// Corners closer than this, against the mesh's diagonal, are one (the mesh welds its corners within 1e-6 of it; twice
+/// that, as two corners welded through a third may lie that far apart).
+const HINGE_WELD: f64 = 2e-6;
+
+/// The hinge between facets `f` and `u` across their shared edge, bending `angle` degrees; None when they share no
+/// edge or one has no height off it. Their corners are matched as the mesh welds them, not by their bits: two facets
+/// the mesh joins may have their shared corners a rounding apart.
+fn hinge(f: usize, u: usize, angle: f64, mesh: &Mesh) -> Option<Hinge> {
+    let weld = HINGE_WELD * mesh.diagonal;
+    let theirs = [0, 1, 2].map(|k| mesh.corner(u, k));
+    let own = [0, 1, 2].map(|k| mesh.corner(f, k));
+    let on = |p: V3, set: &[V3; 3]| set.iter().any(|&q| norm(sub(p, q)) <= weld);
+    let apex_f = (0..3).filter(|&k| !on(own[k], &theirs)).collect::<Vec<_>>();
+    let apex_u = (0..3).filter(|&k| !on(theirs[k], &own)).collect::<Vec<_>>();
+    let (&[af], &[au]) = (&apex_f[..], &apex_u[..]) else { return None };
+    let (a, b) = (mesh.corner(f, (af + 1) % 3), mesh.corner(f, (af + 2) % 3));
+    let edge = sub(b, a);
+    if !(norm(edge) > 0.0) {
+        return None;
+    }
+    let e = normalize(edge);
+    let height = |p: V3| norm(cross(sub(p, a), e));
+    let (near_corner, far_corner) = (mesh.corner(f, af), mesh.corner(u, au));
+    let (near, far) = (height(near_corner), height(far_corner));
+    let mean = add(mesh.normals[f], mesh.normals[u]);
+    if !(near > 0.0 && far > 0.0 && norm(mean) > 0.0) {
+        return None;
+    }
+    let side = if dot(mesh.normals[f], sub(mesh.centroids[u], mesh.centroids[f])) > 0.0 { -1.0 } else { 1.0 };
+    Some(Hinge {
+        a,
+        b,
+        e,
+        near_corner,
+        far_corner,
+        across: normalize(cross(e, normalize(mean))),
+        bend: side * angle.max(0.0).to_radians(),
+        near,
+        far,
+    })
+}
+
+/// The facets a region holds, as `curve_near` reads them: a set, or a set with facets taken on trial beside it.
+trait Holds {
+    fn holds(&self, t: usize) -> bool;
+}
+
+impl Holds for HashSet<usize> {
+    fn holds(&self, t: usize) -> bool {
+        self.contains(&t)
+    }
+}
+
+/// A region and the facets taken on trial beside it (`trial`).
+struct WithTrial<'a> {
+    region: &'a HashSet<usize>,
+    trial: &'a HashSet<usize>,
+}
+
+impl Holds for WithTrial<'_> {
+    fn holds(&self, t: usize) -> bool {
+        self.region.contains(&t) || self.trial.contains(&t)
+    }
+}
+
+/// A curvature as a tensor in space (tangent to a facet: the curvature towards unit t being tᵀ K t), row by row: the
+/// curve a region's walk carries to each facet ([`Track`]).
+type Tensor = [[f64; 3]; 3];
+
+/// The curve carried along a region's walk (EXPLORING): each facet joined reads the curve near it (`curve_near`)
+/// starting from the one carried to the facet it was reached from (its tensor put into the new facet's plane), so
+/// what its own bends near do not show it keeps from those met before it on the walk (a doubly curved surface walked
+/// one way: the other way's curve seen where it was crossed; a cone walked round: none along its lines). At the walk's
+/// start, from none.
+#[derive(Default)]
+struct Track {
+    at: HashMap<usize, Tensor>,
+}
+
+impl Track {
+    /// Facet `u` joined to the region (`inside`, holding it) from its facet `from` (None: the walk's start): its curve
+    /// read, the one carried to `from` its start.
+    fn join(&mut self, u: usize, from: Option<usize>, inside: &impl Holds, mesh: &Mesh, tol: f64, watch: &Watch) {
+        let start = from.map_or([[0.0; 3]; 3], |f| self.prior(f));
+        let c = curve_near(u, mesh, inside, &start, tol, false, watch);
+        self.at.insert(u, c.tensor());
+    }
+
+    /// The regions `inside`'s walk, as each of its facets in `order` not yet reached begins one (breadth first over the
+    /// edges bending no more than BEND_MAX).
+    fn of(order: &[usize], inside: &HashSet<usize>, mesh: &Mesh, tol: f64, watch: &Watch) -> Track {
+        let mut track = Track::default();
+        let mut queue = std::collections::VecDeque::new();
+        for &t in watch.watched(order) {
+            if !inside.contains(&t) || track.at.contains_key(&t) {
+                continue;
+            }
+            track.join(t, None, inside, mesh, tol, watch);
+            queue.push_back(t);
+            while let Some(g) = queue.pop_front() {
+                if watch.ticks(1) {
+                    return track;
+                }
+                for e in &mesh.adjacency[g] {
+                    let v = e.neighbor;
+                    if e.angle <= BEND_MAX && inside.contains(&v) && !track.at.contains_key(&v) {
+                        track.join(v, Some(g), inside, mesh, tol, watch);
+                        queue.push_back(v);
+                    }
+                }
+            }
+        }
+        track
+    }
+
+    /// The curve carried to `f`; none (a plane) for a facet not on the walk.
+    fn prior(&self, f: usize) -> Tensor {
+        self.at.get(&f).copied().unwrap_or([[0.0; 3]; 3])
+    }
+}
+
+/// The most facets of a region read for its curvature at one facet (`curve_near`).
+const CURVE_WINDOW: usize = 24;
+
+/// One hinge a region's curve is read from ([`CurveAt`]).
+#[derive(Clone, Debug)]
+pub struct CurveSample {
+    /// The two facets.
+    pub facets: [usize; 2],
+    /// The edge's two ends.
+    pub edge: [V3; 2],
+    /// Across the edge, in the two facets' mean plane (unit).
+    pub across: V3,
+    /// The bend (radians), signed: positive convex.
+    pub bend: f64,
+    /// The curvature of the circle through the cut's three points (signed as the bend).
+    pub curvature: f64,
+}
+
+/// A region's curve at one facet as exploring reads it (EXPLORING): in the facet's plane, a frame and the curvature
+/// form (k11, sqrt 2 k12, k22) in it, the curvature towards unit direction (x, y) being k11 x² + 2 k12 x y + k22 y²;
+/// the facets it was read from and (when kept) the hinges between them that bend.
+#[derive(Clone, Debug)]
+pub struct CurveAt {
+    pub frame: [V3; 2],
+    pub form: V3,
+    pub window: Vec<usize>,
+    pub samples: Vec<CurveSample>,
+}
+
+impl CurveAt {
+    /// The curvature towards `dir`, put into the frame's plane; none along the normal.
+    pub fn towards(&self, dir: V3) -> f64 {
+        let (x, y) = (dot(dir, self.frame[0]), dot(dir, self.frame[1]));
+        let r2 = x * x + y * y;
+        if !(r2 > 0.0) {
+            return 0.0;
+        }
+        let s = self.form;
+        (s[0] * x * x + s[1] * std::f64::consts::SQRT_2 * x * y + s[2] * y * y) / r2
+    }
+
+    /// The form as a tensor in space, tangent to the frame's plane.
+    fn tensor(&self) -> Tensor {
+        let [a, b] = self.frame;
+        let s = [[self.form[0], self.form[1] / std::f64::consts::SQRT_2], [self.form[1] / std::f64::consts::SQRT_2, self.form[2]]];
+        let mut k = [[0.0; 3]; 3];
+        for (i, ki) in k.iter_mut().enumerate() {
+            for (j, kij) in ki.iter_mut().enumerate() {
+                let (p, q) = ([a[i], b[i]], [a[j], b[j]]);
+                *kij = (0..2).map(|m| (0..2).map(|n| s[m][n] * p[m] * q[n]).sum::<f64>()).sum();
+            }
+        }
+        k
+    }
+
+    /// The two principal curvatures and their directions (unit, in the frame's plane), the larger first.
+    pub fn principal(&self) -> [(f64, V3); 2] {
+        let (a, b, c) = (self.form[0], self.form[1] / std::f64::consts::SQRT_2, self.form[2]);
+        // the eigenvectors of [[a, b], [b, c]]: at angle t with tan 2t = 2b / (a - c)
+        let t = 0.5 * (2.0 * b).atan2(a - c);
+        let dir = |t: f64| add(scale(self.frame[0], t.cos()), scale(self.frame[1], t.sin()));
+        let along = |t: f64| a * t.cos() * t.cos() + 2.0 * b * t.cos() * t.sin() + c * t.sin() * t.sin();
+        let (k1, k2) = (along(t), along(t + std::f64::consts::FRAC_PI_2));
+        let one = (k1, dir(t));
+        let two = (k2, dir(t + std::f64::consts::FRAC_PI_2));
+        if k1.abs() >= k2.abs() { [one, two] } else { [two, one] }
+    }
+}
+
+/// The region's curvature at facet `f` (EXPLORING), from its facets (`inside`) within two edges of it (at most
+/// CURVE_WINDOW), across no crease (BEND_MAX). Each hinge between them not flat gives the curvature across it, towards its `across`; the form is
+/// the one nearest the curve carried to `f` (`prior`, [`Track`]) that shows them all, so the directions no hinge
+/// near shows curve as the walk carried it, and with no hinge near the form is the carried one (none for a plane). The hinges
+/// kept in the answer only when `keep`.
+fn curve_near(f: usize, mesh: &Mesh, inside: &impl Holds, prior: &Tensor, tol: f64, keep: bool, watch: &Watch) -> CurveAt {
+    let n = mesh.normals[f];
+    let pick = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let e1 = normalize(cross(n, pick));
+    let frame = [e1, cross(n, e1)];
+    // the facets two edges from `f` at most, through the region
+    let mut window = vec![f];
+    let mut start = 0;
+    for _ in 0..2 {
+        let end = window.len();
+        for i in start..end {
+            for e in &mesh.adjacency[window[i]] {
+                if window.len() < CURVE_WINDOW && e.angle <= BEND_MAX && inside.holds(e.neighbor) && !window.contains(&e.neighbor) {
+                    window.push(e.neighbor);
+                }
+            }
+        }
+        start = end;
+    }
+    // the normal equations, each hinge a row (x², sqrt 2 x y, y²) of unit length, with a slight pull to no curve
+    let mut a = [[0.0; 3]; 3];
+    let mut b = [0.0; 3];
+    let mut rows = 0usize;
+    let mut samples = Vec::new();
+    for &g in watch.watched(&window) {
+        for e in &mesh.adjacency[g] {
+            let v = e.neighbor;
+            if v <= g || e.angle > BEND_MAX || !window.contains(&v) {
+                continue;
+            }
+            let Some(h) = hinge(g, v, e.angle, mesh) else { continue };
+            if h.flat(tol) {
+                continue;
+            }
+            let Some(k) = h.curvature() else { continue };
+            let (x, y) = (dot(h.across, frame[0]), dot(h.across, frame[1]));
+            let r2 = x * x + y * y;
+            if !(r2 > 0.0) {
+                continue;
+            }
+            let row = [x * x / r2, std::f64::consts::SQRT_2 * x * y / r2, y * y / r2];
+            for i in 0..3 {
+                for j in 0..3 {
+                    a[i][j] += row[i] * row[j];
+                }
+                b[i] += row[i] * k;
+            }
+            rows += 1;
+            if keep {
+                samples.push(CurveSample { facets: [g, v], edge: [h.a, h.b], across: h.across, bend: h.bend, curvature: k });
+            }
+        }
+    }
+    // the region's tensor in the frame: what the directions no hinge near shows are drawn to
+    let kv = |p: V3, q: V3| (0..3).map(|i| p[i] * (0..3).map(|j| prior[i][j] * q[j]).sum::<f64>()).sum::<f64>();
+    let whole = [kv(frame[0], frame[0]), std::f64::consts::SQRT_2 * kv(frame[0], frame[1]), kv(frame[1], frame[1])];
+    let form = if rows == 0 {
+        whole
+    } else {
+        let pull = 1e-9 * rows as f64;
+        for (i, r) in a.iter_mut().enumerate() {
+            r[i] += pull;
+            b[i] += pull * whole[i];
+        }
+        solve3(a, b).unwrap_or(whole)
+    };
+    CurveAt { frame, form, window, samples }
+}
+
+/// Exploring's curve read on a region a page gives (EXPLORING, for the page's curve lab): the region's curve at facet
+/// `f` ([`curve_near`], the hinges kept), at the mesh's tolerance.
+pub fn curve_at(f: usize, region: &[usize], mesh: &Mesh, watch: &Watch) -> Option<CurveAt> {
+    if f >= mesh.count {
+        return None;
+    }
+    let inside: HashSet<usize> = watch.watched(region).copied().filter(|&t| t < mesh.count).chain([f]).collect();
+    let prior = Track::of(region, &inside, mesh, mesh.exact(), watch).prior(f);
+    Some(curve_near(f, mesh, &inside, &prior, mesh.exact(), true, watch))
+}
+
+/// One edge as exploring reads it (EXPLORING, for the page's curve lab): from facet `from`, in the region, to `to`.
+#[derive(Clone, Debug)]
+pub struct EdgeProbe {
+    pub from: usize,
+    pub to: usize,
+    /// The edge's two ends.
+    pub edge: [V3; 2],
+    /// The two facets' corners off the edge, and where the second's lies on the edge's line.
+    pub near_corner: V3,
+    pub far_corner: V3,
+    pub foot: V3,
+    /// Across the edge, in the two facets' mean plane (unit).
+    pub across: V3,
+    /// The two facets' heights off the edge.
+    pub near: f64,
+    pub far: f64,
+    /// The bend (radians, positive convex) and the curvature of the circle through the cut's three points.
+    pub bend: f64,
+    pub curvature: Option<f64>,
+    /// No bend the corners show (one flat piece: it follows).
+    pub flat: bool,
+    /// The edge bends more than BEND_MAX: a crease exploring never crosses.
+    pub crease: bool,
+    /// The region's curvature across the edge, the bend it gives, and where it puts the far corner (a flat edge: none,
+    /// its own bend, the far corner itself).
+    pub expected: f64,
+    pub expected_bend: f64,
+    pub expected_corner: V3,
+    /// How far the far corner lies off it, the tolerance, and whether it follows (joins without a level's end).
+    pub off: f64,
+    pub tol: f64,
+    pub follows: bool,
+    /// The region's curve at `from`.
+    pub curve: CurveAt,
+}
+
+/// The edge from facet `from` (in `region`) to its neighbour `to`, read as exploring reads it ([`EdgeProbe`]); None when
+/// the two are no neighbours or share no edge with height.
+pub fn curve_edge(from: usize, to: usize, region: &[usize], mesh: &Mesh, watch: &Watch) -> Option<EdgeProbe> {
+    let angle = mesh.adjacency.get(from)?.iter().find(|e| e.neighbor == to)?.angle;
+    let h = hinge(from, to, angle, mesh)?;
+    let tol = mesh.exact();
+    let inside: HashSet<usize> = watch.watched(region).copied().filter(|&t| t < mesh.count && t != to).chain([from]).collect();
+    let prior = Track::of(region, &inside, mesh, tol, watch).prior(from);
+    let curve = curve_near(from, mesh, &inside, &prior, tol, true, watch);
+    // a flat edge (one flat piece, as a quad's two halves) reads no curve: what follows is the facets' own plane, the
+    // far corner where it is
+    let flat = h.flat(tol);
+    let expected = if flat { 0.0 } else { curve.towards(h.across) };
+    let expected_bend = if flat { h.bend } else { h.bend_at(expected) };
+    let off = if flat { 0.0 } else { h.off(&curve) };
+    // the far corner swung about the edge: from the edge's foot, the near facet's way continued (straight on), turned
+    // by the bend towards behind the near facet's plane
+    let foot = add(h.a, scale(h.e, dot(sub(h.far_corner, h.a), h.e)));
+    let near_foot = add(h.a, scale(h.e, dot(sub(h.near_corner, h.a), h.e)));
+    let on = sub(near_foot, h.near_corner);
+    let on = if norm(on) > 0.0 { normalize(on) } else { h.across };
+    let behind = scale(mesh.normals[from], -1.0);
+    let expected_corner = add(foot, scale(add(scale(on, expected_bend.cos()), scale(behind, expected_bend.sin())), h.far));
+    Some(EdgeProbe {
+        from,
+        to,
+        edge: [h.a, h.b],
+        near_corner: h.near_corner,
+        far_corner: h.far_corner,
+        foot,
+        across: h.across,
+        near: h.near,
+        far: h.far,
+        bend: h.bend,
+        curvature: h.curvature(),
+        flat,
+        crease: angle > BEND_MAX,
+        expected,
+        expected_bend,
+        expected_corner,
+        off,
+        tol,
+        follows: angle <= BEND_MAX && (flat || h.over(&curve, tol) <= 0.0),
+        curve,
+    })
+}
+
+/// Exploring's growing within one level (EXPLORING, for the page's curve lab): from `region`, every neighbour that
+/// follows its curve joins, as long as one does, across no edge bending more than BEND_MAX, onto no degenerate facet
+/// and none `taken` (another region's; the lab has no walls). Returns the region grown and the soft barriers left: the
+/// facet, the one beside it in the region, how far its far corner lies off the curve.
+pub fn curve_follow(region: &[usize], taken: &[usize], mesh: &Mesh, watch: &Watch) -> (Vec<usize>, Vec<(usize, usize, f64)>) {
+    let tol = mesh.exact();
+    let taken: HashSet<usize> = watch.watched(taken).copied().collect();
+    let mut grown: Vec<usize> = Vec::new();
+    let mut inside: HashSet<usize> = HashSet::new();
+    for &t in watch.watched(region) {
+        if t < mesh.count && inside.insert(t) {
+            grown.push(t);
+        }
+    }
+    let mut queue: std::collections::VecDeque<usize> = grown.iter().copied().collect();
+    let mut soft: Vec<(usize, usize, f64)> = Vec::new();
+    let mut track = Track::of(&grown, &inside, mesh, tol, watch);
+    let past = |f: usize, u: usize, angle: f64, inside: &HashSet<usize>, track: &Track| -> f64 {
+        let Some(h) = hinge(f, u, angle, mesh) else { return f64::INFINITY };
+        if h.flat(tol) {
+            return f64::NEG_INFINITY;
+        }
+        h.over(&curve_near(f, mesh, inside, &track.prior(f), tol, false, watch), tol)
+    };
+    loop {
+        while let Some(f) = queue.pop_front() {
+            if watch.ticks(1) {
+                break;
+            }
+            for e in &mesh.adjacency[f] {
+                let u = e.neighbor;
+                if inside.contains(&u) || taken.contains(&u) || mesh.degenerate[u] || e.angle > BEND_MAX {
+                    continue;
+                }
+                let over = past(f, u, e.angle, &inside, &track);
+                if over > 0.0 {
+                    soft.push((u, f, e.angle));
+                } else if inside.insert(u) {
+                    track.join(u, Some(f), &inside, mesh, tol, watch);
+                    grown.push(u);
+                    queue.push_back(u);
+                }
+            }
+        }
+        if watch.stopped() {
+            break;
+        }
+        // nothing else left: the soft barriers the curve reaches now crossed
+        let mut crossed = false;
+        for (u, f, angle) in std::mem::take(&mut soft) {
+            if watch.ticks(1) {
+                break;
+            }
+            if inside.contains(&u) {
+                continue;
+            }
+            if past(f, u, angle, &inside, &track) <= 0.0 {
+                if inside.insert(u) {
+                    track.join(u, Some(f), &inside, mesh, tol, watch);
+                    grown.push(u);
+                    queue.push_back(u);
+                    crossed = true;
+                }
+            } else {
+                soft.push((u, f, angle));
+            }
+        }
+        if !crossed {
+            break;
+        }
+    }
+    let left = watch.watched(soft).filter(|s| !inside.contains(&s.0)).map(|(u, f, angle)| (u, f, past(f, u, angle, &inside, &track) + tol)).collect();
+    (grown, left)
+}
+
+/// A region's border as exploring reads it (EXPLORING, for the page's curve lab): each neighbour it may cross (no edge
+/// bending more than BEND_MAX, no degenerate facet, none `taken`), the facet beside it in the region, how far its far
+/// corner lies off the region's curve there (0 across a flat edge), and whether it follows (joins within the level);
+/// the region's curve read once at each of its facets on the border.
+pub fn curve_border(region: &[usize], taken: &[usize], mesh: &Mesh, watch: &Watch) -> Vec<(usize, usize, f64, bool)> {
+    let tol = mesh.exact();
+    let taken: HashSet<usize> = watch.watched(taken).copied().collect();
+    let inside: HashSet<usize> = watch.watched(region).copied().filter(|&t| t < mesh.count).collect();
+    let track = Track::of(region, &inside, mesh, tol, watch);
+    let mut out = Vec::new();
+    for &f in watch.watched(region) {
+        if f >= mesh.count {
+            continue;
+        }
+        let mut curve: Option<CurveAt> = None;
+        for e in &mesh.adjacency[f] {
+            let u = e.neighbor;
+            if inside.contains(&u) || taken.contains(&u) || mesh.degenerate[u] || e.angle > BEND_MAX {
+                continue;
+            }
+            let Some(h) = hinge(f, u, e.angle, mesh) else { continue };
+            if h.flat(tol) {
+                out.push((u, f, 0.0, true));
+                continue;
+            }
+            let c = curve.get_or_insert_with(|| curve_near(f, mesh, &inside, &track.prior(f), tol, false, watch));
+            out.push((u, f, h.off(c), h.over(c, tol) <= 0.0));
+        }
+    }
+    out
+}
+
+/// The most facets a trial step looks ahead over (`curve_prospect`).
+const PROSPECT_AHEAD: usize = 24;
+
+/// A neighbour taken on trial (EXPLORING, for the page's curve lab: [`curve_prospect`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Prospect {
+    /// How far its far corner lies off the region's curve now (0 across a flat edge).
+    pub off: f64,
+    /// Whether it follows now.
+    pub follows: bool,
+    /// Its clearance with the facets now in the region: with it taken, the farthest any bending edge near it lies off
+    /// the one curve read beside it (each edge's far corner against the curve's bend across it).
+    pub misfit: f64,
+    /// Its clearance with the facets to come: with it taken, the bending edges beyond it that follow the curve, as
+    /// far as it is followed from it (at most PROSPECT_AHEAD facets); flat edges are passed over, as they show no curve.
+    pub ahead: usize,
+}
+
+impl Prospect {
+    /// The order of two neighbours as steps to take, the better first: one keeping the region's bends within `tol`
+    /// of one curve; one that follows now before a soft barrier; then the one whose curve carries on furthest beyond
+    /// it, the least misfit, the nearest the curve now.
+    pub fn rank(&self, other: &Prospect, tol: f64) -> std::cmp::Ordering {
+        (self.misfit > tol)
+            .cmp(&(other.misfit > tol))
+            .then((!self.follows).cmp(&!other.follows))
+            .then(other.ahead.cmp(&self.ahead))
+            .then(self.misfit.total_cmp(&other.misfit))
+            .then(self.off.total_cmp(&other.off))
+    }
+}
+
+/// Neighbour `u` of the region, beside its facet `f`, taken on trial ([`Prospect`]): its distance off the curve now,
+/// then with it taken, how well one curve still holds the bends near it and how far that curve carries on beyond it.
+/// None when the two share no edge with height.
+pub fn curve_prospect(region: &[usize], taken: &[usize], u: usize, f: usize, mesh: &Mesh, watch: &Watch) -> Option<Prospect> {
+    let angle = mesh.adjacency.get(f)?.iter().find(|e| e.neighbor == u)?.angle;
+    let taken: HashSet<usize> = watch.watched(taken).copied().collect();
+    let inside: HashSet<usize> = watch.watched(region).copied().filter(|&t| t < mesh.count).collect();
+    let open = |g: usize, k: usize| {
+        mesh.adjacency[g].get(k).is_some_and(|e| !taken.contains(&e.neighbor) && !mesh.degenerate[e.neighbor] && e.angle <= BEND_MAX)
+    };
+    let prior = Track::of(region, &inside, mesh, mesh.exact(), watch).prior(f);
+    trial(u, f, angle, &inside, &prior, &open, mesh, mesh.exact(), watch)
+}
+
+/// Neighbour `u` of the region (`inside`), across the edge from its facet `f` bending `angle` degrees, taken on trial
+/// ([`Prospect`]), the curve carried to `f` `prior` ([`Track`]), at tolerance `tol`; growing on from it only across the edges `open` lets through (facet, the edge's
+/// number in its adjacency). None when the two share no edge with height.
+fn trial(
+    u: usize,
+    f: usize,
+    angle: f64,
+    inside: &HashSet<usize>,
+    prior: &Tensor,
+    open: &dyn Fn(usize, usize) -> bool,
+    mesh: &Mesh,
+    tol: f64,
+    watch: &Watch,
+) -> Option<Prospect> {
+    let h = hinge(f, u, angle, mesh)?;
+    let flat = h.flat(tol);
+    let here = curve_near(f, mesh, inside, prior, tol, false, watch);
+    let (off, over) = if flat { (0.0, 0.0) } else { (h.off(&here), h.over(&here, tol)) };
+    let mut extra: HashSet<usize> = HashSet::from([u]);
+    // the current facets: with `u` taken, every bending edge near the region's facet beside it against the one curve
+    // read there (its window holds `u` and the region's facets behind it; `u`'s own may hold its edge alone, which any
+    // curve shows)
+    let curve = curve_near(f, mesh, &WithTrial { region: inside, trial: &extra }, prior, tol, false, watch);
+    let mut misfit: f64 = 0.0;
+    for &g in watch.watched(&curve.window) {
+        for e in &mesh.adjacency[g] {
+            let v = e.neighbor;
+            if v <= g || e.angle > BEND_MAX || !curve.window.contains(&v) {
+                continue;
+            }
+            if let Some(x) = hinge(g, v, e.angle, mesh).filter(|x| !x.flat(tol)) {
+                misfit = misfit.max(x.off(&curve));
+            }
+        }
+    }
+    // the facets to come: grown from `u` alone as the curve is followed, its bending edges counted
+    let mut queue = std::collections::VecDeque::from([u]);
+    let mut ahead = 0usize;
+    while let Some(g) = queue.pop_front() {
+        if watch.ticks(1) || extra.len() > PROSPECT_AHEAD {
+            break;
+        }
+        let mut here: Option<CurveAt> = None;
+        for (k, e) in mesh.adjacency[g].iter().enumerate() {
+            let v = e.neighbor;
+            if inside.contains(&v) || extra.contains(&v) || !open(g, k) || extra.len() > PROSPECT_AHEAD {
+                continue;
+            }
+            let Some(x) = hinge(g, v, e.angle, mesh) else { continue };
+            if !x.flat(tol) {
+                let c = here.get_or_insert_with(|| curve_near(g, mesh, &WithTrial { region: inside, trial: &extra }, prior, tol, false, watch));
+                if x.over(c, tol) > 0.0 {
+                    continue;
+                }
+                ahead += 1;
+            }
+            extra.insert(v);
+            queue.push_back(v);
+        }
+    }
+    Some(Prospect { off, follows: angle <= BEND_MAX && over <= 0.0, misfit, ahead })
 }
 
 /// A region's compactness as a score: its perimeter against a circle's of its area (`q`, 1 for a circle, more for
@@ -2288,17 +3297,137 @@ fn merged_fit(on: &[usize], tris: &[usize], mesh: &Mesh, face_tol: FaceTol, watc
     surface.map(|(s, _)| s)
 }
 
-/// Whether a curve with a profile circle (a cylinder, a torus) holds every facet of `tris` within the tolerance but
-/// passes through too few distinct points of them to be seen in them (profile_seen).
-fn curve_unseen(tris: &[usize], mesh: &Mesh, face_tol: FaceTol, watch: &Watch) -> bool {
-    [Kind::Cylinder, Kind::Torus].into_iter().any(|kind| {
-        mesh.shared_corners(tris, inner_corners(kind), watch)
-            && fit_freely(kind, tris, mesh, watch).is_some_and(|f| {
-                super::scaffold::surface_plausible(&f.surface, mesh)
-                    && !profile_seen(&f.surface, tris, mesh, watch)
-                    && holds_all_faces(&f.surface, tris, mesh, mesh.exact(), face_tol, watch)
-            })
+/// A curved surface is read in a patch only when its facets show its faceting's step (see [`arcs_seen`]): its
+/// largest arc, give or take this fraction, on at least ARC_SEGMENTS segments.
+const ARC_NEAR: f64 = 0.25;
+/// The segments a curved surface's largest arc must be seen on: on one alone it may be no step of the faceting (a flat
+/// face laid under a wide arc between two narrow ones), on two it is the faceting's own.
+const ARC_SEGMENTS: usize = 2;
+
+/// Whether the facets of `tris` show `s`'s faceting (a curved kind; any other: true): the segments they lie on (their
+/// flat pieces: [`flat_pieces`]; a quad's two halves one, though on a cone they span a little apart), round its centre
+/// (a cylinder's or a cone's axis; a torus's axis and its tube, each; a sphere's centre), the arc of each (the angle its
+/// corners span round it), the largest seen on at least ARC_SEGMENTS of them, give or take ARC_NEAR
+/// ([`largest_repeats`]). Uneven faceting passes (a step split by a vertex in two
+/// smaller arcs); one arc wider than the rest does not.
+fn arcs_seen(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool {
+    // the angle round `axis` (through `at`) of point `q` (degrees), from a direction across it
+    let round = |axis: V3, at: V3| {
+        let a = normalize(cross(axis, if axis[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
+        let b = cross(axis, a);
+        move |q: V3| {
+            let d = sub(q, at);
+            dot(d, b).atan2(dot(d, a)).to_degrees()
+        }
+    };
+    match *s {
+        Surface::Plane { .. } => true,
+        Surface::Cylinder { axis, point, .. } => largest_repeats(&segment_arcs(tris, mesh, round(axis, point), watch), watch),
+        Surface::Cone { axis, apex, .. } => largest_repeats(&segment_arcs(tris, mesh, round(axis, apex), watch), watch),
+        Surface::Torus { axis, center, major, .. } => {
+            let tube = |q: V3| {
+                let d = sub(q, center);
+                let z = dot(d, axis);
+                z.atan2(norm(sub(d, scale(axis, z))) - major).to_degrees()
+            };
+            largest_repeats(&segment_arcs(tris, mesh, round(axis, center), watch), watch)
+                && largest_repeats(&segment_arcs(tris, mesh, tube, watch), watch)
+        }
+        Surface::Sphere { center, .. } => largest_repeats(&flat_arcs(tris, mesh, center, watch), watch),
+    }
+}
+
+/// Whether no facet of `tris` is cut through by `s` (a cone; any other kind: true): a faceted surface's facet is a chord,
+/// its corners on the surface and the rest to one side, so a facet with points beyond the mesh's tolerance on both
+/// sides (of its corners, its sides' middles and its centroid) has the surface passing through it, and is no facet of
+/// it.
+fn uncut(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool {
+    if !matches!(s, Surface::Cone { .. }) {
+        return true;
+    }
+    let noise = mesh.exact();
+    watch.watched(tris).filter(|&&t| t < mesh.count).all(|&t| {
+        let c = [0, 1, 2].map(|k| mesh.corner(t, k));
+        let mid = |a: V3, b: V3| scale(add(a, b), 0.5);
+        let points = [c[0], c[1], c[2], mid(c[0], c[1]), mid(c[1], c[2]), mid(c[2], c[0]), mesh.centroids[t]];
+        let d = points.map(|q| s.distance(q));
+        !(d.iter().any(|&x| x > noise) && d.iter().any(|&x| x < -noise))
     })
+}
+
+/// The flat pieces the facets of `tris` make: each the facets grown from one across their shared edges while on its
+/// plane (each corner within the mesh's tolerance of it, facing alike; measured from the first facet, not each from the
+/// last, so a fan of facets each all but on its neighbour's plane is no one piece). Empty once `watch` stops.
+fn flat_pieces(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Vec<Vec<usize>> {
+    let mut sorted: Vec<usize> = tris.iter().copied().filter(|&t| t < mesh.count).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let at = |t: usize| sorted.binary_search(&t).ok();
+    let on = mesh.exact();
+    let mut taken = vec![false; sorted.len()];
+    let mut pieces = Vec::new();
+    let mut stack = Vec::new();
+    for (i, &first) in watch.watched(&sorted).enumerate() {
+        if taken[i] {
+            continue;
+        }
+        taken[i] = true;
+        let (n, o) = (mesh.normals[first], mesh.corner(first, 0));
+        let mut run = vec![first];
+        stack.push(first);
+        while let Some(t) = stack.pop() {
+            if watch.stopped() {
+                return Vec::new();
+            }
+            for e in mesh.adjacency.get(t).map_or(&[][..], |a| &a[..]) {
+                let u = e.neighbor;
+                let Some(j) = at(u) else { continue };
+                if !taken[j] && dot(n, mesh.normals[u]) > 0.0 && (0..3).all(|k| dot(sub(mesh.corner(u, k), o), n).abs() <= on) {
+                    taken[j] = true;
+                    run.push(u);
+                    stack.push(u);
+                }
+            }
+        }
+        pieces.push(run);
+    }
+    pieces
+}
+
+/// The arcs (degrees) of the segments the facets of `tris` lie on (their flat pieces: [`flat_pieces`]), `angle` giving
+/// each corner's angle round the centre: each piece's span of its corners' angles.
+fn segment_arcs(tris: &[usize], mesh: &Mesh, angle: impl Fn(V3) -> f64, watch: &Watch) -> Vec<f64> {
+    let wrap = |d: f64| d - 360.0 * (d / 360.0).round();
+    let mut arcs = Vec::new();
+    for piece in flat_pieces(tris, mesh, watch) {
+        let a: Vec<f64> = piece.iter().flat_map(|&t| [0, 1, 2].map(|k| angle(mesh.corner(t, k)))).collect();
+        let Some(&first) = a.first() else { continue };
+        let (lo, hi) = a.iter().fold((0.0f64, 0.0f64), |(lo, hi), &x| (lo.min(wrap(x - first)), hi.max(wrap(x - first))));
+        arcs.push(hi - lo);
+    }
+    arcs
+}
+
+/// The arcs (degrees) of the flat pieces of `tris` ([`flat_pieces`]) round `center` (a sphere's, whose faceting has no
+/// one direction round it): each the widest angle two of its corners span from the centre (the corner farthest from
+/// the piece's middle direction, and the corner farthest from that).
+fn flat_arcs(tris: &[usize], mesh: &Mesh, center: V3, watch: &Watch) -> Vec<f64> {
+    let angle = |a: V3, b: V3| dot(a, b).clamp(-1.0, 1.0).acos().to_degrees();
+    let mut arcs = Vec::new();
+    for piece in flat_pieces(tris, mesh, watch) {
+        let d: Vec<V3> = piece.iter().flat_map(|&t| [0, 1, 2].map(|k| normalize(sub(mesh.corner(t, k), center)))).collect();
+        let middle = normalize(d.iter().fold([0.0; 3], |s, &v| add(s, v)));
+        let far = |from: V3| d.iter().copied().max_by(|&a, &b| angle(from, a).total_cmp(&angle(from, b)));
+        let Some(p) = far(middle) else { continue };
+        arcs.push(angle(p, far(p).unwrap_or(p)));
+    }
+    arcs
+}
+
+/// Whether the largest of `arcs` is seen, give or take ARC_NEAR, on ARC_SEGMENTS of them or more.
+fn largest_repeats(arcs: &[f64], watch: &Watch) -> bool {
+    let most = watch.watched(arcs).copied().fold(0.0, f64::max);
+    most > 0.0 && watch.watched(arcs).filter(|&&a| a >= (1.0 - ARC_NEAR) * most).count() >= ARC_SEGMENTS
 }
 
 /// The distinct points a circle of a surface's profile needs among a patch's vertices before the patch is read as it:
@@ -2307,33 +3436,57 @@ fn curve_unseen(tris: &[usize], mesh: &Mesh, face_tol: FaceTol, watch: &Watch) -
 const PROFILE_POINTS: usize = 4;
 
 /// Whether `s`'s profile circle (a cylinder's cross-section, a torus's tube) passes through at least PROFILE_POINTS
-/// distinct points of `tris`' vertices (apart by more than SHORT_REACH x the tolerance); any other kind: true.
+/// distinct points of `tris`' vertices (apart by more than SHORT_REACH x the tolerance); a cone's, its cross-section
+/// at the height of the patch's first corner off the apex, each vertex moved there along its line through the apex (a line's
+/// vertices one point, as a cylinder's cross-section takes them; the apex itself none); a sphere, through one more
+/// than any 4 points lie on (PROFILE_POINTS + 1 distinct vertices); a torus, its tube in its meridian, as a sphere one
+/// more (PROFILE_POINTS + 1: its axis and major radius move the tube's circle, so a fit lays one through any 4 rings
+/// of points, as a cylinder's two rims and a ring beside each); a plane: true.
 fn profile_seen(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool {
-    let flat = |q: V3| -> Option<V3> {
+    let apart = SHORT_REACH * mesh.exact();
+    // a cone's section height: the first corner's off the apex, along the axis from it
+    let section = match *s {
+        Surface::Cone { axis, apex, .. } => watch
+            .watched(tris)
+            .filter(|&&t| t < mesh.count)
+            .flat_map(|&t| (0..3).map(move |k| dot(sub(mesh.corner(t, k), apex), axis)))
+            .find(|z| z.abs() > apart)
+            .unwrap_or(0.0),
+        _ => 0.0,
+    };
+    let flat = |q: V3| -> Option<Option<V3>> {
         match *s {
             Surface::Cylinder { axis, point, .. } => {
                 let d = sub(q, point);
-                Some(sub(d, scale(axis, dot(d, axis))))
+                Some(Some(sub(d, scale(axis, dot(d, axis)))))
+            }
+            Surface::Cone { axis, apex, .. } => {
+                let d = sub(q, apex);
+                let z = dot(d, axis);
+                // a vertex at the apex lies on every line: no point of the section
+                Some((z.abs() > apart).then(|| scale(sub(d, scale(axis, z)), section / z)))
             }
             Surface::Torus { axis, center, .. } => {
                 let d = sub(q, center);
                 let z = dot(d, axis);
-                Some([norm(sub(d, scale(axis, z))), z, 0.0])
+                Some(Some([norm(sub(d, scale(axis, z))), z, 0.0]))
             }
-            Surface::Plane { .. } | Surface::Cone { .. } | Surface::Sphere { .. } => None,
+            Surface::Sphere { .. } => Some(Some(q)),
+            Surface::Plane { .. } => None,
         }
     };
-    if flat(mesh.corner(0, 0)).is_none() || mesh.count == 0 {
+    let needed = if matches!(s, Surface::Sphere { .. } | Surface::Torus { .. }) { PROFILE_POINTS + 1 } else { PROFILE_POINTS };
+    if mesh.count == 0 || flat(mesh.corner(0, 0)).is_none() || (matches!(s, Surface::Cone { .. }) && section.abs() <= apart) {
         return true;
     }
-    let apart = SHORT_REACH * mesh.exact();
     let mut seen: Vec<V3> = Vec::new();
     for &t in watch.watched(tris) {
         for k in 0..3 {
             let Some(p) = flat(mesh.corner(t, k)) else { return true };
+            let Some(p) = p else { continue };
             if seen.iter().all(|&o| norm(sub(o, p)) > apart) {
                 seen.push(p);
-                if seen.len() >= PROFILE_POINTS {
+                if seen.len() >= needed {
                     return true;
                 }
             }
@@ -2356,37 +3509,65 @@ fn phase(watch: &Watch, name: &'static str, begun: bool) {
 }
 
 fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
+    fit_checked(kind, tris, mesh, true, watch).ok()
+}
+
+/// [`fit_region_as`]; `shared`: the facets must share inner_corners(kind) vertices, as a patch of joined facets does
+/// (false for a cloud: facets spread apart over the region, sharing none, their many corners meeting what it guards).
+fn fit_checked(kind: Kind, tris: &[usize], mesh: &Mesh, shared: bool, watch: &Watch) -> Result<Fit, Rejected> {
     let t0 = watch.step_clock();
-    let (fit, why) = if !mesh.shared_corners(tris, inner_corners(kind), watch) {
-        (None, "too few vertices inside the facets for the kind")
+    // too few to tell: too few vertices, the fitter finding none, its profile or arcs not seen yet; refuted: it cuts
+    // through a facet
+    let (fit, why) = if shared && !mesh.shared_corners(tris, inner_corners(kind), watch) {
+        (Err(Rejected::TooFew), "too few to tell: too few vertices inside the facets for the kind")
     } else {
-        match fit_freely(kind, tris, mesh, watch) {
-            None => (None, "the fitter found none"),
-            Some(f) if !profile_seen(&f.surface, tris, mesh, watch) => (None, "its profile circle not seen in the facets"),
+        match fit_region_why(kind, tris, mesh, watch) {
+            Err(r) => (Err(r), "too few to tell: the fitter found none (the points do not determine one)"),
+            Ok(f) if !profile_seen(&f.surface, tris, mesh, watch) => {
+                (Err(Rejected::TooFew), "too few to tell: its profile circle not seen in the facets")
+            }
+            Ok(f) if !arcs_seen(&f.surface, tris, mesh, watch) => {
+                (Err(Rejected::TooFew), "too few to tell: its largest arc not seen on two segments of the facets")
+            }
+            Ok(f) if !uncut(&f.surface, tris, mesh, watch) => (Err(Rejected::Misfit), "misfit: it cuts through a facet (corners on both sides)"),
             f => (f, "fitted"),
         }
     };
-    watch.record_coarse(|| Event::Fitted { kind, on: tris.len(), ok: fit.is_some(), why, took: (watch.step_clock() - t0).max(0.0) });
+    watch.record_coarse(|| Event::Fitted { kind, on: tris.len(), ok: fit.is_ok(), why, took: (watch.step_clock() - t0).max(0.0) });
     fit
 }
 
 /// `kind` fitted on `tris` about `axis` (sketch::about), none where the patch has fewer inner vertices than the kind
-/// needs (inner_corners).
+/// needs (inner_corners), its profile circle or its faceting's step is not seen in it (profile_seen, arcs_seen), or it
+/// cuts through a facet (uncut).
 fn about(kind: Kind, tris: &[usize], mesh: &Mesh, axis: &Axis, watch: &Watch) -> Option<Surface> {
     if !mesh.shared_corners(tris, inner_corners(kind), watch) {
         return None;
     }
-    about_freely(kind, tris, mesh, axis, watch).filter(|s| profile_seen(s, tris, mesh, watch))
+    about_freely(kind, tris, mesh, axis, watch)
+        .filter(|s| profile_seen(s, tris, mesh, watch) && arcs_seen(s, tris, mesh, watch) && uncut(s, tris, mesh, watch))
 }
 
 /// `kind` fitted on `tris` freely, then (a curved kind) about each of the axes `near` (indices into `axes`), each with
 /// the axis it was fitted about.
-fn candidates(kind: Kind, tris: &[usize], mesh: &Mesh, axes: &[Axis], near: &[usize], watch: &Watch) -> Vec<(Surface, Option<usize>)> {
-    let mut fits: Vec<(Surface, Option<usize>)> = fit_region_as(kind, tris, mesh, watch).map(|f| (f.surface, None)).into_iter().collect();
+/// `shared` as [`fit_checked`] has it.
+/// `rejected`: why the free fit was refused (fit_checked), none when it was found.
+fn candidates(
+    kind: Kind,
+    tris: &[usize],
+    mesh: &Mesh,
+    axes: &[Axis],
+    near: &[usize],
+    shared: bool,
+    watch: &Watch,
+) -> (Vec<(Surface, Option<usize>)>, Option<Rejected>) {
+    let free = fit_checked(kind, tris, mesh, shared, watch);
+    let rejected = free.err();
+    let mut fits: Vec<(Surface, Option<usize>)> = free.map(|f| (f.surface, None)).into_iter().collect();
     if kind.curved() {
         fits.extend(near.iter().filter_map(|&a| about(kind, tris, mesh, axes.get(a)?, watch).map(|f| (f, Some(a)))));
     }
-    fits
+    (fits, rejected)
 }
 
 /// A surface's outcome: taken, else whether it held the facets it was tried on.
@@ -2536,6 +3717,344 @@ mod fill_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_curve_is_read_only_where_its_largest_arc_repeats() {
+        // one arc wider than the rest: no step of the faceting
+        assert!(!largest_repeats(&[2.0, 4.0, 2.0], &Watch::none()));
+        // a step split by a vertex in two smaller arcs: the largest seen twice, and 1.5 within a quarter of it
+        assert!(largest_repeats(&[2.0, 0.5, 1.5, 2.0], &Watch::none()));
+        // a step split by a vertex all but on its end: the largest seen three times
+        assert!(largest_repeats(&[2.0, 0.001, 2.0, 2.0], &Watch::none()));
+        // a flat face under a wide arc between two narrow strips
+        assert!(!largest_repeats(&[0.34, 10.91, 0.34], &Watch::none()));
+        // one segment alone
+        assert!(!largest_repeats(&[5.6], &Watch::none()));
+        assert!(largest_repeats(&[45.0, 45.0], &Watch::none()));
+    }
+
+    /// Facets [207, 208, 566, 567, 1251, 1252] of a bracket's mesh: a flat quad between two narrow strips each bent by
+    /// 11 degrees.
+    #[rustfmt::skip]
+    const FLAT_BETWEEN_STRIPS_A: [f64; 54] = [
+        6.5, 20.87557029724121, 23.145143508911133, 6.5, 19.498403549194336, 24.192035675048828, 7.0740251541137695, 20.816701889038086, 23.047306060791016,
+        7.0740251541137695, 20.816701889038086, 23.047306060791016, 6.5, 19.498403549194336, 24.192035675048828, 7.0740251541137695, 19.41988182067871, 24.109142303466797,
+        6.5, 20.87557029724121, 23.145143508911133, 1.5, 20.87557029724121, 23.145143508911133, 6.5, 19.498403549194336, 24.192035675048828,
+        1.5, 20.87557029724121, 23.145143508911133, 1.5, 19.498403549194336, 24.192035675048828, 6.5, 19.498403549194336, 24.192035675048828,
+        0.9259748458862305, 20.816701889038086, 23.047306060791016, 0.9259748458862305, 19.41988182067871, 24.109142303466797, 1.5, 20.87557029724121, 23.145143508911133,
+        1.5, 20.87557029724121, 23.145143508911133, 0.9259748458862305, 19.41988182067871, 24.109142303466797, 1.5, 19.498403549194336, 24.192035675048828,
+    ];
+    /// Facets [211, 212, 570, 571, 1255, 1256] of a bracket's mesh: a flat quad between two narrow strips each bent by
+    /// 11 degrees.
+    #[rustfmt::skip]
+    const FLAT_BETWEEN_STRIPS_B: [f64; 54] = [
+        6.5, 18.378488540649414, 25.5105037689209, 6.5, 17.568185806274414, 27.038894653320312, 7.0740251541137695, 18.283981323242188, 25.446426391601562,
+        7.0740251541137695, 18.283981323242188, 25.446426391601562, 6.5, 17.568185806274414, 27.038894653320312, 7.0740251541137695, 17.462116241455078, 26.996633529663086,
+        6.5, 18.378488540649414, 25.5105037689209, 1.5, 18.378488540649414, 25.5105037689209, 6.5, 17.568185806274414, 27.038894653320312,
+        1.5, 18.378488540649414, 25.5105037689209, 1.5, 17.568185806274414, 27.038894653320312, 6.5, 17.568185806274414, 27.038894653320312,
+        0.9259748458862305, 18.283981323242188, 25.446426391601562, 0.9259748458862305, 17.462116241455078, 26.996633529663086, 1.5, 18.378488540649414, 25.5105037689209,
+        1.5, 18.378488540649414, 25.5105037689209, 0.9259748458862305, 17.462116241455078, 26.996633529663086, 1.5, 17.568185806274414, 27.038894653320312,
+    ];
+    /// Facets [221, 222, 580, 581, 1265, 1266] of a bracket's mesh: a flat quad between two narrow strips each bent by
+    /// 11 degrees.
+    #[rustfmt::skip]
+    const FLAT_BETWEEN_STRIPS_C: [f64; 54] = [
+        6.5, 17.931901931762695, 33.74726867675781, 6.5, 18.9027042388916, 35.1790885925293, 7.0740251541137695, 17.831024169921875, 33.800750732421875,
+        7.0740251541137695, 17.831024169921875, 33.800750732421875, 6.5, 18.9027042388916, 35.1790885925293, 7.0740251541137695, 18.8156795501709, 35.25300979614258,
+        6.5, 17.931901931762695, 33.74726867675781, 1.5, 17.931901931762695, 33.74726867675781, 6.5, 18.9027042388916, 35.1790885925293,
+        1.5, 17.931901931762695, 33.74726867675781, 1.5, 18.9027042388916, 35.1790885925293, 6.5, 18.9027042388916, 35.1790885925293,
+        0.9259748458862305, 17.831024169921875, 33.800750732421875, 0.9259748458862305, 18.8156795501709, 35.25300979614258, 1.5, 17.931901931762695, 33.74726867675781,
+        1.5, 17.931901931762695, 33.74726867675781, 0.9259748458862305, 18.8156795501709, 35.25300979614258, 1.5, 18.9027042388916, 35.1790885925293,
+    ];
+
+    #[test]
+    fn a_flat_quad_between_two_strips_is_no_cone() {
+        for (k, patch) in [FLAT_BETWEEN_STRIPS_A, FLAT_BETWEEN_STRIPS_B, FLAT_BETWEEN_STRIPS_C].iter().enumerate() {
+            let m = Mesh::new(patch.to_vec()).unwrap();
+            let all: Vec<usize> = (0..m.count).collect();
+            for kind in [Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus] {
+                // the middle quad's arc seen once: no faceting's step
+                assert!(fit_region_as(kind, &all, &m, &Watch::none()).is_none(), "patch {k} read as a {kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cone_through_facets_is_refused() {
+        // a cone round z, apex at the origin, 45 degrees: facets between rings at heights 1 and 2, 8 round
+        let ring = |h: f64, k: usize| {
+            let a = (k as f64 * 45.0).to_radians();
+            [h * a.cos(), h * a.sin(), h]
+        };
+        let mut p = Vec::new();
+        for k in 0..8 {
+            for q in [ring(1.0, k), ring(1.0, k + 1), ring(2.0, k + 1), ring(1.0, k), ring(2.0, k + 1), ring(2.0, k)] {
+                p.extend(q);
+            }
+        }
+        let m = Mesh::new(p).unwrap();
+        let all: Vec<usize> = (0..m.count).collect();
+        let own = Surface::Cone { axis: [0.0, 0.0, 1.0], apex: [0.0; 3], half_angle: 45f64.to_radians() };
+        assert!(uncut(&own, &all, &m, &Watch::none()));
+        // the same cone 0.01 higher: the facets' corners outside it, their middles inside
+        let high = Surface::Cone { axis: [0.0, 0.0, 1.0], apex: [0.0, 0.0, 0.01], half_angle: 45f64.to_radians() };
+        assert!(!uncut(&high, &all, &m, &Watch::none()));
+    }
+
+    #[test]
+    fn exploring_follows_a_curve_of_uneven_strips_and_stops_at_a_tangent_plane() {
+        // a cylinder of radius 10 round z, strips of uneven widths from 0 to 90 degrees, then a plane tangent to it
+        let at = |deg: f64, z: f64| {
+            let a = deg.to_radians();
+            [10.0 * a.cos(), 10.0 * a.sin(), z]
+        };
+        let quad = |p: &mut Vec<f64>, a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| {
+            for q in [a, b, c, a, c, d] {
+                p.extend(q);
+            }
+        };
+        let mut p = Vec::new();
+        let angles = [0.0, 10.0, 25.0, 45.0, 57.0, 70.0, 90.0];
+        for w in angles.windows(2) {
+            quad(&mut p, at(w[0], 0.0), at(w[1], 0.0), at(w[1], 5.0), at(w[0], 5.0));
+        }
+        quad(&mut p, [0.0, 10.0, 0.0], [-15.0, 10.0, 0.0], [-15.0, 10.0, 5.0], [0.0, 10.0, 5.0]);
+        let m = Mesh::new(p).unwrap();
+        let w = Watch::none();
+        let cylinder: Vec<usize> = (0..12).collect();
+        // from the first two strips, every strip follows; the plane is a soft barrier
+        let (mut grown, soft) = curve_follow(&[0, 1, 2, 3], &[], &m, &w);
+        grown.sort_unstable();
+        assert_eq!(grown, cylinder);
+        assert!(soft.iter().all(|s| s.0 >= 12) && !soft.is_empty());
+        // an edge of the curve: the far corner where the curve puts it
+        let e =
+            curve_edge(2, (0..m.count).find(|&u| u >= 4 && m.adjacency[2].iter().any(|e| e.neighbor == u)).unwrap(), &[0, 1, 2, 3], &m, &w).unwrap();
+        assert!(e.follows && !e.flat, "{e:?}");
+        assert!(norm(sub(e.expected_corner, e.far_corner)) < 1e-6, "{e:?}");
+        assert!((e.expected - 0.1).abs() < 1e-6);
+        // the curve read across the strips: round the axis, none along it
+        let c = curve_at(5, &cylinder, &m, &w).unwrap();
+        let [(k1, d1), (k2, _)] = c.principal();
+        assert!((k1 - 0.1).abs() < 1e-6 && k2.abs() < 1e-6 && d1[2].abs() < 1e-9);
+    }
+
+    /// A closed cylinder of radius 10 round z, height 5: `around` quads, each split in half along a diagonal.
+    fn split_cylinder(around: usize) -> Mesh {
+        let at = |k: usize, z: f64| {
+            let a = (k % around) as f64 * std::f64::consts::TAU / around as f64;
+            [10.0 * a.cos(), 10.0 * a.sin(), z]
+        };
+        let mut p = Vec::new();
+        for k in 0..around {
+            let (a, b, c, d) = (at(k, 0.0), at(k + 1, 0.0), at(k + 1, 5.0), at(k, 5.0));
+            for q in [a, b, c, a, c, d] {
+                p.extend(q);
+            }
+        }
+        Mesh::new(p).unwrap()
+    }
+
+    /// A quarter fillet of radius 10 round z (6 strips, facets 4 to 15) between two planes tangent to it (x from -20 to
+    /// 0 at y = 10, facets 0 to 3; y from 0 to -20 at x = 10, facets 16 to 19), height 5, each quad split in half.
+    fn fillet_between_planes() -> Mesh {
+        let at = |deg: f64, z: f64| {
+            let a = deg.to_radians();
+            [10.0 * a.cos(), 10.0 * a.sin(), z]
+        };
+        let mut p = Vec::new();
+        let mut quad = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| {
+            for q in [a, b, c, a, c, d] {
+                p.extend(q);
+            }
+        };
+        for x0 in [-20.0, -10.0] {
+            quad([x0, 10.0, 0.0], [x0, 10.0, 5.0], [x0 + 10.0, 10.0, 5.0], [x0 + 10.0, 10.0, 0.0]);
+        }
+        for k in 0..6 {
+            let (a0, a1) = (90.0 - 15.0 * k as f64, 75.0 - 15.0 * k as f64);
+            quad(at(a0, 0.0), at(a0, 5.0), at(a1, 5.0), at(a1, 0.0));
+        }
+        for y0 in [0.0, -10.0] {
+            quad([10.0, y0, 0.0], [10.0, y0, 5.0], [10.0, y0 - 10.0, 5.0], [10.0, y0 - 10.0, 0.0]);
+        }
+        Mesh::new(p).unwrap()
+    }
+
+    #[test]
+    fn exploring_takes_the_fillet_not_the_tangent_plane() {
+        let m = fillet_between_planes();
+        let owner = vec![usize::MAX; m.count];
+        let fillet: Vec<usize> = (4..16).collect();
+        // from the fillet's strip beside a plane (the plane's bend there the smaller), and from its middle
+        for seed in [4, 8, 15] {
+            let (s, mut tris) = explore(seed, &m, &owner, &[], &Barriers::none(), FaceTol::Chord, &Watch::none());
+            tris.sort_unstable();
+            assert_eq!(s.kind(), Kind::Cylinder, "from {seed}: {s:?} on {tris:?}");
+            assert_eq!(tris, fillet, "from {seed}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_level_falls_back_and_the_rest_is_seeded_again() {
+        let m = fillet_between_planes();
+        let w = Watch::none();
+        // from a plane's facet: the plane is the checkpoint, the fillet past it rejected; the plane returned alone
+        let (s, mut tris) = explore(0, &m, &vec![usize::MAX; m.count], &[], &Barriers::none(), FaceTol::Chord, &w);
+        tris.sort_unstable();
+        assert_eq!((s.kind(), tris), (Kind::Plane, vec![0, 1, 2, 3]));
+        // the game: each facet left unpainted seeded in turn, so the fillet and the other plane are found from theirs
+        let mut game = Game::playing(&m, Vec::new(), Barriers::none(), FaceTol::Chord);
+        let order: Vec<usize> = (0..m.count).collect();
+        let mut charge = w.charge("test");
+        let mut work = 0;
+        game.seed_unpainted(&m, &order, f64::INFINITY, &mut work, &mut charge, false, &w);
+        let mut regions: Vec<(Kind, Vec<usize>)> = game
+            .fill
+            .regions
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.surface.kind(), (0..m.count).filter(|&f| game.fill.owner[f] == i).collect::<Vec<_>>()))
+            .filter(|r| !r.1.is_empty())
+            .collect();
+        regions.sort_by_key(|r| r.1[0]);
+        assert_eq!(regions, vec![(Kind::Plane, (0..4).collect()), (Kind::Cylinder, (4..16).collect()), (Kind::Plane, (16..20).collect())],);
+    }
+
+    #[test]
+    fn a_crease_stops_the_curve() {
+        // four strips of a cylinder of radius 10 round z (15 degrees each, facets 0 to 7), then past a 60 degree crease
+        // at its last edge a flat strip (facets 8 and 9), each quad split in half
+        let at = |deg: f64, z: f64| {
+            let a = deg.to_radians();
+            [10.0 * a.cos(), 10.0 * a.sin(), z]
+        };
+        let mut p = Vec::new();
+        let mut quad = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| {
+            for q in [a, b, c, a, c, d] {
+                p.extend(q);
+            }
+        };
+        for k in 0..4 {
+            let (a0, a1) = (15.0 * k as f64, 15.0 * (k + 1) as f64);
+            quad(at(a0, 0.0), at(a1, 0.0), at(a1, 5.0), at(a0, 5.0));
+        }
+        // the last strip's chord (from 45 to 60 degrees: towards 142.5 degrees), turned 60 degrees further: on 10 mm
+        let (e0, e1) = (at(60.0, 0.0), at(60.0, 5.0));
+        let d = (142.5f64 + 60.0).to_radians();
+        let off = [10.0 * d.cos(), 10.0 * d.sin(), 0.0];
+        quad(e0, add(e0, off), add(e1, off), e1);
+        let m = Mesh::new(p).unwrap();
+        let bend = m.adjacency[7].iter().chain(&m.adjacency[6]).find(|e| e.neighbor >= 8).map(|e| e.angle).unwrap();
+        assert!(bend > BEND_MAX, "the crease bends {bend}");
+        let all: Vec<usize> = (0..m.count).collect();
+        let w = Watch::none();
+        // on the cylinder, its curve round the axis; on the flat strip past the crease, none: not the cylinder's
+        let k = 0.1;
+        let round = curve_at(2, &all, &m, &w).unwrap().principal()[0].0.abs();
+        assert!((round - k).abs() < 0.2 * k, "on the cylinder {round}, not {k}");
+        let past = curve_at(8, &all, &m, &w).unwrap().principal()[0].0.abs();
+        assert!(past < 1e-6, "past the crease {past}");
+        // exploring from the cylinder never crosses it
+        let (_, tris) = explore(2, &m, &vec![usize::MAX; m.count], &[], &Barriers::none(), FaceTol::Chord, &w);
+        assert!(!tris.contains(&8) && !tris.contains(&9), "{tris:?}");
+    }
+
+    #[test]
+    fn a_hinge_is_read_across_corners_a_rounding_apart() {
+        // two facets bending along the z axis, the second's corners on the edge off the first's by a rounding (as the
+        // cosine of 90 degrees is 6e-17, not 0)
+        let eps = 6.123e-16;
+        let p = vec![-10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0, eps, 0.0, 5.0, eps, 0.0, 0.0, 7.0, -7.0, 2.5];
+        let m = Mesh::new(p).unwrap();
+        let e = m.adjacency[0].iter().find(|e| e.neighbor == 1).expect("welded neighbours");
+        let h = hinge(0, 1, e.angle, &m).expect("a hinge across the welded edge");
+        assert!(h.near > 9.9 && h.far > 6.9);
+    }
+
+    #[test]
+    fn a_walk_round_a_cylinder_of_split_quads() {
+        let m = split_cylinder(30);
+        let w = Watch::none();
+        let all: Vec<usize> = (0..m.count).collect();
+        // from one facet: its quad's other half follows (flat), the next strips are soft barriers (a plane so far)
+        let (grown, soft) = curve_follow(&[0], &[], &m, &w);
+        eprintln!("from facet 0: {:?}, soft {:?}", grown, soft);
+        let mut g = grown.clone();
+        g.sort_unstable();
+        assert_eq!(g, vec![0, 1]);
+        assert_eq!(soft.len(), 2, "{soft:?}");
+        // the border: two soft barriers, none following
+        let border = curve_border(&grown, &[], &m, &w);
+        eprintln!("border: {border:?}");
+        assert!(border.iter().all(|b| !b.3) && border.len() == 2);
+        // exploring's next level: the nearest crossed, then the curve followed all the way round
+        let next = border.iter().min_by(|a, b| a.2.total_cmp(&b.2)).unwrap();
+        let mut region = grown.clone();
+        region.push(next.0);
+        let (grown, soft) = curve_follow(&region, &[], &m, &w);
+        let mut g = grown.clone();
+        g.sort_unstable();
+        eprintln!("after one crossing: {} facets, soft {:?}", g.len(), soft);
+        assert_eq!(g, all);
+        assert!(soft.is_empty());
+        // by hand: edge after edge round the cylinder, each read as exploring reads it
+        let mut region = vec![0usize, 1];
+        let mut steps = 0;
+        while region.len() < m.count && steps < 200 {
+            steps += 1;
+            let Some((f, u)) = region.iter().find_map(|&f| m.adjacency[f].iter().map(|e| e.neighbor).find(|u| !region.contains(u)).map(|u| (f, u)))
+            else {
+                break;
+            };
+            let e = curve_edge(f, u, &region, &m, &w).unwrap();
+            eprintln!(
+                "{f:>2} -> {u:>2}: flat {} follows {} bend {:.3}° k {:?} expected {:.5} off {:.2e}",
+                e.flat,
+                e.follows,
+                e.bend.to_degrees(),
+                e.curvature,
+                e.expected,
+                e.off
+            );
+            // once a bend is in the region, every strip follows
+            if region.len() > 2 {
+                assert!(e.follows, "{f} -> {u}: {e:?}");
+                assert!((e.expected - 0.1).abs() < 1e-6 || e.flat);
+            }
+            region.push(u);
+        }
+        assert_eq!(region.len(), m.count);
+    }
+
+    #[test]
+    fn a_sphere_is_read_by_its_flat_pieces() {
+        // a unit sphere's points at (longitude, latitude) in degrees
+        let at = |lo: f64, la: f64| {
+            let (lo, la) = (lo.to_radians(), la.to_radians());
+            [la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()]
+        };
+        // quads between longitudes `los` and latitudes 0 and 10, each two facets on one plane
+        let band = |los: &[f64]| -> Mesh {
+            let mut p = Vec::new();
+            for w in los.windows(2) {
+                let (a, b, c, d) = (at(w[0], 0.0), at(w[1], 0.0), at(w[1], 10.0), at(w[0], 10.0));
+                for q in [a, b, c, a, c, d] {
+                    p.extend(q);
+                }
+            }
+            Mesh::new(p).unwrap()
+        };
+        let sphere = Surface::Sphere { center: [0.0; 3], radius: 1.0 };
+        let all = |m: &Mesh| (0..m.count).collect::<Vec<_>>();
+        // even pieces: the faceting's step seen on each
+        let even = band(&[0.0, 10.0, 20.0, 30.0]);
+        assert_eq!(flat_arcs(&all(&even), &even, [0.0; 3], &Watch::none()).len(), 3);
+        assert!(arcs_seen(&sphere, &all(&even), &even, &Watch::none()));
+        // one wide piece between two narrow ones: no step of a faceting
+        let wide = band(&[0.0, 2.0, 32.0, 34.0]);
+        assert!(!arcs_seen(&sphere, &all(&wide), &wide, &Watch::none()));
+    }
 
     /// A unit cube's 12 triangles.
     fn cube() -> Mesh {

@@ -1,64 +1,71 @@
-private set (medium): 81 parts in 93 s (0 not annotated: their STEP is a mesh or has no faces): 38790 faces found whole of 40226 (96.4%), 23 parts painted face for face, mean clean 98.7%, typed 98.9%, 2 errors
+private set (medium): 81 parts in 82 s (0 not annotated: their STEP is a mesh or has no faces): 38297 faces found whole of 39788 (96.3%), 16 parts painted face for face, mean clean 95.3%, typed 95.7%, 6 errors
 
-to review (56):
-  00000384_005     clean  67.8%  whole  22/27  groups 286  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001148_003     clean  88.1%  whole 220/235 groups 222  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000457_005     clean  90.5%  whole 14173/14825 groups 15214  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000529_001     clean  91.4%  whole 13594/13977 groups 14267  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000477_002     clean  93.9%  whole  44/50  groups 258  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000224_002     clean  93.9%  whole  46/52  groups 260  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000592_005     clean  94.0%  whole 438/459 groups 438  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000103_000     clean  94.9%  whole  12/13  groups  12  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000652_000     clean  95.1%  whole 117/119 groups 124  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000169_000     clean  97.6%  whole 260/287 groups 277  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000744_002     clean  97.6%  whole 117/131 groups 119  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000136_001     clean  97.8%  whole  23/26  groups  27  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000115_007     clean  98.8%  whole 174/187 groups 227  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000532_004     clean  98.9%  whole  68/68  groups  68  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+to review (59):
+  00000759_006     clean  14.8%  whole  22/27  groups 156  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000103_000     clean  24.2%  whole  12/13  groups 139  doubtful 0.521%  wrong 0.000%  no surface 0.000%
+  00001112_000     clean  55.2%  whole  24/41  groups  58  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000322_017     clean  99.9%  whole 106/120 groups 135  doubtful 35.342%  wrong 0.000%  no surface 0.000%
+  00001150_005     clean  86.8%  whole 110/118 groups 117  doubtful 0.000%  wrong 11.718%  no surface 0.000%
+  00000592_005     clean  89.2%  whole 435/459 groups 449  doubtful 0.243%  wrong 4.767%  no surface 0.000%
+  00001148_003     clean  85.9%  whole 202/235 groups 213  doubtful 0.304%  wrong 0.000%  no surface 0.000%
+  00000477_002     clean  86.6%  whole  46/50  groups 398  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000224_002     clean  86.6%  whole  48/52  groups 400  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000136_001     clean  88.4%  whole  18/26  groups 186  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000238_001     clean  89.2%  whole  33/38  groups 161  doubtful 0.014%  wrong 0.000%  no surface 0.000%
+  00000457_005     clean  91.0%  whole 14237/14825 groups 15402  doubtful 0.004%  wrong 0.000%  no surface 0.000%
+  00000115_007     clean  97.3%  whole 165/187 groups 294  doubtful 6.012%  wrong 0.000%  no surface 0.000%
+  00000529_001     clean  91.4%  whole 13655/13977 groups 14270  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000760_007     clean  96.0%  whole   9/10  groups  11  doubtful 4.003%  wrong 0.000%  no surface 0.000%
+  00000051_000     clean  92.8%  whole 117/117 groups 122  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000652_000     clean 100.0%  whole 117/119 groups 136  doubtful 4.915%  wrong 0.000%  no surface 0.000%
+  00000327_000     clean  96.8%  whole 112/119 groups 241  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001082_005     clean  97.4%  whole  79/92  groups 121  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000608_000     clean  98.8%  whole  17/18  groups  21  doubtful 0.000%  wrong 1.186%  no surface 0.000%
+  00000485_002     clean  97.6%  whole  45/47  groups 105  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000682_000     clean  97.9%  whole  34/37  groups 234  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000169_000     clean  98.5%  whole 266/287 groups 285  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001145_000     clean  98.6%  whole 167/193 groups 195  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001101_005     clean  99.1%  whole  69/71  groups  99  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000332_000     clean  99.2%  whole   6/9   groups   7  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000350_006     clean  99.3%  whole 137/143 groups 143  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001072_006     clean  99.3%  whole 114/128 groups 153  doubtful 0.007%  wrong 0.000%  no surface 0.000%
+  00000701_000     clean  99.3%  whole  53/53  groups  57  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000554_005     clean  99.4%  whole 107/109 groups 108  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001066_000     clean  99.5%  whole 179/179 groups 180  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000551_002     clean  99.5%  whole  29/29  groups  29  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000701_000     clean  99.6%  whole  49/53  groups  98  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000759_006     clean  99.7%  whole  25/27  groups  31  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001150_005     clean  99.7%  whole 113/118 groups 113  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000532_004     clean  99.4%  whole  66/68  groups  79  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001110_000     clean  99.5%  whole 129/129 groups 135  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001118_001     clean  99.5%  whole  28/29  groups  30  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000965_004     clean  99.5%  whole 245/263 groups 245  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000972_000     clean  99.5%  whole 145/148 groups 180  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000831_002     clean  99.7%  whole 137/148 groups 236  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000321_016     clean  99.7%  whole  12/12  groups  13  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000376_009     clean  99.7%  whole 203/233 groups 207  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000682_000     clean  99.7%  whole  36/37  groups 295  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000353_009     clean  99.7%  whole 398/408 groups 398  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000385_006     clean  99.7%  whole  27/27  groups  27  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000327_000     clean  99.8%  whole 113/119 groups 115  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001145_000     clean  99.8%  whole 174/193 groups 192  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000553_004     clean  99.9%  whole 103/103 groups 210  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000128_003     clean  99.9%  whole  57/57  groups  71  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000528_000     clean  99.9%  whole 169/179 groups 169  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000350_006     clean  99.9%  whole 142/143 groups 145  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000947_006     clean 100.0%  whole  89/162 groups  93  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001131_003     clean  99.9%  whole 153/170 groups 155  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001082_005     clean  99.9%  whole  83/92  groups  99  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000322_017     clean 100.0%  whole  99/120 groups 121  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001101_005     clean 100.0%  whole  71/71  groups  72  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001059_000     clean 100.0%  whole 179/183 groups 180  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000332_000     clean 100.0%  whole   8/9   groups   8  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001072_006     clean 100.0%  whole 121/128 groups 141  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000643_000     clean 100.0%  whole  11/11  groups  27  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001068_002     clean 100.0%  whole 144/145 groups 155  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000965_004     clean 100.0%  whole 245/263 groups 245  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001110_000     clean 100.0%  whole 129/129 groups 159  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000628_000     clean 100.0%  whole 1322/1322 groups 1322  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001112_000     clean 100.0%  whole  41/41  groups  45  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000913_000     clean 100.0%  whole  26/26  groups  30  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001118_001     clean 100.0%  whole  29/29  groups  37  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001119_002     clean 100.0%  whole  30/30  groups  38  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00001100_004     clean 100.0%  whole 139/139 groups 139  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000760_007     clean 100.0%  whole  10/10  groups  11  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000211_000     clean 100.0%  whole 101/101 groups 102  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000589_002     clean 100.0%  whole 118/118 groups 118  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000490_007     clean 100.0%  whole  36/36  groups  36  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000235_000     clean 100.0%  whole 329/329 groups 329  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000353_009     clean  99.7%  whole 398/408 groups 400  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000128_003     clean  99.7%  whole  57/57  groups  73  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001059_000     clean  99.9%  whole 178/183 groups 180  doubtful 0.077%  wrong 0.000%  no surface 0.000%
+  00000551_002     clean  99.8%  whole  29/29  groups  29  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001131_003     clean  99.9%  whole 152/170 groups 155  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000235_000     clean  99.9%  whole 249/329 groups 933  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000947_006     clean  99.9%  whole  88/162 groups  93  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000628_000     clean  99.9%  whole 1322/1322 groups 1322  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000528_000     clean 100.0%  whole 179/179 groups 179  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000607_000     clean 100.0%  whole 966/998 groups 998  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000351_007     clean 100.0%  whole 211/211 groups 211  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000607_000     clean 100.0%  whole 998/998 groups 998  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000051_000     clean 100.0%  whole 117/117 groups 117  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000138_001     clean 100.0%  whole 170/170 groups 170  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001119_002     clean 100.0%  whole  30/30  groups  32  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001068_002     clean 100.0%  whole 144/145 groups 154  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000385_006     clean 100.0%  whole  26/27  groups  26  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000384_005     clean 100.0%  whole  26/27  groups  26  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000499_000     clean 100.0%  whole  55/55  groups  57  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001100_004     clean 100.0%  whole 139/139 groups 139  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000211_000     clean 100.0%  whole 101/101 groups 104  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000589_002     clean 100.0%  whole 118/118 groups 121  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000490_007     clean 100.0%  whole  36/36  groups  36  doubtful 0.000%  wrong 0.000%  no surface 0.000%
 
-2 part(s) over a limit, written as empty rows (0%):
+6 part(s) over a limit, written as empty rows (0%):
+  00000170_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 38148 triangles has (tests/common/timing.rs)
+  00000553_004: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 59332 triangles has (tests/common/timing.rs)
+  00000744_002: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 95370 triangles has (tests/common/timing.rs)
   00000985_008: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 40784 triangles has (tests/common/timing.rs)
   00001028_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 72576 triangles has (tests/common/timing.rs)
+  00001066_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 85912 triangles has (tests/common/timing.rs)
 wrote ci/private-baseline.tsv

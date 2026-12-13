@@ -1,11 +1,13 @@
-gallery (small): 68 parts in 11 s (0 not annotated: their STEP is a mesh or has no faces): 2100 faces found whole of 2141 (98.1%), 52 parts painted face for face, mean clean 99.5%, typed 99.5%, 0 errors
+gallery (small): 68 parts in 7 s (0 not annotated: their STEP is a mesh or has no faces): 1992 faces found whole of 2141 (93.0%), 49 parts painted face for face, mean clean 99.4%, typed 99.4%, 0 errors
 
-to review (9):
-  00002311_011     clean  97.2%  whole 133/133 groups 145  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00006879_006     clean  99.2%  whole  25/26  groups  36  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00003819_009     clean  99.4%  whole  24/26  groups 274  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00004411_009     clean  99.8%  whole  63/66  groups  67  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00006774_036     clean  99.8%  whole  28/34  groups  52  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+to review (11):
+  00002311_011     clean  97.1%  whole 111/133 groups 343  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00008022_013     clean  98.3%  whole  13/13  groups  13  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00006879_006     clean  99.1%  whole  23/26  groups 144  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00003819_009     clean  99.2%  whole  24/26  groups 317  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00006774_036     clean  99.4%  whole  22/34  groups 172  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00004411_009     clean  99.9%  whole  63/66  groups  66  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00001745_008     clean  99.9%  whole  66/68  groups  82  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00008335_005     clean 100.0%  whole   5/5   groups   9  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00003073_002     clean 100.0%  whole  42/44  groups  42  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000909_002     clean 100.0%  whole 314/314 groups 314  doubtful 0.000%  wrong 0.000%  no surface 0.000%

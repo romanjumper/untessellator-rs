@@ -1512,18 +1512,35 @@ fn extent(g: &Gather) -> f64 {
     if e > 0.0 { e } else { 1.0 }
 }
 
-/// Fit `tris` as `kind`; None when the region cannot be fitted as one, or the work is to stop (`watch`, watch.rs).
-pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
-    let Some(map) = mesh.fits.fits.get(kind.rank()) else { return fit_uncached(kind, tris, mesh, watch) };
-    // an entry's bytes as when it was kept under (kind, facets)
-    let entry = std::mem::size_of::<((Kind, Vec<usize>), Option<Fit>)>();
-    memo(watch, map, &mesh.fits.bytes, tris, entry, || fit_uncached(kind, tris, mesh, watch))
+/// Why a fit was refused: the facets refute the kind, or they show too little of it to tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rejected {
+    /// The geometry does not fit: a surface of the kind was found and the facets lie off it, or it cuts through them.
+    Misfit,
+    /// It could be the kind, but the points do not determine it: too few of them, or spread too little (a singular
+    /// system, no start the kind's search can take), or too little of its shape seen in them.
+    TooFew,
 }
 
-fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
+/// Fit `tris` as `kind`; None when the region cannot be fitted as one, or the work is to stop (`watch`, watch.rs).
+pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
+    fit_region_why(kind, tris, mesh, watch).ok()
+}
+
+/// [`fit_region_as`], with why none was found. The fitter makes the surface its equations determine, however far the
+/// facets lie from it (the caller judges that against its tolerance): it refuses only where the points do not
+/// determine one, Rejected::TooFew. Once the work is to stop, TooFew (the result to be discarded).
+pub fn fit_region_why(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Result<Fit, Rejected> {
+    let Some(map) = mesh.fits.fits.get(kind.rank()) else { return fit_uncached(kind, tris, mesh, watch) };
+    // an entry's bytes as when it was kept under (kind, facets)
+    let entry = std::mem::size_of::<((Kind, Vec<usize>), Result<Fit, Rejected>)>();
+    memo(watch, map, &mesh.fits.bytes, tris, entry, || fit_uncached(kind, tris, mesh, watch)).unwrap_or(Err(Rejected::TooFew))
+}
+
+fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Result<Fit, Rejected> {
     let g = gather(tris, mesh, watch);
     if g.n < (if kind == Kind::Plane { 1 } else { 3 }) || g.wsum <= 0.0 {
-        return None;
+        return Err(Rejected::TooFew);
     }
     let ext = extent(&g);
     let pos = positional(&g);
@@ -1570,8 +1587,10 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Optio
                 refine_best(&g, &pos, starts, true).unwrap_or(b)
             })
         }
-    }?;
-    Some(Fit { rel_residual: fit.residual / ext, ..fit })
+    }
+    // none: the equations singular or no start found (the points too few or spread too little for the kind)
+    .ok_or(Rejected::TooFew)?;
+    Ok(Fit { rel_residual: fit.residual / ext, ..fit })
 }
 
 /// The simplest primitive explaining a region: plane, cylinder, cone, sphere, torus in that order, the first within
@@ -1581,7 +1600,7 @@ const MAX_TOL: f64 = 0.05;
 
 pub fn classify(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
     let entry = std::mem::size_of::<(Vec<usize>, Option<Fit>)>();
-    memo(watch, &mesh.fits.classes, &mesh.fits.bytes, tris, entry, || classify_uncached(tris, mesh, watch))
+    memo(watch, &mesh.fits.classes, &mesh.fits.bytes, tris, entry, || classify_uncached(tris, mesh, watch)).flatten()
 }
 
 fn classify_uncached(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
@@ -1648,7 +1667,7 @@ fn classify_uncached(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> 
 #[derive(Default)]
 pub struct Cache {
     /// by kind (its rank), then facets
-    fits: [Mutex<HashMap<Vec<usize>, Option<Fit>>>; 5],
+    fits: [Mutex<HashMap<Vec<usize>, Result<Fit, Rejected>>>; 5],
     classes: Mutex<HashMap<Vec<usize>, Option<Fit>>>,
     /// The bytes its entries hold: each key's facets and the entry (see watch.rs, the ledger).
     bytes: std::sync::atomic::AtomicUsize,
@@ -1662,18 +1681,18 @@ impl Cache {
 }
 
 /// The fit `map` holds for the facets `key`, made and kept when it has none, its bytes (`entry` and the facets)
-/// counted in `bytes`; one made while the work was stopping is not kept (it may be cut short). The facets are copied
-/// only to keep a new entry.
-fn memo(
+/// counted in `bytes`; one made while the work was stopping is not kept (it may be cut short): None. The facets are
+/// copied only to keep a new entry.
+fn memo<T: Copy>(
     watch: &Watch,
-    map: &Mutex<HashMap<Vec<usize>, Option<Fit>>>,
+    map: &Mutex<HashMap<Vec<usize>, T>>,
     bytes: &std::sync::atomic::AtomicUsize,
     key: &[usize],
     entry: usize,
-    make: impl FnOnce() -> Option<Fit>,
-) -> Option<Fit> {
+    make: impl FnOnce() -> T,
+) -> Option<T> {
     if let Some(f) = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(key) {
-        return *f;
+        return Some(*f);
     }
     let f = make();
     if watch.stopped() {
@@ -1682,5 +1701,5 @@ fn memo(
     if map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.to_vec(), f).is_none() {
         bytes.fetch_add(entry + std::mem::size_of_val(key), std::sync::atomic::Ordering::Relaxed);
     }
-    f
+    Some(f)
 }
