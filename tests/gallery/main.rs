@@ -91,8 +91,6 @@ struct Truth {
     kind: Vec<Kind>,
     /// Each face's surface (label's index).
     surface: Vec<Surface>,
-    /// How many of the STEP's faces are of each surface type, readably (step::Step::face_types).
-    face_types: BTreeMap<String, usize>,
     /// Faces in the STEP, and their types (None: not analytic).
     step_faces: usize,
     step_types: BTreeMap<Option<Kind>, usize>,
@@ -181,17 +179,12 @@ fn same_surface(a: &Surface, b: &Surface, tol: f64) -> bool {
 
 /// Label every triangle with its face in the original STEP; none when the STEP is a triangle mesh (not annotated).
 fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
-    let mut face_types = BTreeMap::new();
-    for t in &step.face_types {
-        *face_types.entry(t.clone()).or_insert(0) += 1;
-    }
     if step.is_mesh() {
         let label = vec![usize::MAX; mesh.count];
         return Ok(Truth {
             label,
             kind: Vec::new(),
             surface: Vec::new(),
-            face_types,
             step_faces: step.faces.len(),
             step_types: BTreeMap::new(),
             merged: 0,
@@ -309,7 +302,7 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
         merged += n.saturating_sub(pieces[i].max(1));
     }
     let all = surfaces.iter().map(|(s, _)| *s).collect();
-    Ok(Truth { label, kind, surface, face_types, step_faces: faces.len(), step_types, merged, all })
+    Ok(Truth { label, kind, surface, step_faces: faces.len(), step_types, merged, all })
 }
 
 /// tests/truth.rs's score over the labelled triangles, plus the gallery's count criterion.
@@ -375,43 +368,13 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     row
 }
 
-/// The part's viewer page, `<dir>/<name>.html`, with its true faces for the CAD view.
-fn write_page(
-    dir: &Path,
-    name: &str,
-    mesh: &Mesh,
-    painted: &Painted,
-    scaffold: Option<&untessellator::scaffold::Scaffold>,
-    dev: &untessellator::measurements::Deviation,
-    truth: &Truth,
-    step_text: &str,
-) -> Result<(), String> {
-    use untessellator::export;
-    let mut step_types: Vec<(String, usize)> = truth.face_types.iter().map(|(n, c)| (n.clone(), *c)).collect();
-    step_types.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    let reference =
-        export::Reference { surfaces: truth.surface.clone(), label: truth.label.clone(), step_types, step_text: Some(step_text.to_string()) };
-    let report = export::report_json(name, mesh, painted, dev, 0.0, 0, None);
-    let glb = export::glb(mesh, painted, dev);
-    let cad = export::reference_json(mesh, painted, &reference);
-    let html = match scaffold {
-        Some(s) => {
-            let sc = untessellator::scaffold_viewer::scaffold_json(mesh, painted, s);
-            untessellator::scaffold_viewer::scaffold_html(name, &glb, &report, Some(&cad), &sc)
-        }
-        None => export::viewer_html_with(name, &glb, &report, Some(&cad)),
-    };
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(format!("{name}.html")), html).map_err(|e| e.to_string())
-}
-
 fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<f64>) -> Result<Row, String> {
     let mut mesh = Mesh::new(stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?)?;
     let name = dir.file_name().unwrap().to_string_lossy();
     hints::apply(hints, &name, &mut mesh);
     let text = step::read_original(dir)?;
     let truth = label(&mesh, &step::parse(&text)?)?;
-    let (painted, scaffold, memory) = hints::paint_full(&mut mesh, recorded)?;
+    let (painted, memory) = hints::paint(&mut mesh, recorded)?;
     // the validator's bugs fail the part (validate.rs)
     let dev = untessellator::measurements::measure(&mesh, &painted, &untessellator::watch::Watch::none());
     let bugs: Vec<String> = untessellator::validate::validate(&mesh, &painted, &dev, &untessellator::watch::Watch::none())
@@ -421,10 +384,6 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<
         .collect();
     if !bugs.is_empty() {
         return Err(bugs.join("; "));
-    }
-    // GALLERY_PAGES=<dir>: each part's viewer, with its CAD view (the true faces against the painting)
-    if let Some(pages) = std::env::var_os("GALLERY_PAGES") {
-        write_page(Path::new(&pages), &name, &mesh, &painted, scaffold.as_ref(), &dev, &truth, &text)?;
     }
     let mut row = score(&mesh, &painted, &truth);
     // deviation (measurements.rs): the farthest corner and RMS x the diagonal, and the area shares by verdict

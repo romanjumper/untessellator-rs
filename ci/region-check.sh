@@ -7,8 +7,6 @@
 #   ci/region-check.sh               its unit tests, then every gallery part; fails on anything worse than the baseline
 #   ci/region-check.sh --update      regenerate the baseline and the times (an intended change only, see AGENTS.md)
 #   GALLERY_ONLY=<id>,<id> ci/region-check.sh    some parts (never writes a baseline)
-#   GALLERY_ONLY=<id> REGION_PAGES=$PWD/out/regions ci/region-check.sh    and their pages: the regions' painting, the regions
-#                                    listed with the true face each recalls (or NOISE), beside the CAD view
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."

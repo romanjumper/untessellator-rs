@@ -233,9 +233,6 @@ for f in sorted(os.listdir(out)):
         if magic != b'glTF' or ver != 2 or length != len(b): bad.append(f'{f}: bad GLB header')
         jl = struct.unpack_from('<I', b, 12)[0]
         json.loads(b[20:20 + jl])
-    elif ext == '.html':
-        h = open(p).read()
-        if '__GLB__' in h or '__REPORT__' in h or 'three@0.160.0' not in h: bad.append(f'{f}: viewer incomplete')
 print(f'{len(os.listdir(out))} files checked')
 if bad:
     print('\n'.join(bad)); sys.exit(1)

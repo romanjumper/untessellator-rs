@@ -25,7 +25,6 @@ ci/check.sh --group all             # before every push and release; push only i
 
 - `untessellator-core`: math only, embeddable. No files, processes, clocks, output, env vars or pool of its own;
   results independent of pool size. Modules use `super::`, never `crate::` (mirrored into SolidCraft's `mesh-fit`).
-  Trace recording only inside `trace.record(|| ..)` / `trace.is_on()`.
 - `untessellator-export`: file formats; reads files only through `stl::load`; no processes.
 - `untessellator-solidcraft`: runs `solidcraft-cli`; depends on neither.
 - root `untessellator`: CLI, thread pool, tests, CI scripts.

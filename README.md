@@ -14,10 +14,10 @@ A Cargo workspace of four crates:
 
 | Crate | What it holds |
 |---|---|
-| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the sketch, the regions, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its features: `parallel` (default: rayon's threads) and `trace` (the construction geometry recorded for a viewer; off unless asked for). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
-| `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report, GLB and HTML viewer (`report`, with the construction geometry drawn by `scaffold_viewer`) and the solid as STEP AP214 (`step`). Builds for WebAssembly. |
+| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the sketch, the regions, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its features: `parallel` (default: rayon's threads) and `steps` (the painting's decisions recorded for the web page's debugger). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
+| `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report and GLB (`report`) and the solid as STEP AP214 (`step`). Builds for WebAssembly. |
 | `untessellator-solidcraft` (`crates/untessellator-solidcraft`) | `solidcraft-cli`: builds a STEP solid in SolidCraft and reads back its measure. |
-| `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate` (its default feature `trace` turns on the core's, for the viewer), and a library re-exporting the other three (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
+| `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate`, and a library re-exporting the other three (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
 
 A program that only paints and fits depends on `untessellator-core` alone:
 
@@ -42,16 +42,15 @@ cargo build --release
 The input may also be an OpenCTM file (`.ctm`, the MG1 method: the same facets, compressed about tenfold;
 `ctmconv part.stl part.ctm --method MG1 --level 9` makes one). It is told by its header.
 
-This writes three files to `out/`:
+This writes two files to `out/` (the web page, `web/`, shows a part painted):
 
 | File | What it holds |
 |---|---|
 | `SampleBracket.glb` | The part as glTF binary, one coloured node per face group, named by type and number from 1 (`Cylinder 3`). Its `extras` hold the group id (from 0, as in the JSON) and type, and each corner carries `_LEVEL`, its deviation level. Any glTF viewer opens it. |
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`), memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle) and the fillet guide's spines (`spines`). |
-| `SampleBracket.html` | A self-contained viewer embedding both. Orbit the part, colour it by group, type, fit verdict, deviation heat map or surface (open with `#type`, `#fit`, `#deviation` or `#surface` to start there), and click a face or a list row to see the group's surface (the Surface view draws it whole). Under **Construction geometry** (all of it off until turned on): the regions, each in a colour of its own, and every surface and curve each stage built on the way to them, stage by stage, each taken, child, held or missed (the sketch's scaffold face planes and scaffold loop planes, axes, profiles, fillet strips, then seeding, widening, fill, merges), and the fillet guide. A scaffold face plane has facets lying on it; a scaffold loop plane only a closed loop of the mesh's edges. They form trees read from the profiles: each section (round an axis, or beside a straight piece of an outline) runs from plane to plane through the rings where it turns; those rings joined into closed loops on one plane are scaffold loop planes, and a path's end on a scaffold face plane reaches that plane. Along each path its planes are neighbours, and from a root (the largest scaffold face plane in no tree yet) each one's neighbours in no tree are its children (teal, not green, with an arrow to the parent; a scaffold loop plane lime and thicker, a paler lime as a child, under the same checkbox). The **Competition** view colours each facet by the regions that claimed it, how narrowly it was won, whether it lost a claim on its surface exactly, or its owner after each round; click a facet for its claims and why the winner won. It loads three.js from jsDelivr. |
 
 Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`, `--threads <n>`,
-`--no-html`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
+`-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
 first Ctrl-C stops the painting, a second ends the program).
 
 `--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
@@ -96,10 +95,8 @@ The painter, in `crates/untessellator-core/src/`:
 `painting::painted` then makes each region's connected pieces groups (`paint.rs`: the painting's types); nothing is
 joined or smoothed after the regions.
 
-No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet. `painting::surfaces_traced`
-and `painted_traced` record the construction geometry the viewer draws (`scaffold.rs`), with the core's `trace` feature;
-off, or without it, they record nothing and the painting is the same. Progress, stopping and the memory quota go
-through the watch, with or without it.
+No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet. Progress,
+stopping and the memory quota go through the watch.
 
 `ci/region-check.sh` (not in the gate) scores the regions themselves against every gallery part's STEP faces
 (`tests/gallery/regions.rs`): faces recalled, area partitioned right, noise and parameter errors, against
@@ -230,12 +227,11 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `edge_detection.rs` (**ED**): the edges where the surface creases (facets turning apart by 30 degrees or more), where the mesh ends, and (given PD's planes) every plane's outline; experimental: only the web page's experimental bar uses it | (not in the studio) |
 | `potential_field.rs` (**PF**): two fields on the facets from ED's edges as walls: each facet's jumps (facet to neighbouring facet) to the nearest wall, and its shortest distance along the surface to one (centroid to centroid), neither crossing a wall; given PD's planes, their facets are left out; experimental: only the web page's experimental bar uses it | (not in the studio) |
 | `painting.rs`: the regions, the painter; `paint.rs`: the painting's types | (not in the studio) |
-| `scaffold.rs`: the facet tests, and the construction geometry and regions the viewer draws; `scaffold_viewer.rs` (untessellator-export) draws them | (not in the studio) |
 | `on_surface.rs`: a pointer to `measurements.rs` | (not in the studio) |
 | `freeform.rs`: B-spline forms (extrusion, ruled, patch) as a library, used by nothing yet | (not in the studio) |
 | `guide.rs`: the fillet guide, each round's spine | (not in the studio) |
 | `watch.rs`: stopping, progress and the memory ledger | (not in the studio) |
-| `report.rs` (untessellator-export): the GLB, the JSON report and the viewer | `studio/` (the viewer) |
+| `report.rs` (untessellator-export): the GLB and the JSON report | `studio/` (the viewer) |
 | `par.rs`: work spread over the cores, gathered in order | (not in the studio) |
 | `validate.rs`: bugs and warnings besides deviation (`untessellator-validate`) | (not in the studio) |
 | `brep.rs`: the painted part as a B-rep solid (`--solid`) | (not in the studio) |
@@ -385,12 +381,6 @@ from public Onshape documents, each `input.ctm` and `original.step.zst`) where i
 - **The gate** compares every part with its set's baseline (`ci/gallery-baseline.tsv`, `ci/private-baseline.tsv`)
   and fails on anything worse. Each run's table is written to `target/gallery-report.tsv` and
   `target/private-report.tsv`.
-- **Pages**: `GALLERY_PAGES=<dir>` writes each part's viewer to `<dir>/<id>.html`, with two extra views:
-  - **CAD**: every facet coloured against the original's faces (found whole, missing, wrong type, a stray bit, an
-    extra group, on no face), with the missing faces, wrong types and extra groups listed;
-  - **Original CAD**: the STEP's own faces.
-
-  For example, `GALLERY_PAGES=out/review GALLERY_ONLY=00002906_002 ci/check.sh`.
 - **To review**: each run ends with the parts worth looking at, worst first: those not painted face for face, or
   with any area doubtful, likely wrong or with no surface. A part painted face for face and on its surfaces is
   never listed, however coarse its mesh and however near the tolerance its vertices. Parts the user has accepted
@@ -438,7 +428,7 @@ cargo test --release -- --nocapture
 - `tests/truth.rs`: the painting on the labelled meshes in `testdata/` (`*.truth.json` gives every triangle's true face
   and each face's type). Every face must be found whole, with the right type.
 - `tests/regression.rs`: every test part's numbers and painting time against `ci/baseline.tsv` and
-  `ci/timing.tsv`, and the report, GLB and viewer well formed (the gate's last group).
+  `ci/timing.tsv`, and the report and GLB well formed (the gate's last group).
 
 In the tables below, deviation is × the diagonal, and *on* is the share of the area whose group is on its surface.
 Seconds are CPU painting times on one machine; yours are in your `ci/timing.tsv`.

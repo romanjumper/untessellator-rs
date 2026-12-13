@@ -2,7 +2,7 @@
 
 A page of its own that paints a mesh with the core crate built for WebAssembly: open an STL (or OpenCTM) file, see it,
 set the tolerances (or leave them empty: read from the mesh, as the command line does), paint, and look at the result
-by group, type, fit verdict, deviation and face distance, as the command line's report viewer shows them.
+by group, type, fit verdict, deviation and face distance.
 
     web/build.sh                          # builds web/wasm into web/pkg/untessellator_web.wasm
     python3 -m http.server -d web 8080    # then open http://localhost:8080

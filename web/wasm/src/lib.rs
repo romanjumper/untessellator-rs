@@ -33,7 +33,7 @@ pub mod debug;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::pipeline::{self, Options, Untessellated};
 use untessellator_core::watch::{Progress, Watch};
-use untessellator_core::{bends, edge_detection, mesh::Mesh, painting, plane_detection, potential_field, scaffold::Trace};
+use untessellator_core::{bends, edge_detection, mesh::Mesh, painting, plane_detection, potential_field};
 use untessellator_export::{ctm, report, stl};
 
 /// The buffers the page reads and writes.
@@ -471,7 +471,7 @@ fn run_with_watch(data: &[u8], tol: Option<f64>, face: Option<f64>, watch: &Watc
     let mesh = Mesh::new_watched(positions, watch).map_err(|e| e.to_string())?;
     let count = mesh.count;
     let options = Options { tol, settings: painting::Settings { face_tol: face, ..painting::Settings::default() }, solid: false };
-    pipeline::untessellate(mesh, &options, watch, &Trace::off()).map_err(|e| e.to_string())?;
+    pipeline::untessellate(mesh, &options, watch).map_err(|e| e.to_string())?;
     Ok(count)
 }
 
@@ -518,7 +518,7 @@ pub fn run(
     let mesh = Mesh::new_watched(positions, &watch).map_err(|e| e.to_string())?;
     let options = Options { tol, settings: painting::Settings { face_tol: face, ..painting::Settings::default() }, solid: false };
     let Untessellated { mesh, settings, bends, no_chords, painted, deviation: dev, regions, .. } =
-        pipeline::untessellate(mesh, &options, &watch, &Trace::off()).map_err(|e| e.to_string())?;
+        pipeline::untessellate(mesh, &options, &watch).map_err(|e| e.to_string())?;
     let from_bends = bends.is_some() && !no_chords;
     // no clock here: the page times the painting
     let report = report::report_json("part", &mesh, &painted, &dev, 0.0, watch.peak(), watch.quota());

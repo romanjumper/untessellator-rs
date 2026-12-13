@@ -8,7 +8,7 @@
 //!    (painting::calibrate).
 //! 3. A solid asked for: the mesh checked as one, refused when it is none (brep.rs).
 //! 4. The regions: each a surface and the facets it holds (painting::surfaces_set).
-//! 5. The painting: each facet given to one group (painting::painted_traced).
+//! 5. The painting: each facet given to one group (painting::painted).
 //! 6. The measurement: each group's deviation from its surface (measurements::measure).
 //!
 //! [`Progress::Step`]: super::watch::Progress::Step
@@ -18,7 +18,6 @@ use super::measurements::{self, Deviation};
 use super::mesh::Mesh;
 use super::paint::{Painted, type_counts};
 use super::painting::{self, Region, Settings};
-use super::scaffold::Trace;
 use super::watch::{Error, Watch};
 
 /// What the caller asks of the flow.
@@ -63,7 +62,7 @@ pub fn tolerances(mesh: &Mesh, settings: &Settings) -> String {
 /// # Errors
 /// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota; Error::Refused for a tolerance
 /// the mesh cannot take, or ("no solid: ..") a solid asked of a mesh that is none.
-pub fn untessellate(mut mesh: Mesh, options: &Options, watch: &Watch, trace: &Trace) -> Result<Untessellated, Error> {
+pub fn untessellate(mut mesh: Mesh, options: &Options, watch: &Watch) -> Result<Untessellated, Error> {
     let mut settings = options.settings;
     if let Some(t) = options.tol {
         mesh.set_tolerance(t)?;
@@ -115,12 +114,12 @@ pub fn untessellate(mut mesh: Mesh, options: &Options, watch: &Watch, trace: &Tr
 
     // 4. The regions: each a surface and the facets it holds (the painter's stages, 4.1 .., in painting.rs)
     let step = watch.begin("4", "regions");
-    let regions = painting::surfaces_set(&mesh, watch, &settings, trace)?;
+    let regions = painting::surfaces_set(&mesh, watch, &settings)?;
     step.done(|| format!("{} regions", regions.len()));
 
     // 5. The painting: each facet given to one group, the regions' surfaces as they hold them
     let step = watch.begin("5", "painting");
-    let painted = painting::painted_traced(&mesh, &regions, watch, trace)?;
+    let painted = painting::painted(&mesh, &regions, watch)?;
     step.done(|| {
         let c = type_counts(&painted.groups);
         format!(
@@ -186,7 +185,7 @@ mod tests {
         let clock = || ticks.fetch_add(1, Ordering::Relaxed) as f64;
         let never = || false;
         let watch = Watch::new(&never, &progress).with_clock(&clock);
-        let done = untessellate(cube(), &Options::default(), &watch, &Trace::off()).unwrap();
+        let done = untessellate(cube(), &Options::default(), &watch).unwrap();
         assert_eq!(done.painted.groups.len(), 6);
         let steps = steps.into_inner().unwrap();
         let top: Vec<&str> = steps.iter().map(|(n, _)| n.as_str()).filter(|n| !n.contains('.')).collect();
@@ -207,7 +206,7 @@ mod tests {
         };
         let never = || false;
         let watch = Watch::new(&never, &progress);
-        untessellate(cube(), &Options::default(), &watch, &Trace::off()).unwrap();
+        untessellate(cube(), &Options::default(), &watch).unwrap();
         let told = told.into_inner().unwrap();
         // each step begins once, before it ends, and ends once; the flow's first step begins first and its last ends last
         for (i, t) in told.iter().enumerate().filter(|(_, t)| t.starts_with('-')) {
@@ -229,7 +228,7 @@ mod tests {
         };
         let never = || false;
         let watch = Watch::new(&never, &progress);
-        untessellate(cube(), &Options::default(), &watch, &Trace::off()).unwrap();
+        untessellate(cube(), &Options::default(), &watch).unwrap();
         let seconds = seconds.into_inner().unwrap();
         assert!(!seconds.is_empty() && seconds.iter().all(Option::is_none));
     }

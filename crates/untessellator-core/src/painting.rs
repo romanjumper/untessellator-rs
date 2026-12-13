@@ -14,7 +14,6 @@ use super::measurements::{
 };
 use super::mesh::{Mesh, exact_key};
 use super::paint::{Group, Painted};
-use super::scaffold::{Outcome, Step, Trace, built};
 use super::sketch::{Axis, about as about_freely, axes_near};
 use super::steps::{CloudChange, Event, Given, Refused};
 use super::surface::{Kind, Surface};
@@ -65,15 +64,7 @@ const KINDS: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Cone, Kind::Sphere,
 /// # Errors
 /// Error::Cancelled once `watch` says so.
 pub fn surfaces(mesh: &Mesh, watch: &Watch) -> Result<Vec<Region>, Error> {
-    surfaces_traced(mesh, watch, &Trace::off())
-}
-
-/// [`surfaces`], recording every surface each stage fits in `trace` (the viewer's construction geometry).
-///
-/// # Errors
-/// Error::Cancelled once `watch` says so.
-pub fn surfaces_traced(mesh: &Mesh, watch: &Watch, trace: &Trace) -> Result<Vec<Region>, Error> {
-    Ok(surfaces_within(mesh, watch, WORK_PER_FACET, &Settings::default(), trace)?.0)
+    Ok(surfaces_within(mesh, watch, WORK_PER_FACET, &Settings::default())?.0)
 }
 
 /// How the regions are read ([`surfaces_set`]).
@@ -123,12 +114,12 @@ impl Default for Settings {
     }
 }
 
-/// [`surfaces_traced`], read as `settings` says.
+/// [`surfaces`], read as `settings` says.
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
-pub fn surfaces_set(mesh: &Mesh, watch: &Watch, settings: &Settings, trace: &Trace) -> Result<Vec<Region>, Error> {
-    Ok(surfaces_within(mesh, watch, WORK_PER_FACET, settings, trace)?.0)
+pub fn surfaces_set(mesh: &Mesh, watch: &Watch, settings: &Settings) -> Result<Vec<Region>, Error> {
+    Ok(surfaces_within(mesh, watch, WORK_PER_FACET, settings)?.0)
 }
 
 /// [`surfaces`] with at most `work_per_facet` x the mesh's facets fitted in all (each fit counts its facets); past it,
@@ -137,13 +128,13 @@ pub fn surfaces_set(mesh: &Mesh, watch: &Watch, settings: &Settings, trace: &Tra
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
-pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings: &Settings, trace: &Trace) -> Result<(Vec<Region>, f64), Error> {
+pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings: &Settings) -> Result<(Vec<Region>, f64), Error> {
     watch.hold(Holder::Mesh, mesh.bytes())?;
     // 4.1 The sketch (sketch.rs), with the scaffold only: its scaffold face planes are regions of their own, the rest
     // is painted without them; without it, nothing sketched
     let step = watch.begin("4.1", "sketch");
     let sketched = if settings.scaffold {
-        super::sketch::sketch(mesh, watch, trace)?
+        super::sketch::sketch(mesh, watch)?
     } else {
         super::sketch::Sketch { axes: Vec::new(), profiles: Vec::new(), fillets: Vec::new(), face_planes: Vec::new(), loop_planes: Vec::new() }
     };
@@ -220,10 +211,9 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     drop(loop_planes);
     let bar = barriers(&part, &walls, &outline, tol, watch);
     drop((walls, outline));
-    let aside = trace.aside();
     // the decisions recorded on the part numbered by the whole mesh's facets
     watch.map_step_facets(|| Some(rest.clone()));
-    let painted = painted_on(&part, on_it, &bar, watch, work_per_facet, settings, &aside);
+    let painted = painted_on(&part, on_it, &bar, watch, work_per_facet, settings);
     watch.map_step_facets(|| None);
     let (painted, work) = painted?;
     watch.hold(Holder::Mesh, mesh.bytes() + part.bytes())?;
@@ -232,15 +222,6 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     for v in watch.watched(painted) {
         let support: Vec<usize> = watch.watched(&v.support).map(|&i| whole(i)).collect();
         regions.push(Region { support, ..v });
-    }
-    if trace.is_on() {
-        let mut built = aside.take_built();
-        for b in watch.watched(built.iter_mut()) {
-            for t in watch.watched(b.tris.iter_mut()) {
-                *t = whole(*t);
-            }
-        }
-        trace.extend(built);
     }
     watch.check()?;
     regions.sort_by(by_size);
@@ -259,7 +240,6 @@ fn painted_on(
     watch: &Watch,
     work_per_facet: f64,
     settings: &Settings,
-    trace: &Trace,
 ) -> Result<(Vec<Region>, f64), Error> {
     let (passes, face_tol) = (settings.passes, settings.face_tol());
     watch.hold(Holder::Mesh, mesh.bytes())?;
@@ -271,13 +251,13 @@ fn painted_on(
     let mut taken = Taken { mesh, held: vec![false; mesh.count], regions: Vec::new(), seeds: Vec::new(), regions_held: 0, work: 0 };
 
     // 4.2 The fillets meshed in one chord the sketch read (a strip between two planes), each kept as read
-    take_fillets(&mut taken, &sketched.fillets, bar, face_tol, trace, watch)?;
+    take_fillets(&mut taken, &sketched.fillets, bar, face_tol, watch)?;
     // 4.3 The surfaces the profiles round the axes read, each fitted again about its axis
     watch.check()?;
-    take_profiles(&mut taken, &sketched.profiles, &sketched.axes, bar, face_tol, trace, watch)?;
+    take_profiles(&mut taken, &sketched.profiles, &sketched.axes, bar, face_tol, watch)?;
     // 4.4 The planes among the facets left (PD)
     watch.check()?;
-    take_planes(&mut taken, settings, trace, watch)?;
+    take_planes(&mut taken, settings, watch)?;
     watch.check()?;
     // 4.5 The game: the regions above fill first; then each facet no region has seeds a region by exploring (pass 1);
     // then the passes overfill, merge and claim (4.5.<pass>)
@@ -293,17 +273,6 @@ fn painted_on(
     work += game.play(mesh, &order, budget - work as f64, passes, watch);
     watch.check()?;
     let regions: Vec<Region> = watch.watched(game.fill.into_regions(mesh, watch)).filter(|v| !v.support.is_empty()).collect();
-    for v in watch.watched(&regions) {
-        trace.record(|| {
-            built(
-                Step::Fill,
-                v.surface,
-                &v.support,
-                format!("{} explored and filled: {} facets", v.surface.kind().name(), v.support.len()),
-                Outcome::Taken,
-            )
-        });
-    }
     watch.check()?;
     step.done(|| format!("{} regions", regions.len()));
     watch.progress(Stage::Painting, order.len(), order.len());
@@ -339,14 +308,7 @@ impl Taken<'_> {
 
 /// 4.2 The fillets meshed in one chord the sketch read (a strip between two planes), each kept as read: regions
 /// before any other, on the strip's facets and those beside them it holds.
-fn take_fillets(
-    taken: &mut Taken,
-    fillets: &[super::sketch::Face],
-    bar: &Barriers,
-    face_tol: FaceTol,
-    trace: &Trace,
-    watch: &Watch,
-) -> Result<(), Error> {
+fn take_fillets(taken: &mut Taken, fillets: &[super::sketch::Face], bar: &Barriers, face_tol: FaceTol, watch: &Watch) -> Result<(), Error> {
     let step = watch.begin("4.2", "fillets");
     let mesh = taken.mesh;
     let tol = mesh.exact();
@@ -359,15 +321,6 @@ fn take_fillets(
         if support.is_empty() {
             continue;
         }
-        trace.record(|| {
-            built(
-                Step::Seeding,
-                f.surface,
-                &support,
-                format!("cylinder read from a fillet's chord strip, on its {} facets", support.len()),
-                Outcome::Taken,
-            )
-        });
         taken.seeds.push(support.clone());
         taken.take(f.surface, support, tol, true, watch)?;
     }
@@ -385,7 +338,6 @@ fn take_profiles(
     axes: &[Axis],
     bar: &Barriers,
     face_tol: FaceTol,
-    trace: &Trace,
     watch: &Watch,
 ) -> Result<(), Error> {
     let step = watch.begin("4.3", "profiles");
@@ -404,12 +356,9 @@ fn take_profiles(
         let support = grow_held(&p.tris, mesh, &p.surface, ptol, face_tol, bar, watch);
         taken.work += support.len();
         let refit = about(p.surface.kind(), &support, mesh, axis, watch).filter(|s| holds_all_faces(s, &support, mesh, ptol, face_tol, watch));
-        let what = |s: &Surface, n: usize| format!("{} read from axis {}'s profile, on the {n} facets it holds", s.kind().name(), p.axis);
-        trace.record(|| built(Step::Seeding, p.surface, &support, what(&p.surface, support.len()), outcome(refit.is_none(), true)));
         let (surface, support) = match refit {
             Some(s) => {
                 let grown = grow_held(&support, mesh, &s, ptol, face_tol, bar, watch);
-                trace.record(|| built(Step::Seeding, s, &grown, format!("{}, fitted again about the axis", what(&s, grown.len())), Outcome::Taken));
                 (s, grown)
             }
             None => (p.surface, support),
@@ -430,7 +379,7 @@ fn take_profiles(
 /// 4.4 The planes among the facets no region above has (plane detection: plane_detection::planes), each a plane
 /// region on its facets, its tolerance a little over their farthest corner; dropped when they cover less than
 /// PLANES_MIN_COVER of those facets (too little of the mesh to start from). Off (Settings::planes): none.
-fn take_planes(taken: &mut Taken, settings: &Settings, trace: &Trace, watch: &Watch) -> Result<(), Error> {
+fn take_planes(taken: &mut Taken, settings: &Settings, watch: &Watch) -> Result<(), Error> {
     use super::plane_detection::{Settings as Detection, planes};
     let step = watch.begin("4.4", "planes (PD)");
     if !settings.planes {
@@ -449,7 +398,6 @@ fn take_planes(taken: &mut Taken, settings: &Settings, trace: &Trace, watch: &Wa
         support.sort_unstable();
         let surface = Surface::Plane { origin: p.point, normal: p.normal };
         let far = watch.watched(&support).map(|&u| corner_dist(u, mesh, &surface)).fold(0.0, f64::max);
-        trace.record(|| built(Step::Seeding, surface, &support, format!("plane (PD), on its {} facets", support.len()), Outcome::Taken));
         taken.seeds.push(support.clone());
         taken.take(surface, support, (WIDEN_MARGIN * far).clamp(tol, reach), true, watch)?;
     }
@@ -1566,7 +1514,7 @@ impl Game {
             }
             let simpler = KINDS.into_iter().filter(|k| k.rank() < kind.rank()).find_map(|k| {
                 let fit = fit_region_as(k, &on, mesh, watch)?;
-                (super::scaffold::surface_plausible(&fit.surface, mesh)
+                (super::measurements::surface_plausible(&fit.surface, mesh)
                     && holds_all_faces(&fit.surface, &mine, mesh, tol, face_tol, watch)
                     && farthest(&fit.surface) < now)
                     .then_some(fit.surface)
@@ -1728,7 +1676,7 @@ impl Game {
                 continue;
             }
             let Some(fit) = fit_region_as(kind, &on, mesh, watch) else { continue };
-            if !super::scaffold::surface_plausible(&fit.surface, mesh) {
+            if !super::measurements::surface_plausible(&fit.surface, mesh) {
                 continue;
             }
             let unheld: Vec<usize> = watch.watched(mine).copied().filter(|&t| !holds_face(t, mesh, &fit.surface, v.tol, face_tol)).collect();
@@ -2103,7 +2051,7 @@ fn explore_cloud(
         let near = if kind.curved() { axes_near(tris, mesh, axes, watch) } else { Vec::new() };
         let (fits, rejected) = candidates(kind, tris, mesh, axes, &near, !cloud, watch);
         fits.into_iter()
-            .filter(|(s, _)| super::scaffold::surface_plausible(s, mesh))
+            .filter(|(s, _)| super::measurements::surface_plausible(s, mesh))
             .map(|(s, _)| {
                 let far = watch.watched(tris).map(|&u| corner_dist(u, mesh, &s)).fold(0.0, f64::max);
                 let away = watch.watched(tris).filter(|&&u| !lies_along(u, mesh, &s, reach, face_tol)).count();
@@ -3270,7 +3218,7 @@ fn merged_fit(on: &[usize], tris: &[usize], mesh: &Mesh, face_tol: FaceTol, watc
     for kind in KINDS {
         let Some(fit) = fit_region_as(kind, on, mesh, watch) else { continue };
         // held to the facets it was fitted on first, at a glance, then to every facet
-        if !super::scaffold::surface_plausible(&fit.surface, mesh)
+        if !super::measurements::surface_plausible(&fit.surface, mesh)
             || !holds_all_faces(&fit.surface, on, mesh, tol, face_tol, watch)
             || !holds_all_faces(&fit.surface, tris, mesh, tol, face_tol, watch)
         {
@@ -3562,17 +3510,6 @@ fn candidates(
     (fits, rejected)
 }
 
-/// A surface's outcome: taken, else whether it held the facets it was tried on.
-fn outcome(taken: bool, held: bool) -> Outcome {
-    if taken {
-        Outcome::Taken
-    } else if held {
-        Outcome::Held
-    } else {
-        Outcome::Missed
-    }
-}
-
 /// A region's own tolerance is this much past the farthest corner of the facets it was read on (see [`surfaces`]).
 pub(crate) const WIDEN_MARGIN: f64 = 1.05;
 /// A region's own tolerance is at most this many times the mesh's (see [`surfaces`]); the exploring holds a patch
@@ -3586,16 +3523,10 @@ const WORK_PER_FACET: f64 = 8.0;
 /// region's facets, in their connected parts, a group on its surface; the facets no region kept, in their parts, groups
 /// with no surface. Nothing is grown, joined or refined: the
 /// regions' passes did that.
-pub fn painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Result<Painted, Error> {
-    painted_traced(mesh, regions, watch, &Trace::off())
-}
-
-/// [`painted`], with a trace (the painting records nothing in it now: kept for the callers that pass one).
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so.
-pub fn painted_traced(mesh: &Mesh, regions: &[Region], watch: &Watch, trace: &Trace) -> Result<Painted, Error> {
-    let _ = trace;
+pub fn painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Result<Painted, Error> {
     watch.check()?;
     watch.progress(Stage::Grouping, 0, 1);
     let p = parts_painted(mesh, regions, watch);

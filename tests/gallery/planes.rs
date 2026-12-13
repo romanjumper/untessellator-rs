@@ -94,7 +94,7 @@ fn plane_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Optio
         if truth.kind.is_empty() {
             return Err(LEFT_UNANNOTATED.into());
         }
-        // the tolerance the part was painted with (hints::paint_full): its baseline's, or (none recorded) the bends'
+        // the tolerance the part was painted with (hints::paint): its baseline's, or (none recorded) the bends'
         // (without the tolerance game, which paints)
         let untold = mesh.on_rel <= untessellator::measurements::PREFLIGHT_DEV;
         match recorded {

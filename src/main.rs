@@ -5,10 +5,9 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
-use untessellator::scaffold::Trace;
 use untessellator::solidcraft::bodies;
 use untessellator::watch::{Error, Progress, Stage, Watch, default_quota};
-use untessellator::{export, mesh::Mesh, painting, pipeline, scaffold_viewer, solidcraft, stl};
+use untessellator::{export, mesh::Mesh, painting, pipeline, solidcraft, stl};
 
 /// SIGINT, SIGTERM and SIGHUP received: the first cancels the painting (it stops at its next check and the run ends
 /// with CANCELLED), a second ends the process at once.
@@ -18,14 +17,13 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--no-html] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol,
 and writes:
   <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
   <dir>/<name>.json   every group's type, surface parameters and fit quality
-  <dir>/<name>.html   a self-contained viewer of both, with the construction geometry (open it in a browser)
 
 Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled.
 
@@ -59,7 +57,6 @@ Options:
                     (default: each edge by its own sag as a chord of the surface, 1.5x, past the region's tolerance;
                     never under a region's own tolerance); a chord of a curved surface sags
                     off it at its midpoints. A region with a facet past it is taken apart and repainted
-  --no-html         skip the HTML viewer
   -q, --quiet       no progress or summary on stderr
 ";
 
@@ -72,7 +69,7 @@ fn main() -> ExitCode {
             None => vec![a],
         })
         .collect();
-    let (mut input, mut out_dir, mut html, mut quiet, mut solid) = (None::<PathBuf>, None::<PathBuf>, true, false, false);
+    let (mut input, mut out_dir, mut quiet, mut solid) = (None::<PathBuf>, None::<PathBuf>, false, false);
     let mut tol: Option<f64> = None;
     let mut threads: Option<usize> = None;
     let mut memory: Option<usize> = None;
@@ -122,7 +119,6 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            "--no-html" => html = false,
             "--solid" => solid = true,
             "--scaffold" => settings.scaffold = true,
             "--no-planes" => settings.planes = false,
@@ -185,7 +181,7 @@ fn main() -> ExitCode {
             std::process::exit(i32::from(CANCELLED));
         }
     });
-    let work = || run(&input, out_dir.as_deref(), tol, memory, html, solid, &settings, quiet);
+    let work = || run(&input, out_dir.as_deref(), tol, memory, solid, &settings, quiet);
     // the painting runs on the pool it is called in: one of --threads threads, else rayon's global pool
     let result = match threads {
         Some(n) => match rayon::ThreadPoolBuilder::new().num_threads(n).build() {
@@ -233,7 +229,6 @@ fn run(
     out_dir: Option<&Path>,
     tol: Option<f64>,
     memory: Option<usize>,
-    html: bool,
     solid: bool,
     settings: &painting::Settings,
     quiet: bool,
@@ -287,11 +282,9 @@ fn run(
         e => e,
     })?;
     // THE FLOW, step by step (pipeline.rs): the tolerances, the tolerance game, the solid check, the regions, the
-    // painting, the measurement; each step told to `progress` above as it ends. The viewer's construction geometry
-    // (every surface each stage fits) recorded only when there is a viewer
-    let trace = if html { Trace::on() } else { Trace::off() };
+    // painting, the measurement; each step told to `progress` above as it ends
     let options = pipeline::Options { tol, settings: *settings, solid };
-    let done = pipeline::untessellate(mesh, &options, &watch, &trace).map_err(|e| match e {
+    let done = pipeline::untessellate(mesh, &options, &watch).map_err(|e| match e {
         // a solid asked of a mesh that is none (step 3), said of the file
         Error::Refused(why) if why.starts_with("no solid: ") => Error::Refused(format!("{}: {why}", input.display())),
         e => e,
@@ -324,12 +317,6 @@ fn run(
         Ok::<PathBuf, String>(p)
     };
     let mut written = vec![write("glb", &glb)?, write("json", report.as_bytes())?];
-    if html {
-        let mut helpers = scaffold_viewer::regions_scaffold(&mesh, &painted, &regions, &[]);
-        helpers.construction = trace.into_built();
-        let sc = scaffold_viewer::scaffold_json(&mesh, &painted, &helpers);
-        written.push(write("html", scaffold_viewer::scaffold_html(name, &glb, &report, None, &sc).as_bytes())?);
-    }
     // the solid: an error (an open mesh) is reported after the rest is written, and fails the run
     let mut built = None;
     let mut failed = None;

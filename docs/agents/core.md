@@ -13,7 +13,7 @@ A workspace (see README, Crates); keep each to its part:
   It is mirrored as a module of another crate (SolidCraft's `mesh-fit`, its `src/` copied as is), so its modules
   reach each other with `super::`, never `crate::`.
 - `crates/untessellator-export`: the file formats, on top of the core: STL and OpenCTM in (`stl::load` reads both,
-  a CTM by its header), report JSON, GLB, viewer HTML and STEP out. It reads and writes no file but through
+  a CTM by its header), report JSON, GLB and STEP out. It reads and writes no file but through
   `stl::load`; it runs no process.
 - `crates/untessellator-solidcraft`: running `solidcraft-cli` and reading what it prints. It depends on neither.
 - The flow is `pipeline.rs` in the core (`pipeline::untessellate`): from a mesh to its measured painting, one call
@@ -25,12 +25,7 @@ A workspace (see README, Crates); keep each to its part:
 - The painter is `painting.rs` in the core, the only one: it reads surfaces straight from the facets (a patch
   round each facet no region holds yet, each kind fitted and grown, each region with a tolerance of its own up to 2.5x the
   mesh's, then the passes: filled, neighbours merged, facets claimed), and `painting::painted`
-  makes them a painting (`paint.rs`: its types): each region's connected parts a group. `scaffold.rs` holds
-  the facet tests and the helper types the viewer draws the regions with (`scaffold_viewer.rs` in the export crate), and
-  the construction geometry every stage fits (`Trace`, recorded by `painting::surfaces_traced` and `painted_traced` when
-  a viewer is written; off, it records nothing and the painting is the same). The recording is built only with the
-  core's `trace` feature (the root crate's default turns it on): without it `Trace::on` records nothing and the code
-  is compiled out, so keep every record behind `trace.record(|| ..)` or `trace.is_on()`. `sketch.rs` is the first pass: the planes,
+  makes them a painting (`paint.rs`: its types): each region's connected parts a group. `sketch.rs` is the first pass: the planes,
   their outlines followed into loops, each loop read as lines, arcs and circles, and the axes those circles and arcs
   turn round (two curves round one, or a whole circle). The seeding fits each seed about the axes near it too.
   No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet.

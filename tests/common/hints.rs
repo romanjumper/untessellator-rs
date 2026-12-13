@@ -91,29 +91,16 @@ pub fn painted(mesh: &Mesh) -> untessellator::paint::Painted {
     use untessellator::watch::Watch;
     let watch = Watch::none();
     let settings = auto_settings(mesh);
-    let regions = untessellator::painting::surfaces_set(mesh, &watch, &settings, &untessellator::scaffold::Trace::off()).expect("never cancelled");
+    let regions = untessellator::painting::surfaces_set(mesh, &watch, &settings).expect("never cancelled");
     untessellator::painting::painted(mesh, &regions, &watch).expect("never cancelled")
 }
 
 /// Paints a part as CI does, after its hints: by the regions, at the tolerance recorded (`recorded`, x the diagonal)
 /// when there is one, else at the mesh's; within the default memory quota (watch::default_quota). With the most
-/// memory it held at once (bytes, the watch's ledger). Err past the memory quota or the CPU budget (paint_full).
+/// memory it held at once (bytes, the watch's ledger). Err past the memory quota or the part's CPU budget
+/// (timing::budget: run it on the thread it is charged to, as timing::on_one_thread does).
 pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> Result<(untessellator::paint::Painted, usize), String> {
-    let (painted, _, memory) = paint_full(mesh, recorded)?;
-    Ok((painted, memory))
-}
-
-/// paint, with the regions as the viewer's helpers (scaffold_viewer::regions_scaffold); Err past the memory quota or the
-/// part's CPU budget (timing::budget: run it on the thread it is charged to, as timing::on_one_thread does).
-#[allow(clippy::type_complexity)] // reason: the painting, its helpers and its memory, used once each
-pub fn paint_full(
-    mesh: &mut Mesh,
-    recorded: Option<f64>,
-) -> Result<(untessellator::paint::Painted, Option<untessellator::scaffold::Scaffold>, usize), String> {
     use untessellator::watch::{Watch, default_quota};
-    // the construction geometry only for pages (GALLERY_PAGES): recording it is not part of the painting's time
-    use untessellator::scaffold::Trace;
-    let trace = if std::env::var_os("GALLERY_PAGES").is_some() { Trace::on() } else { Trace::off() };
     // the part's CPU budget (timing.rs): past it the watch cancels the painting and the part fails
     let triangles = mesh.count;
     let budget = super::timing::budget(triangles).map(super::timing::CpuBudget::start);
@@ -157,11 +144,9 @@ pub fn paint_full(
         }
         None => {}
     }
-    let regions = untessellator::painting::surfaces_set(mesh, &watch, &settings, &trace).map_err(&why)?;
-    let painted = untessellator::painting::painted_traced(mesh, &regions, &watch, &trace).map_err(&why)?;
-    let mut helpers = untessellator::scaffold_viewer::regions_scaffold(mesh, &painted, &regions, &[]);
-    helpers.construction = trace.into_built();
-    Ok((painted, Some(helpers), watch.peak()))
+    let regions = untessellator::painting::surfaces_set(mesh, &watch, &settings).map_err(&why)?;
+    let painted = untessellator::painting::painted(mesh, &regions, &watch).map_err(&why)?;
+    Ok((painted, watch.peak()))
 }
 
 /// Whether the parts are painted with the scaffold: only when `UNTESSELLATOR_SCAFFOLD` is set (as the CLI's

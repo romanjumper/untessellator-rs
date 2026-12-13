@@ -21,7 +21,6 @@ use super::geom::*;
 use super::grow::tolerances;
 use super::mesh::{Mesh, exact_key};
 use super::paint::Painted;
-use super::scaffold::surface_plausible;
 use super::surface::Surface;
 use super::watch::Watch;
 use std::collections::{HashMap, HashSet};
@@ -540,6 +539,20 @@ pub fn owners_perimeter(mesh: &Mesh, owner: &[usize], watch: &Watch) -> f64 {
         }
     }
     perimeter
+}
+
+/// A surface of a plausible size: no radius past a thousand diagonals, nothing that is not finite.
+pub(crate) fn surface_plausible(s: &Surface, mesh: &Mesh) -> bool {
+    let big = 1e3 * mesh.diagonal;
+    match *s {
+        Surface::Plane { origin, normal } => finite3(origin) && finite3(normal),
+        Surface::Cylinder { axis, point, radius } => finite3(axis) && finite3(point) && radius.is_finite() && radius < big,
+        Surface::Cone { axis, apex, half_angle } => finite3(axis) && finite3(apex) && half_angle.is_finite(),
+        Surface::Sphere { center, radius } => finite3(center) && radius.is_finite() && radius < big,
+        Surface::Torus { axis, center, major, minor } => {
+            finite3(axis) && finite3(center) && major.is_finite() && minor.is_finite() && major < big && minor < big
+        }
+    }
 }
 
 #[cfg(test)]

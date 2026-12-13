@@ -67,7 +67,7 @@ again to get a slower change through. They are rewritten with the baselines (`UP
 6. Then, for each group run (small, medium, large, in that order), every set's parts of that group:
    - `tests/truth.rs`: every labelled face is found whole with the right type.
    - `tests/regression.rs`: every test part's numbers against `ci/baseline.tsv` and its time against
-     `ci/timing.tsv`, and the report, GLB and viewer well formed, and no validator bug on any part.
+     `ci/timing.tsv`, and the report and GLB well formed, and no validator bug on any part.
    - The CLI on the test parts (`testdata/*.stl`), with its JSON, GLB and HTML checked.
    - The extended set, the gallery and the private set (see "The sets" below).
 

@@ -42,7 +42,6 @@ pub mod plane_detection;
 #[cfg(test)]
 mod plane_examples;
 pub mod potential_field;
-pub mod scaffold;
 pub mod sketch;
 pub mod steps;
 pub mod surface;

@@ -192,32 +192,8 @@ fn region_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<(Row
     let text = step::read_original(dir)?;
     let truth = label(&mesh, &step::parse(&text)?)?;
     let settings = hints::auto_settings(&mesh);
-    let (regions, seconds) =
-        timing::on_one_thread(|| untessellator::painting::surfaces_set(&mesh, &Watch::none(), &settings, &untessellator::scaffold::Trace::off()));
+    let (regions, seconds) = timing::on_one_thread(|| untessellator::painting::surfaces_set(&mesh, &Watch::none(), &settings));
     let regions = regions.map_err(|e| e.to_string())?;
-    // REGION_PAGES=<dir>: each part's page, the regions' painting with the regions as helpers, each saying which true face
-    // it recalls, beside the CAD view
-    if let Some(pages) = std::env::var_os("REGION_PAGES") {
-        let painted = untessellator::painting::painted(&mesh, &regions, &Watch::none()).unwrap();
-        let dev = untessellator::measurements::measure(&mesh, &painted, &untessellator::watch::Watch::none());
-        let helpers: Vec<(Surface, Vec<usize>)> = regions.iter().map(|v| (v.surface, v.support.clone())).collect();
-        let tris_of = face_tris(&truth);
-        let own: Vec<f64> = regions.iter().map(|v| v.tol).collect();
-        let m = matched(&mesh, &truth, &tris_of, &helpers, &own);
-        let mut notes: Vec<Vec<String>> = vec![Vec::new(); regions.len()];
-        for (f, hs) in m.by_face.iter().enumerate() {
-            for &h in hs {
-                notes[h].push(format!("recalls true face {f} ({:?}, {} facets)", truth.kind[f], tris_of[f].len()));
-            }
-        }
-        for n in notes.iter_mut() {
-            if n.is_empty() {
-                n.push("recalls no true face".into());
-            }
-        }
-        let scaffold = untessellator::scaffold_viewer::regions_scaffold(&mesh, &painted, &regions, &notes);
-        write_page(Path::new(&pages), &name, &mesh, &painted, Some(&scaffold), &dev, &truth, &text)?;
-    }
     let mut row = score_regions(&mesh, &truth, &regions);
     row.insert("seconds", seconds);
     Ok((row, seconds))

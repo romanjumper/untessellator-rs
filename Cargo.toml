@@ -26,9 +26,6 @@ untessellator-export = { path = "crates/untessellator-export", version = "0.5.0"
 untessellator-solidcraft = { path = "crates/untessellator-solidcraft", version = "0.5.0" }
 
 [features]
-# the viewer's construction geometry and competition (untessellator-core's `trace`): the CLI writes them in its HTML
-default = ["trace"]
-trace = ["untessellator-core/trace"]
 # the painting's decisions recorded step by step (untessellator-core's `steps`): for its test (tests/steps.rs) and
 # the web page's debug build; never in the CLI's default build
 steps = ["untessellator-core/steps"]

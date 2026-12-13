@@ -156,10 +156,6 @@ fn check_outputs(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation) ->
             bad.push(format!("{name}: GLB BIN chunk is wrong"));
         }
     }
-    let html = export::viewer_html(name, &glb, &report);
-    if html.contains("__TITLE__") || html.contains("__GLB__") || html.contains("__REPORT__") || html.contains("__TYPECOLORS__") {
-        bad.push(format!("{name}: viewer has an unfilled placeholder"));
-    }
     bad
 }
 
