@@ -19,7 +19,7 @@
 use super::measurements::holds;
 use super::measurements::{Deviation, Verdict};
 use super::mesh::Mesh;
-use super::paint::Painted;
+use super::painting::Painted;
 use super::watch::Watch;
 use std::collections::BTreeMap;
 
@@ -93,8 +93,8 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation, watch: &Watch) -> Vec
     let tol = mesh.exact();
     for (&(a, b), &(edges, steepest)) in watch.watched(&touch) {
         let (ga, gb) = (&p.groups[a], &p.groups[b]);
-        let on = |g: &super::paint::Group, h: &super::paint::Group| {
-            g.fit.is_some_and(|f| g.max_deviation <= tol && holds(&h.tris, mesh, &f.surface, tol, watch))
+        let on = |g: &super::painting::Group, h: &super::painting::Group| {
+            g.surface.is_some_and(|s| g.max_deviation <= tol && holds(&h.tris, mesh, &s, tol, watch))
         };
         if on(ga, gb) || on(gb, ga) {
             issue(
@@ -111,8 +111,8 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation, watch: &Watch) -> Vec
             issue(Severity::Warning, "sliver", vec![g.id], format!("group {} has {} facets", g.id, g.tris.len()));
         }
         // a curved surface (or none) on one facet: one facet shows no curvature, so it is no face of its own
-        if g.tris.len() == 1 && g.kind != Some(super::surface::Kind::Plane) {
-            let name = super::paint::group_name(g);
+        if g.tris.len() == 1 && g.kind() != Some(super::surface::Kind::Plane) {
+            let name = super::painting::group_name(g);
             issue(Severity::Warning, "single-facet", vec![g.id], format!("{name} (group {}) is on a single facet", g.id));
         }
         let pieces = mesh.parts(&g.tris, watch).len();

@@ -87,7 +87,7 @@ pub fn auto_settings(mesh: &Mesh) -> untessellator::painting::Settings {
 
 /// The mesh painted by the regions at its tolerance, the face tolerance's floor its bends' (auto_settings,
 /// painting::surfaces_set, painting::painted).
-pub fn painted(mesh: &Mesh) -> untessellator::paint::Painted {
+pub fn painted(mesh: &Mesh) -> untessellator::painting::Painted {
     use untessellator::watch::Watch;
     let watch = Watch::none();
     let settings = auto_settings(mesh);
@@ -99,7 +99,7 @@ pub fn painted(mesh: &Mesh) -> untessellator::paint::Painted {
 /// when there is one, else at the mesh's; within the default memory quota (watch::default_quota). With the most
 /// memory it held at once (bytes, the watch's ledger). Err past the memory quota or the part's CPU budget
 /// (timing::budget: run it on the thread it is charged to, as timing::on_one_thread does).
-pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> Result<(untessellator::paint::Painted, usize), String> {
+pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> Result<(untessellator::painting::Painted, usize), String> {
     use untessellator::watch::{Watch, default_quota};
     // the part's CPU budget (timing.rs): past it the watch cancels the painting and the part fails
     let triangles = mesh.count;

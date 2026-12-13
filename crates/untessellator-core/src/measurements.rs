@@ -20,7 +20,7 @@
 use super::geom::*;
 use super::grow::tolerances;
 use super::mesh::{Mesh, exact_key};
-use super::paint::Painted;
+use super::painting::Painted;
 use super::surface::Surface;
 use super::watch::Watch;
 use std::collections::{HashMap, HashSet};
@@ -113,7 +113,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
     let (mut worst_rel, mut sq, mut sq_area) = (0.0f64, 0.0, 0.0);
     for g in watch.watched(&painted.groups) {
         let area: f64 = watch.watched(&g.tris).map(|&t| mesh.areas[t]).sum();
-        let Some(fit) = g.fit else {
+        let Some(surface) = g.surface else {
             groups.push(GroupDeviation { max: f64::NAN, rms: f64::NAN, p95: f64::NAN, mean: f64::NAN, max_rel: f64::NAN, verdict: Verdict::None });
             share[3] += area;
             continue;
@@ -124,7 +124,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
             let mut tw = 0.0f64;
             for k in 0..3 {
                 let q = mesh.corner(t, k);
-                let mut dist = fit.surface.distance(q).abs();
+                let mut dist = surface.distance(q).abs();
                 if dist.is_nan() {
                     dist = f64::INFINITY; // a NaN distance counts as far
                 }

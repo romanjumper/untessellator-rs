@@ -5,7 +5,7 @@ use std::fmt::{self, Display, Write as _};
 use untessellator_core::geom::*;
 use untessellator_core::measurements::{Deviation, face_angle, face_distances};
 use untessellator_core::mesh::Mesh;
-use untessellator_core::paint::Painted;
+use untessellator_core::painting::Painted;
 use untessellator_core::surface::{Kind, Surface};
 
 /// Colour of a group: hues spread by the golden angle, so neighbours differ.
@@ -41,7 +41,7 @@ fn hsl(h: f64, s: f64, l: f64) -> [f64; 3] {
     [r + m, g + m, b + m]
 }
 
-pub use untessellator_core::paint::group_name;
+pub use untessellator_core::painting::group_name;
 
 // ── JSON ────────────────────────────────────────────────────────────────────
 
@@ -131,7 +131,7 @@ pub(crate) fn surface_json(s: &Surface) -> String {
 /// Watch::peak; 0: not measured), and `quota` the most it was allowed (Watch::quota; none: no quota, and `quota` and
 /// `used`, the peak's share of it, are null).
 pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, secs: f64, memory: usize, quota: Option<usize>) -> String {
-    let counts = untessellator_core::paint::type_counts(&painted.groups);
+    let counts = untessellator_core::painting::type_counts(&painted.groups);
     let mut s = String::new();
     let _ = write!(
         s,
@@ -175,12 +175,12 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
             "    {{\"id\":{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{}}}{}",
             g.id,
             esc(&group_name(g)),
-            kind_json(g.kind),
-            g.typed_by,
+            kind_json(g.kind()),
+            if g.surface.is_some() { "painted" } else { "painted: none" },
             g.tris.len(),
             num(area),
-            g.fit.map_or("null".to_string(), |f| surface_json(&f.surface)),
-            g.fit.map_or("null".to_string(), |f| num(f.residual)),
+            g.surface.map_or("null".to_string(), |s| surface_json(&s)),
+            g.surface.map_or("null".to_string(), |_| num(g.max_deviation)),
             group_deviation_json(&dev.groups[i], g.tol),
             if i + 1 < painted.groups.len() { "," } else { "" }
         );
@@ -242,16 +242,16 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
     let mut angle = vec![-1.0f32; mesh.count];
     let mut face = vec![[-1.0f32; 6]; mesh.count];
     for g in &painted.groups {
-        let Some(fit) = g.fit else { continue };
+        let Some(surface) = g.surface else { continue };
         for &t in &g.tris {
             if mesh.degenerate[t] {
                 continue;
             }
             if let Some(a) = angle.get_mut(t) {
-                *a = face_angle(t, mesh, &fit.surface) as f32;
+                *a = face_angle(t, mesh, &surface) as f32;
             }
             if let Some(f) = face.get_mut(t) {
-                *f = face_distances(t, mesh, &fit.surface).map(|d| d as f32);
+                *f = face_distances(t, mesh, &surface).map(|d| d as f32);
             }
         }
     }
@@ -259,7 +259,7 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
         .groups
         .iter()
         .map(|g| {
-            let extras = format!("{{\"group\":{},\"type\":{},\"triangles\":{}}}", g.id, kind_json(g.kind), g.tris.len());
+            let extras = format!("{{\"group\":{},\"type\":{},\"triangles\":{}}}", g.id, kind_json(g.kind()), g.tris.len());
             (group_name(g), extras, group_rgb(g.id), &g.tris[..])
         })
         .collect();

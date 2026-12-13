@@ -9,9 +9,9 @@ mod timing;
 
 use std::path::Path;
 use untessellator::validate::{Severity, validate};
-use untessellator::{measurements, mesh::Mesh, paint, stl};
+use untessellator::{measurements, mesh::Mesh, painting, stl};
 
-fn part(name: &str) -> (Mesh, paint::Painted) {
+fn part(name: &str) -> (Mesh, painting::Painted) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("testdata/{name}.stl"));
     let mesh = Mesh::new(stl::load(&path).unwrap()).unwrap();
     let painted = hints::painted(&mesh);

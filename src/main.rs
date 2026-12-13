@@ -333,7 +333,7 @@ fn run(
     }
 
     if !quiet {
-        let counts = untessellator::paint::type_counts(&painted.groups);
+        let counts = untessellator::painting::type_counts(&painted.groups);
         eprintln!(
             "{} groups in {:.2} s from {} regions: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} with no surface{}",
             painted.groups.len(),

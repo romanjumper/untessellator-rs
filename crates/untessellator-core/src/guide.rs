@@ -9,7 +9,7 @@
 
 use super::geom::*;
 use super::mesh::Mesh;
-use super::paint::Group;
+use super::painting::Group;
 use super::surface::Surface;
 use super::watch::Watch;
 
@@ -57,7 +57,7 @@ pub fn fillet_spines(mesh: &Mesh, groups: &[Group], owner: &[i64], watch: &Watch
     let tol = mesh.exact();
     let mut pieces: Vec<Piece> = Vec::new();
     for (gi, g) in watch.watched(groups.iter().enumerate()) {
-        let Some(s) = g.fit.map(|f| f.surface) else { continue };
+        let Some(s) = g.surface else { continue };
         if g.max_deviation > tol || g.tris.is_empty() || !matches!(s, Surface::Cylinder { .. } | Surface::Torus { .. }) {
             continue;
         }
@@ -85,7 +85,7 @@ fn tangent_sides(mesh: &Mesh, groups: &[Group], owner: &[i64], gi: usize, s: &Su
             if h == gi {
                 continue;
             }
-            let Some(hs) = groups.get(h).filter(|g| g.max_deviation <= tol).and_then(|g| g.fit.map(|f| f.surface)) else { continue };
+            let Some(hs) = groups.get(h).filter(|g| g.max_deviation <= tol).and_then(|g| g.surface) else { continue };
             // the edge they share: its midpoint
             let (a, b): ([V3; 3], [V3; 3]) = (std::array::from_fn(|k| mesh.corner(t, k)), std::array::from_fn(|k| mesh.corner(e.neighbor, k)));
             let shared: Vec<V3> = a.into_iter().filter(|p| b.iter().any(|q| norm(sub(*p, *q)) <= same)).collect();

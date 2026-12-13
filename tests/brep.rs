@@ -8,11 +8,11 @@
 mod common;
 
 use common::testdata;
-use untessellator::{brep, geom::*, mesh::Mesh, paint, solidcraft, step, stl};
+use untessellator::{brep, geom::*, mesh::Mesh, painting, solidcraft, step, stl};
 
 const EXACT: [&str; 5] = ["ball-seat", "cone-sweep", "countersunk-plate", "SampleBracket", "tangent-fillet"];
 
-fn painted(name: &str) -> (Mesh, paint::Painted) {
+fn painted(name: &str) -> (Mesh, painting::Painted) {
     let mesh = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap();
     let painted = common::hints::painted(&mesh);
     (mesh, painted)

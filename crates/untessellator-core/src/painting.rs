@@ -1,9 +1,12 @@
-//! Helper surfaces read straight from the facets, with nothing painted (experimental), played as the game ([`Game`]):
-//! each facet that no region holds yet, the largest first, seeds a region by exploring (the region round it grown on
-//! its facets' normals, within the ranges of their angles it has, each kind fitted as it doubles, the simplest kind
-//! alive at the last size any was); the regions fill from their seeds, fitted again as they double; then each region
-//! overfills, its neighbours merged whole where one fit holds both, facets claimed past it where they fit it better or
-//! make the two more compact. The regions go to the painting as those passes leave them.
+//! The painter: the surfaces the facets lie on, read from the facets alone, as regions ([`Region`]), and the painting
+//! made of them ([`painted`]).
+//!
+//! First the planes among the facets (plane detection), each a region. Then the game ([`Game`]): each facet no region
+//! holds yet, the largest first, seeds a region by exploring (grown along the curve its facets show, each kind fitted
+//! as it doubles, the simplest kind holding it at the last size any did); the regions fill from their seeds, fitted
+//! again as they double; then each region overfills, its neighbours merged whole where one fit holds both, facets
+//! claimed past it where they fit it better or make the two more compact. The painting: each region's connected
+//! parts a group ([`Group`]) on its surface, the facets no region kept groups with none.
 
 use super::cloud::{CLOUD_SMALL, Cloud};
 use super::fit::{Fit, Rejected, fit_region_why};
@@ -13,7 +16,6 @@ use super::measurements::{
     shrunk_outline, worst_distance,
 };
 use super::mesh::{Mesh, exact_key};
-use super::paint::{Group, Painted};
 use super::steps::{CloudChange, Event, Given, Refused};
 use super::surface::{Kind, Surface};
 use super::watch::{Error, Holder, Stage, Watch};
@@ -2910,6 +2912,53 @@ pub(crate) const SHORT_REACH: f64 = 2.5;
 /// The facets [`surfaces`] fits in all, per facet of the mesh, before it stops fitting.
 const WORK_PER_FACET: f64 = 8.0;
 
+/// A face group of the painting: a connected piece of one region's facets on its surface, or of the facets no region
+/// kept, with none.
+pub struct Group {
+    pub id: usize,
+    pub tris: Vec<usize>,
+    /// Its region's surface (None: its facets no region's).
+    pub surface: Option<Surface>,
+    /// The largest distance of its vertices from its surface (NaN: none).
+    pub max_deviation: f64,
+    /// Its region's tolerance (model units), which the deviation verdicts judge it against; None: the mesh's.
+    pub tol: Option<f64>,
+}
+
+impl Group {
+    /// Its surface's kind (None: no surface).
+    pub fn kind(&self) -> Option<Kind> {
+        self.surface.map(|s| s.kind())
+    }
+}
+
+/// The painting: its groups, each facet's group (`owner`, -1: none), how many regions it was painted from (`fills`)
+/// and how many facets no group holds (`unpainted`).
+#[derive(Default)]
+pub struct Painted {
+    pub groups: Vec<Group>,
+    pub owner: Vec<i64>,
+    pub fills: usize,
+    pub unpainted: usize,
+}
+
+/// A group's name as the report and the viewer show it: its kind, numbered from 1.
+pub fn group_name(g: &Group) -> String {
+    // the kind's name, capitalised
+    let mut name = g.kind().map_or("freeform", Kind::name).chars();
+    let t: String = name.next().map(|c| c.to_ascii_uppercase()).into_iter().chain(name).collect();
+    format!("{t} {}", g.id + 1)
+}
+
+/// How many groups of each type: plane, cylinder, cone, sphere, torus, then untyped.
+pub fn type_counts(groups: &[Group]) -> [usize; 6] {
+    let mut counts = [0usize; 6];
+    for g in groups {
+        counts[g.kind().map_or(5, |k| k.rank())] += 1;
+    }
+    counts
+}
+
 /// The regions as a painting, to look at and measure as one (the partition a solid built from them would have): each
 /// region's facets, in their connected parts, a group on its surface; the facets no region kept, in their parts, groups
 /// with no surface. Nothing is grown, joined or refined: the
@@ -2939,25 +2988,7 @@ fn parts_painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Painted {
     for v in watch.watched(regions) {
         for part in mesh.parts(&v.support, watch) {
             let max_deviation = worst_distance(&part, mesh, &v.surface, f64::INFINITY, watch);
-            let fit = Fit {
-                surface: v.surface,
-                residual: max_deviation,
-                score: f64::INFINITY,
-                axis_cost: f64::INFINITY,
-                start_only: false,
-                rel_residual: f64::INFINITY,
-            };
-            let kind = Some(v.surface.kind());
-            groups.push(Group {
-                tol: Some(v.tol),
-                id: groups.len(),
-                tris: part,
-                painted: kind,
-                kind,
-                fit: Some(fit),
-                max_deviation,
-                typed_by: "painted",
-            });
+            groups.push(Group { id: groups.len(), tris: part, surface: Some(v.surface), max_deviation, tol: Some(v.tol) });
         }
     }
     for g in watch.watched(&groups) {
@@ -2970,16 +3001,7 @@ fn parts_painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Painted {
         for &t in watch.watched(&part) {
             owner[t] = groups.len() as i64;
         }
-        groups.push(Group {
-            tol: None,
-            id: groups.len(),
-            tris: part,
-            painted: None,
-            kind: None,
-            fit: None,
-            max_deviation: f64::NAN,
-            typed_by: "painted: none",
-        });
+        groups.push(Group { id: groups.len(), tris: part, surface: None, max_deviation: f64::NAN, tol: None });
     }
     // the facets in no group (those no region kept are in groups with no surface)
     let unpainted = watch.watched(&owner).filter(|&&o| o < 0).count();

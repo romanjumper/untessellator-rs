@@ -9,7 +9,7 @@ pub mod timing;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use untessellator::{mesh::Mesh, paint::Painted};
+use untessellator::{mesh::Mesh, painting::Painted};
 
 pub fn testdata() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata")
@@ -66,7 +66,7 @@ pub fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Score {
             area += mesh.areas[t];
         }
         let (&face, &own) = by_face.iter().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).unwrap();
-        if g.kind.map(|k| k.name()) == Some(truth.types[face].as_str()) {
+        if g.kind().map(|k| k.name()) == Some(truth.types[face].as_str()) {
             typed += area;
             if own / area >= 0.9 {
                 clean += area;

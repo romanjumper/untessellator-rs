@@ -16,8 +16,8 @@
 use super::bends::{self, Bends};
 use super::measurements::{self, Deviation};
 use super::mesh::Mesh;
-use super::paint::{Painted, type_counts};
 use super::painting::{self, Region, Settings};
+use super::painting::{Painted, type_counts};
 use super::watch::{Error, Watch};
 
 /// What the caller asks of the flow.

@@ -32,7 +32,6 @@ pub mod guide;
 pub mod measurements;
 pub mod mesh;
 pub mod on_surface;
-pub mod paint;
 pub mod painting;
 mod par;
 pub mod pipeline;

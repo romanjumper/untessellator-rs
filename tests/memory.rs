@@ -8,7 +8,7 @@ use common::testdata;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use untessellator::watch::{Error, Watch, default_quota};
-use untessellator::{mesh::Mesh, paint::Painted, painting, stl};
+use untessellator::{mesh::Mesh, painting, painting::Painted, stl};
 
 /// The heap now and at its peak (since last reset), as allocated through this binary.
 struct Counting;

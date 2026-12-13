@@ -8,7 +8,7 @@
 use super::geom::*;
 use super::measurements::Verdict;
 use super::mesh::Mesh;
-use super::paint::Painted;
+use super::painting::Painted;
 use super::surface::Surface;
 use super::watch::{Charge, Error, Stage, Watch, map_bytes, vec_bytes};
 use std::collections::HashMap;
@@ -179,7 +179,7 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
     // the faces that may keep a surface: each group on one it holds, one per connected part
     let mut cands = Vec::new();
     for g in watch.watched(&painted.groups) {
-        let Some(fit) = g.fit.filter(|_| g.kind.is_some()) else {
+        let Some(surface) = g.surface else {
             continue;
         };
         let verdict = Verdict::of(g.max_deviation / mesh.diagonal, mesh.on_rel);
@@ -195,7 +195,7 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
                 by_body.entry(body.get(t).copied().unwrap_or(NONE)).or_default().push(t);
             }
             for tris in watch.watched(by_body.into_values()) {
-                cands.push(Candidate { surface: fit.surface, doubtful: verdict == Verdict::Maybe, tris });
+                cands.push(Candidate { surface, doubtful: verdict == Verdict::Maybe, tris });
             }
         }
     }

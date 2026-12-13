@@ -37,7 +37,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use untessellator::geom::*;
 use untessellator::mesh::Mesh;
-use untessellator::paint::Painted;
+use untessellator::painting::Painted;
 use untessellator::stl;
 use untessellator::surface::{Kind, Surface};
 
@@ -329,7 +329,7 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
         let Some((&face, &own)) = by_face.iter().max_by(|a, b| a.1.partial_cmp(b.1).unwrap().then(b.0.cmp(a.0))) else {
             continue;
         };
-        if g.kind == Some(truth.kind[face]) {
+        if g.kind() == Some(truth.kind[face]) {
             typed += area;
             if own / area >= 0.9 {
                 clean += area;
@@ -339,7 +339,7 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     }
     let mut ours = BTreeMap::new();
     for g in &painted.groups {
-        *ours.entry(g.kind).or_insert(0usize) += 1;
+        *ours.entry(g.kind()).or_insert(0usize) += 1;
     }
     // not annotated (the STEP is a mesh, or has no faces): nothing to score against
     let annotated = labelled > 0.0;

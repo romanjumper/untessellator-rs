@@ -81,7 +81,7 @@ The painter, in `crates/untessellator-core/src/`:
    closer), and facets are claimed past it where they fit it better or make the two more compact. The regions go to
    the painting as these passes leave them.
 
-`painting::painted` then makes each region's connected pieces groups (`paint.rs`: the painting's types); nothing is
+`painting::painted` then makes each region's connected pieces groups (`Group`, `Painted`); nothing is
 joined or smoothed after the regions.
 
 No freeform surface is fitted. Progress,
@@ -211,7 +211,7 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `measurements.rs`: corner levels, group verdicts, facet angles and distances, outlines (perimeter, turning) | `studio/studio.js` |
 | `pipeline.rs`: the flow from a mesh to its measured painting, every step in order (`untessellate`): the tolerances, the tolerance game, the solid check, the regions (the painter's stages, numbered on in `painting.rs`), the painting, the measurement; each step told to the watch with what it did, timed by the caller's clock (`Watch::with_clock`) | (not in the studio) |
 | `plane_detection.rs` (**PD**): the planes among a region's facets, found by the facets alone (the regions' stage 4.1), with the likeness of two facets side by side it reads by; `plane_examples.rs` its test patches | (not in the studio) |
-| `painting.rs`: the regions, the painter; `paint.rs`: the painting's types | (not in the studio) |
+| `painting.rs`: the painter: the regions, and the painting made of them (`Group`, `Painted`) | (not in the studio) |
 | `on_surface.rs`: a pointer to `measurements.rs` | (not in the studio) |
 | `guide.rs`: the fillet guide, each round's spine | (not in the studio) |
 | `watch.rs`: stopping, progress and the memory ledger | (not in the studio) |

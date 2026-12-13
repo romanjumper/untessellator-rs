@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use untessellator::export;
 use untessellator::measurements::{self, Deviation};
 use untessellator::mesh::Mesh;
-use untessellator::paint::Painted;
+use untessellator::painting::Painted;
 use untessellator::stl;
 
 const PARTS: [&str; 8] = [
@@ -73,7 +73,7 @@ fn measure(name: &str, path: &Path, recorded: Option<f64>) -> Result<(Row, Mesh,
     hints::apply(&hints::read(&root().join("ci/hints.tsv")), name, &mut mesh);
     let (painted, memory) = hints::paint(&mut mesh, recorded).map_err(|e| format!("{name}: {e}"))?;
     let dev = measurements::measure(&mesh, &painted, &untessellator::watch::Watch::none());
-    let counts = untessellator::paint::type_counts(&painted.groups);
+    let counts = untessellator::painting::type_counts(&painted.groups);
     let mut row = Row::new();
     row.insert("triangles", mesh.count as f64);
     row.insert("groups", painted.groups.len() as f64);
