@@ -696,8 +696,6 @@ function labOpened() {
   if (lab.view) labClear();
   labStop();
   $('labPlanes').disabled = false;
-  $('labEdges').disabled = false;
-  $('labFields').disabled = false;
   // the debugger's module is not in the one-file page
   $('labDebug').disabled = !!ONE;
   labStatus('');
@@ -797,84 +795,6 @@ function showPlanes(owner, info, secs) {
 }
 $('labClear').addEventListener('click', labClear);
 
-// Fields (PF): the potential fields from the edges (ED) as walls: each facet coloured by its jumps to the nearest wall
-// or its distance to one (the panel switches), on the heat ramp from the walls (blue) to the farthest (red)
-$('labFields').addEventListener('click', async () => {
-  if (!S.bytes) return;
-  const args = edgeArgs();
-  $('labFields').disabled = true;
-  labStatus(`Making the potential fields (PF) from the edges (ED)${args.withPlanes ? ' and planes (PD)' : ''} of ${S.file.name}…`, 'busy');
-  let out;
-  try { out = await labRun('fields', args); } catch (err) { out = { error: err.message ?? String(err) }; }
-  $('labFields').disabled = false;
-  if (out.error) { labStatus(`Fields (PF) failed: ${out.error}`, 'error'); return; }
-  lab.fields = { fields: new DataView(out.fields), edges: out.edges, owner: args.withPlanes ? new Uint32Array(out.owner) : null, info: out.info, secs: out.secs, which: lab.fields?.which ?? 'jumps', walls: lab.fields?.walls ?? true };
-  showFields();
-});
-// a plane's facets, left out of the fields: near white
-const ON_PLANE = new THREE.Color(0xf4f3f7);
-// the heat ramp at `x` in 0..1
-function rampAt(x, out) {
-  const t = Math.min(HEAT_RGB.length - 1, Math.max(0, x * (HEAT_RGB.length - 1)));
-  const i = Math.min(HEAT_RGB.length - 2, Math.floor(t));
-  return out.copy(HEAT_RGB[i]).lerp(HEAT_RGB[i + 1], t - i);
-}
-function showFields() {
-  const F = lab.fields, info = F.info, n = F.fields.byteLength / 8;
-  if (!labMesh(null, 'Fields (PF)')) return;
-  lab.view = 'fields';
-  // each facet's colour: its field over the largest; grey where no wall is reached
-  const mesh = labRoot.children.find((o) => o.isMesh);
-  if (mesh.geometry.getAttribute('position').count / 3 !== n) { labStatus(`Fields (PF): the preview has ${mesh.geometry.getAttribute('position').count / 3} facets, the fields ${n}: not shown.`, 'error'); return; }
-  const jumps = F.which === 'jumps', top = jumps ? Math.max(1, info.maxJumps) : Math.max(1e-12, info.maxDistance);
-  const colors = mesh.geometry.getAttribute('color'), c = new THREE.Color();
-  for (let f = 0; f < n; f++) {
-    const j = F.fields.getUint32(f * 8, true), d = F.fields.getFloat32(f * 8 + 4, true);
-    if (F.owner && F.owner[f] !== 0xffffffff) c.copy(ON_PLANE);
-    else if (j === 0xffffffff || !Number.isFinite(d)) c.copy(PREVIEW);
-    else rampAt((jumps ? j : d) / top, c);
-    for (let k = 0; k < 3; k++) colors.setXYZ(f * 3 + k, c.r, c.g, c.b);
-  }
-  colors.needsUpdate = true;
-  // the colours lit partly by themselves, so a field reads the same on a facet turned from the light (the shading
-  // still shows the shape)
-  mesh.material.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += 0.6 * vColor;');
-  };
-  mesh.material.customProgramCacheKey = () => 'field-glow';
-  mesh.material.needsUpdate = true;
-  // the walls, bold, as the edge detection found them
-  if (F.walls) {
-    const { pos, col } = edgeSegments(F.edges);
-    labRoot.add(wideSegments(pos, new THREE.Color(0x111114), EDGE_HALO, 1));
-    labRoot.add(wideSegments(pos, col, EDGE_WIDTH, 2));
-  }
-  const e = info.edges, p = e.planes;
-  const fmt = (x) => Number(x).toPrecision(3);
-  const stops = HEAT_STOPS.map((h, i) => `<span>${jumps ? Math.round(top * i / (HEAT_STOPS.length - 1)) : fmt(top * i / (HEAT_STOPS.length - 1))}</span>`).join('');
-  labPanel('Fields (PF)', `<div class="seg lab-seg"><button data-field="jumps" aria-pressed="${jumps}">Jumps</button><button data-field="distance" aria-pressed="${!jumps}">Distance</button>
-      <label class="small"><input type="checkbox" id="labWalls" ${F.walls ? 'checked' : ''}> walls</label></div>
-    <div class="small">${jumps ? 'Jumps: the fewest steps from facet to neighbouring facet to a facet a wall bounds (0 on one).' : "Distance (mm): the shortest way along the surface to a wall, from the facet's centroid, centroid to centroid."}</div>
-    <div class="ramp" style="background:linear-gradient(90deg,${HEAT_STOPS.join(',')})"></div><div class="ramp-labels">${stops}</div>
-    <div class="key">${swatch('#' + PREVIEW.getHexString(THREE.SRGBColorSpace))}<span>No wall reached</span><span>${info.triangles - info.reached - info.onPlanes}</span>
-      ${F.owner ? `${swatch('#' + ON_PLANE.getHexString(THREE.SRGBColorSpace))}<span>On a plane (PD): left out</span><span>${info.onPlanes}</span>` : ''}</div>
-    <div class="small" style="margin-top:8px">${info.walls} walls: the edges (ED) whose facets turn apart by ${e.minAngle}° or more, the open edges${p ? `, and the outlines of ${p.planes} planes (PD)` : ''}.
-    The largest: ${info.maxJumps} jumps, ${fmt(info.maxDistance)} mm (${fmt(info.maxDistance / info.diagonal)} of the diagonal).
-    The fields ${info.seconds == null ? '' : info.seconds.toFixed(2) + ' s'}, the edges ${e.seconds == null ? '' : e.seconds.toFixed(2) + ' s'}${p?.seconds != null ? `, the planes ${p.seconds.toFixed(2)} s` : ''}; ${F.secs.toFixed(2)} s in all.</div>`);
-  for (const b of document.querySelectorAll('#labPanel [data-field]')) b.addEventListener('click', () => { F.which = b.dataset.field; showFields(); });
-  $('labWalls').addEventListener('change', (ev) => { F.walls = ev.target.checked; showFields(); });
-  labStatus(`Fields (PF): ${info.reached} of ${info.triangles} facets reached from ${info.walls} walls${F.owner ? `, ${info.onPlanes} on planes left out` : ''}; at most ${info.maxJumps} jumps, ${fmt(info.maxDistance)} mm; in ${F.secs.toFixed(2)} s.`);
-}
-
-// Edges (ED): the edge detection, with the planes (PD) first or not: the edges drawn over the mesh by what they are
-const EDGE_KINDS = [
-  { bits: 1, test: (k) => (k & 3) === 1, color: '#ff2a1f', name: 'Crease (facets turn apart by the angle or more)' },
-  { bits: 2, test: (k) => (k & 3) === 2, color: '#00b7ff', name: "A plane's outline, no crease" },
-  { bits: 3, test: (k) => (k & 3) === 3, color: '#ffe100', name: "Both: a crease on a plane's outline" },
-  { bits: 4, test: (k) => (k & 4) !== 0 && (k & 3) === 0, color: '#ff8c00', name: 'Open: one facet alone (the mesh ends)' },
-];
-// the edges' widths (pixels): each drawn bold in its colour over a dark halo, so it stands out on any facet's colour
-const EDGE_WIDTH = 3.5, EDGE_HALO = 7;
 // segments `pos` (six numbers each), coloured `col` (one colour: a THREE.Color; else six numbers a segment), `width`
 // pixels wide, drawn after the mesh
 function wideSegments(pos, col, width, order) {
@@ -891,53 +811,5 @@ function wideSegments(pos, col, width, order) {
   lines.userData.wide = mat;
   return lines;
 }
-// the edge detection's arguments, from the bar: the point tolerance (0: the bends'), with the planes, the crease angle
-function edgeArgs() {
-  const v = parseFloat($('tol').value), tol = Number.isFinite(v) && v > 0 ? v : 0;
-  const a = parseFloat($('labAngle').value), minAngle = Number.isFinite(a) && a > 0 ? a : 30;
-  return { tol, withPlanes: $('labWithPlanes').checked, minAngle };
-}
-$('labEdges').addEventListener('click', async () => {
-  if (!S.bytes) return;
-  const { tol, withPlanes, minAngle } = edgeArgs();
-  $('labEdges').disabled = true;
-  labStatus(`Detecting edges (ED)${withPlanes ? ', the planes (PD) first' : ''} on ${S.file.name}…`, 'busy');
-  let out;
-  try { out = await labRun('edges', { tol, withPlanes, minAngle }); } catch (err) { out = { error: err.message ?? String(err) }; }
-  $('labEdges').disabled = false;
-  if (out.error) { labStatus(`Edges (ED) failed: ${out.error}`, 'error'); return; }
-  showEdges(out.edges, withPlanes ? new Uint32Array(out.owner) : null, out.info, out.secs);
-});
-// the edges (28 bytes each: their ends, six f32, then what they are) as wide segments: their ends, and a colour each by
-// its kind; with the count of each kind
-function edgeSegments(buffer) {
-  const dv = new DataView(buffer), n = buffer.byteLength / 28;
-  const pos = new Float32Array(n * 6), col = new Float32Array(n * 6), c = new THREE.Color(), counts = EDGE_KINDS.map(() => 0);
-  for (let i = 0; i < n; i++) {
-    for (let j = 0; j < 6; j++) pos[i * 6 + j] = dv.getFloat32(i * 28 + j * 4, true);
-    const at = Math.max(0, EDGE_KINDS.findIndex((k) => k.test(dv.getUint32(i * 28 + 24, true))));
-    counts[at]++;
-    c.set(EDGE_KINDS[at].color);
-    col.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6);
-  }
-  return { pos, col, counts };
-}
-function showEdges(buffer, owner, info, secs) {
-  if (!labMesh(owner, 'Edges (ED)')) return;
-  lab.view = 'edges';
-  // each edge's ends and its colour by what it is
-  const { pos, col, counts } = edgeSegments(buffer);
-  // the halo first, then the colours over it
-  labRoot.add(wideSegments(pos, new THREE.Color(0x111114), EDGE_HALO, 1));
-  labRoot.add(wideSegments(pos, col, EDGE_WIDTH, 2));
-  const p = info.planes;
-  const key = EDGE_KINDS.map((k, i) => `${swatch(k.color)}<span>${k.name}</span><span>${counts[i]}</span>`).join('');
-  labPanel('Edges (ED)', `<div class="small">${info.edges} edges of ${info.triangles} facets: every edge whose facets turn apart by ${info.minAngle}° or more,
-    every open edge${p ? `, and the outlines of ${p.planes} planes (PD, point tolerance ${Number(p.tol).toPrecision(3)} mm, ${p.tolGiven ? 'as given' : p.fromBends ? "the bends'" : 'the default'})` : ' (no planes: tick “with planes” for their outlines)'}.
-    Detection ${info.seconds == null ? '' : info.seconds.toFixed(2) + ' s'}${p?.seconds != null ? `, the planes ${p.seconds.toFixed(2)} s` : ''}; ${secs.toFixed(2)} s in all.</div>
-    <div class="key">${key}</div>${p ? '<div class="small" style="margin-top:6px">The facets coloured by their plane; on none, grey.</div>' : ''}`);
-  labStatus(`Edges (ED): ${info.edges} edges (${info.creases} creases${p ? `, ${info.outlines} on planes' outlines` : ''}, ${info.open} open), in ${secs.toFixed(2)} s.`);
-}
-
 // started: the status says so (until now it read "Starting…", from the page)
 status('Ready: open an STL or OpenCTM file.');

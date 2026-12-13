@@ -25,7 +25,6 @@
 pub mod bends;
 pub mod brep;
 pub mod cloud;
-pub mod edge_detection;
 pub mod fit;
 pub mod freeform;
 pub mod geom;
@@ -41,7 +40,6 @@ pub mod pipeline;
 pub mod plane_detection;
 #[cfg(test)]
 mod plane_examples;
-pub mod potential_field;
 pub mod sketch;
 pub mod steps;
 pub mod surface;
