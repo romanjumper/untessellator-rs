@@ -6,7 +6,7 @@ Read before running or changing tests, baselines, timings, hints or test data. T
 
 Run the cheapest checks first and the long ones only when a change is ready:
 
-1. While iterating: `cargo test --release --lib --test fits --test freeform` (seconds), then
+1. While iterating: `cargo test --release --lib --test fits` (seconds), then
    `ci/check.sh --quick` (the small parts), and for painting changes `GALLERY_ONLY=<id>,<id> ci/check.sh` on the
    parts concerned.
 2. Before every commit: `ci/check.sh --group small,medium`.
@@ -61,7 +61,7 @@ again to get a slower change through. They are rewritten with the baselines (`UP
    (`-D warnings`; SolidCraft's settings in `[workspace.lints]`). A loop that indexes parallel arrays or a
    matrix's rows and columns may take `#[allow(clippy::needless_range_loop)]` on its function, with the reason on
    the line; any other allow needs the same and a good reason. The library crates `#![forbid(unsafe_code)]`.
-5. The unit tests: every crate's, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/freeform.rs`,
+5. The unit tests: every crate's, `tests/fits.rs` (each fitter recovers an exact primitive),
    `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, checked in SolidCraft
    where it is installed), `tests/memory.rs`, and the gallery's reader of compressed STEP files.
 6. Then, for each group run (small, medium, large, in that order), every set's parts of that group:

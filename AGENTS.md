@@ -17,7 +17,7 @@ ci/check.sh --group all             # before every push and release; push only i
 - Before a push: commit, then run the gate on a clean tree; anything changed afterwards means running it again.
 - On failure fix the cause; never weaken the gate. When reporting a commit or push, name the groups passed and paste
   the last lines; if it could not run, say so and don't push.
-- Iterate cheapest first: `cargo test --release --lib --test fits --test freeform`, then `ci/check.sh --quick`,
+- Iterate cheapest first: `cargo test --release --lib --test fits`, then `ci/check.sh --quick`,
   `GALLERY_ONLY=<id>,<id> ci/check.sh` for painting changes. For a regression, check that part alone first, then its
   group, then everything. Stop a run as soon as a regression prints.
 

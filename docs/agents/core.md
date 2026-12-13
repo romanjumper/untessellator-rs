@@ -25,8 +25,7 @@ A workspace (see README, Crates); keep each to its part:
 - The painter is `painting.rs` in the core, the only one: it reads surfaces straight from the facets (a patch
   round each facet no region holds yet, each kind fitted and grown, each region with a tolerance of its own up to 2.5x the
   mesh's, then the passes: filled, neighbours merged, facets claimed), and `painting::painted`
-  makes them a painting (`paint.rs`: its types): each region's connected parts a group.
-  No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet.
+  makes them a painting (`paint.rs`: its types): each region's connected parts a group. No freeform surface is fitted.
   Besides the painting's checks, `ci/region-check.sh` (not in the gate) scores the regions themselves against every
   gallery part's STEP faces (`tests/gallery/regions.rs`: faces recalled, area partitioned right, noise, parameter
   errors) against `ci/region/gallery-baseline.tsv`; that baseline follows the same rules as the others. Run it after

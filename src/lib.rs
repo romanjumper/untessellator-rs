@@ -1,6 +1,6 @@
 //! untessellator: the command-line tools' crate, and one dependency for all of Untessellator in Rust. Its modules are
 //! the other crates':
-//! - untessellator-core, math only: [`mesh`], [`paint`], [`fit`], [`surface`], [`freeform`], [`brep`], ...
+//! - untessellator-core, math only: [`mesh`], [`paint`], [`fit`], [`surface`], [`brep`], ...
 //! - untessellator-export, the file formats: [`stl`] and [`ctm`] in; out [`export`] (report JSON, GLB) and [`step`]
 //!   (the solid as STEP)
 //! - untessellator-solidcraft: [`solidcraft`], building a STEP solid in SolidCraft

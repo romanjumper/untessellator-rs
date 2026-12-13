@@ -84,7 +84,7 @@ The painter, in `crates/untessellator-core/src/`:
 `painting::painted` then makes each region's connected pieces groups (`paint.rs`: the painting's types); nothing is
 joined or smoothed after the regions.
 
-No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet. Progress,
+No freeform surface is fitted. Progress,
 stopping and the memory quota go through the watch.
 
 `ci/region-check.sh` (not in the gate) scores the regions themselves against every gallery part's STEP faces
@@ -213,7 +213,6 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `plane_detection.rs` (**PD**): the planes among a region's facets, found by the facets alone (the regions' stage 4.1), with the likeness of two facets side by side it reads by; `plane_examples.rs` its test patches | (not in the studio) |
 | `painting.rs`: the regions, the painter; `paint.rs`: the painting's types | (not in the studio) |
 | `on_surface.rs`: a pointer to `measurements.rs` | (not in the studio) |
-| `freeform.rs`: B-spline forms (extrusion, ruled, patch) as a library, used by nothing yet | (not in the studio) |
 | `guide.rs`: the fillet guide, each round's spine | (not in the studio) |
 | `watch.rs`: stopping, progress and the memory ledger | (not in the studio) |
 | `report.rs` (untessellator-export): the GLB and the JSON report | `studio/` (the viewer) |
@@ -392,11 +391,6 @@ cargo test --release -- --nocapture
 
 - `tests/fits.rs`: each fitter on an exact tessellation of its own primitive, posed off the axes. It checks the
   parameters come back and that the classifier names the type.
-- `tests/freeform.rs`: the freeform fitters (a library, not used in painting) on made-up surfaces:
-  - an extruded involute is an extrusion;
-  - a twisted strip is ruled;
-  - a smooth bump is a patch;
-  - a helical flank in three strips is none of them.
 - `tests/validate.rs`: a clean part has no bugs, and a facet in two groups is one.
 - `tests/brep.rs`: the solids.
   - The exact test parts (tangent-fillet, ball-seat, cone-sweep, countersunk-plate, SampleBracket) become solids of

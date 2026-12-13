@@ -38,8 +38,6 @@ pub struct Mesh {
     /// The tolerance, x the diagonal: a group is exact, and on its surface, when every vertex is within it
     /// (default PREFLIGHT_DEV, 1e-5; set_tolerance raises it for a part whose maker allows more).
     pub on_rel: f64,
-    /// The freeform forms this run may fit (none by default; `untessellator --freeform`).
-    pub freeform: super::freeform::FreeformKinds,
     /// The bytes its own tables hold (bytes, without the fits), counted once as it is built.
     tables: usize,
 }
@@ -111,7 +109,6 @@ impl Mesh {
             step_angle: 0.0,
             fits: Default::default(),
             on_rel: super::measurements::PREFLIGHT_DEV,
-            freeform: super::freeform::FreeformKinds::NONE,
             tables: 0,
         };
         mesh.adjacency = build_adjacency(&mesh, watch);

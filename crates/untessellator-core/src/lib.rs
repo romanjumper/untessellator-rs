@@ -26,7 +26,6 @@ pub mod bends;
 pub mod brep;
 pub mod cloud;
 pub mod fit;
-pub mod freeform;
 pub mod geom;
 pub mod grow;
 pub mod guide;
@@ -105,7 +104,6 @@ pub fn reconstruct_watched(
         return Err(String::from("the mesh has no extent").into());
     }
     mesh.set_tolerance(tolerance.min(measurements::MAX_TOL * mesh.diagonal))?;
-    mesh.freeform = freeform::FreeformKinds::NONE;
     // a mesh that is no solid is refused before it is painted, and so is one of several bodies
     let solidity = brep::check_watched(&mesh, watch)?;
     if solidity.bodies != 1 {
