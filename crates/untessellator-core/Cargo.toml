@@ -9,14 +9,7 @@ description = "Untessellator's geometry, math only: paint a triangle mesh into f
 keywords = ["mesh", "cad", "brep", "surface-fitting", "reverse-engineering"]
 categories = ["graphics", "science", "mathematics"]
 
-[dependencies]
-rayon = { version = "1.12.0", optional = true }
-
 [features]
-# the work spread over rayon's threads (in the pool the caller runs it in); without it, on the calling thread and
-# with no dependencies
-default = ["parallel"]
-parallel = ["dep:rayon"]
 # the painting's decisions recorded step by step for a debugger (steps.rs, Watch::with_steps); without it nothing
 # records and the code building the events is compiled out. Only the web page's debug build turns it on.
 steps = []

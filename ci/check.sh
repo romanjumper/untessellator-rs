@@ -101,29 +101,22 @@ if [[ -z $only ]]; then
   RUSTFLAGS="-D warnings" cargo build --release --workspace --all-targets || fail "build"
 
   step "WebAssembly: build, and paint the same as native under WASI"
-  # WebAssembly may start no threads (the browser's wasm32-unknown-unknown, WASI): the painting must still give the
-  # same answers. The math (untessellator-core, also without its `parallel` feature) and the formats
-  # (untessellator-export) are built for both. Needs the targets (rustup target add wasm32-unknown-unknown
+  # WebAssembly (the browser's wasm32-unknown-unknown, WASI): the painting must give the same answers. The math
+  # (untessellator-core) and the formats (untessellator-export) are built for both. Needs the targets (rustup target add wasm32-unknown-unknown
   # wasm32-wasip1) and Node (node:wasi).
   for t in wasm32-unknown-unknown wasm32-wasip1; do
     rustup target list --installed 2>/dev/null | grep -qx "$t" || fail "the $t target is missing: rustup target add $t"
     RUSTFLAGS="-D warnings" cargo build --release -p untessellator-core -p untessellator-export --target "$t" \
       || fail "build for $t"
-    RUSTFLAGS="-D warnings" cargo build --release -p untessellator-core --no-default-features --target "$t" \
-      || fail "build for $t without the parallel feature"
   done
   command -v node >/dev/null || fail "node is missing (it runs the WASI build)"
   RUSTFLAGS="-D warnings" cargo build --release --example paint_summary --target wasm32-wasip1 || fail "build the WASI example"
   native=$(timeout 120 cargo run --release -q --example paint_summary) || fail "the example, natively"
   echo "native: $native"
-  # rayon's global pool as it is, and of 4 threads: WASI can start none, so it runs on the calling thread
-  for threads in "" RAYON_NUM_THREADS=4; do
-    label=${threads:-"the global pool as it is"}
-    wasi=$(timeout 300 node --no-warnings ci/wasi-run.mjs target/wasm32-wasip1/release/examples/paint_summary.wasm \
-      $threads) || fail "the example under WASI, $label"
-    echo "WASI:   $wasi  ($label)"
-    [[ "$native" == "$wasi" ]] || fail "WASI paints otherwise than native, $label"
-  done
+  wasi=$(timeout 300 node --no-warnings ci/wasi-run.mjs target/wasm32-wasip1/release/examples/paint_summary.wasm) \
+    || fail "the example under WASI"
+  echo "WASI:   $wasi"
+  [[ "$native" == "$wasi" ]] || fail "WASI paints otherwise than native"
 
   step "no panics in untessellator-core (unwrap, expect, panic, assert: its lints in lib.rs)"
   cargo clippy --release -p untessellator-core --lib -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic \
@@ -254,12 +247,12 @@ for g in "${run_groups[@]}"; do
       --test regression -- --exact no_regression_against_the_baseline
     [[ $quick == 1 ]] || cli "$g"
     # the parts run one per core; each paints on its own thread (same result, no oversubscription)
-    tests "the extended set against ci/extended-baseline.tsv ($g)" 900 "${sel[@]}" "${upd[@]}" RAYON_NUM_THREADS=1 \
+    tests "the extended set against ci/extended-baseline.tsv ($g)" 900 "${sel[@]}" "${upd[@]}" \
       --test regression -- --ignored --exact extended_against_the_baseline
   fi
-  tests "the gallery against ci/gallery-baseline.tsv ($g)" "$long" "${sel[@]}" "${upd[@]}" RAYON_NUM_THREADS=1 \
+  tests "the gallery against ci/gallery-baseline.tsv ($g)" "$long" "${sel[@]}" "${upd[@]}" \
     --test gallery -- --ignored --exact gallery_against_the_baseline
-  tests "the private set against ci/private-baseline.tsv ($g)" "$long" "${sel[@]}" "${upd[@]}" RAYON_NUM_THREADS=1 \
+  tests "the private set against ci/private-baseline.tsv ($g)" "$long" "${sel[@]}" "${upd[@]}" \
     --test gallery -- --ignored --exact private_against_the_baseline
 done
 
@@ -267,7 +260,7 @@ done
 if [[ $planes != none ]]; then
   limit=900; [[ $planes == full ]] && limit=14400
   tests "planes: the plane detection against the STEP's planes ($planes, ci/planes/$planes.txt)" "$limit" \
-    RAYON_NUM_THREADS=1 UNTESSELLATOR_FREEFORM="$freeform" --test gallery -- --ignored --exact "planes::planes_$planes"
+    UNTESSELLATOR_FREEFORM="$freeform" --test gallery -- --ignored --exact "planes::planes_$planes"
 fi
 
 printf '\n\033[32mCI passed\033[0m\n'

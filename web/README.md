@@ -32,7 +32,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     panel lists the planes, largest first, with their normals and facets, and the time. The module's `planes(tol)`
     (each facet's plane in `planes_ptr`/`planes_len`, a u32 each). An STL only for now.
 
-The painting runs on one thread (WebAssembly here has none of the CLI's pool), so it takes longer than the CLI's.
+The painting runs on one thread, as the CLI's does; WebAssembly makes it somewhat slower.
 
 ## GitHub Pages
 

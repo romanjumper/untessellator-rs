@@ -17,7 +17,7 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol,
@@ -42,7 +42,6 @@ Options:
                     solidcraft-cli is found (on the PATH, or $SOLIDCRAFT_CLI), build it there into <dir>/<name>.sc
                     and report the solid. A mesh that is no solid (open, not manifold, a body enclosing no
                     volume) is refused first, before painting, its defects counted, and nothing is written
-  --threads <n>     paint on n threads (default: $RAYON_NUM_THREADS, else every core); the result is the same
   --passes <n>      at most n regions passes: the first fill, then passes reclaiming neighbours while one makes
                     the outlines shorter or the deviation lower (default 8; 1: the fill alone)
   --tol-rounds <n>  at most n rounds of the tolerance game, before the painting: trial regions seeded at the
@@ -68,7 +67,6 @@ fn main() -> ExitCode {
         .collect();
     let (mut input, mut out_dir, mut quiet, mut solid) = (None::<PathBuf>, None::<PathBuf>, false, false);
     let mut tol: Option<f64> = None;
-    let mut threads: Option<usize> = None;
     let mut memory: Option<usize> = None;
     let mut settings = painting::Settings::default();
     let mut i = 0;
@@ -102,16 +100,6 @@ fn main() -> ExitCode {
                     Some(v) if v > 0.0 && v.is_finite() => memory = Some((v * 1e6) as usize),
                     _ => {
                         eprint!("--memory needs a positive size in MB\n\n{USAGE}");
-                        return ExitCode::from(2);
-                    }
-                }
-            }
-            "--threads" => {
-                i += 1;
-                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
-                    Some(n) if n > 0 => threads = Some(n),
-                    _ => {
-                        eprint!("--threads needs a positive whole number\n\n{USAGE}");
                         return ExitCode::from(2);
                     }
                 }
@@ -177,15 +165,7 @@ fn main() -> ExitCode {
             std::process::exit(i32::from(CANCELLED));
         }
     });
-    let work = || run(&input, out_dir.as_deref(), tol, memory, solid, &settings, quiet);
-    // the painting runs on the pool it is called in: one of --threads threads, else rayon's global pool
-    let result = match threads {
-        Some(n) => match rayon::ThreadPoolBuilder::new().num_threads(n).build() {
-            Ok(pool) => pool.install(work),
-            Err(e) => Err(Error::Refused(format!("--threads {n}: {e}"))),
-        },
-        None => work(),
-    };
+    let result = run(&input, out_dir.as_deref(), tol, memory, solid, &settings, quiet);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) if SIGNALS.load(Ordering::SeqCst) > 0 => {

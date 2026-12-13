@@ -1,6 +1,6 @@
 //! Each fitter on an exact tessellation of its own primitive, posed off the axes: the parameters must come back.
 
-use untessellator::fit::{classify, fit_region_as};
+use untessellator::fit::fit_region_as;
 use untessellator::geom::*;
 use untessellator::mesh::Mesh;
 use untessellator::surface::{Kind, Surface};
@@ -18,8 +18,6 @@ fn fitted(kind: Kind, positions: Vec<f64>) -> (Surface, Mesh) {
     let all: Vec<usize> = (0..mesh.count).collect();
     let fit = fit_region_as(kind, &all, &mesh, &untessellator::watch::Watch::none()).expect("a fit");
     assert!(fit.rel_residual < 1e-6, "{kind:?} residual {}", fit.rel_residual);
-    // and the classifier names it (the simplest type that fits)
-    assert_eq!(classify(&all, &mesh, &untessellator::watch::Watch::none()).map(|f| f.kind()), Some(kind));
     (fit.surface, mesh)
 }
 

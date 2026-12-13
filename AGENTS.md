@@ -23,11 +23,11 @@ ci/check.sh --group all             # before every push and release; push only i
 
 ## Crates (keep each to its part)
 
-- `untessellator-core`: math only, embeddable. No files, processes, clocks, output, env vars or pool of its own;
-  results independent of pool size. Modules use `super::`, never `crate::` (mirrored into SolidCraft's `mesh-fit`).
+- `untessellator-core`: math only, embeddable. No files, processes, clocks, output, env vars or threads of its own.
+  Modules use `super::`, never `crate::` (mirrored into SolidCraft's `mesh-fit`).
 - `untessellator-export`: file formats; reads files only through `stl::load`; no processes.
 - `untessellator-solidcraft`: runs `solidcraft-cli`; depends on neither.
-- root `untessellator`: CLI, thread pool, tests, CI scripts.
+- root `untessellator`: CLI, tests, CI scripts.
 - Core and export must build for WebAssembly: nothing that needs threads, files, clocks or env (outside `stl::load`).
 - A refactor changes no output: check with `ci/equivalence.sh <commit>` (also `--solid` for solid changes).
 - After any change to `painting.rs`, run `ci/region-check.sh`.

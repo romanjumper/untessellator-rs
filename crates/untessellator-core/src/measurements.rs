@@ -18,7 +18,6 @@
 //! area and perimeter as a facet joins or leaves it (the regions' fill and compactness).
 
 use super::geom::*;
-use super::grow::tolerances;
 use super::mesh::{Mesh, exact_key};
 use super::painting::Painted;
 use super::surface::Surface;
@@ -334,10 +333,21 @@ pub fn corner_dist(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
     (0..3).map(|k| s.distance(mesh.corner(t, k)).abs()).fold(0.0, f64::max)
 }
 
-/// Every facet of `tris` faces as `s` does there (within growth's angle tolerance): a flat cap triangulated from its
-/// rim alone has every vertex on the cylinder, but is not part of it.
+/// Meshes whose median bending edge is this steep (degrees) or more are low-poly: their facets lean further from
+/// their surface.
+const LOWPOLY_STEP: f64 = 18.0;
+
+/// The cosine of the angle a facet may lean from its surface and still face as it does (regionGrow.lowPolyDefaults):
+/// 15 degrees, on a low-poly mesh 1.5 times its median bend.
+fn face_along_cos(mesh: &Mesh) -> f64 {
+    let angle = if mesh.step_angle < LOWPOLY_STEP { 15.0 } else { (1.5 * mesh.step_angle).max(15.0) };
+    f64::to_radians(angle).cos()
+}
+
+/// Every facet of `tris` faces as `s` does there (within face_along_cos): a flat cap triangulated from its rim alone
+/// has every vertex on the cylinder, but is not part of it.
 pub(crate) fn all_face_along(tris: &[usize], mesh: &Mesh, s: &Surface, watch: &Watch) -> bool {
-    let cos_tol = tolerances(mesh).1;
+    let cos_tol = face_along_cos(mesh);
     // a span at a time (each a plain loop)
     watch
         .spans(tris.len())

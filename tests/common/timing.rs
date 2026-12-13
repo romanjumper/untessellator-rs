@@ -103,15 +103,12 @@ impl CpuBudget {
     }
 }
 
-/// Runs `f` on a rayon pool of one thread, so all of it (the painting's par_map included: serial on one thread)
-/// runs on that thread, and returns its result with the CPU time that thread spent on it, in seconds.
-pub fn on_one_thread<T: Send>(f: impl FnOnce() -> T + Send) -> (T, f64) {
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("a pool of one thread");
-    pool.install(|| {
-        let started = thread_cpu();
-        let r = f();
-        (r, thread_cpu() - started)
-    })
+/// Runs `f` (the painting runs on the thread it is called on) and returns its result with the CPU time the calling
+/// thread spent on it, in seconds.
+pub fn on_one_thread<T>(f: impl FnOnce() -> T) -> (T, f64) {
+    let started = thread_cpu();
+    let r = f();
+    (r, thread_cpu() - started)
 }
 
 /// The calling thread's CPU time, in seconds (CLOCK_THREAD_CPUTIME_ID); elsewhere than Linux, the wall clock.

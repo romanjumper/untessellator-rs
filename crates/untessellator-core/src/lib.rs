@@ -27,13 +27,10 @@ pub mod brep;
 pub mod cloud;
 pub mod fit;
 pub mod geom;
-pub mod grow;
 pub mod guide;
 pub mod measurements;
 pub mod mesh;
-pub mod on_surface;
 pub mod painting;
-mod par;
 pub mod pipeline;
 pub mod plane_detection;
 #[cfg(test)]

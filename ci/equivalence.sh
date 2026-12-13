@@ -67,7 +67,7 @@ run() { # <binary name>
   xargs -P "$(nproc)" -I{} sh -c 'IFS="|" read -r f n a <<EOF
 {}
 EOF
-/usr/bin/time -f "%U" -o "$1/$n.cpu" "$2" "$f" -o "$1/$n" -q --threads 1 $a >/dev/null 2>"$1/$n.err" || echo "$n: exit $?" >> "$1/failed"' \
+/usr/bin/time -f "%U" -o "$1/$n.cpu" "$2" "$f" -o "$1/$n" -q $a >/dev/null 2>"$1/$n.err" || echo "$n: exit $?" >> "$1/failed"' \
     _ "$dir" "$out/bin/$1" < "$list"
 }
 run base

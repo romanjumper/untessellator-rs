@@ -6,8 +6,7 @@ Read before changing `crates/`. The summary and the rules that always apply are 
 
 A workspace (see README, Crates); keep each to its part:
 - `crates/untessellator-core`: math only, a library any program can embed. No files, processes, clocks, output or
-  environment variables, and no pool: it runs on the rayon pool it is called in (`par.rs`, the `parallel` feature;
-  without it, on the calling thread with no dependencies), and its results never depend on the pool or its size.
+  environment variables, and no threads: it runs on the thread it is called on, with no dependencies.
   Settings come from the caller as arguments. The solid is a model here (`brep::Brep`), never text.
   It never panics on purpose: see "No panics in the core" below.
   It is mirrored as a module of another crate (SolidCraft's `mesh-fit`, its `src/` copied as is), so its modules
@@ -30,8 +29,8 @@ A workspace (see README, Crates); keep each to its part:
   gallery part's STEP faces (`tests/gallery/regions.rs`: faces recalled, area partitioned right, noise, parameter
   errors) against `ci/region/gallery-baseline.tsv`; that baseline follows the same rules as the others. Run it after
   any change to `painting.rs`.
-- the root `untessellator`: the command-line tools (argument parsing, files, progress, summaries, the thread pool:
-  `--threads`) and the re-exporting library; the tests, the example and the CI scripts live here.
+- the root `untessellator`: the command-line tools (argument parsing, files, progress, summaries) and the
+  re-exporting library; the tests, the example and the CI scripts live here.
 
 A refactor across them changes no output: run every part through the CLI before and after and compare the files;
 only the report's `seconds` may differ. `ci/equivalence.sh <commit>` does it (the working tree against that commit,

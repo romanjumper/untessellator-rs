@@ -54,9 +54,9 @@ again to get a slower change through. They are rewritten with the baselines (`UP
 2. `cargo fmt --check`.
 3. A release build of the whole workspace (edition 2024, Rust 1.95 or later) with warnings as errors.
    - `untessellator-core` and `untessellator-export` built for WebAssembly (`wasm32-unknown-unknown`, `wasm32-wasip1`; `rustup target add` them), and
-     `examples/paint_summary.rs` run under Node's WASI (`ci/wasi-run.mjs`) with threads asked for that WASI cannot
-     start: it must print what it prints natively. Keep those two crates free of anything WebAssembly lacks (threads
-     that must start, files, clocks, environment) outside `stl::load`.
+     `examples/paint_summary.rs` run under Node's WASI (`ci/wasi-run.mjs`): it must print what it
+     prints natively. Keep those two crates free of anything WebAssembly lacks (threads, files, clocks, environment)
+     outside `stl::load`.
 4. No panics in `untessellator-core` (see "No panics in the core"), then clippy over everything with every warning an error
    (`-D warnings`; SolidCraft's settings in `[workspace.lints]`). A loop that indexes parallel arrays or a
    matrix's rows and columns may take `#[allow(clippy::needless_range_loop)]` on its function, with the reason on

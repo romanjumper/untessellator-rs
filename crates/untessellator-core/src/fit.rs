@@ -1,13 +1,12 @@
-//! Primitive fitting and classification of a set of facets (js/gaussMap.js).
+//! Primitive fitting of a set of facets (js/gaussMap.js).
 //!
 //! Each primitive has a closed-form fit, refined by Levenberg-Marquardt on the region's vertices (which lie ON the
 //! surface for a CAD tessellation; centroids do not), with Cauchy re-weighting so a few stray facets do not drag
 //! the fit. Several starts are refined and the one that explains both positions and normals best is kept
-//! (refine_best). `classify` fits every type and takes the simplest one within 1% of the region's extent.
+//! (refine_best).
 
 use super::geom::*;
 use super::mesh::{Mesh, exact_key};
-use super::par::par_map;
 use super::surface::{Kind, Surface};
 use super::watch::Watch;
 use std::collections::HashMap;
@@ -24,7 +23,7 @@ pub struct Fit {
     pub axis_cost: f64,
     /// A start for refinement only, never a result itself.
     pub start_only: bool,
-    /// residual / the region's extent (set by fit_region_as and classify).
+    /// residual / the region's extent (set by fit_region_as).
     pub rel_residual: f64,
 }
 
@@ -1593,82 +1592,12 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Resul
     Ok(Fit { rel_residual: fit.residual / ext, ..fit })
 }
 
-/// The simplest primitive explaining a region: plane, cylinder, cone, sphere, torus in that order, the first within
-/// `TOL` of the region's extent and within 4x the best fit's residual; None (freeform) past `MAX_TOL`.
-const TOL: f64 = 0.01;
-const MAX_TOL: f64 = 0.05;
-
-pub fn classify(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
-    let entry = std::mem::size_of::<(Vec<usize>, Option<Fit>)>();
-    memo(watch, &mesh.fits.classes, &mesh.fits.bytes, tris, entry, || classify_uncached(tris, mesh, watch)).flatten()
-}
-
-fn classify_uncached(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
-    let g = gather(tris, mesh, watch);
-    if g.n < 3 || g.wsum <= 0.0 {
-        return None;
-    }
-    let ext = extent(&g);
-    let mean_n = wmean(g.watch, &g.nn, &g.w, g.wsum);
-    let (values, vectors) = eigen3(wcov(g.watch, &g.nn, &g.w, g.wsum, mean_n));
-    let pos = positional(&g);
-    let mut candidates: Vec<Fit> = Vec::new();
-    let mut push = |f: Option<Fit>| {
-        if let Some(f) = f
-            && f.residual.is_finite()
-        {
-            candidates.push(f);
-        }
-    };
-    let mut axes = vec![vectors[0]];
-    if values[1] > 0.0 && values[0] / values[1] > 0.1 {
-        axes.push(vectors[1]);
-    }
-    // the four simpler primitives are fitted independently: in parallel, kept in this order
-    // the plane, sphere and torus are fitted as fit_region_as fits them: shared through the cache
-    let mut fitted = par_map(4, |which| match which {
-        0 => fit_region_as(Kind::Plane, tris, mesh, watch),
-        1 => {
-            let cyls = axes.iter().filter_map(|&ax| fit_cylinder(&g, ax)).collect();
-            refine_best(&g, &pos, cyls, true)
-        }
-        2 => {
-            let cones = axes.iter().filter_map(|&ax| fit_cone(&g, ax, None)).collect();
-            refine_best(&g, &pos, cones, true)
-        }
-        _ => fit_region_as(Kind::Sphere, tris, mesh, watch),
-    });
-    // the torus (the slowest fit) only when it can matter: when a simpler primitive is within TOL and at the floor
-    // of best_residual (the coordinates' quantum, below), the torus cannot lower best_residual, so which simpler
-    // primitives are acceptable does not depend on it, one of them is, and the torus ranks last
-    let big = max_abs(pos.watch, pos.p);
-    let settled = fitted.iter().flatten().any(|f| f.residual.is_finite() && f.residual <= 6e-8 * big && f.residual / ext <= TOL);
-    if !settled {
-        fitted.push(fit_region_as(Kind::Torus, tris, mesh, watch));
-    }
-    for f in fitted {
-        push(f);
-    }
-    if candidates.is_empty() {
-        return None;
-    }
-    for c in candidates.iter_mut() {
-        c.rel_residual = c.residual / ext;
-    }
-    let best_residual = candidates.iter().map(|c| c.residual).fold(f64::INFINITY, f64::min).max(6e-8 * big);
-    let mut acceptable: Vec<Fit> = candidates.iter().copied().filter(|c| c.rel_residual <= TOL && c.residual <= 4.0 * best_residual).collect();
-    acceptable.sort_by(|a, b| a.kind().rank().cmp(&b.kind().rank()).then(cmp_f64(a.rel_residual, b.rel_residual)));
-    let best = acceptable.first().copied().or_else(|| candidates.iter().min_by(|a, b| cmp_f64(a.rel_residual, b.rel_residual)).copied())?;
-    (best.rel_residual <= MAX_TOL).then_some(best)
-}
-
 /// The fits already made on a mesh, by type and facets (in order): painting fits the same facets again and again (a
-/// fill's region when it is trimmed, a group when it is typed and refined), and a fit depends on nothing else.
+/// region as it grows and is fitted again), and a fit depends on nothing else.
 #[derive(Default)]
 pub struct Cache {
     /// by kind (its rank), then facets
     fits: [Mutex<HashMap<Vec<usize>, Result<Fit, Rejected>>>; 5],
-    classes: Mutex<HashMap<Vec<usize>, Option<Fit>>>,
     /// The bytes its entries hold: each key's facets and the entry (see watch.rs, the ledger).
     bytes: std::sync::atomic::AtomicUsize,
 }

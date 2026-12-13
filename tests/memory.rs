@@ -65,25 +65,6 @@ fn paint(mesh: &Mesh, watch: &Watch) -> Result<Painted, Error> {
     painting::painted(mesh, &regions, watch)
 }
 
-/// The ledger's peak painting `name` on a pool of `threads`.
-fn peak_on(name: &str, threads: usize) -> usize {
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
-    pool.install(|| {
-        let m = mesh(name);
-        let watch = Watch::none();
-        paint(&m, &watch).unwrap();
-        watch.peak()
-    })
-}
-
-#[test]
-fn the_ledger_is_the_same_on_any_pool() {
-    let _alone = alone();
-    for name in PARTS {
-        assert_eq!(peak_on(name, 1), peak_on(name, 4), "{name}");
-    }
-}
-
 #[test]
 fn below_its_peak_it_stops_over_the_quota() {
     let _alone = alone();
@@ -112,16 +93,15 @@ fn below_its_peak_it_stops_over_the_quota() {
 
 #[test]
 fn the_ledger_follows_the_heap() {
-    // the heap counted is this test's alone: the others wait (alone), and it paints on a pool of one
+    // the heap counted is this test's alone: the others wait (alone)
     let _alone = alone();
     for name in ["ball-seat", "countersunk-plate"] {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
         let start = NOW.load(Relaxed);
         let m = mesh(name);
         // the peak from here: the mesh as built, not what building it took (that is the caller's, before the watch)
         PEAK.store(NOW.load(Relaxed), Relaxed);
         let watch = Watch::none();
-        pool.install(|| paint(&m, &watch).unwrap());
+        paint(&m, &watch).unwrap();
         // the heap at the painting's peak, the mesh it was given included
         let real = PEAK.load(Relaxed) - start;
         let ledger = watch.peak();

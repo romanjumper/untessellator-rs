@@ -110,7 +110,6 @@ fn progress_never_goes_backwards() {
 #[ignore]
 fn probe_longest_stretch_between_asks() {
     let Ok(list) = std::env::var("WATCH_PROBE") else { return };
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     for path in list.split(',') {
         let mesh = Mesh::new(stl::load(std::path::Path::new(path)).unwrap()).unwrap();
         let state = Mutex::new((Instant::now(), Vec::<(Duration, String)>::new(), String::from("start")));
@@ -130,11 +129,9 @@ fn probe_longest_stretch_between_asks() {
         };
         let watch = Watch::new(&ask, &tell);
         let started = Instant::now();
-        pool.install(|| {
-            let regions = painting::surfaces(&mesh, &watch).unwrap();
-            let painted = painting::painted(&mesh, &regions, &watch).unwrap();
-            let _ = brep::build_watched(&mesh, &painted, &watch);
-        });
+        let regions = painting::surfaces(&mesh, &watch).unwrap();
+        let painted = painting::painted(&mesh, &regions, &watch).unwrap();
+        let _ = brep::build_watched(&mesh, &painted, &watch);
         let mut s = state.into_inner().unwrap();
         let end = s.0.elapsed();
         s.1.push((end, format!("{} (to the end)", s.2)));

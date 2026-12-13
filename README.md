@@ -5,8 +5,7 @@ groups by the surfaces its facets lie on, each group on an analytic surface: pla
 torus. A group that no surface holds has no surface. It can also write the painted part as a STEP solid.
 
 It is a port of the geometry in the [Untessellator studio](https://github.com/h0witzer/Untessellator)'s JavaScript,
-without its learned models. Its one dependency is rayon, for threads; without it (`untessellator-core` with
-`default-features = false`) the core runs on one thread and needs only the standard library.
+without its learned models. The core needs only the standard library, and paints on the thread it is called on.
 
 ## Crates
 
@@ -14,7 +13,7 @@ A Cargo workspace of four crates:
 
 | Crate | What it holds |
 |---|---|
-| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the regions, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its features: `parallel` (default: rayon's threads) and `steps` (the painting's decisions recorded for the web page's debugger). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
+| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the regions, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its feature: `steps` (the painting's decisions recorded for the web page's debugger). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
 | `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report and GLB (`report`) and the solid as STEP AP214 (`step`). Builds for WebAssembly. |
 | `untessellator-solidcraft` (`crates/untessellator-solidcraft`) | `solidcraft-cli`: builds a STEP solid in SolidCraft and reads back its measure. |
 | `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate`, and a library re-exporting the other three (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
@@ -49,7 +48,7 @@ This writes two files to `out/` (the web page, `web/`, shows a part painted):
 | `SampleBracket.glb` | The part as glTF binary, one coloured node per face group, named by type and number from 1 (`Cylinder 3`). Its `extras` hold the group id (from 0, as in the JSON) and type, and each corner carries `_LEVEL`, its deviation level. Any glTF viewer opens it. |
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`), memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle) and the fillet guide's spines (`spines`). |
 
-Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`, `--threads <n>`,
+Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`,
 `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
 first Ctrl-C stops the painting, a second ends the program).
 
@@ -207,16 +206,13 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `mesh.rs`: welding (`welded`), edge pairing, dihedral adjacency, facet curvature, the tolerance | `meshCore.js`, `bodies.js` (`pairEdges`), `curvature.js` |
 | `surface.rs`: the analytic surfaces: distance, normal, type | `regionGrow.js` (`surfaceEval`) |
 | `fit.rs`: the five fitters, Levenberg–Marquardt refinement with Cauchy weights, start selection, the simplest-first classifier, a cache of fits by facet set | `gaussMap.js` |
-| `grow.rs`: crease barriers, low-poly tolerances | `regionGrow.js` (`paintFrom`) |
 | `measurements.rs`: corner levels, group verdicts, facet angles and distances, outlines (perimeter, turning) | `studio/studio.js` |
 | `pipeline.rs`: the flow from a mesh to its measured painting, every step in order (`untessellate`): the tolerances, the tolerance game, the solid check, the regions (the painter's stages, numbered on in `painting.rs`), the painting, the measurement; each step told to the watch with what it did, timed by the caller's clock (`Watch::with_clock`) | (not in the studio) |
 | `plane_detection.rs` (**PD**): the planes among a region's facets, found by the facets alone (the regions' stage 4.1), with the likeness of two facets side by side it reads by; `plane_examples.rs` its test patches | (not in the studio) |
 | `painting.rs`: the painter: the regions, and the painting made of them (`Group`, `Painted`) | (not in the studio) |
-| `on_surface.rs`: a pointer to `measurements.rs` | (not in the studio) |
 | `guide.rs`: the fillet guide, each round's spine | (not in the studio) |
 | `watch.rs`: stopping, progress and the memory ledger | (not in the studio) |
 | `report.rs` (untessellator-export): the GLB and the JSON report | `studio/` (the viewer) |
-| `par.rs`: work spread over the cores, gathered in order | (not in the studio) |
 | `validate.rs`: bugs and warnings besides deviation (`untessellator-validate`) | (not in the studio) |
 | `brep.rs`: the painted part as a B-rep solid (`--solid`) | (not in the studio) |
 | `step.rs` (untessellator-export): the solid as STEP AP214 | (not in the studio) |
@@ -241,17 +237,9 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
   - Every array that grows with the input is counted in a ledger as it fills, from lengths, so the count is the same
     on every machine. Past the quota the run stops with `Error::OverQuota`.
   - The watch is told each stage's progress.
-- **Threads.** `par.rs` spreads the independent work over rayon's threads: the fits of each region's kinds, the six
-  axis searches of a cylinder or cone fit, the refits after the competition.
-  - Results are gathered in serial order, so the output is the same on any number of threads.
-  - The core builds no pool and reads no setting. It runs on the pool it is called in, which the application
-    chooses (`pool.install(|| painting::surfaces(..))`), else on rayon's global one (`RAYON_NUM_THREADS`, or every
-    core). The CLI's `--threads <n>` paints on a pool of n.
-  - A pool of one thread, or a platform that can start none (WebAssembly without threads), runs it all on the
-    calling thread. Built without its `parallel` feature (`default-features = false`), the core always does, and
-    depends on nothing.
-  - In the browser, a web app that sets rayon up on Web Workers (`wasm-bindgen-rayon`) paints in parallel with no
-    change to the core.
+- **Threads.** The core starts none and builds no pool: it paints on the thread it is called on, so its answers
+  never depend on a machine's cores, and it runs as is where no thread can start (WebAssembly). A program may paint
+  several parts at once, each on a thread of its own, as the tests do.
 
 ## To do
 
@@ -402,7 +390,7 @@ cargo test --release -- --nocapture
     or its vertices, its volume the mesh's within 0.5%.
 - `tests/watch.rs`: a watched run is the unwatched one exactly; told to stop at any ask, it returns `Cancelled`
   without panicking, within 250 ms; its progress never goes backwards.
-- `tests/memory.rs`: the memory ledger is the same on any pool, stops the painting under any quota below its peak,
+- `tests/memory.rs`: the memory ledger stops the painting under any quota below its peak,
   and follows what a counting allocator sees.
 - `tests/truth.rs`: the painting on the labelled meshes in `testdata/` (`*.truth.json` gives every triangle's true face
   and each face's type). Every face must be found whole, with the right type.
