@@ -1270,7 +1270,7 @@ impl Game {
             // each connected part on its own: each becomes a group of its own (parts_painted)
             let mine = self.fill.facets(i, watch);
             for part in mesh.parts(&mine, watch) {
-                if mesh.shared_corners(&part, inner_corners(kind), watch)
+                if enough_for(kind, &part, Shown::Patch, mesh, watch)
                     && profile_seen(&surface, &part, mesh, watch)
                     && arcs_seen(&surface, &part, mesh, watch)
                     && uncut(&surface, &part, mesh, watch)
@@ -1746,11 +1746,10 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
         watch.record_step(|| Event::ExploreJoined { facet: u, size: grown.facets.len() });
         true
     };
-    // each kind's best fit on `tris`: (the fit, its farthest corner, its facets not facing along); alive when it holds.
-    // `cloud`: `tris` a cloud (facets spread apart: fit_checked asks no shared vertices of them)
-    // none found: why the free fit was refused (TooFew where it gives none: a fit about an axis, none plausible)
-    let fitted = |kind: Kind, tris: &[usize], cloud: bool| -> Result<(Surface, f64, usize), Rejected> {
-        let free = fit_checked(kind, tris, mesh, !cloud, watch);
+    // each kind's best fit on `tris` (enough_data asked before): (the fit, its farthest corner, its facets not facing
+    // along); alive when it holds. None found: why the free fit was refused (TooFew where it gives none: none plausible)
+    let fitted = |kind: Kind, tris: &[usize]| -> Result<(Surface, f64, usize), Rejected> {
+        let free = fit_checked(kind, tris, mesh, watch);
         let rejected = free.as_ref().err().copied();
         free.into_iter()
             .map(|f| f.surface)
@@ -1782,14 +1781,34 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
     // the level's own facets; held, checked on the finer levels' facets, coarsest first, each facet once, to the first
     // off it, and fitted again on that facet's level (the facets not checked yet checked against the new fit). The fit
     // holding every level's facets; recorded once (steps.rs)
-    let fit_grown = |kind: Kind, grown: &Grown| -> Result<Surface, Rejected> {
-        let mut levels = grown.levels();
-        // a torus never on the smallest cloud: too few points for its seven parameters to tell it from a cone or a
-        // cylinder across a band; on the next cloud, or the region's facets while it has none
-        if kind == Kind::Torus
-            && let Some(small) = grown.clouds.first()
-        {
-            levels.retain(|&(level, cloud)| !(cloud && std::ptr::eq(level.as_ptr(), small.facets.as_ptr())));
+    // the kinds from `from` on each level shows enough of (enough_data), level by level (Grown::levels)
+    let enough_on = |from: Kind, grown: &Grown| -> Vec<Vec<Kind>> {
+        let smallest = grown.clouds.first().map(|c| c.facets.as_ptr());
+        grown
+            .levels()
+            .iter()
+            .map(|&(level, cloud)| {
+                let shown = match cloud {
+                    false => Shown::Patch,
+                    true if Some(level.as_ptr()) == smallest => Shown::SmallestCloud,
+                    true => Shown::Cloud,
+                };
+                enough_data(from, level, shown, mesh, watch)
+            })
+            .collect()
+    };
+    // `enough`: enough_on(.., grown) for a kind no later than `kind`. A level showing too little of the kind is passed
+    // over for the next finer one; none left, too few to tell
+    let fit_grown = |kind: Kind, grown: &Grown, enough: &[Vec<Kind>]| -> Result<Surface, Rejected> {
+        let all = grown.levels();
+        let mut levels: Vec<(&[usize], bool)> = Vec::new();
+        for (l, &level) in all.iter().enumerate() {
+            if enough.get(l).is_some_and(|k| k.contains(&kind)) {
+                levels.push(level);
+            } else if !level.1 {
+                // the region's own facets (the last level) too few: too few to tell there, as on no level
+                levels.push(level);
+            }
         }
         let t0 = watch.step_clock();
         let mut at = 0;
@@ -1802,7 +1821,13 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
                 break;
             }
             why.1 = cloud.then_some(level.len());
-            let (s, far, away) = match fitted(kind, level, cloud) {
+            if !cloud && !enough.get(all.len().saturating_sub(1)).is_some_and(|k| k.contains(&kind)) {
+                too_few_data(kind, level, watch);
+                verdict.3 = level.len();
+                why.0 = 1;
+                break;
+            }
+            let (s, far, away) = match fitted(kind, level) {
                 Ok(f) => f,
                 Err(r) => {
                     verdict.3 = level.len();
@@ -1854,7 +1879,8 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
     // `small`: too few facets for a curved kind (`kinds` the plane alone)
     let fit_all = |grown: &Grown, kinds: &[Kind], small: bool, may_wait: bool| -> (Option<Surface>, bool) {
         let mut too_few = false;
-        let alive = kinds.iter().find_map(|&kind| match fit_grown(kind, grown) {
+        let enough = kinds.first().map_or_else(Vec::new, |&from| enough_on(from, grown));
+        let alive = kinds.iter().find_map(|&kind| match fit_grown(kind, grown, &enough) {
             Ok(s) => Some(s),
             Err(r) => {
                 too_few |= r == Rejected::TooFew && kind.curved();
@@ -2000,12 +2026,12 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
             let small = size < CURVED_SEED;
             // from the kind that held last, by KINDS' order, never a simpler one: each simpler was refused on the
             // smaller region it held (the simplest holding is the one taken)
-            let from = last.as_ref().and_then(|l| KINDS.iter().position(|&k| k == l.0.kind())).unwrap_or(0);
-            let kinds: &[Kind] = if small { &[Kind::Plane] } else { KINDS.get(from..).unwrap_or(&KINDS) };
+            let from = last.as_ref().map_or(Kind::Plane, |l| l.0.kind());
+            let kinds = enough_data(from, &grown.facets, Shown::Region, mesh, watch);
             // too few to tell: grown on (the last result kept) while the region is within EXPLORE_WAIT of the last
             // result's size, or of EXPLORE_FIT_EVERY with none
             let may_wait = size <= EXPLORE_WAIT * last.as_ref().map_or(EXPLORE_FIT_EVERY, |l| l.1.max(EXPLORE_FIT_EVERY));
-            match fit_all(&grown, kinds, small, may_wait) {
+            match fit_all(&grown, &kinds, small, may_wait) {
                 (Some(s), _) => last = Some((s, size, grown.clouds.last().cloned().unwrap_or_default())),
                 (None, true) => {}
                 (None, false) => break,
@@ -2042,7 +2068,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
                     break;
                 }
                 // the same kind again on the region grown: holding it, grown on from every facet by the new surface
-                match fit_grown(s.kind(), &grown) {
+                match fit_grown(s.kind(), &grown, &enough_on(s.kind(), &grown)) {
                     Ok(again) => {
                         s = again;
                         guided = 0;
@@ -2111,7 +2137,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
         let own = (Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] }, vec![t]);
         let plane = (2..CURVED_SEED.min(region.len() + 1)).rev().find_map(|n| {
             let tris = &region[..n];
-            let (s, far, away) = fitted(Kind::Plane, tris, false).ok()?;
+            let (s, far, away) = fitted(Kind::Plane, tris).ok()?;
             (far <= reach && away == 0).then(|| (s, tris.to_vec()))
         });
         plane.unwrap_or(own)
@@ -2837,8 +2863,44 @@ fn profile_seen(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool
     false
 }
 
-/// `kind` fitted on `tris` (fit::fit_region_as), none where the patch has fewer inner vertices than the kind needs
-/// (inner_corners) or its profile circle is not seen in them (profile_seen).
+/// What a set of facets is to [`enough_data`]: exploring's region as a whole, a patch of joined facets, or a cloud
+/// (facets spread apart over a region, sharing no vertices), exploring's smallest one apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    Region,
+    Patch,
+    Cloud,
+    SmallestCloud,
+}
+
+/// The kinds from `from` on (KINDS' order) that facets `tris` show enough of to be fitted at all, before any fit; a
+/// kind left out is too few to tell (Rejected::TooFew), never refuted:
+/// - a region of fewer than CURVED_SEED facets shows a plane only (too few for a curved kind);
+/// - a patch of joined facets shows a sphere or a torus only with inner_corners(kind) vertices inside it;
+/// - exploring's smallest cloud never shows a torus: too few points for its seven parameters to tell it from a cone
+///   or a cylinder across a band.
+///
+/// What a fit must then show (its profile circle, its arcs: [`fit_checked`]) needs the surface, so is checked on it.
+fn enough_data(from: Kind, tris: &[usize], shown: Shown, mesh: &Mesh, watch: &Watch) -> Vec<Kind> {
+    if shown == Shown::Region && tris.len() < CURVED_SEED {
+        return vec![Kind::Plane];
+    }
+    let start = KINDS.iter().position(|&k| k == from).unwrap_or(0);
+    KINDS.get(start..).unwrap_or(&KINDS).iter().copied().filter(|&k| enough_for(k, tris, shown, mesh, watch)).collect()
+}
+
+/// Whether facets `tris` show enough of `kind` to fit it at all ([`enough_data`]'s rules, for one kind).
+fn enough_for(kind: Kind, tris: &[usize], shown: Shown, mesh: &Mesh, watch: &Watch) -> bool {
+    match shown {
+        Shown::Region => kind == Kind::Plane || tris.len() >= CURVED_SEED,
+        Shown::Patch => mesh.shared_corners(tris, inner_corners(kind), watch),
+        Shown::Cloud => true,
+        Shown::SmallestCloud => kind != Kind::Torus,
+    }
+}
+
+/// `kind` fitted on `tris` (fit::fit_region_as), none where the patch shows too little of it ([`enough_data`]) or its
+/// profile circle is not seen in them (profile_seen).
 /// A phase of a stage begun or ended, told to the recorder only (steps.rs).
 /// Region `region`'s surface (None: the facets set aside last), `v`'s, told to the recorder with the distance its
 /// corners are on it within (as the deviation's verdict measures: its tolerance, at least the mesh's).
@@ -2851,18 +2913,30 @@ fn phase(watch: &Watch, name: &'static str, begun: bool) {
 }
 
 fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Option<Fit> {
-    fit_checked(kind, tris, mesh, true, watch).ok()
+    if !enough_for(kind, tris, Shown::Patch, mesh, watch) {
+        too_few_data(kind, tris, watch);
+        return None;
+    }
+    fit_checked(kind, tris, mesh, watch).ok()
 }
 
-/// [`fit_region_as`]; `shared`: the facets must share inner_corners(kind) vertices, as a patch of joined facets does
-/// (false for a cloud: facets spread apart over the region, sharing none, their many corners meeting what it guards).
-fn fit_checked(kind: Kind, tris: &[usize], mesh: &Mesh, shared: bool, watch: &Watch) -> Result<Fit, Rejected> {
+/// A kind not fitted on `tris`, the facets showing too little of it ([`enough_data`]), told to the recorder.
+fn too_few_data(kind: Kind, tris: &[usize], watch: &Watch) {
+    watch.record_coarse(|| Event::Fitted {
+        kind,
+        on: tris.len(),
+        ok: false,
+        why: "too few to tell: too few vertices inside the facets for the kind",
+        took: 0.0,
+    });
+}
+
+/// `kind` fitted on `tris`, as much of it as they show enough of ([`enough_data`], asked first), and checked on what
+/// the fit must show: too few to tell, the fitter finding none or its profile or arcs not seen yet; refuted, it cuts
+/// through a facet.
+fn fit_checked(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Result<Fit, Rejected> {
     let t0 = watch.step_clock();
-    // too few to tell: too few vertices, the fitter finding none, its profile or arcs not seen yet; refuted: it cuts
-    // through a facet
-    let (fit, why) = if shared && !mesh.shared_corners(tris, inner_corners(kind), watch) {
-        (Err(Rejected::TooFew), "too few to tell: too few vertices inside the facets for the kind")
-    } else {
+    let (fit, why) = {
         match fit_region_why(kind, tris, mesh, watch) {
             Err(r) => (Err(r), "too few to tell: the fitter found none (the points do not determine one)"),
             Ok(f) if !profile_seen(&f.surface, tris, mesh, watch) => {
