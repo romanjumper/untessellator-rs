@@ -1270,7 +1270,7 @@ impl Game {
             // each connected part on its own: each becomes a group of its own (parts_painted)
             let mine = self.fill.facets(i, watch);
             for part in mesh.parts(&mine, watch) {
-                if enough_for(kind, &part, Shown::Patch, mesh, watch)
+                if mesh.shared_corners(&part, inner_corners(kind), watch)
                     && profile_seen(&surface, &part, mesh, watch)
                     && arcs_seen(&surface, &part, mesh, watch)
                     && uncut(&surface, &part, mesh, watch)
@@ -2874,29 +2874,86 @@ enum Shown {
 }
 
 /// The kinds from `from` on (KINDS' order) that facets `tris` show enough of to be fitted at all, before any fit; a
-/// kind left out is too few to tell (Rejected::TooFew), never refuted:
-/// - a region of fewer than CURVED_SEED facets shows a plane only (too few for a curved kind);
-/// - a patch of joined facets shows a sphere or a torus only with inner_corners(kind) vertices inside it;
-/// - exploring's smallest cloud never shows a torus: too few points for its seven parameters to tell it from a cone
-///   or a cylinder across a band.
-///
-/// What a fit must then show (its profile circle, its arcs: [`fit_checked`]) needs the surface, so is checked on it.
+/// kind left out is too few to tell (Rejected::TooFew), never refuted. A plane always; a curved kind:
+/// - on a region of CURVED_SEED facets or more (fewer: too few for a curved kind);
+/// - on a patch of joined facets, a sphere or a torus with inner_corners(kind) vertices inside it;
+/// - on exploring's smallest cloud, never a torus: too few points for its seven parameters to tell it from a cone or
+///   a cylinder across a band;
+/// - on a patch or a cloud, what any fit of it must show, as far as the facets alone tell (the checks on the fit,
+///   [`fit_checked`], ask the rest): its profile circle through PROFILE_POINTS distinct points (profile_seen) needs
+///   as many distinct vertices (a sphere's or a torus's one more; a cone's profile, read at a height, needs none), and
+///   its largest arc seen on ARC_SEGMENTS flat pieces (arcs_seen) as many pieces.
 fn enough_data(from: Kind, tris: &[usize], shown: Shown, mesh: &Mesh, watch: &Watch) -> Vec<Kind> {
     if shown == Shown::Region && tris.len() < CURVED_SEED {
         return vec![Kind::Plane];
     }
     let start = KINDS.iter().position(|&k| k == from).unwrap_or(0);
-    KINDS.get(start..).unwrap_or(&KINDS).iter().copied().filter(|&k| enough_for(k, tris, shown, mesh, watch)).collect()
+    let kinds = KINDS.get(start..).unwrap_or(&KINDS);
+    let seen = shows(kinds, tris, shown, mesh, watch);
+    kinds.iter().copied().filter(|&k| allows(k, &seen, tris, shown)).collect()
 }
 
-/// Whether facets `tris` show enough of `kind` to fit it at all ([`enough_data`]'s rules, for one kind).
+/// Whether facets `tris` show enough of `kind` to fit it at all ([`enough_data`], for one kind).
 fn enough_for(kind: Kind, tris: &[usize], shown: Shown, mesh: &Mesh, watch: &Watch) -> bool {
-    match shown {
-        Shown::Region => kind == Kind::Plane || tris.len() >= CURVED_SEED,
-        Shown::Patch => mesh.shared_corners(tris, inner_corners(kind), watch),
-        Shown::Cloud => true,
-        Shown::SmallestCloud => kind != Kind::Torus,
+    allows(kind, &shows(&[kind], tris, shown, mesh, watch), tris, shown)
+}
+
+/// What a set of facets shows, counted only as far as [`enough_data`]'s rules for some kinds ask: its vertices
+/// inside (each a corner of 3 or more of its facets: a patch's), its distinct vertices and its flat pieces.
+struct Shows {
+    inner: usize,
+    corners: usize,
+    pieces: usize,
+}
+
+/// What `tris` shows of `kinds` ([`Shows`]).
+fn shows(kinds: &[Kind], tris: &[usize], shown: Shown, mesh: &Mesh, watch: &Watch) -> Shows {
+    let curved = shown != Shown::Region && kinds.iter().any(|k| k.curved());
+    let inner_need = if shown == Shown::Patch { kinds.iter().map(|&k| inner_corners(k)).max().unwrap_or(0) } else { 0 };
+    let inner = (1..=inner_need).rev().find(|&n| mesh.shared_corners(tris, n, watch)).unwrap_or(0);
+    let corners_need = kinds.iter().map(|&k| profile_vertices(k)).max().unwrap_or(0);
+    let corners = if curved { distinct_corners(tris, corners_need, mesh, watch) } else { 0 };
+    let pieces = if curved { flat_pieces(tris, mesh, watch).len() } else { 0 };
+    Shows { inner, corners, pieces }
+}
+
+/// Whether `seen` (of `tris`, as `shown`) is enough of `kind` ([`enough_data`]'s rules).
+fn allows(kind: Kind, seen: &Shows, tris: &[usize], shown: Shown) -> bool {
+    if !kind.curved() {
+        return true;
     }
+    match shown {
+        Shown::Region => tris.len() >= CURVED_SEED,
+        Shown::SmallestCloud if kind == Kind::Torus => false,
+        _ => (shown != Shown::Patch || seen.inner >= inner_corners(kind)) && seen.corners >= profile_vertices(kind) && seen.pieces >= ARC_SEGMENTS,
+    }
+}
+
+/// The distinct vertices a fit of `kind` needs for profile_seen to see its profile circle: as many as the points it
+/// asks (a vertex is one point of the profile, or none). A cone's is read at a height of its own, none asked.
+fn profile_vertices(kind: Kind) -> usize {
+    match kind {
+        Kind::Cylinder => PROFILE_POINTS,
+        Kind::Sphere | Kind::Torus => PROFILE_POINTS + 1,
+        Kind::Plane | Kind::Cone => 0,
+    }
+}
+
+/// The distinct corners of `tris` (by their bits), counted up to `most`.
+fn distinct_corners(tris: &[usize], most: usize, mesh: &Mesh, watch: &Watch) -> usize {
+    let mut seen: HashSet<[u64; 3]> = HashSet::new();
+    for &t in watch.watched(tris) {
+        if t >= mesh.count {
+            continue;
+        }
+        for k in 0..3 {
+            seen.insert(exact_key(mesh.corner(t, k)));
+            if seen.len() >= most {
+                return seen.len();
+            }
+        }
+    }
+    seen.len()
 }
 
 /// `kind` fitted on `tris` (fit::fit_region_as), none where the patch shows too little of it ([`enough_data`]) or its
