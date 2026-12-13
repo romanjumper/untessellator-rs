@@ -1,9 +1,11 @@
-private set (medium): 81 parts in 85 s (0 not annotated: their STEP is a mesh or has no faces): 38416 faces found whole of 39906 (96.3%), 16 parts painted face for face, mean clean 96.4%, typed 96.8%, 6 errors
+private set (medium): 81 parts in 77 s (0 not annotated: their STEP is a mesh or has no faces): 38438 faces found whole of 39914 (96.3%), 16 parts painted face for face, mean clean 95.0%, typed 95.4%, 4 errors
 
-to review (59):
+to review (61):
   00000759_006     clean  14.8%  whole  22/27  groups 156  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000103_000     clean  24.2%  whole  12/13  groups 139  doubtful 0.521%  wrong 0.000%  no surface 0.000%
   00001112_000     clean  55.2%  whole  24/41  groups  58  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000322_017     clean  99.9%  whole 106/120 groups 135  doubtful 35.342%  wrong 0.000%  no surface 0.000%
+  00000553_004     clean  75.0%  whole 102/103 groups 550  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00001150_005     clean  86.8%  whole 110/118 groups 117  doubtful 0.000%  wrong 11.718%  no surface 0.000%
   00000592_005     clean  89.2%  whole 435/459 groups 449  doubtful 0.243%  wrong 4.767%  no surface 0.000%
   00001148_003     clean  85.9%  whole 202/235 groups 213  doubtful 0.304%  wrong 0.000%  no surface 0.000%
@@ -11,6 +13,7 @@ to review (59):
   00000224_002     clean  86.6%  whole  48/52  groups 400  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000136_001     clean  88.4%  whole  18/26  groups 186  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000238_001     clean  89.2%  whole  33/38  groups 161  doubtful 0.014%  wrong 0.000%  no surface 0.000%
+  00001066_000     clean  90.8%  whole 174/179 groups 178  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000457_005     clean  91.0%  whole 14237/14825 groups 15402  doubtful 0.004%  wrong 0.000%  no surface 0.000%
   00000115_007     clean  97.3%  whole 165/187 groups 294  doubtful 6.012%  wrong 0.000%  no surface 0.000%
   00000529_001     clean  91.4%  whole 13655/13977 groups 14270  doubtful 0.000%  wrong 0.000%  no surface 0.000%
@@ -22,7 +25,6 @@ to review (59):
   00000608_000     clean  98.8%  whole  17/18  groups  21  doubtful 0.000%  wrong 1.186%  no surface 0.000%
   00000485_002     clean  97.6%  whole  45/47  groups 105  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000682_000     clean  97.9%  whole  34/37  groups 234  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000169_000     clean  98.5%  whole 266/287 groups 285  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00001145_000     clean  98.6%  whole 167/193 groups 195  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00001101_005     clean  99.1%  whole  69/71  groups  99  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000332_000     clean  99.2%  whole   6/9   groups   7  doubtful 0.000%  wrong 0.000%  no surface 0.000%
@@ -61,11 +63,9 @@ to review (59):
   00000490_007     clean 100.0%  whole  36/36  groups  36  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000744_002     clean 100.0%  whole 131/131 groups 131  doubtful 0.000%  wrong 0.000%  no surface 0.000%
 
-6 part(s) over a limit, written as empty rows (0%):
-  00000103_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 34272 triangles has (tests/common/timing.rs)
+4 part(s) over a limit, written as empty rows (0%):
+  00000169_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 77944 triangles has (tests/common/timing.rs)
   00000170_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 38148 triangles has (tests/common/timing.rs)
-  00000553_004: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 59332 triangles has (tests/common/timing.rs)
   00000985_008: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 40784 triangles has (tests/common/timing.rs)
   00001028_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 72576 triangles has (tests/common/timing.rs)
-  00001066_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 85912 triangles has (tests/common/timing.rs)
 wrote ci/private-baseline.tsv
