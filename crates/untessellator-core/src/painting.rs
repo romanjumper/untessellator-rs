@@ -287,7 +287,7 @@ fn painted_on(
     let mut game = Game::playing(mesh, sketched.axes, bar.clone(), face_tol);
     watch.record_coarse(|| Event::FillBegun);
     for (v, seed) in watch.watched(regions.into_iter().zip(&seeds)) {
-        game.fill.add(v, seed, seed.len(), None, mesh, bar, watch);
+        game.fill.add(v, seed, seed.len(), mesh, bar, watch);
     }
     drop(seeds);
     work += game.play(mesh, &order, budget - work as f64, passes, watch);
@@ -817,11 +817,9 @@ impl Fill {
     }
 
     /// Region `v` joins the fill from `seed`: the facets of it no region has yet are its, the facets beside them on the
-    /// border. Its cloud `cloud` (exploring's, grown over the facets it explored: the fill taking them again offers it
-    /// only those it does not hold), else one built on its facets. Returns its number.
-    #[allow(clippy::too_many_arguments)] // reason: the region, its seed, its fit's size and cloud, the mesh, the walls, the watch
-    fn add(&mut self, v: Region, seed: &[usize], fitted_on: usize, cloud: Option<Cloud>, mesh: &Mesh, bar: &Barriers, watch: &Watch) -> usize {
-        let i = self.add_still(v, seed, fitted_on, cloud, mesh, watch);
+    /// border; its cloud built on its facets. Returns its number.
+    fn add(&mut self, v: Region, seed: &[usize], fitted_on: usize, mesh: &Mesh, bar: &Barriers, watch: &Watch) -> usize {
+        let i = self.add_still(v, seed, fitted_on, None, mesh, watch);
         // in the order they were taken
         let mine = self.members.get(i).cloned().unwrap_or_default();
         for &t in watch.watched(&mine) {
@@ -830,7 +828,8 @@ impl Fill {
         i
     }
 
-    /// [`Fill::add`] without its border: the region is not grown by the fill (none of the facets beside it queued).
+    /// [`Fill::add`] without its border: the region is not grown by the fill (none of the facets beside it queued). Its
+    /// cloud `cloud` (exploring's, grown over the facets it explored), else one built on its facets.
     fn add_still(&mut self, v: Region, seed: &[usize], fitted_on: usize, cloud: Option<Cloud>, mesh: &Mesh, watch: &Watch) -> usize {
         let i = self.regions.len();
         self.regions.push(v);
@@ -1246,12 +1245,10 @@ impl Game {
         }
     }
 
-    /// A region seeded at facet `t` (one no region has), its kind found by exploring ([`explore`]): the region grown
-    /// from it, on its facets' normals, with no surface yet; at each size every kind fitted on it, alive while it holds
-    /// all of it; at the last size any kind is alive, the simplest of those. Then (the rewind: the exploring took
-    /// nothing) the region on the surface fitted on the facets it was picked on, its tolerance a little over their
-    /// farthest corner (at most SHORT_REACH x the mesh's), and the fill starts again from `t` alone, knowing its
-    /// surface. Returns its number, None when `t` is taken.
+    /// A region seeded at facet `t` (one no region has), found by exploring ([`explore_cloud`]): the facets explored
+    /// and the cloud grown over them, on the surface exploring picked, its tolerance a little over their farthest corner
+    /// (at most SHORT_REACH x the mesh's). Exploring is its growth: the fill does not grow it (Fill::add_still), the
+    /// claims and merges change it after. Returns its number, None when `t` is taken.
     fn seed(&mut self, mesh: &Mesh, t: usize, watch: &Watch) -> Option<usize> {
         if self.fill.owner.get(t) != Some(&usize::MAX) || mesh.degenerate.get(t) != Some(&false) {
             return None;
@@ -1261,13 +1258,8 @@ impl Game {
         self.explored = seed.len();
         let far = watch.watched(&seed).map(|&u| corner_dist(u, mesh, &surface)).fold(0.0, f64::max);
         let start = (WIDEN_MARGIN * far).clamp(tol, SHORT_REACH * tol);
-        // the surface as explored, not grown nor fitted again before the fill (grown over all it held, past any
-        // crease, and fitted again there, a cone would bend onto the cylinder beside it): the fill refits it on the
-        // facets it takes
-        let own = start;
-        let v = Region { surface, support: Vec::new(), tol: own, kept: false, cloud: Vec::new() };
-        // the region is the facets explored, with the cloud exploring grew over them: exploring takes the place of
-        // the regrow from `t` and of the fill over them (neither run again)
+        // the surface as explored, not fitted again: refitted as claims and merges change its facets
+        let v = Region { surface, support: Vec::new(), tol: start, kept: false, cloud: Vec::new() };
         Some(self.fill.add_still(v, &seed, seed.len(), Some(cloud).filter(|c| !c.facets.is_empty()), mesh, watch))
     }
 
@@ -1515,7 +1507,7 @@ impl Game {
                     watch.note(|| {
                         let Some(v) = self.fill.regions.get(i) else { return String::new() };
                         format!(
-                            "  explored from facet {t}: typed {} on {explored} facets, its tolerance {:.2}x the mesh's; the fill starts again from the facet alone",
+                            "  explored from facet {t}: typed {} on {explored} facets, its tolerance {:.2}x the mesh's: the region",
                             v.surface.kind().name(),
                             v.tol / mesh.exact().max(f64::MIN_POSITIVE)
                         )
@@ -1525,7 +1517,7 @@ impl Game {
                 let tol = mesh.exact();
                 let surface = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
                 let v = Region { surface, support: Vec::new(), tol, kept: false, cloud: Vec::new() };
-                self.fill.add(v, &[t], 1, None, mesh, &self.bar, watch);
+                self.fill.add(v, &[t], 1, mesh, &self.bar, watch);
             }
             self.run(mesh, charge, watch);
         }
@@ -2059,7 +2051,7 @@ fn explore(t: usize, mesh: &Mesh, owner: &[usize], axes: &[Axis], bar: &Barriers
 }
 
 /// [`explore`], with the largest of its clouds (EXPLORE_CLOUDS) as it stood at the result picked, grown with the
-/// region: a region seeded with the result starts with it (Fill::add), not grown again over the facets explored. Empty
+/// region: a region seeded with the result starts with it (Fill::add_still), not built again on the facets. Empty
 /// when the pick is not a result of exploring's (a plane on fewer facets).
 fn explore_cloud(
     t: usize,
