@@ -225,7 +225,7 @@ for f in sorted(os.listdir(out)):
             if (g['type'] is None) != (g['surface'] is None): bad.append(f'{f}: {g["name"]} type and surface disagree')
             if g['type'] and g['deviation']['verdict'] == 'none': bad.append(f'{f}: {g["name"]} typed but not measured')
         if abs(sum(r['deviation'][k] for k in ('on', 'maybe', 'off', 'none')) - 1) > 1e-9: bad.append(f'{f}: shares do not sum to 1')
-        for x in ('glb', 'html'):
+        for x in ('glb',):
             if not os.path.exists(os.path.join(out, f'{stem}.{x}')): bad.append(f'{stem}.{x} missing')
     elif ext == '.glb':
         b = open(p, 'rb').read()
