@@ -23,19 +23,14 @@ pub struct Fit {
     pub axis_cost: f64,
     /// A start for refinement only, never a result itself.
     pub start_only: bool,
-    /// residual / the region's extent (set by fit_region_as).
-    pub rel_residual: f64,
 }
 
 impl Fit {
     fn new(surface: Surface, residual: f64) -> Fit {
-        Fit { surface, residual, score: f64::INFINITY, axis_cost: f64::INFINITY, start_only: false, rel_residual: f64::INFINITY }
+        Fit { surface, residual, score: f64::INFINITY, axis_cost: f64::INFINITY, start_only: false }
     }
     fn start(surface: Surface) -> Fit {
         Fit { start_only: true, ..Fit::new(surface, f64::INFINITY) }
-    }
-    pub fn kind(&self) -> Kind {
-        self.surface.kind()
     }
 }
 
@@ -1589,7 +1584,7 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Resul
     }
     // none: the equations singular or no start found (the points too few or spread too little for the kind)
     .ok_or(Rejected::TooFew)?;
-    Ok(Fit { rel_residual: fit.residual / ext, ..fit })
+    Ok(fit)
 }
 
 /// The fits already made on a mesh, by type and facets (in order): painting fits the same facets again and again (a

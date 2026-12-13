@@ -17,7 +17,7 @@ fn fitted(kind: Kind, positions: Vec<f64>) -> (Surface, Mesh) {
     let mesh = Mesh::new(positions).unwrap();
     let all: Vec<usize> = (0..mesh.count).collect();
     let fit = fit_region_as(kind, &all, &mesh, &untessellator::watch::Watch::none()).expect("a fit");
-    assert!(fit.rel_residual < 1e-6, "{kind:?} residual {}", fit.rel_residual);
+    assert!(fit.residual < 1e-7 * mesh.diagonal, "{kind:?} residual {}", fit.residual);
     (fit.surface, mesh)
 }
 

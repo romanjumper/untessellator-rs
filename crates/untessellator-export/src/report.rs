@@ -185,30 +185,6 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
             if i + 1 < painted.groups.len() { "," } else { "" }
         );
     }
-    // the fillet guide: each run of rounds as its spine (guide.rs)
-    s.push_str("  ],\n  \"spines\": [\n");
-    let spines = untessellator_core::guide::fillet_spines(mesh, &painted.groups, &painted.owner, &untessellator_core::watch::Watch::none());
-    let line = |pts: &[[f64; 3]]| joined(pts.iter().map(|&p| Num3(p)), ",");
-    for (i, sp) in spines.iter().enumerate() {
-        let members = joined(sp.groups.iter().map(|&g| painted.groups[g].id), ",");
-        let raw = joined(sp.raw.iter().map(|r| format!("[{}]", line(r))), ",");
-        let _ = writeln!(
-            s,
-            "    {{\"turned\":{},\"radius\":{},\"closed\":{},\"groups\":[{}],\"radiusSpread\":{},\"maxGap\":{},\"maxKinkDeg\":{},\"maxMove\":{},\"tolerance\":{},\"points\":[{}],\"raw\":[{}]}}{}",
-            sp.turned,
-            num(sp.radius),
-            sp.closed,
-            members,
-            num(sp.radius_spread),
-            num(sp.max_gap),
-            num(sp.max_kink.to_degrees()),
-            num(sp.max_move),
-            num(mesh.exact()),
-            line(&sp.points),
-            raw,
-            if i + 1 < spines.len() { "," } else { "" }
-        );
-    }
     s.push_str("  ]\n}\n");
     s
 }

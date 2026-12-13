@@ -46,7 +46,7 @@ This writes two files to `out/` (the web page, `web/`, shows a part painted):
 | File | What it holds |
 |---|---|
 | `SampleBracket.glb` | The part as glTF binary, one coloured node per face group, named by type and number from 1 (`Cylinder 3`). Its `extras` hold the group id (from 0, as in the JSON) and type, and each corner carries `_LEVEL`, its deviation level. Any glTF viewer opens it. |
-| `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`), memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle) and the fillet guide's spines (`spines`). |
+| `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`) and memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle). |
 
 Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`,
 `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
@@ -210,7 +210,6 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `pipeline.rs`: the flow from a mesh to its measured painting, every step in order (`untessellate`): the tolerances, the tolerance game, the solid check, the regions (the painter's stages, numbered on in `painting.rs`), the painting, the measurement; each step told to the watch with what it did, timed by the caller's clock (`Watch::with_clock`) | (not in the studio) |
 | `plane_detection.rs` (**PD**): the planes among a region's facets, found by the facets alone (the regions' stage 4.1), with the likeness of two facets side by side it reads by; `plane_examples.rs` its test patches | (not in the studio) |
 | `painting.rs`: the painter: the regions, and the painting made of them (`Group`, `Painted`) | (not in the studio) |
-| `guide.rs`: the fillet guide, each round's spine | (not in the studio) |
 | `watch.rs`: stopping, progress and the memory ledger | (not in the studio) |
 | `report.rs` (untessellator-export): the GLB and the JSON report | `studio/` (the viewer) |
 | `validate.rs`: bugs and warnings besides deviation (`untessellator-validate`) | (not in the studio) |

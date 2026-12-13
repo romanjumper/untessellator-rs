@@ -13,7 +13,6 @@ pub struct Edge {
 
 pub struct Curvature {
     pub k1: Vec<f64>,
-    pub k2: Vec<f64>,
     pub valid: Vec<bool>,
 }
 
@@ -63,7 +62,7 @@ impl Mesh {
             return Err(format!("{} coordinates are not whole facets (nine each)", positions.len()).into());
         }
         let count = positions.len() / 9;
-        let per_facet = 9 * size_of::<f64>() + 2 * size_of::<V3>() + 3 * size_of::<f64>() + 2 * size_of::<bool>() + size_of::<Vec<Edge>>();
+        let per_facet = 9 * size_of::<f64>() + 2 * size_of::<V3>() + 2 * size_of::<f64>() + 2 * size_of::<bool>() + size_of::<Vec<Edge>>();
         // its tables, in the ledger before they are made (the neighbours' lists are charged as they fill)
         let mut held = watch.charge("the mesh");
         if held.set(count.saturating_mul(per_facet)) {
@@ -103,7 +102,7 @@ impl Mesh {
             areas,
             degenerate,
             adjacency: Vec::new(),
-            curvature: Curvature { k1: vec![], k2: vec![], valid: vec![] },
+            curvature: Curvature { k1: vec![], valid: vec![] },
             diagonal,
             median_size,
             step_angle: 0.0,
@@ -402,11 +401,10 @@ fn facet_curvature(mesh: &Mesh, watch: &Watch) -> Curvature {
         .collect();
 
     let mut k1 = vec![0.0; n];
-    let mut k2 = vec![0.0; n];
     let mut valid = vec![false; n];
     // stopped: vn may be short
     if watch.stopped() {
-        return Curvature { k1, k2, valid };
+        return Curvature { k1, valid };
     }
     for t in watch.indices(n) {
         if mesh.degenerate[t] {
@@ -453,14 +451,9 @@ fn facet_curvature(mesh: &Mesh, watch: &Watch) -> Curvature {
         if !e1.is_finite() || !e2.is_finite() {
             continue;
         }
-        if e1.abs() >= e2.abs() {
-            k1[t] = e1;
-            k2[t] = e2;
-        } else {
-            k1[t] = e2;
-            k2[t] = e1;
-        }
+        // the principal curvature of the larger magnitude
+        k1[t] = if e1.abs() >= e2.abs() { e1 } else { e2 };
         valid[t] = true;
     }
-    Curvature { k1, k2, valid }
+    Curvature { k1, valid }
 }

@@ -1726,7 +1726,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
             return f64::NEG_INFINITY;
         }
         if curve.as_ref().is_none_or(|c| c.0 != f) {
-            *curve = Some((f, curve_near(f, mesh, inside, &track.prior(f), tol, false, watch)));
+            *curve = Some((f, curve_near(f, mesh, inside, &track.prior(f), tol, watch)));
         }
         curve.as_ref().map_or(f64::INFINITY, |c| h.over(&c.1, tol))
     };
@@ -2125,9 +2125,6 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
 /// The edge two facets share, cut across (EXPLORING): each facet a chord, its height off the edge, the two meeting at
 /// the edge's bend.
 struct Hinge {
-    /// The edge's two ends.
-    a: V3,
-    b: V3,
     /// Across the edge, in the two facets' mean plane (unit).
     across: V3,
     /// The bend (radians), signed: positive convex (the second facet falls away behind the first's plane), negative
@@ -2208,7 +2205,7 @@ fn hinge(f: usize, u: usize, angle: f64, mesh: &Mesh) -> Option<Hinge> {
         return None;
     }
     let side = if dot(mesh.normals[f], sub(mesh.centroids[u], mesh.centroids[f])) > 0.0 { -1.0 } else { 1.0 };
-    Some(Hinge { a, b, across: normalize(cross(e, normalize(mean))), bend: side * angle.max(0.0).to_radians(), near, far })
+    Some(Hinge { across: normalize(cross(e, normalize(mean))), bend: side * angle.max(0.0).to_radians(), near, far })
 }
 
 /// The facets a region holds, as `curve_near` reads them: a set, or a set with facets taken on trial beside it.
@@ -2253,7 +2250,7 @@ impl Track {
     /// read, the one carried to `from` its start.
     fn join(&mut self, u: usize, from: Option<usize>, inside: &impl Holds, mesh: &Mesh, tol: f64, watch: &Watch) {
         let start = from.map_or([[0.0; 3]; 3], |f| self.prior(f));
-        let c = curve_near(u, mesh, inside, &start, tol, false, watch);
+        let c = curve_near(u, mesh, inside, &start, tol, watch);
         self.at.insert(u, c.tensor());
     }
 
@@ -2266,30 +2263,14 @@ impl Track {
 /// The most facets of a region read for its curvature at one facet (`curve_near`).
 const CURVE_WINDOW: usize = 24;
 
-/// One hinge a region's curve is read from ([`CurveAt`]).
-#[derive(Clone, Debug)]
-pub struct CurveSample {
-    /// The two facets.
-    pub facets: [usize; 2],
-    /// The edge's two ends.
-    pub edge: [V3; 2],
-    /// Across the edge, in the two facets' mean plane (unit).
-    pub across: V3,
-    /// The bend (radians), signed: positive convex.
-    pub bend: f64,
-    /// The curvature of the circle through the cut's three points (signed as the bend).
-    pub curvature: f64,
-}
-
 /// A region's curve at one facet as exploring reads it (EXPLORING): in the facet's plane, a frame and the curvature
 /// form (k11, sqrt 2 k12, k22) in it, the curvature towards unit direction (x, y) being k11 x² + 2 k12 x y + k22 y²;
-/// the facets it was read from and (when kept) the hinges between them that bend.
+/// the facets it was read from.
 #[derive(Clone, Debug)]
 pub struct CurveAt {
     pub frame: [V3; 2],
     pub form: V3,
     pub window: Vec<usize>,
-    pub samples: Vec<CurveSample>,
 }
 
 impl CurveAt {
@@ -2322,9 +2303,8 @@ impl CurveAt {
 /// The region's curvature at facet `f` (EXPLORING), from its facets (`inside`) within two edges of it (at most
 /// CURVE_WINDOW), across no crease (BEND_MAX). Each hinge between them not flat gives the curvature across it, towards its `across`; the form is
 /// the one nearest the curve carried to `f` (`prior`, [`Track`]) that shows them all, so the directions no hinge
-/// near shows curve as the walk carried it, and with no hinge near the form is the carried one (none for a plane). The hinges
-/// kept in the answer only when `keep`.
-fn curve_near(f: usize, mesh: &Mesh, inside: &impl Holds, prior: &Tensor, tol: f64, keep: bool, watch: &Watch) -> CurveAt {
+/// near shows curve as the walk carried it, and with no hinge near the form is the carried one (none for a plane).
+fn curve_near(f: usize, mesh: &Mesh, inside: &impl Holds, prior: &Tensor, tol: f64, watch: &Watch) -> CurveAt {
     let n = mesh.normals[f];
     let pick = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
     let e1 = normalize(cross(n, pick));
@@ -2347,7 +2327,6 @@ fn curve_near(f: usize, mesh: &Mesh, inside: &impl Holds, prior: &Tensor, tol: f
     let mut a = [[0.0; 3]; 3];
     let mut b = [0.0; 3];
     let mut rows = 0usize;
-    let mut samples = Vec::new();
     for &g in watch.watched(&window) {
         for e in &mesh.adjacency[g] {
             let v = e.neighbor;
@@ -2372,9 +2351,6 @@ fn curve_near(f: usize, mesh: &Mesh, inside: &impl Holds, prior: &Tensor, tol: f
                 b[i] += row[i] * k;
             }
             rows += 1;
-            if keep {
-                samples.push(CurveSample { facets: [g, v], edge: [h.a, h.b], across: h.across, bend: h.bend, curvature: k });
-            }
         }
     }
     // the region's tensor in the frame: what the directions no hinge near shows are drawn to
@@ -2390,7 +2366,7 @@ fn curve_near(f: usize, mesh: &Mesh, inside: &impl Holds, prior: &Tensor, tol: f
         }
         solve3(a, b).unwrap_or(whole)
     };
-    CurveAt { frame, form, window, samples }
+    CurveAt { frame, form, window }
 }
 
 /// The most facets a trial step looks ahead over (`curve_prospect`).
@@ -2441,13 +2417,13 @@ fn trial(
 ) -> Option<Prospect> {
     let h = hinge(f, u, angle, mesh)?;
     let flat = h.flat(tol);
-    let here = curve_near(f, mesh, inside, prior, tol, false, watch);
+    let here = curve_near(f, mesh, inside, prior, tol, watch);
     let (off, over) = if flat { (0.0, 0.0) } else { (h.off(&here), h.over(&here, tol)) };
     let mut extra: HashSet<usize> = HashSet::from([u]);
     // the current facets: with `u` taken, every bending edge near the region's facet beside it against the one curve
     // read there (its window holds `u` and the region's facets behind it; `u`'s own may hold its edge alone, which any
     // curve shows)
-    let curve = curve_near(f, mesh, &WithTrial { region: inside, trial: &extra }, prior, tol, false, watch);
+    let curve = curve_near(f, mesh, &WithTrial { region: inside, trial: &extra }, prior, tol, watch);
     let mut misfit: f64 = 0.0;
     for &g in watch.watched(&curve.window) {
         for e in &mesh.adjacency[g] {
@@ -2475,7 +2451,7 @@ fn trial(
             }
             let Some(x) = hinge(g, v, e.angle, mesh) else { continue };
             if !x.flat(tol) {
-                let c = here.get_or_insert_with(|| curve_near(g, mesh, &WithTrial { region: inside, trial: &extra }, prior, tol, false, watch));
+                let c = here.get_or_insert_with(|| curve_near(g, mesh, &WithTrial { region: inside, trial: &extra }, prior, tol, watch));
                 if x.over(c, tol) > 0.0 {
                     continue;
                 }

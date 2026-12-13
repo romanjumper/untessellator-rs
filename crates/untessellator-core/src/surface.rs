@@ -12,7 +12,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus];
     /// Simplest first: the order the classifier prefers (paintCore.ORDER_RANK).
     pub fn rank(self) -> usize {
         self as usize

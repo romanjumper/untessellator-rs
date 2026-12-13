@@ -27,7 +27,6 @@ pub mod brep;
 pub mod cloud;
 pub mod fit;
 pub mod geom;
-pub mod guide;
 pub mod measurements;
 pub mod mesh;
 pub mod painting;
