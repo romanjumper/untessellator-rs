@@ -340,7 +340,7 @@ fn regions_against_the_baseline() {
     let mean = |k: &str| 100.0 * sum(k) / ok.len().max(1) as f64;
     println!(
         "\n{} parts in {:.0} s, {} annotated: {} of {} faces recalled ({:.1}%), area recalled {:.1}%, partitioned {:.1}% \
-         (means over parts), noise {}, {:.1} s CPU",
+         (means over parts), {:.1} s CPU",
         results.len(),
         started.elapsed().as_secs_f64(),
         ok.len(),
@@ -349,7 +349,6 @@ fn regions_against_the_baseline() {
         100.0 * sum("recalled") / sum("faces").max(1.0),
         mean("recalled_area"),
         mean("partition"),
-        sum("noise"),
         times.values().sum::<f64>()
     );
     for (_, name) in KINDS {

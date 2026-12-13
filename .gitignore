@@ -9,3 +9,5 @@ ci/scaffold/timing.tsv
 ci/scaffold/extended-timing.tsv
 ci/scaffold/gallery-timing.tsv
 ci/region/gallery-timing.tsv
+# a code-navigation tool's cache and memories, each machine's own
+.serena/
