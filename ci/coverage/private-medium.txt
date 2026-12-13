@@ -1,8 +1,7 @@
-private set (medium): 81 parts in 82 s (0 not annotated: their STEP is a mesh or has no faces): 38297 faces found whole of 39788 (96.3%), 16 parts painted face for face, mean clean 95.3%, typed 95.7%, 6 errors
+private set (medium): 81 parts in 85 s (0 not annotated: their STEP is a mesh or has no faces): 38416 faces found whole of 39906 (96.3%), 16 parts painted face for face, mean clean 96.4%, typed 96.8%, 6 errors
 
 to review (59):
   00000759_006     clean  14.8%  whole  22/27  groups 156  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00000103_000     clean  24.2%  whole  12/13  groups 139  doubtful 0.521%  wrong 0.000%  no surface 0.000%
   00001112_000     clean  55.2%  whole  24/41  groups  58  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000322_017     clean  99.9%  whole 106/120 groups 135  doubtful 35.342%  wrong 0.000%  no surface 0.000%
   00001150_005     clean  86.8%  whole 110/118 groups 117  doubtful 0.000%  wrong 11.718%  no surface 0.000%
@@ -60,11 +59,12 @@ to review (59):
   00000211_000     clean 100.0%  whole 101/101 groups 104  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000589_002     clean 100.0%  whole 118/118 groups 121  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000490_007     clean 100.0%  whole  36/36  groups  36  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000744_002     clean 100.0%  whole 131/131 groups 131  doubtful 0.000%  wrong 0.000%  no surface 0.000%
 
 6 part(s) over a limit, written as empty rows (0%):
+  00000103_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 34272 triangles has (tests/common/timing.rs)
   00000170_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 38148 triangles has (tests/common/timing.rs)
   00000553_004: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 59332 triangles has (tests/common/timing.rs)
-  00000744_002: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 95370 triangles has (tests/common/timing.rs)
   00000985_008: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 40784 triangles has (tests/common/timing.rs)
   00001028_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 72576 triangles has (tests/common/timing.rs)
   00001066_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 85912 triangles has (tests/common/timing.rs)

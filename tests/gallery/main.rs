@@ -649,7 +649,8 @@ fn run_set(set: &Set) {
     // other rows are kept
     let base = if updating { BTreeMap::new() } else { read_baseline(&set.baseline()) };
     let old = if updating && groups::subset() { read_baseline(&set.baseline()) } else { BTreeMap::new() };
-    let tolerances = hints::recorded_tolerances(&set.baseline());
+    // every part plays the tolerance game (painting::calibrate) as when its row was written, never its recorded
+    // tolerance: a part painted at the recorded one comes out unlike the game's on some parts
     // shortest first, so a problem shows up early; each part's regressions are printed when it is done
     timing::shortest_first(&mut parts, &recorded);
     let workers = std::env::var("GALLERY_JOBS")
@@ -679,7 +680,7 @@ fn run_set(set: &Set) {
                         *n += t;
                     }
                     let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-                    let (r, seconds) = timing::on_one_thread(|| run_part(&dir.join(name), &hints, tolerances.get(name.as_str()).copied()));
+                    let (r, seconds) = timing::on_one_thread(|| run_part(&dir.join(name), &hints, None));
                     drop(watchdog);
                     *painting.0.lock().unwrap() -= t;
                     painting.1.notify_all();

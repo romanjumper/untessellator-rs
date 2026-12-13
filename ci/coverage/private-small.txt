@@ -1,4 +1,4 @@
-private set (small): 489 parts in 48 s (1 not annotated: their STEP is a mesh or has no faces): 38505 faces found whole of 39638 (97.1%), 345 parts painted face for face, mean clean 98.8%, typed 99.2%, 3 errors
+private set (small): 489 parts in 43 s (1 not annotated: their STEP is a mesh or has no faces): 38497 faces found whole of 39630 (97.1%), 344 parts painted face for face, mean clean 98.8%, typed 99.2%, 4 errors
 
 to review (141):
   00001003_005     clean  50.5%  whole  40/48  groups  56  doubtful 0.000%  wrong 0.000%  no surface 0.000%
@@ -143,8 +143,9 @@ to review (141):
   00000121_000     clean 100.0%  whole  58/58  groups  58  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000032_012     clean 100.0%  whole  49/49  groups  49  doubtful 0.000%  wrong 0.000%  no surface 0.000%
 
-3 part(s) over a limit, written as empty rows (0%):
+4 part(s) over a limit, written as empty rows (0%):
   00000031_011: over its CPU budget: 10.0 s of CPU, past the 10 s a part of 19872 triangles has (tests/common/timing.rs)
+  00000293_006: over its CPU budget: 10.0 s of CPU, past the 10 s a part of 18144 triangles has (tests/common/timing.rs)
   00000410_000: over its CPU budget: 10.0 s of CPU, past the 10 s a part of 14364 triangles has (tests/common/timing.rs)
   00001019_000: over its CPU budget: 10.0 s of CPU, past the 10 s a part of 16884 triangles has (tests/common/timing.rs)
 wrote ci/private-baseline.tsv
