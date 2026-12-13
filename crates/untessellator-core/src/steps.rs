@@ -28,8 +28,6 @@ use std::sync::{Mutex, PoisonError};
 pub enum Refused {
     /// Another region has it (that region).
     Taken(usize),
-    /// A wall between the two (a crease, a sketch's outline).
-    Wall,
     /// Degenerate: no area.
     Degenerate,
     /// The edge between the two bends more than exploring crosses (degrees).
@@ -66,10 +64,8 @@ pub enum CloudChange {
 /// One decision of the painting. Facets and regions by their numbers in the whole mesh and in the game's fill.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// A step of the flow begun (`begun`) or ended: its number ("4.5") and name.
+    /// A step of the flow begun (`begun`) or ended: its number ("4.2") and name.
     Stage { number: String, name: &'static str, begun: bool },
-    /// Facets set aside as a region of their own before the game (a face plane).
-    SetAside { kind: Kind, facets: Vec<usize> },
     /// The game's fill begun: regions numbered from 0 again.
     FillBegun,
     /// A region joined the fill, on these facets no region had.
@@ -135,7 +131,6 @@ impl Event {
         matches!(
             self,
             Event::Stage { .. }
-                | Event::SetAside { .. }
                 | Event::FillBegun
                 | Event::RegionAdded { .. }
                 | Event::Merged { .. }
@@ -155,7 +150,7 @@ impl Event {
     /// Its facet numbers, to change (by the recorder's facet map).
     fn facets_mut(&mut self) -> Vec<&mut usize> {
         match self {
-            Event::SetAside { facets, .. } | Event::RegionAdded { facets, .. } | Event::CloudSet { facets, .. } => facets.iter_mut().collect(),
+            Event::RegionAdded { facets, .. } | Event::CloudSet { facets, .. } => facets.iter_mut().collect(),
             Event::Reached { facet, from, .. }
             | Event::NotReached { facet, from, .. }
             | Event::ExploreReached { facet, from, .. }

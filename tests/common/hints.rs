@@ -125,7 +125,7 @@ pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> Result<(untessellator::p
     };
     let (_, both) = untessellator::bends::auto_tolerances(mesh, &watch).map_err(&why)?;
     let face_floor = both.map(|(_, f)| f.max(mesh.exact()));
-    let mut settings = untessellator::painting::Settings { scaffold: scaffolded(), face_floor, ..Default::default() };
+    let mut settings = untessellator::painting::Settings { face_floor, ..Default::default() };
     // a tolerance no hint set: the bends' and then the tolerance game's (painting::calibrate), or the one recorded
     // with its baseline row, the face tolerance's floor widened as much
     let untold = mesh.on_rel <= untessellator::measurements::PREFLIGHT_DEV;
@@ -147,10 +147,4 @@ pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> Result<(untessellator::p
     let regions = untessellator::painting::surfaces_set(mesh, &watch, &settings).map_err(&why)?;
     let painted = untessellator::painting::painted(mesh, &regions, &watch).map_err(&why)?;
     Ok((painted, watch.peak()))
-}
-
-/// Whether the parts are painted with the scaffold: only when `UNTESSELLATOR_SCAFFOLD` is set (as the CLI's
-/// `--scaffold`), for a run that looks at the painting with it.
-pub fn scaffolded() -> bool {
-    std::env::var_os("UNTESSELLATOR_SCAFFOLD").is_some()
 }

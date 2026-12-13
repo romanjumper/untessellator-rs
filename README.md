@@ -14,7 +14,7 @@ A Cargo workspace of four crates:
 
 | Crate | What it holds |
 |---|---|
-| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the sketch, the regions, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its features: `parallel` (default: rayon's threads) and `steps` (the painting's decisions recorded for the web page's debugger). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
+| `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the regions, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its features: `parallel` (default: rayon's threads) and `steps` (the painting's decisions recorded for the web page's debugger). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
 | `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report and GLB (`report`) and the solid as STEP AP214 (`step`). Builds for WebAssembly. |
 | `untessellator-solidcraft` (`crates/untessellator-solidcraft`) | `solidcraft-cli`: builds a STEP solid in SolidCraft and reads back its measure. |
 | `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate`, and a library re-exporting the other three (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
@@ -72,20 +72,9 @@ painting it, writing nothing.
 
 The painter, in `crates/untessellator-core/src/`:
 
-1. **The sketch** (`sketch.rs`), a first pass:
-   - **Planes.** From the largest facet down, a plane grows over the facets it holds. Small planes are kept too,
-     where their outline has an arc.
-   - **Outlines.** Each plane's outline is followed into loops, and each loop is read as lines, arcs (short tangent
-     arcs first) and circles.
-   - **Axes.** The axes those circles and arcs turn round: two curves round one line, or a whole circle.
-   - **Profiles.** For each axis, the profile of the surfaces round it, read from the mesh's rings as lines and
-     arcs. An end of the profile is tangent to the plane beyond it. An arc may run through the vertices between two
-     rings: a misplaced vertex is left out, and a single vertex is accepted where the arc is tangent at both ends.
-   - **Fillet strips.** Narrow planes between two others are read as a fillet meshed in one chord where the mesh
-     shows the curve, else as a chamfer.
-2. **The seeding** (`painting.rs`). The fillets and the profiles' surfaces are regions. Then, from the largest facet
-   down, each facet no region holds yet seeds a patch round it. Each kind is fitted to it, also about the axes near
-   it, and grown as it doubles, and the simplest kind that still holds all of it at the last size any did becomes
+1. **The planes** (`plane_detection.rs`, PD): the planes among the facets, each a region.
+2. **The seeding** (`painting.rs`). From the largest facet down, each facet no region holds yet seeds a patch round
+   it, explored along the curve its facets show. Each kind is fitted to it and grown as it doubles, and the simplest kind that still holds all of it at the last size any did becomes
    a region, its tolerance a little past the farthest corner of that patch, up to 2.5 times the mesh's.
 3. **The passes.** The regions fill until none can go on; then each region overfills, its neighbours no larger than it
    are merged whole where one fit holds both (the simplest kind that does, unless a more complex one is 1.2 times
@@ -220,9 +209,8 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `fit.rs`: the five fitters, Levenberg–Marquardt refinement with Cauchy weights, start selection, the simplest-first classifier, a cache of fits by facet set | `gaussMap.js` |
 | `grow.rs`: crease barriers, low-poly tolerances | `regionGrow.js` (`paintFrom`) |
 | `measurements.rs`: corner levels, group verdicts, facet angles and distances, outlines (perimeter, turning) | `studio/studio.js` |
-| `sketch.rs`: the first pass: scaffold face planes and their outlines, axes, the sections (profiles and the rings where they turn), scaffold loop planes, fillet strips, scaffold plane trees | (not in the studio) |
 | `pipeline.rs`: the flow from a mesh to its measured painting, every step in order (`untessellate`): the tolerances, the tolerance game, the solid check, the regions (the painter's stages, numbered on in `painting.rs`), the painting, the measurement; each step told to the watch with what it did, timed by the caller's clock (`Watch::with_clock`) | (not in the studio) |
-| `plane_detection.rs` (**PD**): the planes among a region's facets, found by the facets alone (the regions' stage 4.4), with the likeness of two facets side by side it reads by; `plane_examples.rs` its test patches | (not in the studio) |
+| `plane_detection.rs` (**PD**): the planes among a region's facets, found by the facets alone (the regions' stage 4.1), with the likeness of two facets side by side it reads by; `plane_examples.rs` its test patches | (not in the studio) |
 | `painting.rs`: the regions, the painter; `paint.rs`: the painting's types | (not in the studio) |
 | `on_surface.rs`: a pointer to `measurements.rs` | (not in the studio) |
 | `freeform.rs`: B-spline forms (extrusion, ruled, patch) as a library, used by nothing yet | (not in the studio) |
@@ -271,7 +259,7 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 - **Separate plane and curve tolerances.** One tolerance (1e-5 × the diagonal, or `--tol`) serves every kind, but
   a mesher puts a plane's vertices on it exactly (residuals of 0 to a few µm), while a curved face's lie on it only
   as well as its source allows.
-  - Estimate a plane tolerance and a curve tolerance from the mesh: the sketch's big planes' residuals, and its
+  - Estimate a plane tolerance and a curve tolerance from the mesh: the big planes' residuals, and the
     confident curved regions'. Keep each between a float floor and today's tolerance as a ceiling.
   - Use each for its kind everywhere a tolerance is used: growing, holding, the passes' merges and
     claims, and each group's verdict. Report both, and keep `--tol` and the `tol=` hints as the ceiling.

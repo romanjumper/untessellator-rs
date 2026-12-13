@@ -23,16 +23,9 @@ fn played_back(part: &str) -> std::collections::BTreeMap<&'static str, usize> {
     let recorded = steps.into_recorded();
     assert!(!recorded.truncated);
     assert_eq!(recorded.count as usize, recorded.events.len(), "{part}: every event kept in a window of all");
-    // the regions the events tell: the facets set aside, then the fill's by each facet's region at the end
+    // the regions the events tell: the fill's, by each facet's region at the end
     let owner = owners(&recorded.events, count);
     let mut told: BTreeSet<Vec<usize>> = BTreeSet::new();
-    for (_, e) in &recorded.events {
-        if let Event::SetAside { facets, .. } = e {
-            let mut f = facets.clone();
-            f.sort_unstable();
-            told.insert(f);
-        }
-    }
     let regions = owner.iter().filter(|&&o| o != usize::MAX).copied().max().map_or(0, |m| m + 1);
     let mut by: Vec<Vec<usize>> = vec![Vec::new(); regions];
     for (t, &o) in owner.iter().enumerate() {
@@ -43,22 +36,11 @@ fn played_back(part: &str) -> std::collections::BTreeMap<&'static str, usize> {
     told.extend(by.into_iter().filter(|f| !f.is_empty()));
     let painted: BTreeSet<Vec<usize>> = done.regions.iter().map(|v| v.support.clone()).collect();
     assert_eq!(told, painted, "{part}: the regions played back from the events");
-    // and their surfaces: the last told of each (the set-aside ones in order, the fill's from its last start)
-    let mut aside: Vec<(Vec<usize>, Option<Surface>)> = Vec::new();
+    // and their surfaces: the last told of each, from the fill's last start
     let mut fill: Vec<Option<Surface>> = Vec::new();
     let from = recorded.events.iter().rposition(|(_, e)| matches!(e, Event::FillBegun)).map_or(0, |i| i + 1);
     for (k, (_, e)) in recorded.events.iter().enumerate() {
         match e {
-            Event::SetAside { facets, .. } => {
-                let mut f = facets.clone();
-                f.sort_unstable();
-                aside.push((f, None));
-            }
-            Event::Surfaced { region: None, surface, .. } => {
-                if let Some(a) = aside.last_mut() {
-                    a.1 = Some(*surface);
-                }
-            }
             Event::Surfaced { region: Some(r), surface, .. } if k >= from => {
                 if fill.len() <= *r {
                     fill.resize(*r + 1, None);
@@ -68,7 +50,7 @@ fn played_back(part: &str) -> std::collections::BTreeMap<&'static str, usize> {
             _ => {}
         }
     }
-    let mut surfaces: std::collections::BTreeMap<Vec<usize>, Option<Surface>> = aside.into_iter().collect();
+    let mut surfaces: std::collections::BTreeMap<Vec<usize>, Option<Surface>> = std::collections::BTreeMap::new();
     let mut on: Vec<Vec<usize>> = vec![Vec::new(); fill.len().max(regions)];
     for (t, &o) in owner.iter().enumerate() {
         if o != usize::MAX {
@@ -94,7 +76,6 @@ fn played_back(part: &str) -> std::collections::BTreeMap<&'static str, usize> {
         let name = format!("{e:?}");
         let name: &'static str = match name.split([' ', '{', '(']).next().unwrap_or("") {
             "Stage" => "Stage",
-            "SetAside" => "SetAside",
             "FillBegun" => "FillBegun",
             "RegionAdded" => "RegionAdded",
             "Reached" => "Reached",

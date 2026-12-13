@@ -17,7 +17,7 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--scaffold] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--threads <n>] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol,
@@ -34,7 +34,7 @@ Options:
                     within it join, and are counted on their surface. At most 1e-2 x the diagonal; past 1e-3
                     (a scan, a very coarse mesh) a group is likely wrong only past twice the tolerance.
   --memory <MB>     stop, with exit code 3, once the painting holds more than this much memory (as it counts its
-                    own structures: the mesh, the sketch, the regions, the painting); default 64 MB + 16 KB a
+                    own structures: the mesh, the regions, the painting); default 64 MB + 16 KB a
                     triangle. The memory grows with the triangles, not the tolerance: try again with a
                     larger --memory, or a mesh of fewer triangles
   --solid           also write <dir>/<name>.step, the part as a solid: each group on its surface a face, its edges
@@ -43,9 +43,6 @@ Options:
                     and report the solid. A mesh that is no solid (open, not manifold, a body enclosing no
                     volume) is refused first, before painting, its defects counted, and nothing is written
   --threads <n>     paint on n threads (default: $RAYON_NUM_THREADS, else every core); the result is the same
-  --scaffold        paint with the sketch: each scaffold face plane set aside as a region of its own, walls for
-                    the fill, and its axes, profiles and fillet strips seeding regions (by default no sketch: every
-                    region explored from the facets alone)
   --passes <n>      at most n regions passes: the first fill, then passes reclaiming neighbours while one makes
                     the outlines shorter or the deviation lower (default 8; 1: the fill alone)
   --tol-rounds <n>  at most n rounds of the tolerance game, before the painting: trial regions seeded at the
@@ -120,7 +117,6 @@ fn main() -> ExitCode {
                 }
             }
             "--solid" => solid = true,
-            "--scaffold" => settings.scaffold = true,
             "--no-planes" => settings.planes = false,
             "--passes" => {
                 i += 1;

@@ -103,9 +103,9 @@ export async function start(ctx) {
     (pos.getZ(3 * f) + pos.getZ(3 * f + 1) + pos.getZ(3 * f + 2)) / 3);
 
   // the state the decisions move
-  // regions by key: a region of the fill by its number, the k-th facets set aside by -(k + 1); `surf` each one's surface
+  // regions by key: a region of the fill by its number; `surf` each one's surface
   // now ({ kind, p: its numbers, on: the distance its corners are on it within }), `size` its facets
-  const fresh = () => ({ owner: new Int32Array(n).fill(-1), aside: new Uint8Array(n), asideOf: new Int32Array(n).fill(-1), asides: 0, reached: new Int32Array(n).fill(-1), clouds: new Map(), explore: null, stages: [], surf: new Map(), size: new Map() });
+  const fresh = () => ({ owner: new Int32Array(n).fill(-1), reached: new Int32Array(n).fill(-1), clouds: new Map(), explore: null, stages: [], surf: new Map(), size: new Map() });
   let st = fresh();
   let at = 0; // the next event to apply (rec.ev index): the state is after rec.ev[at - 1]
   const keys = []; // [index, state], every KEY events
@@ -117,7 +117,6 @@ export async function start(ctx) {
   function apply(e) {
     switch (e.code) {
       case C.stage: if (e.sub) st.stages = [...st.stages, `${rec.strings[e.a]} ${rec.strings[e.b]}`]; else st.stages = st.stages.slice(0, -1); break;
-      case C.set_aside: { const k = st.asides++; for (const f of list(e.b, e.c)) { st.aside[f] = 1; st.asideOf[f] = k; } st.size.set(-(k + 1), e.c); return true; }
       case C.fill_begun:
         st.owner.fill(-1); st.reached.fill(-1); st.clouds = new Map(); st.explore = null;
         for (const m of [st.surf, st.size]) for (const k of [...m.keys()]) if (k >= 0) m.delete(k);
@@ -132,7 +131,7 @@ export async function start(ctx) {
         return true;
       case C.surfaced: {
         const p = numbersAt(e.b), kind = K[e.sub];
-        st.surf.set(e.a === NONE ? -st.asides : e.a, { kind, p, on: p[8], cos: Math.cos(p[6]), sin: Math.sin(p[6]) });
+        st.surf.set(e.a, { kind, p, on: p[8], cos: Math.cos(p[6]), sin: Math.sin(p[6]) });
         // the colours of its facets change in the views that show the surface
         return view !== 'mesh' && view !== 'group';
       }
@@ -150,7 +149,7 @@ export async function start(ctx) {
     }
     return false;
   }
-  const cloneOf = (s) => ({ owner: s.owner.slice(), aside: s.aside.slice(), asideOf: s.asideOf.slice(), asides: s.asides, surf: new Map(s.surf), size: new Map(s.size), reached: s.reached.slice(), clouds: new Map([...s.clouds].map(([k, v]) => [k, new Set(v)])), explore: s.explore && { seed: s.explore.seed, facets: new Set(s.explore.facets), border: new Set(s.explore.border) }, stages: s.stages });
+  const cloneOf = (s) => ({ owner: s.owner.slice(), surf: new Map(s.surf), size: new Map(s.size), reached: s.reached.slice(), clouds: new Map([...s.clouds].map(([k, v]) => [k, new Set(v)])), explore: s.explore && { seed: s.explore.seed, facets: new Set(s.explore.facets), border: new Set(s.explore.border) }, stages: s.stages });
   // the state after the first `i` events: from the snapshot at or before, then forward
   function goTo(i) {
     i = Math.max(0, Math.min(i, rec.ev.length));
@@ -170,7 +169,7 @@ export async function start(ctx) {
   }
 
   // ── the views ───────────────────────────────────────────────────────────────
-  // as the mode bar's on a painting: Mesh (the facets grey; those set aside slate), Groups (a colour each region),
+  // as the mode bar's on a painting: Mesh (the facets grey), Groups (a colour each region),
   // Type (its kind), Fit (its farthest corner from its surface against its bars), Deviation (each corner's distance from
   // its region's surface, by the diagonal), Face distance (at each facet's corners and edge midpoints, in mm). The
   // decision's facets, the region explored and the borders over them all.
@@ -178,7 +177,7 @@ export async function start(ctx) {
   let view = ctx.view;
   geo.computeBoundingBox();
   const diag = geo.boundingBox.getSize(new THREE.Vector3()).length() || 1;
-  const COL = { aside: new THREE.Color(0x8fa3b8), explore: new THREE.Color(0xff9f1c), border: new THREE.Color(0xffe08a), reached: new THREE.Color(0xfff4c2), now: new THREE.Color(0xff00d4), from: new THREE.Color(0x00d0ff) };
+  const COL = { explore: new THREE.Color(0xff9f1c), border: new THREE.Color(0xffe08a), reached: new THREE.Color(0xfff4c2), now: new THREE.Color(0xff00d4), from: new THREE.Color(0x00d0ff) };
   const regionColor = new Map();
   const colorOfRegion = (r) => { if (!regionColor.has(r)) regionColor.set(r, planeColor(r)); return regionColor.get(r); };
   const TYPE = Object.fromEntries([...K, 'unpainted'].map((k) => [k, typeColor(k)]));
@@ -187,7 +186,7 @@ export async function start(ctx) {
   let verdict = new Map(); // Fit: each region's verdict, from the last full repaint
   const cur = () => (at > 0 ? rec.ev[at - 1] : null);
   // facet f's region's key (null: none)
-  const keyOf = (f) => (st.owner[f] >= 0 ? st.owner[f] : st.aside[f] ? -(st.asideOf[f] + 1) : null);
+  const keyOf = (f) => (st.owner[f] >= 0 ? st.owner[f] : null);
   // the signed distance of (x, y, z) from surface s (surface.rs's Surface::distance)
   function dist(s, x, y, z) {
     const p = s.p;
@@ -251,7 +250,7 @@ export async function start(ctx) {
     if (st.owner[f] < 0 && st.reached[f] >= 0) return flat(f, COL.reached);
     const k = keyOf(f), s = k === null ? null : st.surf.get(k);
     switch (view) {
-      case 'mesh': return flat(f, st.owner[f] < 0 && st.aside[f] ? COL.aside : PREVIEW);
+      case 'mesh': return flat(f, PREVIEW);
       case 'group': return flat(f, k === null ? PREVIEW : colorOfRegion(k));
       case 'type': return flat(f, s ? TYPE[s.kind] : TYPE.unpainted);
       case 'fit': return flat(f, VERDICT[(k !== null && verdict.get(k)) || 'none']);
@@ -383,7 +382,6 @@ export async function start(ctx) {
     if (r === 'taken') return e.d === NONE ? 'outside the facets explored' : `region ${e.d} has it`;
     if (r === 'bend') return `the edge bends ${e.x.toFixed(1)}°, past the most exploring crosses`;
     if (r === 'off') return `off the surface: its farthest corner ${e.x.toFixed(2)} × the region's tolerance`;
-    if (r === 'wall') return 'a wall between them';
     if (r === 'crease') return 'their sizes differ too much across a curve (a size crease)';
     if (r === 'soft') return `a soft barrier: its far corner ${e.x.toFixed(1)} tolerances off the curve the region's bends show`;
     return r;
@@ -393,7 +391,6 @@ export async function start(ctx) {
     if (!e) return 'The start: nothing decided yet.';
     switch (e.code) {
       case C.stage: return `${e.sub ? 'Begins' : 'Ends'}: step ${s[e.a]}, ${s[e.b]}.`;
-      case C.set_aside: return `${e.c} facets set aside as a ${K[e.sub]} (a face plane) before the game.`;
       case C.fill_begun: return "The game's fill begins.";
       case C.region_added: return `Region ${e.a}, a ${K[e.sub]}, joins the fill on ${e.c} facets.`;
       case C.reached: return `Facet ${e.b} (beside ${e.c}) put on region ${e.a}'s border: its surface holds it; score ${e.x.toFixed(4)}.`;
@@ -415,7 +412,7 @@ export async function start(ctx) {
       case C.explore_ended: return `Exploring from facet ${e.b} ends: a ${K[e.sub]} on ${e.a} of the ${e.c} facets it grew over.`;
       case C.phase: return `${e.sub ? 'Begins' : 'Ends'}: ${s[e.a]}.`;
       case C.fitted: return `${fitWords(e, s)} (on ${e.a} facets; ${ms(e.y)}).`;
-      case C.surfaced: return `${e.a === NONE ? 'The facets set aside' : `Region ${e.a}`}: on a ${K[e.sub]} now, within ${numbersAt(e.b)[8].toPrecision(3)}.`;
+      case C.surfaced: return `Region ${e.a}: on a ${K[e.sub]} now, within ${numbersAt(e.b)[8].toPrecision(3)}.`;
       case C.tried: return `${e.sub ? '✓' : '✗'} ${s[e.c]}${e.a !== NONE ? `: region ${e.a}` : ''}${e.b !== NONE ? ` with region ${e.b}` : ''} (${Math.round(e.x)} ${s[e.c] === 'overfill' ? 'facets claimed' : 'facets'}): ${s[e.d]}; ${ms(e.y)}.`;
       default: return `event ${info.codes[e.code] ?? e.code}`;
     }
@@ -460,8 +457,7 @@ export async function start(ctx) {
       <div class="key">${sw(NO_SURFACE)}<span>No surface</span><span></span></div>`;
     const tally = (of) => { const m = {}; for (const k of live) { const t = of(k); m[t] = (m[t] ?? 0) + 1; } return m; };
     let html = '';
-    if (view === 'mesh') html = `<div class="small">${sw(COL.aside)} set aside before the game</div>`;
-    else if (view === 'group') html = `<div class="small">${live.length} regions now, each in a colour of its own.</div>`;
+    if (view === 'group') html = `<div class="small">${live.length} regions now, each in a colour of its own.</div>`;
     else if (view === 'type') {
       const m = tally((k) => st.surf.get(k)?.kind ?? 'unpainted');
       html = `<div class="key">${[...K, 'unpainted'].map((t) => `${sw(TYPE[t])}<span>${t}</span><span>${m[t] ?? 0}</span>`).join('')}</div>`;
@@ -567,7 +563,7 @@ export async function start(ctx) {
     showOutline();
     const mine = [];
     for (let i = 0; i < rec.ev.length && mine.length < 200; i++) { const x = rec.ev[i]; if (facetEvent(x) && (x.b === f || x.c === f)) mine.push(i); }
-    $('dbgFacetLog').innerHTML = `<b>Facet ${f}</b>: ${st.owner[f] >= 0 ? `region ${st.owner[f]}` : st.aside[f] ? 'set aside' : 'no region'} now; ${mine.length} decisions loaded about it${mine.length === 200 ? ' (the first 200)' : ''}:` +
+    $('dbgFacetLog').innerHTML = `<b>Facet ${f}</b>: ${st.owner[f] >= 0 ? `region ${st.owner[f]}` : 'no region'} now; ${mine.length} decisions loaded about it${mine.length === 200 ? ' (the first 200)' : ''}:` +
       `<ol>${mine.map((i) => `<li><a href="#" data-i="${i}">${rec.ev[i].seq.toLocaleString()}</a> ${say(rec.ev[i])}</li>`).join('')}</ol>`;
     for (const a of $('dbgFacetLog').querySelectorAll('a[data-i]')) a.onclick = (ev) => { ev.preventDefault(); pause(); goTo(+a.dataset.i + 1); };
   };
@@ -623,7 +619,7 @@ export async function start(ctx) {
   const BAND = ['#5b8def', '#e8a33d', '#4bb57c', '#c45bd6', '#d65b5b', '#5bc4d6'];
   const KIND_COL = ['#7f8c8d', '#2f6fdb', '#e67e22', '#8e44ad', '#16a085'];
   const MARK = {
-    stage: ['#555', 'fill'], set_aside: ['#5f7891', 'fill'], fill_begun: ['#000', 'fill'], region_added: ['#1a7f37', 'fill'], reached: ['#2f9a3c', 'fill'],
+    stage: ['#555', 'fill'], fill_begun: ['#000', 'fill'], region_added: ['#1a7f37', 'fill'], reached: ['#2f9a3c', 'fill'],
     not_reached: ['#b05a5a', 'fill'], given: ['#2f6fdb', 'fill'], released: ['#d65b5b', 'fill'], merged: ['#8e44ad', 'fill'], cloud: ['#8a4fd0', 'fill'],
     cloud_set: ['#8e5ed6', 'fill'], explore_begun: ['#ff7b00', 'explore'], explore_joined: ['#ff9f1c', 'explore'], explore_reached: ['#d99a00', 'explore'],
     explore_refused: ['#9a6a45', 'explore'], explore_verdict: ['#c0392b', 'explore'], explore_ended: ['#ff7b00', 'explore'],
@@ -952,7 +948,6 @@ export async function start(ctx) {
       case C.merged: return regionFacets(e.b);
       case C.tried: return [...regionFacets(e.a), ...(e.b !== NONE ? regionFacets(e.b) : [])];
       case C.surfaced: return e.a === NONE ? [] : regionFacets(e.a);
-      case C.set_aside: return [...list(e.b, e.c)];
       case C.explore_begun: case C.explore_ended: { const f = explored(); return f.length ? f : [e.b]; }
       case C.explore_joined: case C.explore_fit: case C.explore_verdict: case C.explore_level: case C.explore_check: case C.fitted: return explored();
       default: return [];

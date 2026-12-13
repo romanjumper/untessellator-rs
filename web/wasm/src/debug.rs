@@ -18,9 +18,8 @@ use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::{Progress, Watch};
 
 /// The events' names by code.
-pub const CODES: [&str; 25] = [
+pub const CODES: [&str; 24] = [
     "stage",
-    "set_aside",
     "fill_begun",
     "region_added",
     "reached",
@@ -46,7 +45,7 @@ pub const CODES: [&str; 25] = [
     "explore_check",
 ];
 const KINDS: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
-const REFUSED: [&str; 7] = ["taken", "wall", "degenerate", "bend", "crease", "off", "soft"];
+const REFUSED: [&str; 6] = ["taken", "degenerate", "bend", "crease", "off", "soft"];
 const NONE: u32 = u32::MAX;
 
 fn kind(k: Kind) -> u16 {
@@ -67,12 +66,11 @@ fn n32(x: usize) -> u32 {
 fn refused(r: Refused) -> (u16, u32, f32) {
     match r {
         Refused::Taken(o) => (0, n32(o), 0.0),
-        Refused::Wall => (1, NONE, 0.0),
-        Refused::Degenerate => (2, NONE, 0.0),
-        Refused::Bend(a) => (3, NONE, a as f32),
-        Refused::Crease => (4, NONE, 0.0),
-        Refused::Off(d) => (5, NONE, d as f32),
-        Refused::Soft(d) => (6, NONE, d as f32),
+        Refused::Degenerate => (1, NONE, 0.0),
+        Refused::Bend(a) => (2, NONE, a as f32),
+        Refused::Crease => (3, NONE, 0.0),
+        Refused::Off(d) => (4, NONE, d as f32),
+        Refused::Soft(d) => (5, NONE, d as f32),
     }
 }
 
@@ -109,35 +107,30 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
     match e {
         // a: the stage's number, b: its name (strings)
         Event::Stage { number, name, begun } => Rec(0, u16::from(*begun), string(number.clone()), string((*name).to_string()), 0, 0, 0.0, 0.0),
-        // sub: the kind; b, c: the facets (lists)
-        Event::SetAside { kind: k, facets } => {
-            let (at, n) = list(facets);
-            Rec(1, kind(*k), 0, at, n, 0, 0.0, 0.0)
-        }
-        Event::FillBegun => Rec(2, 0, 0, 0, 0, 0, 0.0, 0.0),
+        Event::FillBegun => Rec(1, 0, 0, 0, 0, 0, 0.0, 0.0),
         // a: the region, sub: its kind, b, c: its facets (lists)
         Event::RegionAdded { region, kind: k, facets } => {
             let (at, n) = list(facets);
-            Rec(3, kind(*k), n32(*region), at, n, 0, 0.0, 0.0)
+            Rec(2, kind(*k), n32(*region), at, n, 0, 0.0, 0.0)
         }
         // a: the region, b: the facet, c: the facet beside it, x: the score
-        Event::Reached { region, facet, from, score } => Rec(4, 0, n32(*region), n32(*facet), n32(*from), 0, *score as f32, 0.0),
+        Event::Reached { region, facet, from, score } => Rec(3, 0, n32(*region), n32(*facet), n32(*from), 0, *score as f32, 0.0),
         // .. sub: the reason, d: the region that has it, x: the bend or the distance
         Event::NotReached { region, facet, from, why } => {
             let (sub, d, x) = refused(*why);
-            Rec(5, sub, n32(*region), n32(*facet), n32(*from), d, x, 0.0)
+            Rec(4, sub, n32(*region), n32(*facet), n32(*from), d, x, 0.0)
         }
         // a: the region, b: the facet, c: the region that had it, sub: 0 grown, 1 claimed
         Event::Given { region, facet, was, how } => {
-            Rec(6, u16::from(*how == Given::Claimed), n32(*region), n32(*facet), was.map_or(NONE, n32), 0, 0.0, 0.0)
+            Rec(5, u16::from(*how == Given::Claimed), n32(*region), n32(*facet), was.map_or(NONE, n32), 0, 0.0, 0.0)
         }
-        Event::Released { region, facet } => Rec(7, 0, n32(*region), n32(*facet), 0, 0, 0.0, 0.0),
+        Event::Released { region, facet } => Rec(6, 0, n32(*region), n32(*facet), 0, 0, 0.0, 0.0),
         // a: from, b: into, sub: the kind refitted + 1 (0: none)
-        Event::Merged { from, into, refitted } => Rec(8, refitted.map_or(0, |k| kind(k) + 1), n32(*from), n32(*into), 0, 0, 0.0, 0.0),
+        Event::Merged { from, into, refitted } => Rec(7, refitted.map_or(0, |k| kind(k) + 1), n32(*from), n32(*into), 0, 0, 0.0, 0.0),
         // a: the region, sub: its kind + 256 when held, b: the facets fitted on, c: those at its last fit, d: why
         // (strings), x: the worst corner, y: the seconds
         Event::Refit { region, kind: k, on, held, worst, took, why, since } => {
-            Rec(9, kind(*k) | (u16::from(*held) << 8), n32(*region), n32(*on), n32(*since), string((*why).to_string()), *worst as f32, *took as f32)
+            Rec(8, kind(*k) | (u16::from(*held) << 8), n32(*region), n32(*on), n32(*since), string((*why).to_string()), *worst as f32, *took as f32)
         }
         // a: the region (none: the one explored), b: the facet, sub: 0 added, 1 replaced (c: the facet out), 2 dropped
         Event::Cloud { region, facet, change } => {
@@ -146,20 +139,20 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 CloudChange::Replaced(old) => (1, n32(*old)),
                 CloudChange::Dropped => (2, NONE),
             };
-            Rec(10, sub, region.map_or(NONE, n32), n32(*facet), c, 0, 0.0, 0.0)
+            Rec(9, sub, region.map_or(NONE, n32), n32(*facet), c, 0, 0.0, 0.0)
         }
         // a: the region, b, c: its cloud's facets (lists)
         Event::CloudSet { region, facets } => {
             let (at, n) = list(facets);
-            Rec(18, 0, n32(*region), at, n, 0, 0.0, 0.0)
+            Rec(17, 0, n32(*region), at, n, 0, 0.0, 0.0)
         }
         // a: the name (strings), sub: begun
-        Event::Phase { name, begun } => Rec(19, u16::from(*begun), string((*name).to_string()), 0, 0, 0, 0.0, 0.0),
+        Event::Phase { name, begun } => Rec(18, u16::from(*begun), string((*name).to_string()), 0, 0, 0, 0.0, 0.0),
         // sub: the kind, a: the facets, b: why (strings), c: fitted, y: the seconds
-        Event::Fitted { kind: k, on, ok, why, took } => Rec(20, kind(*k), n32(*on), string((*why).to_string()), u32::from(*ok), 0, 0.0, *took as f32),
+        Event::Fitted { kind: k, on, ok, why, took } => Rec(19, kind(*k), n32(*on), string((*why).to_string()), u32::from(*ok), 0, 0.0, *took as f32),
         // sub: done, a: the region, b: the other (none: NONE), c: what (strings), d: why (strings), x: the facets, y: the seconds
         Event::Tried { what, region, other, ok, why, count, took } => Rec(
-            21,
+            20,
             u16::from(*ok),
             n32(*region),
             other.map_or(NONE, n32),
@@ -176,35 +169,35 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 let bits = x.to_bits();
                 lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
             }
-            Rec(22, kind(surface.kind()), region.map_or(NONE, n32), at, 0, 0, 0.0, 0.0)
+            Rec(21, kind(surface.kind()), region.map_or(NONE, n32), at, 0, 0, 0.0, 0.0)
         }
-        Event::ExploreBegun { seed } => Rec(11, 0, 0, n32(*seed), 0, 0, 0.0, 0.0),
+        Event::ExploreBegun { seed } => Rec(10, 0, 0, n32(*seed), 0, 0, 0.0, 0.0),
         // a: the size, b: the facet
-        Event::ExploreJoined { facet, size } => Rec(12, 0, n32(*size), n32(*facet), 0, 0, 0.0, 0.0),
+        Event::ExploreJoined { facet, size } => Rec(11, 0, n32(*size), n32(*facet), 0, 0, 0.0, 0.0),
         // x: the bend of the edge crossed (degrees)
-        Event::ExploreReached { facet, from, bend } => Rec(13, 0, 0, n32(*facet), n32(*from), 0, *bend as f32, 0.0),
+        Event::ExploreReached { facet, from, bend } => Rec(12, 0, 0, n32(*facet), n32(*from), 0, *bend as f32, 0.0),
         Event::ExploreRefused { facet, from, why } => {
             let (sub, d, x) = refused(*why);
-            Rec(14, sub, 0, n32(*facet), n32(*from), d, x, 0.0)
+            Rec(13, sub, 0, n32(*facet), n32(*from), d, x, 0.0)
         }
         // sub: the kind + 256 when alive, a: the size, b: the facets fitted on, c: those facing off, d: why (strings), x:
         // the farthest corner, y: the seconds
         Event::ExploreFit { kind: k, size, on, far, away, alive, why, took } => {
-            Rec(15, kind(*k) | (u16::from(*alive) << 8), n32(*size), n32(*on), n32(*away), string((*why).to_string()), *far as f32, *took as f32)
+            Rec(14, kind(*k) | (u16::from(*alive) << 8), n32(*size), n32(*on), n32(*away), string((*why).to_string()), *far as f32, *took as f32)
         }
         // a: the size, sub: the kind alive + 1 (0: none), b: why (strings)
         Event::ExploreVerdict { size, alive, why } => {
-            Rec(16, alive.map_or(0, |k| kind(k) + 1), n32(*size), string((*why).to_string()), 0, 0, 0.0, 0.0)
+            Rec(15, alive.map_or(0, |k| kind(k) + 1), n32(*size), string((*why).to_string()), 0, 0, 0.0, 0.0)
         }
         // a: the size, b: the soft barriers, x: the nearest's distance past the curve (tolerances), y: the seconds
-        Event::ExploreLevel { size, soft, nearest, took } => Rec(23, 0, n32(*size), n32(*soft), 0, 0, *nearest as f32, *took as f32),
+        Event::ExploreLevel { size, soft, nearest, took } => Rec(22, 0, n32(*size), n32(*soft), 0, 0, *nearest as f32, *took as f32),
         // sub: kept, a: the size, b: the facets joined since the last fit, c: the first off it (none: NONE), x: how far
         // (tolerances), y: the seconds
         Event::ExploreCheck { size, joined, off, by, kept, took } => {
-            Rec(24, u16::from(*kept), n32(*size), n32(*joined), off.map_or(NONE, n32), 0, *by as f32, *took as f32)
+            Rec(23, u16::from(*kept), n32(*size), n32(*joined), off.map_or(NONE, n32), 0, *by as f32, *took as f32)
         }
         // b: the seed, sub: the kind picked, a: its facets, c: the facets grown over
-        Event::ExploreEnded { seed, kind: k, facets, grown } => Rec(17, kind(*k), n32(*facets), n32(*seed), n32(*grown), 0, 0.0, 0.0),
+        Event::ExploreEnded { seed, kind: k, facets, grown } => Rec(16, kind(*k), n32(*facets), n32(*seed), n32(*grown), 0, 0.0, 0.0),
     }
 }
 

@@ -60,8 +60,6 @@ pub enum Stage {
 pub enum Holder {
     /// The mesh: its facets' corners, normals, areas and neighbours.
     Mesh,
-    /// The first pass's planes, axes, profiles and fillets (sketch.rs).
-    Sketch,
     /// The regions' facets.
     Regions,
     /// The groups painted.
@@ -69,12 +67,11 @@ pub enum Holder {
 }
 
 impl Holder {
-    const ALL: [Holder; 4] = [Holder::Mesh, Holder::Sketch, Holder::Regions, Holder::Painting];
+    const ALL: [Holder; 3] = [Holder::Mesh, Holder::Regions, Holder::Painting];
 
     pub fn name(self) -> &'static str {
         match self {
             Holder::Mesh => "the mesh",
-            Holder::Sketch => "the sketch",
             Holder::Regions => "the regions",
             Holder::Painting => "the painting",
         }

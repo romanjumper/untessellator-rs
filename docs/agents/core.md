@@ -18,16 +18,14 @@ A workspace (see README, Crates); keep each to its part:
 - `crates/untessellator-solidcraft`: running `solidcraft-cli` and reading what it prints. It depends on neither.
 - The flow is `pipeline.rs` in the core (`pipeline::untessellate`): from a mesh to its measured painting, one call
   per step, numbered as the step log numbers it (the tolerances, the tolerance game, the solid check, the regions,
-  the painting, the measurement; the painter's stages go on as `4.1`.. in `painting.rs`, each game pass `4.5.<pass>`).
+  the painting, the measurement; the painter's stages go on as `4.1`.. in `painting.rs`, each game pass `4.2.<pass>`).
   The CLI and the web page call it. Each step is told to the watch as it begins and ends (`watch.begin(..)`:
   `Progress::Begun`; `done(|| ..)`: `Progress::Step`), timed only by a clock the caller gives (`Watch::with_clock`): the core reads none. A new stage
   of the flow gets a step of its own.
 - The painter is `painting.rs` in the core, the only one: it reads surfaces straight from the facets (a patch
   round each facet no region holds yet, each kind fitted and grown, each region with a tolerance of its own up to 2.5x the
   mesh's, then the passes: filled, neighbours merged, facets claimed), and `painting::painted`
-  makes them a painting (`paint.rs`: its types): each region's connected parts a group. `sketch.rs` is the first pass: the planes,
-  their outlines followed into loops, each loop read as lines, arcs and circles, and the axes those circles and arcs
-  turn round (two curves round one, or a whole circle). The seeding fits each seed about the axes near it too.
+  makes them a painting (`paint.rs`: its types): each region's connected parts a group.
   No freeform surface is fitted: `freeform.rs` is kept as a library of fitters, used by nothing yet.
   Besides the painting's checks, `ci/region-check.sh` (not in the gate) scores the regions themselves against every
   gallery part's STEP faces (`tests/gallery/regions.rs`: faces recalled, area partitioned right, noise, parameter
