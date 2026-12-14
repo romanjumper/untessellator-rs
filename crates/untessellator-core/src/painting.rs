@@ -41,9 +41,8 @@ const WATCH_EVERY: usize = 4096;
 /// mesh's rounding, compactness decides.
 const CLAIM_MARGIN: f64 = 0.1;
 const CURVED_SEED: usize = 6;
-/// A curve is followed across edges bending up to this (degrees); more is a hard stop, a crease between two surfaces
-/// (exploring never crosses it, nor reads the curve across it: `curve_near`), so a walk past one begins afresh from
-/// another seed. A surface's faceting steps by less (a quarter turn in three chords or more).
+/// Exploring walks across edges bending up to this (degrees); more is a hard stop, a crease between two surfaces
+/// (exploring never crosses it), so a walk past one begins afresh from another seed. A surface's faceting steps by less (a quarter turn in three chords or more).
 const BEND_MAX: f64 = 30.0;
 /// An edge is a size crease when one facet beside it is more than this many times as high across it as the other (the
 /// distance from the edge to the opposite corner), and its neighbourhood more than this many times as wide (see
@@ -118,6 +117,45 @@ pub fn surfaces_set(mesh: &Mesh, watch: &Watch, settings: &Settings) -> Result<V
     Ok(surfaces_within(mesh, watch, WORK_PER_FACET, settings)?.0)
 }
 
+/// How curved the surface is at facet `t`, looking two facets out every way: of each facet `w` reached across two
+/// edges bending at most BEND_MAX (through `u`), the angle between its normal and `t`'s over the path walked between
+/// their centroids (t to u to w: the arc the turn spreads over, not the chord, short where facets fan about a vertex),
+/// the largest whose angle stays under BEND_MAX (a sharp edge between them is no curvature); 0: none reached. Each
+/// facet's normal is known only to its corners' rounding over its height, so as much of the angle is no curvature (a
+/// sliver's normal none at all).
+fn seed_curvature(t: usize, mesh: &Mesh) -> f64 {
+    // the corners' rounding (single precision, as STL and OpenCTM keep them, of the part's size): not the painting's
+    // tolerance, which is how far the facets may lie off their surface, not how far their normals are off
+    let eps = f64::from(f32::EPSILON) * mesh.diagonal;
+    // the angle a facet's normal may be off by: the rounding over its height (twice its area over its longest edge)
+    let unsure = |f: usize| {
+        let longest = (0..3).map(|k| norm(sub(mesh.corner(f, (k + 1) % 3), mesh.corner(f, k)))).fold(0.0, f64::max);
+        let height = 2.0 * mesh.areas[f] / longest.max(f64::MIN_POSITIVE);
+        (eps / height.max(f64::MIN_POSITIVE)).min(std::f64::consts::PI).to_degrees()
+    };
+    let (c, n, off) = (mesh.centroids[t], mesh.normals[t], unsure(t));
+    let mut best = 0.0f64;
+    for e in &mesh.adjacency[t] {
+        let u = e.neighbor;
+        if e.angle > BEND_MAX || mesh.degenerate[u] {
+            continue;
+        }
+        let first = norm(sub(mesh.centroids[u], c));
+        for f in &mesh.adjacency[u] {
+            let w = f.neighbor;
+            if w == t || f.angle > BEND_MAX || mesh.degenerate[w] {
+                continue;
+            }
+            let turn = dot(n, mesh.normals[w]).clamp(-1.0, 1.0).acos().to_degrees();
+            let path = first + norm(sub(mesh.centroids[w], mesh.centroids[u]));
+            if turn < BEND_MAX && path > 0.0 {
+                best = best.max((turn - off - unsure(w)).max(0.0) / path);
+            }
+        }
+    }
+    best
+}
+
 /// [`surfaces`] with at most `work_per_facet` x the mesh's facets fitted in all (each fit counts its facets); past it,
 /// each facet left takes its own plane, no fit tried, so a mesh that no surface holds still ends soon. Returns the
 /// regions and the work done, per facet. Every surface fitted is recorded in `trace`. Read as `settings` says.
@@ -129,10 +167,17 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     watch.hold(Holder::Mesh, mesh.bytes())?;
     let budget = work_per_facet * mesh.count as f64;
     let mut order: Vec<usize> = watch.indices(mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
-    // the largest facet first
-    order.sort_by(|&a, &b| mesh.areas[b].total_cmp(&mesh.areas[a]).then(a.cmp(&b)));
+    // the most curved facet first (seed_curvature), then the largest
+    let bent: Vec<f64> = watch.indices(mesh.count).map(|t| seed_curvature(t, mesh)).collect();
+    let mut charged = watch.charge("the seeds' curvature");
+    // past the quota the watch has stopped: its check says why
+    charged.set(bent.len() * std::mem::size_of::<f64>());
+    watch.check()?;
+    order.sort_by(|&a, &b| bent[b].total_cmp(&bent[a]).then(mesh.areas[b].total_cmp(&mesh.areas[a])).then(a.cmp(&b)));
     let mut taken = Taken { mesh, held: vec![false; mesh.count], regions: Vec::new(), seeds: Vec::new(), regions_held: 0, work: 0 };
     // 4.1 The planes among the facets (PD)
+    drop(bent);
+    drop(charged);
     take_planes(&mut taken, settings, watch)?;
     watch.check()?;
     // 4.2 The game: the planes fill first; then each facet no region has seeds a region by exploring (pass 1); then
@@ -1747,6 +1792,9 @@ const EXPLORE_FIT_EVERY: usize = 12;
 /// A kind too few to tell yet (Rejected::TooFew) keeps exploring growing past the last result, the region at most this
 /// many times the last result's size: past it, the region shows enough of any kind it could be.
 const EXPLORE_WAIT: usize = 2;
+/// Exploring's soft barrier: a step (each of two facets' centres off the other's plane, the larger) more than this
+/// times the walk's average step so far.
+const EXPLORE_STEP_JUMP: f64 = 1.2;
 
 /// The clouds exploring keeps of its region (cloud.rs, [`Grown`]), each this many points, each a level once the region
 /// has more than twice as many facets.
@@ -1803,24 +1851,20 @@ impl Grown {
     }
 }
 
-/// EXPLORING. From facet `t`, a region grown with no surface yet, following the curve its facets show. Each edge
-/// between two facets is a hinge ([`hinge`]): cut across, the two facets are two chords (each its height off the
-/// edge) meeting at the bend, and the circle through their three points is the surface's curve across the edge, its
-/// curvature signed convex or concave. The region's bends near a facet, those not flat, give its curvature in each
-/// direction ([`curve_near`]: the least that shows them, so a cylinder's strips give a curve round the axis and none
-/// along it); a neighbour across an edge joins when its far corner lies within the tolerance of where that curve
-/// puts it, over the facet's own height off the edge (a flat edge always: one flat piece). Past it is a soft barrier.
-/// Across no edge bending more than BEND_MAX, onto facets no region has (`owner`). By levels: each grown
-/// until no neighbour follows the curve (the first a plane: no bends yet), the soft barriers the region has grown to
-/// follow crossed in it; at its end the region fitted (each kind in one run on its cloud mipmap: Grown, fit_grown), from two facets (every kind; a plane
-/// only on fewer than CURVED_SEED, too few for a curved kind): the simplest kind holding all
-/// of it within SHORT_REACH times the tolerance the result so far (promoted); a result grown guided by its surface (every
-/// open neighbour of the border it holds joins, until none does), standing at that size (the checkpoint), and the walk
-/// carried on from the facets joined; when nothing more joins, the next level the best soft
-/// barrier crossed, each taken on trial (`trial`, `Prospect::rank`: the one keeping the region's bends nearest one
-/// curve, then the one whose curve carries on furthest beyond it), its bend a curve to follow; none holding it, back
-/// to the last result (reverted), and it stops (on fewer than CURVED_SEED, it grows on). The pick: the last result, on the facets it was fitted on; none, a plane on
-/// fewer facets, down to the facet's own. Returns the surface and the facets it was picked on.
+/// EXPLORING. From facet `t`, a region grown with no surface yet, the neighbour of the least step first: between a
+/// facet and its neighbour, how far each one's centre lies off the other's plane, the larger of the two (as small
+/// across an edge of one surface's faceting, a surface curving smoothly, as along it). The seed's neighbour of the
+/// least step joins unchecked, its step the walk's first average; a step more than EXPLORE_STEP_JUMP times the walk's
+/// average so far (never less than the mesh's tolerance) is a soft barrier. Across no edge bending more than
+/// BEND_MAX, onto facets no region has (`owner`). By levels: each grown until only soft barriers are left; at its end
+/// the region fitted (each kind in one run on its cloud mipmap: Grown, fit_grown), from two facets (every kind; a
+/// plane only on fewer than CURVED_SEED, too few for a curved kind): the simplest kind holding all of it within
+/// SHORT_REACH times the tolerance the result so far (promoted); a result grown guided by its surface (every open
+/// neighbour of the border it holds joins, until none does), standing at that size (the checkpoint), and the walk
+/// carried on from the facets joined; when nothing more joins, the next level the soft barrier crossed that the last
+/// result holds, else the one of the least step; none holding it, back to the last result (reverted), and it stops
+/// (on fewer than CURVED_SEED, it grows on). The pick: the last result, on the facets it was fitted on; none, a plane
+/// on fewer facets, down to the facet's own. Returns the surface and the facets it was picked on.
 fn explore(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watch: &Watch) -> (Surface, Vec<usize>) {
     let (surface, seed, _) = explore_cloud(t, mesh, owner, face_tol, watch);
     (surface, seed)
@@ -1836,30 +1880,24 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
     let mut grown = Grown::default();
     grown.push(t, mesh);
     let mut inside: HashSet<usize> = HashSet::from([t]);
-    // how far the far corner of `u`, across the edge from `f` in the region, lies off the curve the region shows at
-    // `f`, less the tolerance (at most 0: it follows); `curve` the region's curvature at `f`, found once for its edges
-    let past = |f: usize, u: usize, angle: f64, inside: &HashSet<usize>, track: &Track, curve: &mut Option<(usize, CurveAt)>| -> f64 {
-        let Some(h) = hinge(f, u, angle, mesh) else { return f64::INFINITY };
-        if h.flat(tol) {
-            return f64::NEG_INFINITY;
-        }
-        if curve.as_ref().is_none_or(|c| c.0 != f) {
-            *curve = Some((f, curve_near(f, mesh, inside, &track.prior(f), tol, watch)));
-        }
-        curve.as_ref().map_or(f64::INFINITY, |c| h.over(&c.1, tol))
+    // the step between `f` in the region and its neighbour `u`: how far each one's centre lies off the other's plane,
+    // the larger of the two
+    let step = |f: usize, u: usize| {
+        let d = sub(mesh.centroids[u], mesh.centroids[f]);
+        dot(d, mesh.normals[f]).abs().max(dot(d, mesh.normals[u]).abs())
     };
-    let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::from([t]);
-    // the soft barriers met: the facet, the one beside it in the region, the edge's bend (degrees), how far past what
-    // the curve allows its far corner lay when last looked at
+    // the walk's candidates, the least step first: (the step's bits, the facet, the one beside it in the region, the
+    // edge's bend in degrees); a step is never negative, so its bits order as it does
+    let mut frontier: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>> = std::collections::BinaryHeap::new();
+    // the soft barriers met: the facet, the one beside it in the region, the edge's bend (degrees), how far past the
+    // walk's limit its step was when last looked at
     let mut soft: Vec<(usize, usize, f64, f64)> = Vec::new();
-    // the curve the walk carries (Track): at each facet, where the bends near it show none
-    let mut track = Track::default();
-    track.join(t, None, &inside, mesh, tol, watch);
-    let join = |u: usize, f: usize, grown: &mut Grown, inside: &mut HashSet<usize>, track: &mut Track| {
+    // the steps joined so far, their sum and count: the walk's average step (EXPLORE_STEP_JUMP)
+    let mut steps = (0.0f64, 0usize);
+    let join = |u: usize, _f: usize, grown: &mut Grown, inside: &mut HashSet<usize>| {
         if !inside.insert(u) {
             return false;
         }
-        track.join(u, Some(f), inside, mesh, tol, watch);
         grown.push(u, mesh);
         watch.record_step(|| Event::ExploreJoined { facet: u, size: grown.facets.len() });
         true
@@ -2027,60 +2065,68 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
     let open = |g: usize, k: usize| {
         mesh.adjacency[g].get(k).is_some_and(|e| owner.get(e.neighbor) == Some(&usize::MAX) && !mesh.degenerate[e.neighbor] && e.angle <= BEND_MAX)
     };
-    // the region's curvature at the facet last asked about (`past`)
-    let mut curve: Option<(usize, CurveAt)> = None;
+    // `g`'s open neighbours offered to the walk, each with its step from `g` (a facet refused said why: steps.rs)
+    let offer = |g: usize, inside: &HashSet<usize>, frontier: &mut std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>>| {
+        for e in &mesh.adjacency[g] {
+            let u = e.neighbor;
+            if inside.contains(&u) {
+                continue;
+            }
+            let why = match owner.get(u).copied() {
+                Some(o) if o != usize::MAX => Some(Refused::Taken(o)),
+                None => Some(Refused::Taken(usize::MAX)),
+                _ if mesh.degenerate[u] => Some(Refused::Degenerate),
+                _ if e.angle > BEND_MAX => Some(Refused::Bend(e.angle)),
+                _ => None,
+            };
+            if let Some(why) = why {
+                watch.record_step(|| Event::ExploreRefused { facet: u, from: g, why });
+                continue;
+            }
+            frontier.push(std::cmp::Reverse((step(g, u).to_bits(), u, g, e.angle.to_bits())));
+        }
+    };
+    // the seed's neighbour of the least step joins unchecked: its step the walk's first average; the seed's other
+    // neighbours wait among the candidates, judged as any
+    offer(t, &inside, &mut frontier);
+    if let Some(std::cmp::Reverse((d, u, f, angle))) = frontier.pop() {
+        let angle = f64::from_bits(angle);
+        watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: angle.max(0.0) });
+        if join(u, f, &mut grown, &mut inside) {
+            steps = (f64::from_bits(d), 1);
+            offer(u, &inside, &mut frontier);
+        }
+    }
     // when the level's walk began (spent)
     let mut walked = watch.step_clock();
     // the size at which the walk next pauses for a fit (EXPLORE_FIT_EVERY), and whether it paused (the walk not done)
     let mut next_fit = EXPLORE_FIT_EVERY;
     loop {
         let mut paused = false;
-        while let Some(f) = queue.pop_front() {
-            // `f`'s neighbours joining change the curve at the facets near them
-            curve = None;
+        while let Some(std::cmp::Reverse((d, u, f, angle))) = frontier.pop() {
             if watch.ticks(1) {
                 break;
             }
-            for e in &mesh.adjacency[f] {
-                let u = e.neighbor;
-                // the tests in order, the first failing one the reason (recorded: steps.rs); a facet inside is none
-                if inside.contains(&u) {
-                    continue;
-                }
-                let why = match owner.get(u).copied() {
-                    Some(o) if o != usize::MAX => Some(Refused::Taken(o)),
-                    None => Some(Refused::Taken(usize::MAX)),
-                    _ if mesh.degenerate[u] => Some(Refused::Degenerate),
-                    _ if e.angle > BEND_MAX => Some(Refused::Bend(e.angle)),
-                    _ => None,
-                };
-                if let Some(why) = why {
-                    watch.record_step(|| Event::ExploreRefused { facet: u, from: f, why });
-                    continue;
-                }
-                let over = past(f, u, e.angle, &inside, &track, &mut curve);
-                if over > 0.0 {
-                    watch.record_step(|| Event::ExploreRefused { facet: u, from: f, why: Refused::Soft((over + tol) / tol.max(f64::MIN_POSITIVE)) });
-                    soft.push((u, f, e.angle, over));
-                    continue;
-                }
-                watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: e.angle.max(0.0) });
-                if join(u, f, &mut grown, &mut inside, &mut track) {
-                    queue.push_back(u);
-                    if grown.facets.len() >= next_fit {
-                        paused = true;
-                        break;
-                    }
+            if inside.contains(&u) {
+                continue;
+            }
+            let (d, angle) = (f64::from_bits(d), f64::from_bits(angle));
+            // past EXPLORE_STEP_JUMP times the average step (a step within the tolerance always taken: no bend shows)
+            let over = d - (EXPLORE_STEP_JUMP * steps.0 / steps.1.max(1) as f64).max(tol);
+            if steps.1 > 0 && over > 0.0 {
+                watch.record_step(|| Event::ExploreRefused { facet: u, from: f, why: Refused::Soft((over + tol) / tol.max(f64::MIN_POSITIVE)) });
+                soft.push((u, f, angle, over));
+                continue;
+            }
+            watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: angle.max(0.0) });
+            if join(u, f, &mut grown, &mut inside) {
+                steps = (steps.0 + d, steps.1 + 1);
+                offer(u, &inside, &mut frontier);
+                if grown.facets.len() >= next_fit {
+                    paused = true;
+                    break;
                 }
             }
-            if paused {
-                // `f`'s other neighbours looked at when the walk resumes
-                queue.push_front(f);
-                break;
-            }
-        }
-        if watch.stopped() {
-            break;
         }
         // paused for a fit: the soft barriers left for the walk's end
         let mut crossed = false;
@@ -2091,13 +2137,14 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
             if inside.contains(&u) {
                 continue;
             }
-            let over = past(f, u, angle, &inside, &track, &mut curve);
+            let d = step(f, u);
+            let over = d - (EXPLORE_STEP_JUMP * steps.0 / steps.1.max(1) as f64).max(tol);
             if over <= 0.0 {
                 watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: angle.max(0.0) });
-                if join(u, f, &mut grown, &mut inside, &mut track) {
-                    queue.push_back(u);
+                if join(u, f, &mut grown, &mut inside) {
+                    steps = (steps.0 + d, steps.1 + 1);
+                    offer(u, &inside, &mut frontier);
                     crossed = true;
-                    curve = None;
                 }
             } else {
                 soft.push((u, f, angle, over));
@@ -2158,7 +2205,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
         // guided by the fit: from the region's border, every open neighbour its surface holds joins, until none does;
         // then the same kind fitted again on the region grown (a surface on more of it, nearer the whole), and grown on
         // by that, until a fit again adds none: only then the result stands at that size (the checkpoint), and the walk
-        // carries on from the facets joined, by the curve again
+        // carries on from the facets joined, the least step first again
         if let Some(mut s) = last.as_ref().filter(|l| l.1 == grown.facets.len()).map(|l| l.0) {
             let start = grown.facets.len();
             loop {
@@ -2176,7 +2223,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
                             continue;
                         }
                         watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: e.angle.max(0.0) });
-                        join(u, f, &mut grown, &mut inside, &mut track);
+                        join(u, f, &mut grown, &mut inside);
                     }
                 }
                 guided = grown.facets.len();
@@ -2199,50 +2246,48 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
             }
             if grown.facets.len() > start {
                 last = Some((s, grown.facets.len(), grown.clouds.last().cloned().unwrap_or_default()));
-                queue.extend(grown.facets[start..].iter().copied());
-                curve = None;
+                for k in start..grown.facets.len() {
+                    if let Some(&g) = grown.facets.get(k) {
+                        offer(g, &inside, &mut frontier);
+                    }
+                }
                 walked = watch.step_clock();
                 next_fit = (grown.facets.len() / EXPLORE_FIT_EVERY + 1) * EXPLORE_FIT_EVERY;
                 continue;
             }
         }
         // paused for a fit, the walk not done: on with it
-        if paused && !queue.is_empty() {
-            curve = None;
+        if paused && !frontier.is_empty() {
             walked = watch.step_clock();
             continue;
         }
         // the next level: of the soft barriers, first those on the result so far (a facet its surface holds: the good
-        // surface taken whole before any other), then the best step taken on trial (Prospect::rank: one curve still
-        // holding the region's bends near it, the curve carrying on furthest beyond it, the least misfit, the nearest),
-        // crossed
+        // surface taken whole before any other), then the least step, crossed
         soft.retain(|b| !inside.contains(&b.0));
         soft.sort_unstable_by_key(|a| (a.0, a.1));
         soft.dedup_by(|a, b| (a.0, a.1) == (b.0, b.1));
         let on_last = |u: usize| last.as_ref().is_some_and(|(s, ..)| corner_dist(u, mesh, s) <= reach && lies_along(u, mesh, s, reach, face_tol));
-        let mut best: Option<(usize, bool, Prospect)> = None;
+        // the next level: one on the last result first, then the least step
         let t0 = watch.step_clock();
-        for k in watch.indices(soft.len()) {
-            let (u, f, angle, _) = soft[k];
-            let Some(p) = trial(u, f, angle, &inside, &track.prior(f), &open, mesh, tol, watch) else { continue };
-            let on = on_last(u);
-            if best.as_ref().is_none_or(|b| (!on).cmp(&!b.1).then(p.rank(&b.2, tol)).is_lt()) {
-                best = Some((k, on, p));
-            }
-        }
-        spent("exploring: the trial steps", "each soft barrier taken on trial, the best next step picked", soft.len(), t0);
+        let best = watch.indices(soft.len()).min_by(|&a, &b| {
+            let (ua, fa, ..) = soft[a];
+            let (ub, fb, ..) = soft[b];
+            (!on_last(ua)).cmp(&!on_last(ub)).then(step(fa, ua).total_cmp(&step(fb, ub))).then(a.cmp(&b))
+        });
+        spent("exploring: the next level", "of the soft barriers, one on the last result first, then the least step", soft.len(), t0);
         walked = watch.step_clock();
         if watch.stopped() {
             break;
         }
-        let Some((k, ..)) = best else {
+        let Some(k) = best else {
             break;
         };
         let (u, f, angle, _) = soft.swap_remove(k);
         watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: angle.max(0.0) });
-        if join(u, f, &mut grown, &mut inside, &mut track) {
-            queue.push_back(u);
-            curve = None;
+        let d = step(f, u);
+        if join(u, f, &mut grown, &mut inside) {
+            steps = (steps.0 + d, steps.1 + 1);
+            offer(u, &inside, &mut frontier);
         }
     }
     let region = grown.facets;
@@ -2264,348 +2309,6 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
     seed.sort_unstable();
     watch.record_coarse(|| Event::ExploreEnded { seed: t, kind: surface.kind(), facets: seed.len(), grown: region.len() });
     (surface, seed, cloud)
-}
-
-/// The edge two facets share, cut across (EXPLORING): each facet a chord, its height off the edge, the two meeting at
-/// the edge's bend.
-struct Hinge {
-    /// Across the edge, in the two facets' mean plane (unit).
-    across: V3,
-    /// The bend (radians), signed: positive convex (the second facet falls away behind the first's plane), negative
-    /// concave.
-    bend: f64,
-    /// The first facet's height off the edge.
-    near: f64,
-    /// The second facet's height off the edge: how far its far corner swings for a bend.
-    far: f64,
-}
-
-impl Hinge {
-    /// No bend the facets' corners show: within `tol` at the farther one.
-    fn flat(&self, tol: f64) -> bool {
-        self.bend.abs() * self.near.max(self.far) <= tol
-    }
-
-    /// The bend at which both chords lie on a circle of curvature `k` (signed as the bend): each chord turns from the
-    /// circle's tangent at the edge by half the arc it spans.
-    fn bend_at(&self, k: f64) -> f64 {
-        (0.5 * self.near * k).clamp(-1.0, 1.0).asin() + (0.5 * self.far * k).clamp(-1.0, 1.0).asin()
-    }
-
-    /// The curvature (signed as the bend) of the circle through the three points of the cut: the edge and the two far
-    /// corners. The chord between the far corners faces the bend's supplement at the edge, so the circle's diameter is
-    /// that chord over the bend's sine.
-    fn curvature(&self) -> Option<f64> {
-        let c2 = self.near * self.near + self.far * self.far + 2.0 * self.near * self.far * self.bend.cos();
-        (c2 > 0.0).then(|| 2.0 * self.bend.sin() / c2.sqrt())
-    }
-
-    /// How far the second facet's far corner lies off where `curve` puts it: its height off the edge times the bend
-    /// it shows less the bend the curve has across the edge.
-    fn off(&self, curve: &CurveAt) -> f64 {
-        self.far * (self.bend - self.bend_at(curve.towards(self.across))).abs()
-    }
-
-    /// How far past what `curve` allows the far corner lies (at most 0: the facet follows the curve): within `tol` of
-    /// where the curve puts it, or its bend within CURVE_DRIFT of the curve's (a curve drifting as it goes, its
-    /// curvature read from a few chords; a corner, a tangent surface or a turn the other way changes it by more).
-    fn over(&self, curve: &CurveAt, tol: f64) -> f64 {
-        let expected = self.bend_at(curve.towards(self.across));
-        self.far * (self.bend - expected).abs() - tol.max(CURVE_DRIFT * self.far * expected.abs())
-    }
-}
-
-/// The share of the bend the curve shows across an edge that the facet beyond may bend more or less and still follow
-/// it (Hinge::over): a smooth curve's bend drifts from one chord to the next by far less; one that stops (a tangent
-/// plane: none; a corner; a turn the other way) changes it by all of it or more.
-const CURVE_DRIFT: f64 = 0.25;
-
-/// Corners closer than this, against the mesh's diagonal, are one (the mesh welds its corners within 1e-6 of it; twice
-/// that, as two corners welded through a third may lie that far apart).
-const HINGE_WELD: f64 = 2e-6;
-
-/// The hinge between facets `f` and `u` across their shared edge, bending `angle` degrees; None when they share no
-/// edge or one has no height off it. Their corners are matched as the mesh welds them, not by their bits: two facets
-/// the mesh joins may have their shared corners a rounding apart.
-fn hinge(f: usize, u: usize, angle: f64, mesh: &Mesh) -> Option<Hinge> {
-    let weld = HINGE_WELD * mesh.diagonal;
-    let theirs = [0, 1, 2].map(|k| mesh.corner(u, k));
-    let own = [0, 1, 2].map(|k| mesh.corner(f, k));
-    let on = |p: V3, set: &[V3; 3]| set.iter().any(|&q| norm(sub(p, q)) <= weld);
-    let apex_f = (0..3).filter(|&k| !on(own[k], &theirs)).collect::<Vec<_>>();
-    let apex_u = (0..3).filter(|&k| !on(theirs[k], &own)).collect::<Vec<_>>();
-    let (&[af], &[au]) = (&apex_f[..], &apex_u[..]) else { return None };
-    let (a, b) = (mesh.corner(f, (af + 1) % 3), mesh.corner(f, (af + 2) % 3));
-    let edge = sub(b, a);
-    if !(norm(edge) > 0.0) {
-        return None;
-    }
-    let e = normalize(edge);
-    let height = |p: V3| norm(cross(sub(p, a), e));
-    let (near_corner, far_corner) = (mesh.corner(f, af), mesh.corner(u, au));
-    let (near, far) = (height(near_corner), height(far_corner));
-    let mean = add(mesh.normals[f], mesh.normals[u]);
-    if !(near > 0.0 && far > 0.0 && norm(mean) > 0.0) {
-        return None;
-    }
-    let side = if dot(mesh.normals[f], sub(mesh.centroids[u], mesh.centroids[f])) > 0.0 { -1.0 } else { 1.0 };
-    Some(Hinge { across: normalize(cross(e, normalize(mean))), bend: side * angle.max(0.0).to_radians(), near, far })
-}
-
-/// The facets a region holds, as `curve_near` reads them: a set, or a set with facets taken on trial beside it.
-trait Holds {
-    fn holds(&self, t: usize) -> bool;
-}
-
-impl Holds for HashSet<usize> {
-    fn holds(&self, t: usize) -> bool {
-        self.contains(&t)
-    }
-}
-
-/// A region and the facets taken on trial beside it (`trial`).
-struct WithTrial<'a> {
-    region: &'a HashSet<usize>,
-    trial: &'a HashSet<usize>,
-}
-
-impl Holds for WithTrial<'_> {
-    fn holds(&self, t: usize) -> bool {
-        self.region.contains(&t) || self.trial.contains(&t)
-    }
-}
-
-/// A curvature as a tensor in space (tangent to a facet: the curvature towards unit t being tᵀ K t), row by row: the
-/// curve a region's walk carries to each facet ([`Track`]).
-type Tensor = [[f64; 3]; 3];
-
-/// The curve carried along a region's walk (EXPLORING): each facet joined reads the curve near it (`curve_near`)
-/// starting from the one carried to the facet it was reached from (its tensor put into the new facet's plane), so
-/// what its own bends near do not show it keeps from those met before it on the walk (a doubly curved surface walked
-/// one way: the other way's curve seen where it was crossed; a cone walked round: none along its lines). At the walk's
-/// start, from none.
-#[derive(Default)]
-struct Track {
-    at: HashMap<usize, Tensor>,
-}
-
-impl Track {
-    /// Facet `u` joined to the region (`inside`, holding it) from its facet `from` (None: the walk's start): its curve
-    /// read, the one carried to `from` its start.
-    fn join(&mut self, u: usize, from: Option<usize>, inside: &impl Holds, mesh: &Mesh, tol: f64, watch: &Watch) {
-        let start = from.map_or([[0.0; 3]; 3], |f| self.prior(f));
-        let c = curve_near(u, mesh, inside, &start, tol, watch);
-        self.at.insert(u, c.tensor());
-    }
-
-    /// The curve carried to `f`; none (a plane) for a facet not on the walk.
-    fn prior(&self, f: usize) -> Tensor {
-        self.at.get(&f).copied().unwrap_or([[0.0; 3]; 3])
-    }
-}
-
-/// The most facets of a region read for its curvature at one facet (`curve_near`).
-const CURVE_WINDOW: usize = 24;
-
-/// A region's curve at one facet as exploring reads it (EXPLORING): in the facet's plane, a frame and the curvature
-/// form (k11, sqrt 2 k12, k22) in it, the curvature towards unit direction (x, y) being k11 x² + 2 k12 x y + k22 y²;
-/// the facets it was read from.
-#[derive(Clone, Debug)]
-pub struct CurveAt {
-    pub frame: [V3; 2],
-    pub form: V3,
-    pub window: Vec<usize>,
-}
-
-impl CurveAt {
-    /// The curvature towards `dir`, put into the frame's plane; none along the normal.
-    pub fn towards(&self, dir: V3) -> f64 {
-        let (x, y) = (dot(dir, self.frame[0]), dot(dir, self.frame[1]));
-        let r2 = x * x + y * y;
-        if !(r2 > 0.0) {
-            return 0.0;
-        }
-        let s = self.form;
-        (s[0] * x * x + s[1] * std::f64::consts::SQRT_2 * x * y + s[2] * y * y) / r2
-    }
-
-    /// The form as a tensor in space, tangent to the frame's plane.
-    fn tensor(&self) -> Tensor {
-        let [a, b] = self.frame;
-        let s = [[self.form[0], self.form[1] / std::f64::consts::SQRT_2], [self.form[1] / std::f64::consts::SQRT_2, self.form[2]]];
-        let mut k = [[0.0; 3]; 3];
-        for (i, ki) in k.iter_mut().enumerate() {
-            for (j, kij) in ki.iter_mut().enumerate() {
-                let (p, q) = ([a[i], b[i]], [a[j], b[j]]);
-                *kij = (0..2).map(|m| (0..2).map(|n| s[m][n] * p[m] * q[n]).sum::<f64>()).sum();
-            }
-        }
-        k
-    }
-}
-
-/// The region's curvature at facet `f` (EXPLORING), from its facets (`inside`) within two edges of it (at most
-/// CURVE_WINDOW), across no crease (BEND_MAX). Each hinge between them not flat gives the curvature across it, towards its `across`; the form is
-/// the one nearest the curve carried to `f` (`prior`, [`Track`]) that shows them all, so the directions no hinge
-/// near shows curve as the walk carried it, and with no hinge near the form is the carried one (none for a plane).
-fn curve_near(f: usize, mesh: &Mesh, inside: &impl Holds, prior: &Tensor, tol: f64, watch: &Watch) -> CurveAt {
-    let n = mesh.normals[f];
-    let pick = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-    let e1 = normalize(cross(n, pick));
-    let frame = [e1, cross(n, e1)];
-    // the facets two edges from `f` at most, through the region
-    let mut window = vec![f];
-    let mut start = 0;
-    for _ in 0..2 {
-        let end = window.len();
-        for i in start..end {
-            for e in &mesh.adjacency[window[i]] {
-                if window.len() < CURVE_WINDOW && e.angle <= BEND_MAX && inside.holds(e.neighbor) && !window.contains(&e.neighbor) {
-                    window.push(e.neighbor);
-                }
-            }
-        }
-        start = end;
-    }
-    // the normal equations, each hinge a row (x², sqrt 2 x y, y²) of unit length, with a slight pull to no curve
-    let mut a = [[0.0; 3]; 3];
-    let mut b = [0.0; 3];
-    let mut rows = 0usize;
-    for &g in watch.watched(&window) {
-        for e in &mesh.adjacency[g] {
-            let v = e.neighbor;
-            if v <= g || e.angle > BEND_MAX || !window.contains(&v) {
-                continue;
-            }
-            let Some(h) = hinge(g, v, e.angle, mesh) else { continue };
-            if h.flat(tol) {
-                continue;
-            }
-            let Some(k) = h.curvature() else { continue };
-            let (x, y) = (dot(h.across, frame[0]), dot(h.across, frame[1]));
-            let r2 = x * x + y * y;
-            if !(r2 > 0.0) {
-                continue;
-            }
-            let row = [x * x / r2, std::f64::consts::SQRT_2 * x * y / r2, y * y / r2];
-            for i in 0..3 {
-                for j in 0..3 {
-                    a[i][j] += row[i] * row[j];
-                }
-                b[i] += row[i] * k;
-            }
-            rows += 1;
-        }
-    }
-    // the region's tensor in the frame: what the directions no hinge near shows are drawn to
-    let kv = |p: V3, q: V3| (0..3).map(|i| p[i] * (0..3).map(|j| prior[i][j] * q[j]).sum::<f64>()).sum::<f64>();
-    let whole = [kv(frame[0], frame[0]), std::f64::consts::SQRT_2 * kv(frame[0], frame[1]), kv(frame[1], frame[1])];
-    let form = if rows == 0 {
-        whole
-    } else {
-        let pull = 1e-9 * rows as f64;
-        for (i, r) in a.iter_mut().enumerate() {
-            r[i] += pull;
-            b[i] += pull * whole[i];
-        }
-        solve3(a, b).unwrap_or(whole)
-    };
-    CurveAt { frame, form, window }
-}
-
-/// The most facets a trial step looks ahead over (`curve_prospect`).
-const PROSPECT_AHEAD: usize = 24;
-
-/// A neighbour taken on trial (EXPLORING, for the page's curve lab: [`curve_prospect`]).
-#[derive(Clone, Copy, Debug)]
-pub struct Prospect {
-    /// How far its far corner lies off the region's curve now (0 across a flat edge).
-    pub off: f64,
-    /// Whether it follows now.
-    pub follows: bool,
-    /// Its clearance with the facets now in the region: with it taken, the farthest any bending edge near it lies off
-    /// the one curve read beside it (each edge's far corner against the curve's bend across it).
-    pub misfit: f64,
-    /// Its clearance with the facets to come: with it taken, the bending edges beyond it that follow the curve, as
-    /// far as it is followed from it (at most PROSPECT_AHEAD facets); flat edges are passed over, as they show no curve.
-    pub ahead: usize,
-}
-
-impl Prospect {
-    /// The order of two neighbours as steps to take, the better first: one keeping the region's bends within `tol`
-    /// of one curve; one that follows now before a soft barrier; then the one whose curve carries on furthest beyond
-    /// it, the least misfit, the nearest the curve now.
-    pub fn rank(&self, other: &Prospect, tol: f64) -> std::cmp::Ordering {
-        (self.misfit > tol)
-            .cmp(&(other.misfit > tol))
-            .then((!self.follows).cmp(&!other.follows))
-            .then(other.ahead.cmp(&self.ahead))
-            .then(self.misfit.total_cmp(&other.misfit))
-            .then(self.off.total_cmp(&other.off))
-    }
-}
-
-/// Neighbour `u` of the region (`inside`), across the edge from its facet `f` bending `angle` degrees, taken on trial
-/// ([`Prospect`]), the curve carried to `f` `prior` ([`Track`]), at tolerance `tol`; growing on from it only across the edges `open` lets through (facet, the edge's
-/// number in its adjacency). None when the two share no edge with height.
-fn trial(
-    u: usize,
-    f: usize,
-    angle: f64,
-    inside: &HashSet<usize>,
-    prior: &Tensor,
-    open: &dyn Fn(usize, usize) -> bool,
-    mesh: &Mesh,
-    tol: f64,
-    watch: &Watch,
-) -> Option<Prospect> {
-    let h = hinge(f, u, angle, mesh)?;
-    let flat = h.flat(tol);
-    let here = curve_near(f, mesh, inside, prior, tol, watch);
-    let (off, over) = if flat { (0.0, 0.0) } else { (h.off(&here), h.over(&here, tol)) };
-    let mut extra: HashSet<usize> = HashSet::from([u]);
-    // the current facets: with `u` taken, every bending edge near the region's facet beside it against the one curve
-    // read there (its window holds `u` and the region's facets behind it; `u`'s own may hold its edge alone, which any
-    // curve shows)
-    let curve = curve_near(f, mesh, &WithTrial { region: inside, trial: &extra }, prior, tol, watch);
-    let mut misfit: f64 = 0.0;
-    for &g in watch.watched(&curve.window) {
-        for e in &mesh.adjacency[g] {
-            let v = e.neighbor;
-            if v <= g || e.angle > BEND_MAX || !curve.window.contains(&v) {
-                continue;
-            }
-            if let Some(x) = hinge(g, v, e.angle, mesh).filter(|x| !x.flat(tol)) {
-                misfit = misfit.max(x.off(&curve));
-            }
-        }
-    }
-    // the facets to come: grown from `u` alone as the curve is followed, its bending edges counted
-    let mut queue = std::collections::VecDeque::from([u]);
-    let mut ahead = 0usize;
-    while let Some(g) = queue.pop_front() {
-        if watch.ticks(1) || extra.len() > PROSPECT_AHEAD {
-            break;
-        }
-        let mut here: Option<CurveAt> = None;
-        for (k, e) in mesh.adjacency[g].iter().enumerate() {
-            let v = e.neighbor;
-            if inside.contains(&v) || extra.contains(&v) || !open(g, k) || extra.len() > PROSPECT_AHEAD {
-                continue;
-            }
-            let Some(x) = hinge(g, v, e.angle, mesh) else { continue };
-            if !x.flat(tol) {
-                let c = here.get_or_insert_with(|| curve_near(g, mesh, &WithTrial { region: inside, trial: &extra }, prior, tol, watch));
-                if x.over(c, tol) > 0.0 {
-                    continue;
-                }
-                ahead += 1;
-            }
-            extra.insert(v);
-            queue.push_back(v);
-        }
-    }
-    Some(Prospect { off, follows: angle <= BEND_MAX && over <= 0.0, misfit, ahead })
 }
 
 /// A region's compactness as a score: its perimeter against a circle's of its area (`q`, 1 for a circle, more for
@@ -3523,18 +3226,6 @@ mod tests {
         // exploring from the cylinder never crosses it
         let (_, tris) = explore(2, &m, &vec![usize::MAX; m.count], FaceTol::Chord, &w);
         assert!(!tris.contains(&8) && !tris.contains(&9), "{tris:?}");
-    }
-
-    #[test]
-    fn a_hinge_is_read_across_corners_a_rounding_apart() {
-        // two facets bending along the z axis, the second's corners on the edge off the first's by a rounding (as the
-        // cosine of 90 degrees is 6e-17, not 0)
-        let eps = 6.123e-16;
-        let p = vec![-10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0, eps, 0.0, 5.0, eps, 0.0, 0.0, 7.0, -7.0, 2.5];
-        let m = Mesh::new(p).unwrap();
-        let e = m.adjacency[0].iter().find(|e| e.neighbor == 1).expect("welded neighbours");
-        let h = hinge(0, 1, e.angle, &m).expect("a hinge across the welded edge");
-        assert!(h.near > 9.9 && h.far > 6.9);
     }
 
     #[test]
