@@ -336,7 +336,8 @@ impl Taken<'_> {
 }
 
 /// 4.1 The planes among the facets (plane detection: plane_detection::planes), each a plane
-/// region on its facets, its tolerance a little over their farthest corner; dropped when they cover less than
+/// region on its facets, found by the diagonal's tolerance (PREFLIGHT_DEV x the diagonal, whatever the tolerance game
+/// set), its tolerance a little over their farthest corner, within it and SHORT_REACH x it; dropped when they cover less than
 /// PLANES_MIN_COVER of those facets (too little of the mesh to start from). Off (Settings::planes): none.
 fn take_planes(taken: &mut Taken, settings: &Settings, watch: &Watch) -> Result<(), Error> {
     use super::plane_detection::{Settings as Detection, planes};
@@ -346,9 +347,12 @@ fn take_planes(taken: &mut Taken, settings: &Settings, watch: &Watch) -> Result<
         return Ok(());
     }
     let mesh = taken.mesh;
-    let (tol, reach) = (mesh.exact(), SHORT_REACH * mesh.exact());
+    // a plane by the diagonal's tolerance (PREFLIGHT_DEV x the diagonal), not the tolerance game's: a flat face's
+    // facets lie on it to the mesh's rounding however coarse its curves are, which the game widens for
+    let tol = super::measurements::PREFLIGHT_DEV * mesh.diagonal;
+    let reach = SHORT_REACH * tol;
     let free: Vec<usize> = watch.indices(mesh.count).filter(|&t| !taken.held[t] && !mesh.degenerate[t]).collect();
-    let flat = planes(mesh, &free, &Detection::default(), watch)?;
+    let flat = planes(mesh, &free, &Detection { reach: Some(reach), ..Detection::default() }, watch)?;
     let covered: usize = watch.watched(&flat).map(|p| p.facets.len()).sum();
     let dropped = (covered as f64) < PLANES_MIN_COVER * free.len() as f64;
     let count = flat.len();
@@ -1795,6 +1799,9 @@ const EXPLORE_WAIT: usize = 2;
 /// Exploring's soft barrier: a step (each of two facets' centres off the other's plane, the larger) more than this
 /// times the walk's average step so far.
 const EXPLORE_STEP_JUMP: f64 = 1.2;
+/// Exploring's other soft barrier: two facets side by side less alike than this (similarity::score), a change in
+/// the faceting, as where one face's mesh meets another's.
+const EXPLORE_ALIKE: f64 = 0.7;
 
 /// The clouds exploring keeps of its region (cloud.rs, [`Grown`]), each this many points, each a level once the region
 /// has more than twice as many facets.
@@ -1855,7 +1862,8 @@ impl Grown {
 /// facet and its neighbour, how far each one's centre lies off the other's plane, the larger of the two (as small
 /// across an edge of one surface's faceting, a surface curving smoothly, as along it). The seed's neighbour of the
 /// least step joins unchecked, its step the walk's first average; a step more than EXPLORE_STEP_JUMP times the walk's
-/// average so far (never less than the mesh's tolerance) is a soft barrier. Across no edge bending more than
+/// average so far (never less than the mesh's tolerance) is a soft barrier, and so is a neighbour less alike than
+/// EXPLORE_ALIKE (similarity::score), whatever its step. Across no edge bending more than
 /// BEND_MAX, onto facets no region has (`owner`). By levels: each grown until only soft barriers are left; at its end
 /// the region fitted (each kind in one run on its cloud mipmap: Grown, fit_grown), from two facets (every kind; a
 /// plane only on fewer than CURVED_SEED, too few for a curved kind): the simplest kind holding all of it within
@@ -1886,6 +1894,8 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
         let d = sub(mesh.centroids[u], mesh.centroids[f]);
         dot(d, mesh.normals[f]).abs().max(dot(d, mesh.normals[u]).abs())
     };
+    // whether neighbour `u` of `f` is alike it (EXPLORE_ALIKE): less alike, a soft barrier whatever its step
+    let alike = |f: usize, u: usize| super::similarity::score(mesh, f, u) >= EXPLORE_ALIKE;
     // the walk's candidates, the least step first: (the step's bits, the facet, the one beside it in the region, the
     // edge's bend in degrees); a step is never negative, so its bits order as it does
     let mut frontier: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>> = std::collections::BinaryHeap::new();
@@ -2089,11 +2099,11 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
     // the seed's neighbour of the least step joins unchecked: its step the walk's first average; the seed's other
     // neighbours wait among the candidates, judged as any
     offer(t, &inside, &mut frontier);
-    if let Some(std::cmp::Reverse((d, u, f, angle))) = frontier.pop() {
+    if let Some(std::cmp::Reverse((_, u, f, angle))) = frontier.pop() {
         let angle = f64::from_bits(angle);
         watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: angle.max(0.0) });
         if join(u, f, &mut grown, &mut inside) {
-            steps = (f64::from_bits(d), 1);
+            steps = (step(f, u), 1);
             offer(u, &inside, &mut frontier);
         }
     }
@@ -2111,16 +2121,21 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
                 continue;
             }
             let (d, angle) = (f64::from_bits(d), f64::from_bits(angle));
-            // past EXPLORE_STEP_JUMP times the average step (a step within the tolerance always taken: no bend shows)
+            // past EXPLORE_STEP_JUMP times the average step (a step within the tolerance always taken: no bend shows),
+            // or less alike than EXPLORE_ALIKE
             let over = d - (EXPLORE_STEP_JUMP * steps.0 / steps.1.max(1) as f64).max(tol);
-            if steps.1 > 0 && over > 0.0 {
-                watch.record_step(|| Event::ExploreRefused { facet: u, from: f, why: Refused::Soft((over + tol) / tol.max(f64::MIN_POSITIVE)) });
+            if (steps.1 > 0 && over > 0.0) || !alike(f, u) {
+                watch.record_step(|| Event::ExploreRefused {
+                    facet: u,
+                    from: f,
+                    why: Refused::Soft((over.max(0.0) + tol) / tol.max(f64::MIN_POSITIVE)),
+                });
                 soft.push((u, f, angle, over));
                 continue;
             }
             watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: angle.max(0.0) });
             if join(u, f, &mut grown, &mut inside) {
-                steps = (steps.0 + d, steps.1 + 1);
+                steps = (steps.0 + step(f, u), steps.1 + 1);
                 offer(u, &inside, &mut frontier);
                 if grown.facets.len() >= next_fit {
                     paused = true;
@@ -2137,12 +2152,11 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
             if inside.contains(&u) {
                 continue;
             }
-            let d = step(f, u);
-            let over = d - (EXPLORE_STEP_JUMP * steps.0 / steps.1.max(1) as f64).max(tol);
-            if over <= 0.0 {
+            let over = step(f, u) - (EXPLORE_STEP_JUMP * steps.0 / steps.1.max(1) as f64).max(tol);
+            if over <= 0.0 && alike(f, u) {
                 watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: angle.max(0.0) });
                 if join(u, f, &mut grown, &mut inside) {
-                    steps = (steps.0 + d, steps.1 + 1);
+                    steps = (steps.0 + step(f, u), steps.1 + 1);
                     offer(u, &inside, &mut frontier);
                     crossed = true;
                 }
@@ -2189,9 +2203,10 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
             // fewer than CURVED_SEED facets: a plane only (too few for a curved kind); none holding it, no revert while
             // too few to tell (fit_all)
             let small = size < CURVED_SEED;
-            // from the kind that held last, by KINDS' order, never a simpler one: each simpler was refused on the
-            // smaller region it held (the simplest holding is the one taken)
-            let from = last.as_ref().map_or(Kind::Plane, |l| l.0.kind());
+            // every kind, by KINDS' order (the simplest holding is the one taken), but a plane once a curved kind held:
+            // a simpler curved kind too few to tell on the smaller region (a cylinder on a patch a flat cone holds as
+            // well) is tried again, never refuted there; a plane, refuted where a curve held, is not
+            let from = if last.as_ref().is_some_and(|l| l.0.kind().curved()) { Kind::Cylinder } else { Kind::Plane };
             let kinds = enough_data(from, &grown.facets, Shown::Region, mesh, watch);
             // too few to tell: grown on (the last result kept) while the region is within EXPLORE_WAIT of the last
             // result's size, or of EXPLORE_FIT_EVERY with none
