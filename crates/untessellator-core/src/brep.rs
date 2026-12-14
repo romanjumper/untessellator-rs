@@ -1403,3 +1403,161 @@ fn meet(a: Section, b: Section, near: [f64; 2], tol: f64) -> Option<[f64; 2]> {
         }
     }
 }
+
+/// How a painting's borders agree with its surfaces ([`conflicts`]): each vertex where two painted groups on a surface
+/// meet, and each where three or more do.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Conflicts {
+    /// Border vertices (two groups') judged.
+    pub border: usize,
+    /// Of them, on both groups' surfaces (within each one's tolerance): on the intersection.
+    pub on: usize,
+    /// Of them, where the two surfaces are so near tangent that their intersection is unsure by more than a facet:
+    /// not judged further.
+    pub tangent: usize,
+    /// Of them, off a surface where both meet near it (within a facet): the border is off the intersection.
+    pub misplaced: usize,
+    /// Of them, off a surface and the two meeting nowhere near: the edge does not close.
+    pub unclosed: usize,
+    /// The farthest a misplaced vertex is from where the two surfaces meet (model units).
+    pub misplaced_by: f64,
+    /// Corner vertices (three groups' or more) judged, and of them where their surfaces meet nowhere near.
+    pub corners: usize,
+    pub corners_unclosed: usize,
+    /// Pairs of neighbouring groups on surfaces (sharing an edge), and of them those one of whose surfaces holds every
+    /// corner of the other's facets within the reach (SHORT_REACH x the mesh's tolerance): one face painted as two;
+    /// and of those, the pairs of the same kind.
+    pub pairs: usize,
+    pub mergeable: usize,
+    pub mergeable_same_kind: usize,
+    /// Of the mergeable, those held within the mesh's tolerance itself (the painter's own merge test, but facing).
+    pub mergeable_exact: usize,
+    /// Of those, held facing along too (holds_all_faces, the painter's merge test in full).
+    pub mergeable_faces: usize,
+    /// Groups with no surface, and their facets.
+    pub no_surface_groups: usize,
+    pub no_surface_facets: usize,
+}
+
+/// Where the painting's borders lie off its surfaces' intersections, judged at the vertices only (no shell built, so
+/// an open mesh too): a vertex on the border of two groups on surfaces lies on both where the border is a true edge;
+/// one off a surface is misplaced where the two meet within a facet of it ([`snap`]), else the edge does not close,
+/// unless the surfaces are near tangent there (their intersection then unsure past the facets). The mesh's tolerance
+/// judges every surface, not a group's own (widened past its farthest corner, so its border's vertices always within
+/// it): a CAD tessellation's vertices lie on their surfaces to it. A facet's size is the longest edge round the vertex.
+pub fn conflicts(mesh: &Mesh, painted: &Painted, face_tol: super::measurements::FaceTol, watch: &Watch) -> Result<Conflicts, Error> {
+    use super::mesh::exact_key;
+    let exact = mesh.exact();
+    // each group's surface and tolerance, by its id
+    let mut of_id: HashMap<i64, (Surface, f64)> = HashMap::new();
+    for g in watch.watched(&painted.groups) {
+        if let Some(s) = g.surface {
+            of_id.insert(g.id as i64, (s, exact));
+        }
+    }
+    // each vertex: its point, the groups on a surface round it, and its longest facet edge
+    let mut at: HashMap<[u64; 3], (V3, Vec<i64>, f64)> = HashMap::new();
+    let mut held = watch.charge("brep conflicts: the vertices");
+    for t in watch.indices(mesh.count) {
+        let Some(&id) = painted.owner.get(t) else { continue };
+        if held.at(t, || map_bytes(&at)) {
+            break;
+        }
+        let longest = (0..3).map(|k| norm(sub(mesh.corner(t, (k + 1) % 3), mesh.corner(t, k)))).fold(0.0, f64::max);
+        for k in 0..3 {
+            let q = mesh.corner(t, k);
+            let e = at.entry(exact_key(q)).or_insert((q, Vec::new(), 0.0));
+            e.2 = e.2.max(longest);
+            if of_id.contains_key(&id) && !e.1.contains(&id) {
+                e.1.push(id);
+            }
+        }
+    }
+    watch.check()?;
+    let mut c = Conflicts::default();
+    for (q, ids, size) in watch.watched(at.values()) {
+        let on: Vec<(Surface, f64)> = ids.iter().filter_map(|i| of_id.get(i).copied()).collect();
+        let (q, size) = (*q, *size);
+        match on.len() {
+            0 | 1 => {}
+            2 => {
+                c.border += 1;
+                let ((a, ta), (b, tb)) = (on[0], on[1]);
+                if a.distance(q).abs() <= ta && b.distance(q).abs() <= tb {
+                    c.on += 1;
+                    continue;
+                }
+                // near tangent: the intersection unsure by the tolerance over the angle's sine, past a facet
+                let sin = norm(cross(a.normal(q), b.normal(q)));
+                if sin * size <= ta.max(tb) {
+                    c.tangent += 1;
+                    continue;
+                }
+                match snap(q, &[a, b], ta.min(tb), size) {
+                    Some(x) => {
+                        c.misplaced += 1;
+                        c.misplaced_by = c.misplaced_by.max(norm(sub(x, q)));
+                    }
+                    None => c.unclosed += 1,
+                }
+            }
+            _ => {
+                c.corners += 1;
+                let surfaces: Vec<Surface> = on.iter().map(|o| o.0).collect();
+                let tol = on.iter().map(|o| o.1).fold(f64::INFINITY, f64::min);
+                if snap(q, &surfaces, tol, size).is_none() {
+                    c.corners_unclosed += 1;
+                }
+            }
+        }
+    }
+    watch.check()?;
+    // the neighbouring pairs, by the edges between their facets
+    let mut pairs: Vec<(i64, i64)> = Vec::new();
+    for t in watch.indices(mesh.count) {
+        let Some(&a) = painted.owner.get(t) else { continue };
+        for e in &mesh.adjacency[t] {
+            if let Some(&b) = painted.owner.get(e.neighbor)
+                && a < b
+                && of_id.contains_key(&a)
+                && of_id.contains_key(&b)
+            {
+                pairs.push((a, b));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    let reach = super::painting::SHORT_REACH * exact;
+    let tris_of: HashMap<i64, &[usize]> = painted.groups.iter().map(|g| (g.id as i64, g.tris.as_slice())).collect();
+    // whether surface `s` holds every corner of facets `tris` within the reach
+    let holds_within = |s: &Surface, tris: &[usize], r: f64| watch.watched(tris).all(|&f| (0..3).all(|k| s.distance(mesh.corner(f, k)).abs() <= r));
+    let holds_all = |s: &Surface, tris: &[usize]| holds_within(s, tris, reach);
+    for &(a, b) in watch.watched(&pairs) {
+        let (Some(&(sa, _)), Some(&(sb, _))) = (of_id.get(&a), of_id.get(&b)) else { continue };
+        let (ta, tb) = (tris_of.get(&a).copied().unwrap_or(&[]), tris_of.get(&b).copied().unwrap_or(&[]));
+        c.pairs += 1;
+        if holds_all(&sa, tb) || holds_all(&sb, ta) {
+            c.mergeable += 1;
+            if sa.kind() == sb.kind() {
+                c.mergeable_same_kind += 1;
+            }
+            if holds_within(&sa, tb, exact) || holds_within(&sb, ta, exact) {
+                c.mergeable_exact += 1;
+            }
+            if super::measurements::holds_all_faces(&sa, tb, mesh, exact, face_tol, watch)
+                || super::measurements::holds_all_faces(&sb, ta, mesh, exact, face_tol, watch)
+            {
+                c.mergeable_faces += 1;
+            }
+        }
+    }
+    for g in watch.watched(&painted.groups) {
+        if g.surface.is_none() {
+            c.no_surface_groups += 1;
+            c.no_surface_facets += g.tris.len();
+        }
+    }
+    watch.check()?;
+    Ok(c)
+}

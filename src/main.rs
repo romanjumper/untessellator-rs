@@ -338,6 +338,29 @@ fn run(
         );
         let o = untessellator::measurements::outline(&mesh, &painted.owner, &watch);
         eprintln!("outline: {:.2} turns, perimeter {:.1} (lower is better)", o.turns, o.length);
+        // the borders against the surfaces (brep::conflicts): where they lie off the intersections, edges and corners
+        // the surfaces do not close, and neighbours one surface holds whole
+        match untessellator::brep::conflicts(&mesh, &painted, settings.face_tol(), &watch) {
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => eprintln!("borders: not judged ({e})"),
+            Ok(c) => {
+                eprintln!(
+                    "borders: {} of {} vertices on both surfaces, {} tangent, {} off the intersection{}, {} where the surfaces do not meet; corners: {} of {} not closing",
+                    c.on,
+                    c.border,
+                    c.tangent,
+                    c.misplaced,
+                    if c.misplaced > 0 { format!(" (by up to {:.1e} x diagonal)", c.misplaced_by / mesh.diagonal) } else { String::new() },
+                    c.unclosed,
+                    c.corners_unclosed,
+                    c.corners
+                );
+                eprintln!(
+                    "neighbours: of {} pairs, one's surface holds the other's corners within the reach in {} ({} of one kind), within the tolerance in {}, facing too in {}",
+                    c.pairs, c.mergeable, c.mergeable_same_kind, c.mergeable_exact, c.mergeable_faces
+                );
+            }
+        }
         eprintln!(
             "memory: {:.1} MB held at most ({:.0} bytes a triangle), of a quota of {:.1} MB",
             watch.peak() as f64 / 1e6,
