@@ -285,7 +285,19 @@ fn run(
     let name = input.file_name().and_then(|s| s.to_str()).unwrap_or("part");
     let dir = out_dir.map(Path::to_path_buf).unwrap_or_else(|| input.parent().map(Path::to_path_buf).unwrap_or_default());
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let report = export::report_json(name, &mesh, &painted, &dev, secs, watch.peak(), watch.quota());
+    // the borders against the surfaces (brep::conflicts): where they lie off the intersections, edges and corners the
+    // surfaces do not close, and neighbours one surface holds whole; in the report and the summary
+    let borders = match untessellator::brep::conflicts(&mesh, &painted, settings.face_tol(), &watch) {
+        Err(Error::Cancelled) => return Err(Error::Cancelled),
+        Err(e) => {
+            if !quiet {
+                eprintln!("borders: not judged ({e})");
+            }
+            None
+        }
+        Ok(c) => Some(c),
+    };
+    let report = export::report_json(name, &mesh, &painted, &dev, secs, watch.peak(), watch.quota(), borders.as_ref());
     let glb = export::glb(&mesh, &painted, &dev);
     let write = |ext: &str, data: &[u8]| {
         let p = dir.join(format!("{stem}.{ext}"));
@@ -338,27 +350,25 @@ fn run(
         );
         let o = untessellator::measurements::outline(&mesh, &painted.owner, &watch);
         eprintln!("outline: {:.2} turns, perimeter {:.1} (lower is better)", o.turns, o.length);
-        // the borders against the surfaces (brep::conflicts): where they lie off the intersections, edges and corners
-        // the surfaces do not close, and neighbours one surface holds whole
-        match untessellator::brep::conflicts(&mesh, &painted, settings.face_tol(), &watch) {
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(e) => eprintln!("borders: not judged ({e})"),
-            Ok(c) => {
-                eprintln!(
-                    "borders: {} of {} vertices on both surfaces, {} tangent, {} off the intersection{}, {} where the surfaces do not meet; corners: {} of {} not closing",
-                    c.on,
-                    c.border,
-                    c.tangent,
-                    c.misplaced,
-                    if c.misplaced > 0 { format!(" (by up to {:.1e} x diagonal)", c.misplaced_by / mesh.diagonal) } else { String::new() },
-                    c.unclosed,
-                    c.corners_unclosed,
-                    c.corners
-                );
-                eprintln!(
-                    "neighbours: of {} pairs, one's surface holds the other's corners within the reach in {} ({} of one kind), within the tolerance in {}, facing too in {}",
-                    c.pairs, c.mergeable, c.mergeable_same_kind, c.mergeable_exact, c.mergeable_faces
-                );
+        if let Some(c) = &borders {
+            eprintln!(
+                "borders: {} of {} vertices on both surfaces, {} tangent, {} off the intersection{}, {} where the surfaces do not meet; corners: {} of {} not closing",
+                c.on,
+                c.border,
+                c.tangent,
+                c.misplaced,
+                if c.misplaced > 0 { format!(" (by up to {:.1e} x diagonal)", c.misplaced_by / mesh.diagonal) } else { String::new() },
+                c.unclosed,
+                c.corners_unclosed,
+                c.corners
+            );
+            eprintln!(
+                "neighbours: of {} pairs, one's surface holds the other's corners within the reach in {} ({} of one kind), within the tolerance in {}, facing too in {}",
+                c.pairs, c.mergeable, c.mergeable_same_kind, c.mergeable_exact, c.mergeable_faces
+            );
+            let faults = c.faults();
+            if !faults.is_empty() {
+                eprintln!("warning: borders: {}", faults.join("; "));
             }
         }
         eprintln!(

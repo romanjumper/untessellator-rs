@@ -368,7 +368,9 @@ pub fn run(
         pipeline::untessellate(mesh, &options, &watch).map_err(|e| e.to_string())?;
     let from_bends = bends.is_some() && !no_chords;
     // no clock here: the page times the painting
-    let report = report::report_json("part", &mesh, &painted, &dev, 0.0, watch.peak(), watch.quota());
+    // the borders against the surfaces (brep::conflicts): in the report, for the summary
+    let borders = untessellator_core::brep::conflicts(&mesh, &painted, settings.face_tol(), &watch).map_err(|e| e.to_string())?;
+    let report = report::report_json("part", &mesh, &painted, &dev, 0.0, watch.peak(), watch.quota(), Some(&borders));
     let glb = report::glb(&mesh, &painted, &dev);
     let num = |x: Option<f64>| x.filter(|v| v.is_finite()).map_or("null".to_string(), |v| format!("{v:e}"));
     let info = format!(

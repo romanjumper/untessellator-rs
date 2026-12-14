@@ -1,8 +1,8 @@
-:root { color-scheme: light; --bg: #eceaf0; --panel: #ffffff; --float: rgba(255, 255, 255, .94); --text: #222; --muted: #6b6b75; --faint: #888;
+:root { color-scheme: light; --warn: #d9a400; --bg: #eceaf0; --panel: #ffffff; --float: rgba(255, 255, 255, .94); --text: #222; --muted: #6b6b75; --faint: #888;
   --soft: #555; --line: #dcdae2; --line-hover: #b9b6c4; --hover: #f1f0f5; --on: #e3ebfb; --hi: #2f6fe0; --track: #e4e4ea; --error: #c0392b;
   --shadow: rgba(30, 20, 60, .08); --field: #ffffff; --top: 46px; --lab: #b0600f; --lab-bg: #fdf3e4; }
 /* the dark theme: chosen with the button on the bar (remembered), else the system's */
-:root[data-theme="dark"] { color-scheme: dark; --bg: #1b1b21; --panel: #24242c; --float: rgba(36, 36, 44, .94); --text: #e6e4ec; --muted: #a09fab;
+:root[data-theme="dark"] { color-scheme: dark; --warn: #ffd43b; --bg: #1b1b21; --panel: #24242c; --float: rgba(36, 36, 44, .94); --text: #e6e4ec; --muted: #a09fab;
   --faint: #8d8c98; --soft: #c2c0cc; --line: #3a3944; --line-hover: #55535f; --hover: #30303a; --on: #2c3a57; --hi: #4f8cf0; --track: #3a3944;
   --error: #ff7b6b; --shadow: rgba(0, 0, 0, .35); --field: #1d1d24; --lab: #f0a64a; --lab-bg: #2e281f; }
 * { box-sizing: border-box; }
@@ -46,6 +46,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
 #status.busy::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border: 2px solid var(--hi); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
 #status.error { color: var(--error); }
+/* the warning sign (a painting's borders judged unhealthy): yellow, deep enough to read on the light theme */
+.warn-sign { color: var(--warn); font-weight: 600; }
 @keyframes spin { to { transform: rotate(360deg); } }
 /* the file box laid out but unseen */
 #file { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }

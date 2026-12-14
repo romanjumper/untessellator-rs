@@ -129,8 +129,19 @@ pub(crate) fn surface_json(s: &Surface) -> String {
 
 /// The report: `secs` the time it took, `memory` the most memory its work held at once (bytes; the watch's ledger,
 /// Watch::peak; 0: not measured), and `quota` the most it was allowed (Watch::quota; none: no quota, and `quota` and
-/// `used`, the peak's share of it, are null).
-pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, secs: f64, memory: usize, quota: Option<usize>) -> String {
+/// `used`, the peak's share of it, are null); `borders` the borders judged against the surfaces (brep::conflicts;
+/// none: not judged, null).
+#[allow(clippy::too_many_arguments, reason = "the report's parts, each from another step of the flow")]
+pub fn report_json(
+    name: &str,
+    mesh: &Mesh,
+    painted: &Painted,
+    dev: &Deviation,
+    secs: f64,
+    memory: usize,
+    quota: Option<usize>,
+    borders: Option<&untessellator_core::brep::Conflicts>,
+) -> String {
     let counts = untessellator_core::painting::type_counts(&painted.groups);
     let mut s = String::new();
     let _ = write!(
@@ -155,6 +166,30 @@ pub fn report_json(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation, 
     // how smooth the groups' outlines are: total turning, in turns, and their length (the perimeter)
     let o = untessellator_core::measurements::outline(mesh, &painted.owner, &untessellator_core::watch::Watch::none());
     let _ = writeln!(s, "  \"outline\": {{\"turns\":{},\"perimeter\":{}}},", num(o.turns), num(o.length));
+    // the borders against the surfaces: vertices where two groups meet by how they lie, corners where their surfaces
+    // do not meet, neighbouring pairs one surface holds whole (by reach, tolerance, facing too); misplacedByRel x the
+    // diagonal
+    let _ = writeln!(
+        s,
+        "  \"borders\": {},",
+        borders.map_or("null".to_string(), |c| format!(
+            "{{\"faults\":[{}],\"vertices\":{},\"on\":{},\"tangent\":{},\"misplaced\":{},\"misplacedByRel\":{},\"unclosed\":{},\"corners\":{},\"cornersUnclosed\":{},\"pairs\":{},\"heldReach\":{},\"heldReachSameKind\":{},\"heldTolerance\":{},\"heldFacing\":{}}}",
+            c.faults().iter().map(|f| format!("\"{}\"", esc(f))).collect::<Vec<_>>().join(","),
+            c.border,
+            c.on,
+            c.tangent,
+            c.misplaced,
+            num(c.misplaced_by / mesh.diagonal),
+            c.unclosed,
+            c.corners,
+            c.corners_unclosed,
+            c.pairs,
+            c.mergeable,
+            c.mergeable_same_kind,
+            c.mergeable_exact,
+            c.mergeable_faces
+        ))
+    );
     // the part's deviation: area shares by verdict, its farthest corner and RMS, x the diagonal, and the bars
     let _ = write!(
         s,

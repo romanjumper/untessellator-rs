@@ -1439,6 +1439,24 @@ pub struct Conflicts {
     pub no_surface_facets: usize,
 }
 
+impl Conflicts {
+    /// What is wrong with the borders, each fault said once (none: healthy): vertices off the intersection, edges or
+    /// corners whose surfaces do not meet, and neighbours the painter's own merge test holds as one (one face painted
+    /// as two). Near-tangent vertices are not judged, and pairs held at their corners alone are faces narrower than the
+    /// tolerance at an angle, not faults.
+    pub fn faults(&self) -> Vec<&'static str> {
+        [
+            (self.misplaced > 0, "border vertices off the intersection of their surfaces"),
+            (self.unclosed > 0, "edges whose surfaces do not meet"),
+            (self.corners_unclosed > 0, "corners whose surfaces do not meet"),
+            (self.mergeable_faces > 0, "neighbours one surface holds whole (one face painted as two)"),
+        ]
+        .into_iter()
+        .filter_map(|(bad, what)| bad.then_some(what))
+        .collect()
+    }
+}
+
 /// Where the painting's borders lie off its surfaces' intersections, judged at the vertices only (no shell built, so
 /// an open mesh too): a vertex on the border of two groups on surfaces lies on both where the border is a true edge;
 /// one off a surface is misplaced where the two meet within a facet of it ([`snap`]), else the edge does not close,

@@ -192,9 +192,15 @@ const PREVIEW = new THREE.Color(0xc9c3d1);
 // ── the state ───────────────────────────────────────────────────────────────
 const S = { file: null, bytes: null, report: null, info: null, secs: 0, mode: 'mesh', meshes: [], preview: null, worker: null, picked: null };
 
-function status(text, kind = '') {
+// `warn`: a yellow warning sign before the text (the text itself stays plain text)
+function status(text, kind = '', warn = false) {
   const el = $('status');
-  el.textContent = text;
+  if (warn) {
+    const sign = document.createElement('span');
+    sign.className = 'warn-sign';
+    sign.textContent = '⚠ ';
+    el.replaceChildren(sign, text);
+  } else el.textContent = text;
   el.className = 'small ' + kind;
 }
 
@@ -353,7 +359,9 @@ async function finish(out) {
   if (error) { status(`Painting failed: ${error}`, 'error'); return; }
   S.report = report; S.info = info; S.secs = secs; S.clouds = out.clouds ? new DataView(out.clouds) : null;
   await showPainting(glb);
-  status(`Painted in ${secs.toFixed(1)} s.`);
+  // the borders judged unhealthy (the report's borders.faults, brep::Conflicts::faults): a warning sign before the status
+  const faults = report.borders?.faults ?? [];
+  status(faults.length ? `Painted in ${secs.toFixed(1)} s; borders: ${faults.join('; ')}.` : `Painted in ${secs.toFixed(1)} s.`, '', faults.length > 0);
 }
 $('paint').addEventListener('click', async () => {
   if (!S.bytes) return;
@@ -596,10 +604,21 @@ function summarize() {
   $('summary').innerHTML = `<table>
     <tr><td>Triangles</td><td>${r.triangles}</td></tr>
     <tr><td>Groups</td><td>${r.groups.length}${types ? ` (${types})` : ''}, ${r.unpainted} unpainted</td></tr>
-    <tr><td>Outline</td><td>${fmt(r.outline.turns)} turns, perimeter ${fmt(r.outline.perimeter)}</td></tr>
+    <tr><td>Outline</td><td>${fmt(r.outline.turns)} turns, perimeter ${fmt(r.outline.perimeter)}</td></tr>${bordersRows(r.borders)}
     <tr><td>On surface</td><td>${pct(d.on)} of the area, doubtful ${pct(d.maybe)}, likely wrong ${pct(d.off)}, none ${pct(d.none)}</td></tr>
     <tr><td>Deviation</td><td>worst ${fmt(d.worstRel)}, RMS ${fmt(d.rmsRel)} of the diagonal (${fmt(r.diagonal)} mm)</td></tr>
     <tr><td>Time</td><td>${S.secs.toFixed(1)} s</td></tr></table>${stepsList(i.steps ?? [])}`;
+}
+// the borders against the surfaces (the report's `borders`, brep::conflicts): the vertices where two groups meet by
+// how they lie, the corners whose surfaces do not meet, and the neighbouring pairs one surface holds whole
+function bordersRows(b) {
+  if (!b) return '';
+  const off = b.misplaced ? `${b.misplaced} off the intersection (by up to ${fmt(b.misplacedByRel)} of the diagonal)` : '0 off the intersection';
+  return `
+    <tr><td>Borders</td><td>${b.faults?.length ? '<span class="warn-sign">⚠</span> ' : ''}${b.on} of ${b.vertices} vertices on both surfaces, ${b.tangent} tangent, ${off},
+      ${b.unclosed} where the surfaces do not meet; corners: ${b.cornersUnclosed} of ${b.corners} not closing</td></tr>
+    <tr><td>Neighbours</td><td>of ${b.pairs} pairs, one's surface holds the other's corners within the reach in ${b.heldReach}
+      (${b.heldReachSameKind} of one kind), within the tolerance in ${b.heldTolerance}, facing too in ${b.heldFacing}</td></tr>`;
 }
 // the flow's steps as the core told them (pipeline.rs), each with its time by the page's clock, nested by number
 function stepsList(steps) {
