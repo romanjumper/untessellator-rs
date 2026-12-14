@@ -174,7 +174,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     charged.set(bent.len() * std::mem::size_of::<f64>());
     watch.check()?;
     order.sort_by(|&a, &b| bent[b].total_cmp(&bent[a]).then(mesh.areas[b].total_cmp(&mesh.areas[a])).then(a.cmp(&b)));
-    let mut taken = Taken { mesh, held: vec![false; mesh.count], regions: Vec::new(), seeds: Vec::new(), regions_held: 0, work: 0 };
+    let mut taken = Taken { mesh, held: vec![false; mesh.count], regions: Vec::new(), seeds: Vec::new(), regions_held: 0, work: 0, plane_tol: None };
     // 4.1 The planes among the facets (PD)
     drop(bent);
     drop(charged);
@@ -183,9 +183,10 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     // 4.2 The game: the planes fill first; then each facet no region has seeds a region by exploring (pass 1); then
     // the passes overfill, merge and claim (4.2.<pass>)
     let step = watch.begin("4.2", "the game");
-    let Taken { regions, seeds, held, mut work, .. } = taken;
+    let Taken { regions, seeds, held, mut work, plane_tol, .. } = taken;
     drop(held);
     let mut game = Game::playing(mesh, face_tol);
+    game.fill.plane_tol = plane_tol.unwrap_or_else(|| mesh.exact());
     watch.record_coarse(|| Event::FillBegun);
     for (v, seed) in watch.watched(regions.into_iter().zip(&seeds)) {
         game.fill.add(v, seed, seed.len(), mesh, watch);
@@ -318,6 +319,8 @@ struct Taken<'m> {
     /// The regions' bytes so far, in the ledger as each region is taken.
     regions_held: usize,
     work: usize,
+    /// The planes' tolerance plane detection reads (take_planes): what exploring holds a plane within.
+    plane_tol: Option<f64>,
 }
 
 impl Taken<'_> {
@@ -354,6 +357,16 @@ fn take_planes(taken: &mut Taken, settings: &Settings, watch: &Watch) -> Result<
     let free: Vec<usize> = watch.indices(mesh.count).filter(|&t| !taken.held[t] && !mesh.degenerate[t]).collect();
     let flat = planes(mesh, &free, &Detection { reach: Some(reach), ..Detection::default() }, watch)?;
     let covered: usize = watch.watched(&flat).map(|p| p.facets.len()).sum();
+    // the planes' tolerance exploring holds a plane within: PLANE_TOL_TIMES x the farthest corner off the largest
+    // plane found (by its facets' area), at least the diagonal's tolerance (an exact plane, as an axis-aligned one's
+    // corners are, tells nothing of how far the mesh's other flat faces stray); none found, the point tolerance
+    let area = |p: &super::plane_detection::Plane| watch.watched(&p.facets).filter_map(|&u| mesh.areas.get(u)).sum::<f64>();
+    let largest = watch.watched(&flat).max_by(|a, b| area(a).total_cmp(&area(b)));
+    taken.plane_tol = largest.map(|p| {
+        let s = Surface::Plane { origin: p.point, normal: p.normal };
+        let far = watch.watched(&p.facets).map(|&u| corner_dist(u, mesh, &s)).fold(0.0, f64::max);
+        (PLANE_TOL_TIMES * far).max(tol)
+    });
     let dropped = (covered as f64) < PLANES_MIN_COVER * free.len() as f64;
     let count = flat.len();
     for p in watch.watched(flat).filter(|_| !dropped) {
@@ -364,9 +377,20 @@ fn take_planes(taken: &mut Taken, settings: &Settings, watch: &Watch) -> Result<
         taken.seeds.push(support.clone());
         taken.take(surface, support, (WIDEN_MARGIN * far).clamp(tol, reach), true, watch)?;
     }
-    step.done(|| format!("{count} planes covering {covered} of {} facets{}", free.len(), if dropped { "; too few: dropped" } else { "" }));
+    let told = taken.plane_tol.map_or_else(|| "none".to_string(), |p| format!("{p:.3e}"));
+    step.done(|| {
+        format!(
+            "{count} planes covering {covered} of {} facets{}; planes' tolerance {told}",
+            free.len(),
+            if dropped { "; too few: dropped" } else { "" }
+        )
+    });
     Ok(())
 }
+
+/// The planes' tolerance exploring holds a plane within: this many times the largest detected plane's farthest corner
+/// (take_planes).
+pub const PLANE_TOL_TIMES: f64 = 5.0;
 
 /// The share of the facets the planes must cover to be taken (take_planes).
 pub const PLANES_MIN_COVER: f64 = 0.1;
@@ -559,6 +583,8 @@ pub struct Fill {
     /// each region's area and perimeter, for the compactness in the score (compact_score)
     outline: Vec<(f64, f64)>,
     face_tol: FaceTol,
+    /// The tolerance exploring holds a plane within (take_planes: the planes plane detection finds; none, the mesh's).
+    plane_tol: f64,
     /// Whether the regions are fitted again as they change (Fill::refit): each region's facets now, and how many it had
     /// when last fitted; how many fits were kept.
     refits: bool,
@@ -589,6 +615,7 @@ impl Fill {
             reached: 0,
             outline: Vec::new(),
             face_tol,
+            plane_tol: mesh.exact(),
             refits: false,
             count: Vec::new(),
             fitted_at: Vec::new(),
@@ -1081,8 +1108,9 @@ impl Game {
         if self.fill.owner.get(t) != Some(&usize::MAX) || mesh.degenerate.get(t) != Some(&false) {
             return None;
         }
-        let tol = mesh.exact();
-        let (surface, seed, cloud) = explore_cloud(t, mesh, &self.fill.owner, self.fill.face_tol, watch);
+        let (surface, seed, cloud) = explore_cloud(t, mesh, &self.fill.owner, self.fill.face_tol, self.fill.plane_tol, watch);
+        // a plane's tolerance the planes' (Fill::plane_tol), any other kind's the mesh's
+        let tol = if surface.kind() == Kind::Plane { self.fill.plane_tol } else { mesh.exact() };
         self.explored = seed.len();
         let far = watch.watched(&seed).map(|&u| corner_dist(u, mesh, &surface)).fold(0.0, f64::max);
         let start = (WIDEN_MARGIN * far).clamp(tol, SHORT_REACH * tol);
@@ -1874,16 +1902,20 @@ impl Grown {
 /// (on fewer than CURVED_SEED, it grows on). The pick: the last result, on the facets it was fitted on; none, a plane
 /// on fewer facets, down to the facet's own. Returns the surface and the facets it was picked on.
 fn explore(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watch: &Watch) -> (Surface, Vec<usize>) {
-    let (surface, seed, _) = explore_cloud(t, mesh, owner, face_tol, watch);
+    let (surface, seed, _) = explore_cloud(t, mesh, owner, face_tol, mesh.exact(), watch);
     (surface, seed)
 }
 
 /// [`explore`], with the largest of its clouds (EXPLORE_CLOUDS) as it stood at the result picked, grown with the
 /// region: a region seeded with the result starts with it (Fill::add_still), not built again on the facets. Empty
 /// when the pick is not a result of exploring's (a plane on fewer facets).
-fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watch: &Watch) -> (Surface, Vec<usize>, Cloud) {
+fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plane_tol: f64, watch: &Watch) -> (Surface, Vec<usize>, Cloud) {
+    // the walk's own scale (the step barrier's floor) the point tolerance; a surface holds its facets within
+    // SHORT_REACH x its kind's tolerance: a plane's `plane_tol` (the planes plane detection found), any other's the
+    // mesh's
     let tol = mesh.exact();
-    let reach = SHORT_REACH * tol;
+    let kind_tol = |kind: Kind| if kind == Kind::Plane { plane_tol } else { tol };
+    let reach = |kind: Kind| SHORT_REACH * kind_tol(kind);
     watch.record_coarse(|| Event::ExploreBegun { seed: t });
     let mut grown = Grown::default();
     grown.push(t, mesh);
@@ -1922,7 +1954,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
             .filter(|s| super::measurements::surface_plausible(s, mesh))
             .map(|s| {
                 let far = watch.watched(tris).map(|&u| corner_dist(u, mesh, &s)).fold(0.0, f64::max);
-                let away = watch.watched(tris).filter(|&&u| !lies_along(u, mesh, &s, reach, face_tol)).count();
+                let away = watch.watched(tris).filter(|&&u| !lies_along(u, mesh, &s, reach(kind), face_tol)).count();
                 (s, far, away)
             })
             .min_by(|a, b| a.2.cmp(&b.2).then(a.1.total_cmp(&b.1)))
@@ -1941,7 +1973,10 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
         });
     };
     // whether facet `u` holds surface `s` (as a fit must hold each of its region's facets)
-    let holds = |u: usize, s: &Surface| corner_dist(u, mesh, s) <= reach && lies_along(u, mesh, s, reach, face_tol);
+    let holds = |u: usize, s: &Surface| {
+        let reach = reach(s.kind());
+        corner_dist(u, mesh, s) <= reach && lies_along(u, mesh, s, reach, face_tol)
+    };
     // kind `kind` fitted on the region `grown`, in one run spending least on a kind that is refused: fitted on its
     // coarsest level (Grown::levels), and refused at once when the fitter finds none there or that fit does not hold
     // the level's own facets; held, checked on the finer levels' facets, coarsest first, each facet once, to the first
@@ -2002,7 +2037,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
                 }
             };
             verdict = (None, far, away, level.len());
-            if far > reach || away > 0 {
+            if far > reach(kind) || away > 0 {
                 why.0 = 2;
                 break;
             }
@@ -2031,7 +2066,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
             kind,
             size: grown.facets.len(),
             on,
-            far: far / tol.max(f64::MIN_POSITIVE),
+            far: far / kind_tol(kind).max(f64::MIN_POSITIVE),
             away,
             alive: alive.is_some(),
             why: explore_fit_why(why.0, why.1),
@@ -2281,7 +2316,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
         soft.retain(|b| !inside.contains(&b.0));
         soft.sort_unstable_by_key(|a| (a.0, a.1));
         soft.dedup_by(|a, b| (a.0, a.1) == (b.0, b.1));
-        let on_last = |u: usize| last.as_ref().is_some_and(|(s, ..)| corner_dist(u, mesh, s) <= reach && lies_along(u, mesh, s, reach, face_tol));
+        let on_last = |u: usize| last.as_ref().is_some_and(|(s, ..)| holds(u, s));
         // the next level: one on the last result first, then the least step
         let t0 = watch.step_clock();
         let best = watch.indices(soft.len()).min_by(|&a, &b| {
@@ -2316,7 +2351,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watc
         let plane = (2..CURVED_SEED.min(region.len() + 1)).rev().find_map(|n| {
             let tris = &region[..n];
             let (s, far, away) = fitted(Kind::Plane, tris).ok()?;
-            (far <= reach && away == 0).then(|| (s, tris.to_vec()))
+            (far <= reach(Kind::Plane) && away == 0).then(|| (s, tris.to_vec()))
         });
         plane.unwrap_or(own)
     });
