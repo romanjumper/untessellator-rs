@@ -58,7 +58,7 @@ const SHARE_SLACK: f64 = 1e-3;
 const DEV_FACTOR: f64 = 2.0;
 const DEV_FLOOR: f64 = 1e-7;
 
-const COLUMNS: [&str; 22] = [
+const COLUMNS: [&str; 26] = [
     "triangles",
     "step_faces",
     "faces",
@@ -81,6 +81,10 @@ const COLUMNS: [&str; 22] = [
     "none",
     "tol_rel",
     "memory",
+    "border_off",
+    "border_open",
+    "corners_open",
+    "split_pairs",
 ];
 
 type Row = BTreeMap<&'static str, f64>;
@@ -374,7 +378,7 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<
     hints::apply(hints, &name, &mut mesh);
     let text = step::read_original(dir)?;
     let truth = label(&mesh, &step::parse(&text)?)?;
-    let (painted, memory) = hints::paint(&mut mesh, recorded)?;
+    let (painted, memory, face_tol) = hints::paint(&mut mesh, recorded)?;
     // the validator's bugs fail the part (validate.rs)
     let dev = untessellator::measurements::measure(&mesh, &painted, &untessellator::watch::Watch::none());
     let bugs: Vec<String> = untessellator::validate::validate(&mesh, &painted, &dev, &untessellator::watch::Watch::none())
@@ -393,6 +397,8 @@ fn run_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<
         row.insert(k, dev.share[i]);
     }
     row.insert("tol_rel", mesh.on_rel);
+    // the borders' faults (brep::conflicts), lower is better
+    row.extend(shared::border_faults(&mesh, &painted, face_tol));
     // the most memory held at once, in bytes a triangle (watch.rs, the ledger)
     row.insert("memory", (memory as f64 / mesh.count.max(1) as f64).round());
     Ok(row)
@@ -470,6 +476,13 @@ fn compare(name: &str, base: &Row, cur: &Row, worse: &mut Vec<String>, notes: &m
     }
     if cur["on"] < base["on"] - SHARE_SLACK {
         worse.push(line("on") + " (less area on its surfaces)");
+    }
+    let (more, fewer) = shared::border_changes(base, cur);
+    for k in more {
+        worse.push(line(k) + " (more border faults)");
+    }
+    for k in fewer {
+        notes.push(line(k) + " (fewer border faults)");
     }
     for k in ["maybe", "off", "none"] {
         if cur[k] > base[k] + SHARE_SLACK || (base[k] == 0.0 && cur[k] > 0.0) {

@@ -94,6 +94,10 @@ and the private set.
 - the area share on its surface, doubtful, likely wrong and with no surface
 - clean and typed shares and faces found whole, for labelled parts
 - the outline's length (`perimeter`) and turning (`turns`), and the true faces' (`*_truth`) for labelled parts
+- the borders' faults (`brep::conflicts`, as the CLI and the web page warn of them; lower is better): border vertices
+  off the intersection of their surfaces (`border_off`), those where the two surfaces do not meet (`border_open`),
+  corners whose surfaces do not meet (`corners_open`), and neighbouring pairs the painter's merge test holds as one
+  (`split_pairs`)
 
 The regression test fails when any of these gets worse, and when any count changes at all. The painting is
 deterministic, so a changed count always means changed behaviour. `perimeter` and `turns` must not rise.
@@ -134,6 +138,9 @@ Each group runs four sets, each against its own baseline:
 
 The gallery and the private set end with the parts to review (not face for face, or with area off their surfaces).
 
+- Every set's baseline has the border fault columns too, and a rise in any of them is a regression (a fall a note in
+  the gallery and the private set). A baseline written before a column was added (new columns go last) reads it as
+  NaN, compared with nothing, until it is regenerated.
 - Every baseline follows the same rules as `ci/baseline.tsv`: never edit it by hand, regenerate it
   (`ci/check.sh --group all --update`) only for an intended change, commit it with that change, and get the user's
   approval for a trade-off. An update of some groups rewrites those parts' rows and keeps the others'.

@@ -41,17 +41,55 @@ pub fn more_memory(base: f64, cur: f64) -> bool {
     cur > MEMORY_FACTOR * base + MEMORY_SLACK || cur.is_nan()
 }
 
+/// A baseline's rows by part. Its columns are `columns`, or the first of them: a baseline written before the last
+/// columns were added (new columns go at the end) reads them as NaN, which no comparison counts as worse, until it is
+/// regenerated.
 pub fn parse_baseline(text: &str, columns: &[&'static str], what: &str) -> BTreeMap<String, BTreeMap<&'static str, f64>> {
     let mut lines = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
     let header: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
-    assert_eq!(header.get(1..), Some(columns), "{what} columns");
+    let given = header.get(1..).unwrap_or(&[]);
+    assert!(!given.is_empty() && columns.starts_with(given), "{what} columns: {given:?}, expected {columns:?} or the first of them");
     lines
         .map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            let row = columns.iter().zip(&f[1..]).map(|(k, v)| (*k, v.parse::<f64>().unwrap())).collect();
+            let row = columns
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (*k, if i < given.len() { f.get(i + 1).map_or(f64::NAN, |v| v.parse::<f64>().unwrap()) } else { f64::NAN }))
+                .collect();
             (f[0].to_string(), row)
         })
         .collect()
+}
+
+/// The borders' faults (brep::conflicts, as the CLI and the page warn of them), each a baseline column, lower is
+/// better: border vertices off the intersection of their surfaces, those where the two surfaces do not meet, corners
+/// whose surfaces do not meet, and neighbouring pairs the painter's merge test holds as one (one face painted as two).
+pub const BORDER_COLUMNS: [&str; 4] = ["border_off", "border_open", "corners_open", "split_pairs"];
+
+/// The part's borders judged (BORDER_COLUMNS, in order), by the face tolerance it was painted with.
+pub fn border_faults(
+    mesh: &untessellator::mesh::Mesh,
+    painted: &untessellator::painting::Painted,
+    face_tol: untessellator::measurements::FaceTol,
+) -> [(&'static str, f64); 4] {
+    let c = untessellator::brep::conflicts(mesh, painted, face_tol, &untessellator::watch::Watch::none()).unwrap_or_default();
+    let n = [c.misplaced, c.unclosed, c.corners_unclosed, c.mergeable_faces];
+    std::array::from_fn(|i| (BORDER_COLUMNS[i], n[i] as f64))
+}
+
+/// Each border fault column (BORDER_COLUMNS) where `cur` has more than `base` (worse), and where fewer (better).
+pub fn border_changes(base: &BTreeMap<&'static str, f64>, cur: &BTreeMap<&'static str, f64>) -> (Vec<&'static str>, Vec<&'static str>) {
+    let (mut worse, mut better) = (Vec::new(), Vec::new());
+    for k in BORDER_COLUMNS {
+        let (b, c) = (base.get(k).copied().unwrap_or(0.0), cur.get(k).copied().unwrap_or(0.0));
+        if c > b {
+            worse.push(k);
+        } else if c < b {
+            better.push(k);
+        }
+    }
+    (worse, better)
 }
 
 /// Whether a part's error is a limit it ran into, its CPU budget (timing.rs) or its memory quota (watch.rs), rather

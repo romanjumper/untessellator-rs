@@ -97,9 +97,12 @@ pub fn painted(mesh: &Mesh) -> untessellator::painting::Painted {
 
 /// Paints a part as CI does, after its hints: by the regions, at the tolerance recorded (`recorded`, x the diagonal)
 /// when there is one, else at the mesh's; within the default memory quota (watch::default_quota). With the most
-/// memory it held at once (bytes, the watch's ledger). Err past the memory quota or the part's CPU budget
+/// memory it held at once (bytes, the watch's ledger), and the face tolerance it painted with. Err past the memory quota or the part's CPU budget
 /// (timing::budget: run it on the thread it is charged to, as timing::on_one_thread does).
-pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> Result<(untessellator::painting::Painted, usize), String> {
+pub fn paint(
+    mesh: &mut Mesh,
+    recorded: Option<f64>,
+) -> Result<(untessellator::painting::Painted, usize, untessellator::measurements::FaceTol), String> {
     use untessellator::watch::{Watch, default_quota};
     // the part's CPU budget (timing.rs): past it the watch cancels the painting and the part fails
     let triangles = mesh.count;
@@ -146,5 +149,5 @@ pub fn paint(mesh: &mut Mesh, recorded: Option<f64>) -> Result<(untessellator::p
     }
     let regions = untessellator::painting::surfaces_set(mesh, &watch, &settings).map_err(&why)?;
     let painted = untessellator::painting::painted(mesh, &regions, &watch).map_err(&why)?;
-    Ok((painted, watch.peak()))
+    Ok((painted, watch.peak(), settings.face_tol()))
 }

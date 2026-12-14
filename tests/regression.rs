@@ -32,7 +32,7 @@ const PARTS: [&str; 8] = [
 ];
 
 /// Columns of ci/baseline.tsv after the part name.
-const COLUMNS: [&str; 24] = [
+const COLUMNS: [&str; 28] = [
     "triangles",
     "groups",
     "plane",
@@ -57,6 +57,10 @@ const COLUMNS: [&str; 24] = [
     "perimeter_truth",
     "tol_rel",
     "memory",
+    "border_off",
+    "border_open",
+    "corners_open",
+    "split_pairs",
 ];
 
 /// Slack for float noise: shares in absolute terms, deviations as a factor (and a floor near STL precision).
@@ -71,7 +75,7 @@ type Row = BTreeMap<&'static str, f64>;
 fn measure(name: &str, path: &Path, recorded: Option<f64>) -> Result<(Row, Mesh, Painted, Deviation), String> {
     let mut mesh = Mesh::new(stl::load(path).unwrap()).unwrap();
     hints::apply(&hints::read(&root().join("ci/hints.tsv")), name, &mut mesh);
-    let (painted, memory) = hints::paint(&mut mesh, recorded).map_err(|e| format!("{name}: {e}"))?;
+    let (painted, memory, face_tol) = hints::paint(&mut mesh, recorded).map_err(|e| format!("{name}: {e}"))?;
     let dev = measurements::measure(&mesh, &painted, &untessellator::watch::Watch::none());
     let counts = untessellator::painting::type_counts(&painted.groups);
     let mut row = Row::new();
@@ -89,6 +93,8 @@ fn measure(name: &str, path: &Path, recorded: Option<f64>) -> Result<(Row, Mesh,
     for (i, k) in ["on", "maybe", "off", "none"].into_iter().enumerate() {
         row.insert(k, dev.share[i]);
     }
+    // the borders' faults (brep::conflicts), lower is better
+    row.extend(common::shared::border_faults(&mesh, &painted, face_tol));
     // NaN: no labels for this part
     let (clean, typed, whole, truth_outline) = match read_truth(name) {
         Some(t) => {
@@ -227,6 +233,9 @@ fn compare(name: &str, base: &Row, cur: &Row) -> Vec<String> {
     }
     if common::shared::more_memory(base["memory"], cur["memory"]) {
         flag("memory", "more memory a triangle");
+    }
+    for k in common::shared::border_changes(base, cur).0 {
+        flag(k, "more border faults");
     }
     out
 }
