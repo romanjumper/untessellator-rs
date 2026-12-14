@@ -120,9 +120,14 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             let (sub, d, x) = refused(*why);
             Rec(4, sub, n32(*region), n32(*facet), n32(*from), d, x, 0.0)
         }
-        // a: the region, b: the facet, c: the region that had it, sub: 0 grown, 1 claimed
+        // a: the region, b: the facet, c: the region that had it, sub: 0 grown, 1 claimed, 2 moved by the borders
         Event::Given { region, facet, was, how } => {
-            Rec(5, u16::from(*how == Given::Claimed), n32(*region), n32(*facet), was.map_or(NONE, n32), 0, 0.0, 0.0)
+            let sub = match how {
+                Given::Grown => 0,
+                Given::Claimed => 1,
+                Given::Bordered => 2,
+            };
+            Rec(5, sub, n32(*region), n32(*facet), was.map_or(NONE, n32), 0, 0.0, 0.0)
         }
         Event::Released { region, facet } => Rec(6, 0, n32(*region), n32(*facet), 0, 0, 0.0, 0.0),
         // a: from, b: into, sub: the kind refitted + 1 (0: none)

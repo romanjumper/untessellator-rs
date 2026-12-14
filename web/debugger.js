@@ -395,7 +395,7 @@ export async function start(ctx) {
       case C.region_added: return `Region ${e.a}, a ${K[e.sub]}, joins the fill on ${e.c} facets.`;
       case C.reached: return `Facet ${e.b} (beside ${e.c}) put on region ${e.a}'s border: its surface holds it; score ${e.x.toFixed(4)}.`;
       case C.not_reached: return `Facet ${e.b} (beside ${e.c}) not on region ${e.a}'s border: ${why(e)}.`;
-      case C.given: return `Facet ${e.b} goes to region ${e.a}: ${e.sub ? 'claimed by an overfill' : 'the best-scored on its border'}${e.c !== NONE ? `, from region ${e.c}` : ''}.`;
+      case C.given: return `Facet ${e.b} goes to region ${e.a}: ${['the best-scored on its border', 'claimed by an overfill', 'moved onto the surface beside it, past where the two meet (the borders)'][e.sub] ?? 'given'}${e.c !== NONE ? `, from region ${e.c}` : ''}.`;
       case C.released: return `Region ${e.a} gives up facet ${e.b}.`;
       case C.merged: return `Region ${e.a} merges into region ${e.b}${e.sub ? `, on a ${K[e.sub - 1]} fitted on both` : `, on region ${e.b}'s surface`}.`;
       case C.refit: return `Region ${e.a} fitted again as a ${K[e.sub & 0xff]} on ${e.b} facets, as ${s[e.d]} (${e.c} facets then): ${e.sub >> 8 ? 'kept (it holds every facet)' : 'dropped (some facet off it)'}; its worst corner ${e.x.toFixed(2)} × tolerance; ${ms(e.y)}.`;

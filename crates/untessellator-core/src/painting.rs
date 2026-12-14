@@ -190,6 +190,7 @@ fn settle_borders(fill: &mut Fill, mesh: &Mesh, watch: &Watch) -> usize {
         if judge.is_empty() || held.set(super::watch::vec_bytes(&judge)) {
             break;
         }
+        phase(watch, "the borders: a round, on the facets beside those moved (at first every facet on a border)", true);
         let mut next = Vec::new();
         for &t in watch.watched(&judge) {
             let a = owner_of(fill, t);
@@ -197,6 +198,7 @@ fn settle_borders(fill: &mut Fill, mesh: &Mesh, watch: &Watch) -> usize {
             if mesh.degenerate[t] || corner_dist(t, mesh, &va.surface) <= exact {
                 continue;
             }
+            let t0 = watch.step_clock();
             // the neighbouring region whose surface holds it within the mesh's tolerance, closest
             let mut best: Option<(f64, usize)> = None;
             for e in &mesh.adjacency[t] {
@@ -213,21 +215,50 @@ fn settle_borders(fill: &mut Fill, mesh: &Mesh, watch: &Watch) -> usize {
                     best = Some((d, b));
                 }
             }
-            let Some((_, b)) = best else { continue };
+            let tried = |other: Option<usize>, ok: bool, why: &'static str| {
+                watch.record_step(|| Event::Tried {
+                    what: "a border facet moved",
+                    region: a,
+                    other,
+                    ok,
+                    why,
+                    count: 1,
+                    took: (watch.step_clock() - t0).max(0.0),
+                });
+            };
+            let Some((_, b)) = best else {
+                tried(None, false, "off its own surface past the mesh's tolerance; no neighbouring surface holds it within it");
+                continue;
+            };
             // held by its own surface within its region's own tolerance: moved only where the two outlines get more
             // compact (the outline outranks a deviation within tolerance), else the moves zigzag along the border
             let misfit = !holds_face(t, mesh, &va.surface, va.tol, face_tol);
             if !misfit && !fill.compacts(t, b, a, mesh) {
+                tried(
+                    Some(b),
+                    false,
+                    "the neighbour's surface holds it within the mesh's tolerance, its own within its region's: the outlines no more compact",
+                );
                 continue;
             }
+            tried(
+                Some(b),
+                true,
+                if misfit {
+                    "its own surface no longer holds it within its region's tolerance, the neighbour's within the mesh's"
+                } else {
+                    "the neighbour's surface holds it within the mesh's tolerance, its own within its region's: the outlines more compact"
+                },
+            );
             // each facet moves once at most: the surface it goes to holds it within the mesh's tolerance
-            fill.claim(t, b, mesh, watch);
+            fill.claim_as(t, b, Given::Bordered, mesh, watch);
             moved += 1;
             next.extend(mesh.adjacency[t].iter().map(|e| e.neighbor).filter(|&n| owner_of(fill, n) != usize::MAX));
         }
         next.sort_unstable();
         next.dedup();
         judge = next;
+        phase(watch, "the borders: a round, on the facets beside those moved (at first every facet on a border)", false);
     }
     moved
 }
@@ -817,6 +848,11 @@ impl Fill {
 
     /// Facet `u` goes to region `i` whoever has it (the overfill), and the facets beside it it holds join the border.
     fn claim(&mut self, u: usize, i: usize, mesh: &Mesh, watch: &Watch) {
+        self.claim_as(u, i, Given::Claimed, mesh, watch);
+    }
+
+    /// [`Fill::claim`], told as `how`.
+    fn claim_as(&mut self, u: usize, i: usize, how: Given, mesh: &Mesh, watch: &Watch) {
         let Some(&was) = self.owner.get(u) else { return };
         if was == i {
             return;
@@ -830,7 +866,7 @@ impl Fill {
             self.outline[i] = grown_outline(o, u, mesh, |n| self.owner.get(n) == Some(&i));
         }
         self.give(u, i);
-        watch.record_step(|| Event::Given { region: i, facet: u, was: (was != usize::MAX).then_some(was), how: Given::Claimed });
+        watch.record_step(|| Event::Given { region: i, facet: u, was: (was != usize::MAX).then_some(was), how });
         let c = self.count.get(i).copied().unwrap_or(0);
         self.set_count(i, c + 1);
         if let Some(&c) = self.count.get(was) {

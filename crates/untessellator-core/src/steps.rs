@@ -48,6 +48,8 @@ pub enum Given {
     Grown,
     /// An overfill's claim (from another region, or none).
     Claimed,
+    /// The borders (4.3): moved onto the neighbouring surface holding it, past where the two meet.
+    Bordered,
 }
 
 /// What became of a region's cloud as a facet joined or left.
