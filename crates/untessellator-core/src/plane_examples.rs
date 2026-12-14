@@ -1,6 +1,6 @@
 //! Examples read from real meshes for the plane detection's tests ([`plane_detection`](super::plane_detection)), each
 //! a patch of its facets (their corners, 9 numbers each) and what the detection, or the likeness of facets it reads
-//! by (plane_detection::score), should make of it.
+//! by (similarity::score), should make of it.
 
 /// 1.stl, around the viewer's facets 1354 and 1355 (its facets 9573 and 9574 in the file), three rings of
 /// facets by shared corners: two facets of a fillet's end, within 0.75 degrees of each other, against a plane (x = -2.5)

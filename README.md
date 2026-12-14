@@ -208,7 +208,8 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `fit.rs`: the five fitters, Levenberg–Marquardt refinement with Cauchy weights, start selection, the simplest-first classifier, a cache of fits by facet set | `gaussMap.js` |
 | `measurements.rs`: corner levels, group verdicts, facet angles and distances, outlines (perimeter, turning) | `studio/studio.js` |
 | `pipeline.rs`: the flow from a mesh to its measured painting, every step in order (`untessellate`): the tolerances, the tolerance game, the solid check, the regions (the painter's stages, numbered on in `painting.rs`), the painting, the measurement; each step told to the watch with what it did, timed by the caller's clock (`Watch::with_clock`) | (not in the studio) |
-| `plane_detection.rs` (**PD**): the planes among a region's facets, found by the facets alone (the regions' stage 4.1), with the likeness of two facets side by side it reads by; `plane_examples.rs` its test patches | (not in the studio) |
+| `plane_detection.rs` (**PD**): the planes among a region's facets, found by the facets alone (the regions' stage 4.1), reading the likeness of two facets side by side (`similarity.rs`); `plane_examples.rs` their test patches | (not in the studio) |
+| `similarity.rs`: how alike two facets side by side are (`score`), how far they bend apart and how near parallel their sides are | (not in the studio; the viewer's Similar game) |
 | `painting.rs`: the painter: the regions, and the painting made of them (`Group`, `Painted`) | (not in the studio) |
 | `watch.rs`: stopping, progress and the memory ledger | (not in the studio) |
 | `report.rs` (untessellator-export): the GLB and the JSON report | `studio/` (the viewer) |
