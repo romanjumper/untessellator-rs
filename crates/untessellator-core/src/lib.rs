@@ -34,6 +34,8 @@ pub mod pipeline;
 pub mod plane_detection;
 #[cfg(test)]
 mod plane_examples;
+#[cfg(test)]
+mod shapes;
 pub mod similarity;
 pub mod steps;
 pub mod surface;
