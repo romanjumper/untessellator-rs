@@ -134,8 +134,15 @@ pub fn paint(
     let untold = mesh.on_rel <= untessellator::measurements::PREFLIGHT_DEV;
     match recorded.filter(|_| std::env::var_os("UPDATE_BASELINE").is_none()) {
         Some(r) => {
-            if untold && mesh.on_rel > 0.0 {
-                settings.face_floor = face_floor.map(|f| f * r / mesh.on_rel);
+            // widened from where the game starts: the bends' point tolerance (as set_tolerance keeps it, at least
+            // the default), not the default it would replace
+            if untold {
+                if let Some((point, _)) = both {
+                    mesh.set_tolerance(point)?;
+                }
+                if mesh.on_rel > 0.0 {
+                    settings.face_floor = face_floor.map(|f| f * r / mesh.on_rel);
+                }
             }
             mesh.on_rel = r;
         }
