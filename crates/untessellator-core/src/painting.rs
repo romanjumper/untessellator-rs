@@ -148,12 +148,88 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     drop(seeds);
     work += game.play(mesh, &order, budget - work as f64, passes, watch);
     watch.check()?;
+    step.done(|| format!("{} regions", game.fill.regions.len()));
+    // 4.3 The borders onto the surfaces' intersections
+    let step = watch.begin("4.3", "the borders");
+    let moved = settle_borders(&mut game.fill, mesh, watch);
+    watch.check()?;
+    step.done(|| format!("{moved} facets moved onto the surface beside them"));
     let mut regions: Vec<Region> = watch.watched(game.fill.into_regions(mesh, watch)).filter(|v| !v.support.is_empty()).collect();
     watch.check()?;
-    step.done(|| format!("{} regions", regions.len()));
     watch.progress(Stage::Painting, order.len(), order.len());
     regions.sort_by(by_size);
     Ok((regions, work as f64 / mesh.count.max(1) as f64))
+}
+
+/// The most rounds [`settle_borders`] makes: each moves the facets beside those the last one moved.
+const BORDER_ROUNDS: usize = 16;
+
+/// THE BORDERS. Where two regions meet, the true edge is where their surfaces intersect: a facet on the border that
+/// its own surface does not hold within the mesh's tolerance (a region's own may be wider), and that a neighbouring
+/// region's surface holds within it (holds_face: corners, midpoints, facing), lies on the far side of the
+/// intersection: it goes to that region (of several, the one it lies closest to), where its own surface no longer
+/// holds it within its region's tolerance, or where the two outlines get more compact (Fill::compacts). Round by round, from the facets
+/// beside those moved, until none moves (at most BORDER_ROUNDS). A facet moves only onto a surface holding it within
+/// the mesh's tolerance, from one that does not, so it never moves back. The surfaces are not fitted again: each
+/// region keeps the facets its surface held, and gains facets its surface holds closer than their own did. Returns how
+/// many facets moved.
+fn settle_borders(fill: &mut Fill, mesh: &Mesh, watch: &Watch) -> usize {
+    let (exact, face_tol) = (mesh.exact(), fill.face_tol);
+    let mut held = watch.charge("the borders: the facets to judge");
+    // the facets to judge: at first every facet beside another region
+    let owner_of = |fill: &Fill, t: usize| fill.owner.get(t).copied().unwrap_or(usize::MAX);
+    let mut judge: Vec<usize> = watch
+        .indices(mesh.count)
+        .filter(|&t| {
+            let o = owner_of(fill, t);
+            o != usize::MAX && mesh.adjacency[t].iter().any(|e| owner_of(fill, e.neighbor) != o && owner_of(fill, e.neighbor) != usize::MAX)
+        })
+        .collect();
+    let mut moved = 0;
+    for _ in 0..BORDER_ROUNDS {
+        if judge.is_empty() || held.set(super::watch::vec_bytes(&judge)) {
+            break;
+        }
+        let mut next = Vec::new();
+        for &t in watch.watched(&judge) {
+            let a = owner_of(fill, t);
+            let Some(va) = fill.regions.get(a) else { continue };
+            if mesh.degenerate[t] || corner_dist(t, mesh, &va.surface) <= exact {
+                continue;
+            }
+            // the neighbouring region whose surface holds it within the mesh's tolerance, closest
+            let mut best: Option<(f64, usize)> = None;
+            for e in &mesh.adjacency[t] {
+                let b = owner_of(fill, e.neighbor);
+                if b == a || b == usize::MAX || best.is_some_and(|(_, q)| q == b) {
+                    continue;
+                }
+                let Some(vb) = fill.regions.get(b) else { continue };
+                if !holds_face(t, mesh, &vb.surface, exact, face_tol) {
+                    continue;
+                }
+                let d = corner_dist(t, mesh, &vb.surface);
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, b));
+                }
+            }
+            let Some((_, b)) = best else { continue };
+            // held by its own surface within its region's own tolerance: moved only where the two outlines get more
+            // compact (the outline outranks a deviation within tolerance), else the moves zigzag along the border
+            let misfit = !holds_face(t, mesh, &va.surface, va.tol, face_tol);
+            if !misfit && !fill.compacts(t, b, a, mesh) {
+                continue;
+            }
+            // each facet moves once at most: the surface it goes to holds it within the mesh's tolerance
+            fill.claim(t, b, mesh, watch);
+            moved += 1;
+            next.extend(mesh.adjacency[t].iter().map(|e| e.neighbor).filter(|&n| owner_of(fill, n) != usize::MAX));
+        }
+        next.sort_unstable();
+        next.dedup();
+        judge = next;
+    }
+    moved
 }
 
 /// The regions taken before the game ([`surfaces_within`]): each with the facets it holds and its seed
@@ -812,6 +888,15 @@ impl Fill {
     }
 
     /// The regions, each on the facets it filled (sorted), in the order they joined.
+    /// Whether facet `u` going from region `j` to region `i` makes the two more compact: the sum of their perimeters
+    /// over their areas (outline_ratio) goes down.
+    fn compacts(&self, u: usize, i: usize, j: usize, mesh: &Mesh) -> bool {
+        let (Some(&oi), Some(&oj)) = (self.outline.get(i), self.outline.get(j)) else { return false };
+        let ni = grown_outline(oi, u, mesh, |n| self.owner.get(n) == Some(&i));
+        let nj = shrunk_outline(oj, u, mesh, |n| self.owner.get(n) == Some(&j));
+        outline_ratio(ni) + outline_ratio(nj) < outline_ratio(oi) + outline_ratio(oj)
+    }
+
     fn into_regions(self, mesh: &Mesh, watch: &Watch) -> Vec<Region> {
         let mut on: Vec<Vec<usize>> = vec![Vec::new(); self.regions.len()];
         for t in watch.indices(mesh.count) {
@@ -1588,10 +1673,7 @@ impl Game {
     /// Whether facet `u` going from region `j` to region `i` makes the two more compact: the sum of their perimeters
     /// over their areas (outline_ratio) goes down.
     fn compacts(&self, u: usize, i: usize, j: usize, mesh: &Mesh) -> bool {
-        let (Some(&oi), Some(&oj)) = (self.fill.outline.get(i), self.fill.outline.get(j)) else { return false };
-        let ni = grown_outline(oi, u, mesh, |n| self.fill.owner.get(n) == Some(&i));
-        let nj = shrunk_outline(oj, u, mesh, |n| self.fill.owner.get(n) == Some(&j));
-        outline_ratio(ni) + outline_ratio(nj) < outline_ratio(oi) + outline_ratio(oj)
+        self.fill.compacts(u, i, j, mesh)
     }
 
     /// The overfill of facet `t`'s region: first each group beside it merged whole where one fit holds both within the
