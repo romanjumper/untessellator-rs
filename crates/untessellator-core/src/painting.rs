@@ -2802,6 +2802,9 @@ fn largest_repeats(arcs: &[f64], watch: &Watch) -> bool {
 /// one more than pass through it whatever it is (any 3 points lie on a circle), so the circle is seen in the facets,
 /// not made up between them (two strips of flat facets read as a cylinder, a frustum's two rims as a torus).
 const PROFILE_POINTS: usize = 4;
+/// The fewest distinct points of a torus's tube that tell it (profile_seen): three fix the tube's circle, and the
+/// simpler kinds are ruled out by where they lie, not by more of them (see profile_points).
+const TORUS_TUBE_POINTS: usize = 3;
 
 /// Whether `s`'s profile circle (a cylinder's cross-section, a torus's tube) passes through at least PROFILE_POINTS
 /// distinct points of `tris`' vertices (apart by more than SHORT_REACH x the tolerance); a cone's, its cross-section
@@ -2809,7 +2812,8 @@ const PROFILE_POINTS: usize = 4;
 /// vertices one point, as a cylinder's cross-section takes them; the apex itself none); a sphere, through one more
 /// than any 4 points lie on (PROFILE_POINTS + 1 distinct vertices); a torus, its tube in its meridian, as a sphere one
 /// more (PROFILE_POINTS + 1: its axis and major radius move the tube's circle, so a fit lays one through any 4 rings
-/// of points, as a cylinder's two rims and a ring beside each); a plane: true.
+/// of points, as a cylinder's two rims and a ring beside each), or TORUS_TUBE_POINTS where no simpler kind could lie
+/// through them (tube_told); a plane: true.
 fn profile_seen(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool {
     let apart = SHORT_REACH * mesh.exact();
     // a cone's section height: the first corner's off the apex, along the axis from it
@@ -2855,6 +2859,66 @@ fn profile_seen(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool
             if seen.iter().all(|&o| norm(sub(o, p)) > apart) {
                 seen.push(p);
                 if seen.len() >= needed {
+                    return true;
+                }
+            }
+        }
+    }
+    // a torus's tube on fewer: TORUS_TUBE_POINTS of them tell it where no simpler kind could hold them, the tube's
+    // circle through them fixed: not on one line in the meridian (a cylinder's or a cone's rings, coaxial, lie on
+    // one) and the circle through them not centred on the axis (a sphere's lie on one so), each by more than `apart`;
+    // and where they divide the tube evenly (tube_even): a tessellation steps across one surface in equal steps, while
+    // a cylinder's rims with a ring of the fillet beside each lie on a circle too (any four placed symmetrically do),
+    // in steps far apart (the cylinder's whole length one step, the fillet's a small one)
+    let Surface::Torus { major, minor, .. } = *s else { return false };
+    seen.len() >= TORUS_TUBE_POINTS && tube_told(&seen, apart, watch) && tube_even(&seen, major, minor, apart)
+}
+
+/// How unevenly a tessellation may step across a torus's tube (tube_even): its largest step at most this many times its
+/// smallest (equal steps, give or take rounding them to whole facets).
+const TUBE_STEPS_EVEN: f64 = 1.5;
+
+/// Whether `points` (a torus's tube in its meridian: distance from the axis, height along it) divide its tube about
+/// its centre (`major` from the axis, at the centre's height) in steps alike: the largest between two next to each
+/// other round it at most TUBE_STEPS_EVEN x the smallest. Three of them span at most a quarter of the tube (a
+/// fillet's, in two steps), give or take the angle `apart` makes at its radius `minor`: three points fit a circle
+/// whatever they are, so they tell a tube only where it bends no further than a fillet does.
+fn tube_even(points: &[V3], major: f64, minor: f64, apart: f64) -> bool {
+    let mut at: Vec<f64> = points.iter().map(|p| p[1].atan2(p[0] - major)).collect();
+    at.sort_unstable_by(f64::total_cmp);
+    // the steps between next ones round the tube, the gap the tube leaves unseen (the largest, past the last) not one
+    let mut steps: Vec<f64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+    if let (Some(&first), Some(&last)) = (at.first(), at.last()) {
+        steps.push(std::f64::consts::TAU - (last - first));
+    }
+    let Some(gap) = steps.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).map(|g| g.0) else { return false };
+    steps.remove(gap);
+    let most = steps.iter().copied().fold(0.0, f64::max);
+    let least = steps.iter().copied().fold(f64::INFINITY, f64::min);
+    let span: f64 = steps.iter().sum();
+    let quarter = points.len() > TORUS_TUBE_POINTS || span <= std::f64::consts::FRAC_PI_2 + apart / minor.max(f64::MIN_POSITIVE);
+    least > 0.0 && most <= TUBE_STEPS_EVEN * least && quarter
+}
+
+/// Whether some three of `points` (a torus's tube in its meridian: distance from the axis, height along it) lie off one
+/// line and on a circle centred off the axis, each by more than `apart` (profile_seen).
+fn tube_told(points: &[V3], apart: f64, watch: &Watch) -> bool {
+    let n = points.len();
+    for i in watch.indices(n) {
+        for j in i + 1..n {
+            for k in j + 1..n {
+                let (a, b, c) = (points[i], points[j], points[k]);
+                let (ab, ac) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
+                let cross = ab[0] * ac[1] - ab[1] * ac[0];
+                let span = (ab[0] * ab[0] + ab[1] * ab[1]).max(ac[0] * ac[0] + ac[1] * ac[1]).sqrt();
+                // off the line by more than `apart`: twice the triangle's area over its longest side from `a`
+                if span <= 0.0 || cross.abs() / span <= apart {
+                    continue;
+                }
+                // the circumcentre, from `a`: its distance from the axis (r) is a's r plus its offset
+                let (l1, l2) = (ab[0] * ab[0] + ab[1] * ab[1], ac[0] * ac[0] + ac[1] * ac[1]);
+                let r = a[0] + (ac[1] * l1 - ab[1] * l2) / (2.0 * cross);
+                if r.abs() > apart {
                     return true;
                 }
             }
@@ -2934,7 +2998,8 @@ fn allows(kind: Kind, seen: &Shows, tris: &[usize], shown: Shown) -> bool {
 fn profile_vertices(kind: Kind) -> usize {
     match kind {
         Kind::Cylinder => PROFILE_POINTS,
-        Kind::Sphere | Kind::Torus => PROFILE_POINTS + 1,
+        Kind::Sphere => PROFILE_POINTS + 1,
+        Kind::Torus => TORUS_TUBE_POINTS,
         Kind::Plane | Kind::Cone => 0,
     }
 }
