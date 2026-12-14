@@ -45,7 +45,7 @@ function resize() {
 }
 new ResizeObserver(resize).observe(view);
 resize();
-renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { controls.update(); surfaceShow.visible = root.visible && !lab.view; renderer.render(scene, camera); });
 
 // the camera on the part: looking at its middle from a little above, the whole of it in view
 // the part's size (its box's diagonal), for the camera's near plane and the closest zoom
@@ -570,7 +570,89 @@ function setMode(mode) {
     m.material.emissive = new THREE.Color(hi ? 0x333333 : 0x000000);
     m.material.needsUpdate = true;
   }
+  showSurface();
   legend();
+}
+
+// ── the surface view: the selected group's whole surface, half transparent (the report viewer's Surface view) ─
+const surfaceShow = new THREE.Group();
+scene.add(surfaceShow);
+const SURFACE_MAT = new THREE.MeshStandardMaterial({ color: 0xffc685, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false, roughness: 0.6 });
+// a grid of nu x nv quads over (u, v) in [0, 1]^2, its points f(u, v)
+function gridGeometry(nu, nv, f) {
+  const pos = [], idx = [];
+  for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) pos.push(...f(i / nu, j / nv).toArray());
+  for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
+    const a = i * (nv + 1) + j, b = a + nv + 1;
+    idx.push(a, b, a + 1, b, b + 1, a + 1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+// two unit vectors across `a`
+function across(a) {
+  const u = new THREE.Vector3().crossVectors(a, Math.abs(a.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0)).normalize();
+  return [u, new THREE.Vector3().crossVectors(a, u)];
+}
+// the part's extent along `a` from `o`: [min, max], a little more
+function spanAlong(box, o, a) {
+  let lo = Infinity, hi = -Infinity;
+  for (let k = 0; k < 8; k++) {
+    const c = new THREE.Vector3(k & 1 ? box.max.x : box.min.x, k & 2 ? box.max.y : box.min.y, k & 4 ? box.max.z : box.min.z);
+    const t = c.sub(o).dot(a);
+    lo = Math.min(lo, t); hi = Math.max(hi, t);
+  }
+  const pad = 0.05 * (hi - lo);
+  return [lo - pad, hi + pad];
+}
+// group `g`'s surface as a mesh: a plane a square the size of the part, a cylinder or a cone across the part along
+// its axis (a cone from its apex, on the nappe the group is on), a sphere or a torus whole; null with no surface
+function surfaceGeometryOf(g) {
+  const s = g?.surface;
+  if (!s || !g.type) return null;
+  const V = (x) => new THREE.Vector3(...x);
+  const at = (o, a, u, v, x, y, z) => o.clone().addScaledVector(u, x).addScaledVector(v, y).addScaledVector(a, z);
+  const TAU = 2 * Math.PI;
+  const box = new THREE.Box3().setFromObject(root), size = box.getSize(new THREE.Vector3()).length() || 1;
+  const own = new THREE.Box3();
+  for (const m of S.meshes) if (m.userData.group === g.id) own.expandByObject(m);
+  const mid = (own.isEmpty() ? box : own).getCenter(new THREE.Vector3());
+  if (g.type === 'plane') {
+    const n = V(s.normal).normalize(), [u, v] = across(n);
+    const c = mid.clone().addScaledVector(n, -mid.clone().sub(V(s.origin)).dot(n));
+    return gridGeometry(1, 1, (x, y) => at(c, n, u, v, (x - 0.5) * size, (y - 0.5) * size, 0));
+  }
+  if (g.type === 'cylinder') {
+    const a = V(s.axis).normalize(), [u, v] = across(a), o = V(s.point), [lo, hi] = spanAlong(box, o, a);
+    return gridGeometry(96, 1, (x, y) => at(o, a, u, v, s.radius * Math.cos(TAU * x), s.radius * Math.sin(TAU * x), lo + (hi - lo) * y));
+  }
+  if (g.type === 'cone') {
+    const a = V(s.axis).normalize(), [u, v] = across(a), o = V(s.apex), tan = Math.tan(THREE.MathUtils.degToRad(s.halfAngleDeg));
+    const [lo, hi] = spanAlong(box, o, a);
+    const side = mid.clone().sub(o).dot(a) >= 0;
+    const t0 = side ? Math.max(0, lo) : Math.min(0, hi), t1 = side ? Math.max(0, hi) : Math.min(0, lo);
+    return gridGeometry(96, 24, (x, y) => { const t = t0 + (t1 - t0) * y, r = Math.abs(t) * tan; return at(o, a, u, v, r * Math.cos(TAU * x), r * Math.sin(TAU * x), t); });
+  }
+  if (g.type === 'sphere') {
+    const o = V(s.center), a = new THREE.Vector3(0, 0, 1), [u, v] = across(a);
+    return gridGeometry(96, 48, (x, y) => { const p = Math.PI * y; return at(o, a, u, v, s.radius * Math.sin(p) * Math.cos(TAU * x), s.radius * Math.sin(p) * Math.sin(TAU * x), s.radius * Math.cos(p)); });
+  }
+  if (g.type === 'torus') {
+    const a = V(s.axis).normalize(), [u, v] = across(a), o = V(s.center), R = s.majorRadius, r = s.minorRadius;
+    return gridGeometry(128, 48, (x, y) => { const w = R + r * Math.cos(TAU * y); return at(o, a, u, v, w * Math.cos(TAU * x), w * Math.sin(TAU * x), r * Math.sin(TAU * y)); });
+  }
+  return null;
+}
+// in the surface view, the picked group's surface drawn (none picked: none)
+function showSurface() {
+  for (const c of surfaceShow.children) c.geometry.dispose();
+  surfaceShow.clear();
+  if (S.mode !== 'surface' || S.picked === null || !S.report) return;
+  const geo = surfaceGeometryOf(S.report.groups.find((x) => x.id === S.picked));
+  if (geo) surfaceShow.add(Object.assign(new THREE.Mesh(geo, SURFACE_MAT), { renderOrder: 5, raycast: () => {} }));
 }
 
 function legend() {
@@ -590,6 +672,7 @@ function legend() {
     el.innerHTML = `<div class="small">Each group by its farthest corner from its surface, against the bars (on: within ${fmt(r.deviation.onBar)} of the diagonal, doubtful: within ${fmt(r.deviation.offBar)}).</div>
       <div class="key">${Object.entries(VERDICTS).map(([k, [c, label]]) => `${sw(c)}<span>${label}</span><span>${count[k] ?? 0} groups</span>`).join('')}</div>`;
   } else if (S.mode === 'deviation') el.innerHTML = ramp(HEAT.deviation, '', "Each corner's distance from its group's surface, by the part's diagonal");
+  else if (S.mode === 'surface') el.innerHTML = `<div class="small">Click a group: its whole fitted surface is drawn at 50%, a plane as a square the size of the part, a cylinder or a cone across the part along its axis (a cone from its apex), a sphere or a torus whole. A group with no surface has none drawn.</div>`;
   else if (S.mode === 'face') el.innerHTML = ramp(HEAT.face, ' mm', "Distance from its group's surface at each facet's corners and edge midpoints (the facet split in four), in mm");
 }
 

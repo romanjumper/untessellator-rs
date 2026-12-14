@@ -251,6 +251,8 @@ export async function start(ctx) {
     const k = keyOf(f), s = k === null ? null : st.surf.get(k);
     switch (view) {
       case 'mesh': return flat(f, PREVIEW);
+      // the surface view's own drawing is the page's (the painting's groups); here, its regions as the group view
+      case 'surface':
       case 'group': return flat(f, k === null ? PREVIEW : colorOfRegion(k));
       case 'type': return flat(f, s ? TYPE[s.kind] : TYPE.unpainted);
       case 'fit': return flat(f, VERDICT[(k !== null && verdict.get(k)) || 'none']);
