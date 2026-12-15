@@ -202,7 +202,9 @@ explore(seed):
   A refit that is not taken leaves the hypothesis as it was. An unproven hypothesis whose refit fails to hold its own
   bin ends (refuted).
 - **Guided growth:** from each live hypothesis's bin border, in `id` order, the open neighbours that hold its surface
-  and are no soft barrier (alike the facet beside them) join the region (and every bin they hold). A soft barrier
+  and are no soft barrier (alike the facet beside them) join the region (and every bin they hold), the one nearest the
+  surface first (its farthest corner off it), each joined offering its own neighbours in turn; a refit gathers the
+  candidates again round its rebuilt bin. A soft barrier
   waits for the level's end, as the frontier's: a surface holding a neighbour does not carry the walk past a change
   of faceting.
   - An unproven hypothesis's guided growth stops at `UNPROVEN_REACH` × `born_with` facets until it is proven. That

@@ -159,6 +159,10 @@ impl Explorer for Superposition {
     }
 }
 
+/// A candidate of guided growth: its farthest corner off the surface (bits), the facet, the bin facet beside it, the
+/// bend between them (bits); the nearest first.
+type Near = std::cmp::Reverse<(u64, usize, usize, u64)>;
+
 /// The walk's state (see [`Superposition`]).
 struct Walk<'a, 'w, 'b> {
     seed: usize,
@@ -951,42 +955,75 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// Each live hypothesis grown by its surface, in birth order: every open neighbour of its bin that holds it and is
-    /// no soft barrier (alike, its step within the average's jump) joins (an unproven one's growth capped at
-    /// UNPROVEN_REACH x its bin at birth), until none does. A barrier waits for the level's end, as the frontier's.
+    /// Each live hypothesis grown by its surface, in birth order: the open neighbours of its bin that hold it, nearest
+    /// its surface first (its farthest corner off it), each joining unless a soft barrier (alike, its step within the
+    /// average's jump), its own open neighbours then offered as well (an unproven one's growth capped at
+    /// UNPROVEN_REACH x its bin at birth), until none is left. A barrier waits for the level's end, as the frontier's. A
+    /// refit moves the surface: the candidates gathered again from the rebuilt bin.
     fn guide(&mut self) {
+        let mut charge = self.watch.charge("guided growth's candidates");
         for i in 0..self.hyps.len() {
             if self.hyps[i].state != State::Live {
                 continue;
             }
-            let mut at = 0;
+            let mut near = self.near_of(i);
+            let mut popped = 0usize;
             loop {
                 let h = &self.hyps[i];
                 let cap = (UNPROVEN_REACH * h.born_with.max(1) as f64) as usize;
                 if h.state != State::Live || (!h.proven && h.bin.len() >= cap) || self.watch.ticks(1) {
                     break;
                 }
-                let Some(&f) = h.bin.get(at) else { break };
-                at += 1;
-                for k in 0..self.mesh.adjacency[f].len() {
-                    let e = &self.mesh.adjacency[f][k];
-                    let (u, angle) = (e.neighbor, e.angle);
-                    if self.inside(u) || !self.open_edge(f, k) || self.barrier(f, u) || self.test(u, i).is_err() {
-                        continue;
-                    }
-                    if self.join(u, f, angle) && !self.hyps[i].proven {
-                        self.hyps[i].guided += 1;
-                        self.tally(i, u, false);
-                    }
-                    // asked fitted again: at once, and its bin, rebuilt, grown from its start again
-                    if self.hyps[i].due {
-                        self.refit(i);
-                        at = 0;
-                        break;
-                    }
+                popped += 1;
+                if charge.at(popped, || near.len() * std::mem::size_of::<Near>()) {
+                    break;
+                }
+                let Some(std::cmp::Reverse((_, u, f, angle))) = near.pop() else { break };
+                if self.inside(u) || self.barrier(f, u) || self.test(u, i).is_err() {
+                    continue;
+                }
+                if self.join(u, f, f64::from_bits(angle)) && !self.hyps[i].proven {
+                    self.hyps[i].guided += 1;
+                    self.tally(i, u, false);
+                }
+                // asked fitted again: at once, and the candidates gathered again round its rebuilt bin
+                if self.hyps[i].due {
+                    self.refit(i);
+                    near = self.near_of(i);
+                } else if self.member.get(&u).is_some_and(|&m| self.slot[i].is_some_and(|bit| m & (1 << bit) != 0)) {
+                    self.near_of_into(i, u, &mut near);
                 }
             }
+            if self.watch.stopped() {
+                return;
+            }
             self.refit_due();
+        }
+    }
+
+    /// The open neighbours of hypothesis `i`'s bin that hold its surface, keyed by their farthest corner off it.
+    fn near_of(&self, i: usize) -> std::collections::BinaryHeap<Near> {
+        let mut near = std::collections::BinaryHeap::new();
+        if let Some(h) = self.hyps.get(i) {
+            for &f in self.watch.watched(&h.bin) {
+                self.near_of_into(i, f, &mut near);
+            }
+        }
+        near
+    }
+
+    /// Facet `f`'s open neighbours that hold hypothesis `i`'s surface, onto `near` by their farthest corner off it.
+    fn near_of_into(&self, i: usize, f: usize, near: &mut std::collections::BinaryHeap<Near>) {
+        let Some(h) = self.hyps.get(i) else { return };
+        for k in 0..self.mesh.adjacency[f].len() {
+            let e = &self.mesh.adjacency[f][k];
+            let u = e.neighbor;
+            if self.inside(u) || !self.open_edge(f, k) || self.test(u, i).is_err() {
+                continue;
+            }
+            let d = corner_dist(u, self.mesh, &h.surface);
+            let d = if d >= 0.0 { d } else { f64::INFINITY };
+            near.push(std::cmp::Reverse((d.to_bits(), u, f, e.angle.to_bits())));
         }
     }
 
