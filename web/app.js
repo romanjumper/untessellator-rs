@@ -968,7 +968,8 @@ $('labManual').addEventListener('click', () => { if (manual.on) labClear(); else
 // manual painting as it was, Clear ends both
 async function manualTimeline(r) {
   const g = manual.regions[r];
-  if (!g?.rec || manual.busy) return;
+  // a timeline opening or open already: not another over it (the first's would be left without its cleanup)
+  if (!g?.rec || manual.busy || lab.view !== 'manual') return;
   // the manual mesh and its edges kept aside while the debugger draws its own
   const kept = [...labRoot.children];
   for (const o of kept) labRoot.remove(o);
@@ -985,6 +986,16 @@ async function manualTimeline(r) {
     manualSetView(manual.view);
     labStatus(`Manual: back from region ${r + 1}'s timeline.`);
   };
+  // the debugger failed to open (or opened only in part): closed as far as it got, its timeline and windows with it,
+  // back to manual painting, the failure said (not hidden by the way back's own status)
+  let failing = false;
+  const fail = (err) => {
+    failing = true;
+    console.error('Timeline failed:', err);
+    if (lab.cleanup && lab.cleanup !== manualStop) lab.cleanup();
+    back();
+    labStatus(`Timeline failed: ${err?.message ?? err}`, 'error');
+  };
   try {
     const { start } = await import('./debugger.js');
     const views = { typeColor, VERDICTS, heatAt, HEAT, HEAT_STOPS, NO_SURFACE };
@@ -992,10 +1003,10 @@ async function manualTimeline(r) {
     await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, cloudPoints, wideSegments, stage: $('drop'),
       recorded: g.rec, before: { owner: g.before, surf, size }, back: { label: '← Back to manual painting', go: back },
       // Clear: the manual mesh goes too
-      closed: () => { for (const o of kept) { o.geometry?.dispose(); [].concat(o.material ?? []).forEach((m) => m.dispose()); } manualStop(); } });
-    if (lab.view !== 'debug') back();
+      closed: () => { if (failing) return; for (const o of kept) { o.geometry?.dispose(); [].concat(o.material ?? []).forEach((m) => m.dispose()); } manualStop(); } });
+    if (lab.view !== 'debug') fail('the debugger did not open');
     else labStatus(`Manual: region ${r + 1}'s walk, ${g.rec.info.kept.toLocaleString()} decisions. ← Back returns to manual painting.`);
-  } catch (err) { labStatus(`Timeline failed: ${err.message ?? err}`, 'error'); back(); }
+  } catch (err) { fail(err); }
 }
 // a click on the mesh while manual painting: the walk from the facet clicked
 async function manualClick(e) {

@@ -490,6 +490,10 @@ export async function start(ctx) {
       <span class="sw" style="background:#fff4c2"></span>on a region's border; ● the cloud
     </div>
     <div id="dbgLegend" class="dbg-legend"></div>`);
+  // this debugger's own play button: once it has left the page, the panel is another's (opened over this one without
+  // closing it), and this debugger retires at its next event (retire)
+  const mine = $('dbgPlay');
+  const stale = () => !mine.isConnected;
   // the view's key, at the decision selected
   function legend() {
     const sw = (c) => `<span class="sw" style="background:${typeof c === 'string' ? c : '#' + c.getHexString(THREE.SRGBColorSpace)}"></span>`;
@@ -559,14 +563,15 @@ export async function start(ctx) {
       at = 0; st = fresh(); goTo(here);
     }
   }
-  function pause() { if (playing) cancelAnimationFrame(playing.raf); playing = null; $('dbgPlay').textContent = '▶'; }
+  function pause() { if (playing) cancelAnimationFrame(playing.raf); playing = null; mine.textContent = '▶'; }
   function play() {
     if (playing) { pause(); return; }
-    $('dbgPlay').textContent = '⏸';
+    mine.textContent = '⏸';
     playing = { last: performance.now(), owed: 0 };
     const f = filters();
     const tick = async (now) => {
       if (!playing) return;
+      if (stale()) { retire(); return; }
       const rate = +$('dbgSpeed').value;
       playing.owed += Math.min(rate * (now - playing.last) / 1000, 20000);
       playing.last = now;
@@ -593,8 +598,9 @@ export async function start(ctx) {
   // a facet clicked: its decisions (those loaded), each a jump
   const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
   let down = null;
-  const onDown = (e) => { down = [e.clientX, e.clientY]; };
+  const onDown = (e) => { if (stale()) { retire(); return; } down = [e.clientX, e.clientY]; };
   const onUp = (e) => {
+    if (stale()) { retire(); return; }
     if (!rec || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
     const r = renderer.domElement.getBoundingClientRect();
     ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
@@ -629,6 +635,10 @@ export async function start(ctx) {
     <button id="dbgZoomOut" title="Zoom out (−)">−</button><button id="dbgZoomIn" title="Zoom in round the decision selected (+)">+</button><button id="dbgZoomAll" title="All of it (0)">all</button>
     <span id="dbgSpan" class="small"></span><span id="dbgHover" class="small dbg-hover"></span></div>`;
   ctx.stage.appendChild(bar);
+  // a stale debugger's timeline (its panel another's) takes no event: it retires instead
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointerleave', 'dblclick', 'wheel', 'click', 'change', 'keydown']) {
+    bar.addEventListener(type, (ev) => { if (stale()) { ev.stopImmediatePropagation(); ev.preventDefault(); retire(); } }, { capture: true });
+  }
   const cv = bar.querySelector('canvas');
   const byTime = () => $('dbgByTime').checked;
   let v0 = 0, v1 = 1; // the stretch [v0, v1] of the whole (0..1) in view
@@ -1192,22 +1202,36 @@ export async function start(ctx) {
   }
 
   // ── go ───────────────────────────────────────────────────────────────────────
-  const themed = new MutationObserver(() => drawTimeline());
+  const themed = new MutationObserver(() => (stale() ? retire() : drawTimeline()));
   themed.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  lab.cleanup = () => {
+  // what this debugger holds outside its panel let go: its timeline, listeners, playing and windows
+  let retired = false;
+  function letGo() {
+    retired = true;
     themed.disconnect();
     if (flight) cancelAnimationFrame(flight);
     pause();
     bar.remove();
     renderer.domElement.removeEventListener('pointerdown', onDown);
     renderer.domElement.removeEventListener('pointerup', onUp);
+    faceGeo?.dispose();
+    sp.close();
+  }
+  const cleanup = () => {
+    letGo();
     lab.cleanup = null;
     lab.setView = null;
     lab.cloudsShown = null;
-    faceGeo?.dispose();
-    sp.close();
     if (!backing) ctx.closed?.();
   };
+  lab.cleanup = cleanup;
+  // its panel another's: only what it holds let go (the lab's hooks, if still its own, cleared; the page's state is
+  // the other's to keep)
+  function retire() {
+    if (retired) return;
+    letGo();
+    if (lab.cleanup === cleanup) { lab.cleanup = null; lab.setView = null; lab.cloudsShown = null; }
+  }
   let backing = false;
   if (ctx.back) $('dbgBackTo').onclick = () => { backing = true; lab.cleanup?.(); ctx.back.go(); };
   // the whole painting recorded (as far as it may be), the timeline at its end; too much for the module at once, the
