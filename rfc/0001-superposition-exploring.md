@@ -1,0 +1,388 @@
+# RFC 0001: Superposition tracking in exploring
+
+- Status: draft, second revision after two reviews (2026-12-14)
+- Scope: exploring (`explore_cloud`) keeps several candidate surfaces at once. Tolerances stay as today: the point
+  tolerance (`mesh.exact()`) and the planes' tolerance. Learning a tolerance per kind is
+  [RFC 0002](0002-tolerance-per-kind.md), which builds on this one.
+- Touches: `crates/untessellator-core/src/painting.rs` (`explore_cloud`, `Grown`, `fit_probed`), `steps.rs` (events),
+  `shapes.rs` and the painting tests (the suite), `web/debugger.js` (bins view), `tests/watch.rs`, `tests/memory.rs`
+
+## 1. Motivation
+
+Exploring grows a region from a seed facet. At each checkpoint it fits the kinds in order (plane, cylinder, cone,
+sphere, torus) and keeps **one** result: the simplest kind that holds the whole region. Every fit therefore comes
+out as one of three things:
+
+- it holds, and becomes the result;
+- it is too few to tell, and the walk waits with the last result;
+- it is refuted, and the walk falls back to the last result and ends.
+
+So another surface can only *replace* the result, never stand beside it until more facets decide between them.
+Whatever happens to hold the region at the moment decides the walk.
+
+Three patterns show the limit. Each has a mesh made by `shapes.rs` as its test (section 8), and a part where it was
+found:
+
+| Pattern | What goes wrong now | Found on |
+|---|---|---|
+| A plane strip running into a fillet | A cylinder through the strip and the fillet's first facets holds, so it displaces the plane. Refuted later, it leaves the walk only the plane's first facets to fall back on. | `testdata/strip-fillet-C` |
+| A torus tube whose first ring of facets is an exact cone | The cone holds the ring, and the torus can't grow beside it: the tube is split into a torus and single-ring pieces. | 00000738_003 (private) |
+| Two coaxial cones at a crease | The two cones lie exactly on a torus through their three rings. Past the first cone's edge, only the torus holds the region. | 00000861_001 (private) |
+
+The aim is a general way of telling surfaces apart while exploring, not a fix for these three. The rules will change
+as it is debugged, so the design rests on a test suite that grows with every fault found.
+
+## 2. Glossary
+
+| Term | Meaning | In the code |
+|---|---|---|
+| region | every facet the walk has joined, in join order | `Grown::facets` |
+| frontier, soft barrier | the walk's candidates, the least step first; a step too large, or facets too unlike, wait as soft barriers until the level's end | `explore_cloud`'s `frontier`, `soft` |
+| level | the walk up to the point where only soft barriers are left; then the best of them is crossed | `explore_cloud` |
+| checkpoint | every `EXPLORE_FIT_EVERY` (12) facets joined, and at each level's end | `next_fit` |
+| holds | facet `u`'s corners within `SHORT_REACH` × the kind's tolerance of surface `s`, and `u` lies along `s` | `holds`, `corner_dist`, `lies_along` |
+| hypothesis | a candidate surface of one kind, with its bin | new |
+| bin | the region's facets that hold a hypothesis, in join order | new |
+| orphan | a region facet that holds no live hypothesis | new |
+| piece | a connected part of a bin, through the mesh's edges | new |
+| home piece | the piece holding the facets a hypothesis was born on | new |
+| seed piece | the piece holding the seed facet (none if the bin doesn't hold the seed) | new |
+| proven | the hypothesis's shape shows in its facets: its profile circle (`profile_seen`), its largest arc (`arcs_seen`) and an even sag (`sags_even`) | `fit_probed` (working tree) |
+| unproven | it holds its facets, but too little of its shape shows to tell it from another surface through the same points | `fit_probed` |
+| born, starved, dominated, ended | a hypothesis's states (section 4.2) | new |
+
+## 3. Principle: fit rarely, hold often
+
+| Operation | Cost | When |
+|---|---|---|
+| `holds(u, s)` | constant per facet: three corner distances, three edge midpoints and the lean | each facet joined, against each live hypothesis; the region again after a refit |
+| proof checks | linear in the facets checked (`arcs_seen` sorts them) | at geometric growth of an unproven bin, and after a refit |
+| a fit | gathering the points, then an iterative search for the curved kinds (the torus the most) | a birth (on at most `FIT_ON_FACETS` facets), a refit (at a doubling), the winner's last fit |
+
+Fits are bounded by geometric growth, so most facets cost one `holds` per hypothesis and nothing else.
+
+## 4. Design
+
+### 4.1 Data
+
+```text
+Hypothesis {
+    id: usize,                    // birth order: every tie is broken by it
+    kind: Kind,
+    surface: Surface,
+    proven: bool,
+    bin: Vec<usize>,              // facets in join order
+    home: usize,                  // a facet of its home piece (the first it was born on)
+    fitted_at: usize,             // bin size when last fitted
+    checked_at: usize,            // bin size when last proof-checked
+    born_with: usize,             // bin size at birth
+    guided: usize,                // facets its own guided growth joined, while unproven
+    misses: usize,                // facets joined beside its bin that failed it, since it last gained
+    state: Live | Starved | Ended(Why),
+}
+
+Walk {
+    region: Vec<usize>,           // join order; the frontier, inside set and steps as now
+    member: Vec<u8>,              // per region facet: a bit per hypothesis slot holding it (MAX_HYPS <= 8)
+    orphans: Vec<usize>,
+    tried: Vec<(usize, usize, Kind)>,   // failed spawns: the piece's first facet, its size then, the kind
+}
+```
+
+The `member` mask gives the overlaps between bins in O(1) per facet. It is input-sized, so it is counted in the
+ledger.
+
+### 4.2 Life of a hypothesis
+
+```text
+          spawn (4.4)
+              |
+              v
+   +------ unproven ------+--- refuted by its refit, or over MAX_HYPS ---> ended
+   |          |           |
+   |  proof passes (4.5)  +--- dominated (4.8) ---------------------------> ended
+   |          v
+   |       proven --------+--- dominated (4.8) ---------------------------> ended
+   |          |
+   |   misses reach STARVE_MISSES with no gain
+   |          v
+   +----> starved ---- gains a facet from the frontier ----> back to its state before
+              |
+              +---- at the walk's end, every live or starved hypothesis competes (4.10)
+```
+
+### 4.3 The walk
+
+```text
+explore(seed):
+    region = [seed]; hyps = []; orphans = []
+    loop:
+        u = next facet from the frontier            # as now: least step, soft barriers kept for the level's end
+        if none:
+            if not may_cross(): break               # 4.9
+            u = best soft barrier, crossed          # as now
+        join(u):
+            for h in live hyps (id order):
+                if holds(u, h): add u to h.bin, set bit, h gains
+                elif u is beside h.bin: h.misses += 1
+            if no bit set: orphans += u
+        if checkpoint:
+            for h in hyps (id order):
+                prove(h)                            # 4.5
+                refit(h)                            # 4.6
+            spawn()                                 # 4.4
+            starve(); prune()                       # 4.7, 4.8
+            guided growth, live hyps in id order    # 4.6
+            if idle for WALK_IDLE checkpoints: break  # 4.9
+    return winner()                                 # 4.10
+```
+
+### 4.4 Births (spawn)
+
+- **When:** an orphan piece reaches `SPAWN_MIN` facets, or no hypothesis is live. The first checkpoint (no
+  hypothesis yet) spawns on the region.
+- **On what:** the piece's first `FIT_ON_FACETS` facets in join order, the ones nearest its first facet. If they are
+  too few to tell for every kind, the ring of bin facets around the piece is added for a second try.
+- **Which kinds:** every kind, in KINDS order. Each fit that holds every facet it was fitted on is born, unless it
+  duplicates a live hypothesis (same kind, and 90% of its bin shared). The birth holds the piece; it need not hold
+  the ring.
+  - *Default chosen for now:* every kind, not only the first born. A cone beside a cone must be able to be born even
+    where a torus through both holds as well.
+- **Its bin:** every region facet that holds it (one `holds` each). It is proof-checked at once.
+- **A failed spawn** is recorded in `tried` and not retried until its piece has doubled.
+
+### 4.5 Proof
+
+- An unproven hypothesis is proof-checked on its bin when the bin reaches `PROVE_GROWTH` × `checked_at`, when its
+  guided growth reaches its cap (4.6), and after every refit that is taken.
+- No fit is needed: every facet in the bin holds the surface.
+- A proven hypothesis stays proven, except that a refit is taken only if it is still proven (4.6).
+
+### 4.6 Refit and guided growth
+
+- **Refit:** when a bin reaches `REFIT_GROWTH` × `fitted_at`, its own kind is fitted again: on its facets up to
+  `FIT_ON_FACETS`, on a cloud built for the fit past that (4.11). The refit is taken only if every facet of the bin
+  holds it, and, for a proven hypothesis, it is still proven. Then:
+  - unproven hypotheses are proof-checked (4.5);
+  - every region facet outside the bin is tested against the new surface, orphans and other bins' facets alike, so
+    the mask and the domination shares stay true.
+
+  A refit that is not taken leaves the hypothesis as it was. An unproven hypothesis whose refit fails to hold its own
+  bin ends (refuted).
+- **Guided growth:** from each live hypothesis's bin border, in `id` order, the open neighbours that hold its surface
+  join the region (and every bin they hold).
+  - An unproven hypothesis's guided growth stops at `UNPROVEN_REACH` × `born_with` facets until it is proven. That
+    cap is above two proof checks (`UNPROVEN_REACH` > `PROVE_GROWTH`²), so a hypothesis growing by guidance alone
+    still reaches its next check.
+  - The cap limits only its own guided growth. Facets the frontier brings still join it.
+
+### 4.7 Starving
+
+- A hypothesis whose `misses` reach `STARVE_MISSES` with no gain is starved: it has reached its border, and it
+  stops guided growth.
+- It still takes facets the frontier brings. A gain resets `misses` and lifts the starving.
+- A starved hypothesis stays in the competition for the winner.
+
+### 4.8 Domination and the slot limit
+
+- **Dominated:** A is ended when a proven B holds at least `DOMINATED` of A's home piece by area, and B's home piece
+  is larger. Kinds don't matter: if B holds A's facets within the tolerance, by the design rule B is that face too.
+  This is where a more complex kind takes a simpler one's facets.
+  - *Which tolerance B must hold A's facets at* is open question 3. Until it is decided, step 5 implements both (B's
+    tolerance, or A's when it is tighter) behind a constant, and reports both.
+- **Over `MAX_HYPS`:** unproven ones end first, the smallest home piece first, ties by `id`; then proven ones the
+  same way.
+
+### 4.9 The walk's end
+
+The walk ends when any of these holds:
+
+- the frontier and the soft barriers are exhausted (as now);
+- `WALK_IDLE` checkpoints pass with no bin gaining (orphans alone don't keep a walk alive);
+- `may_cross()` is false: no soft barrier is crossed while the orphans outside every live bin's ring exceed
+  `ORPHAN_SHARE` of the region. This is today's "back to the last result": when nothing holds what the walk keeps
+  reaching, it stops reaching further.
+
+Every facet joined, and every fit, counts toward the painting's work (`WORK_PER_FACET`), not only the result's
+facets.
+
+### 4.10 The winner
+
+1. Only a hypothesis whose bin holds the seed can win. It is judged on its seed piece. Others still dominate and are
+   pruned by their home piece.
+2. An unproven candidate is proof-checked on its seed piece; proven there, it competes.
+3. Among the proven, not dominated: the simplest kind (KINDS order), then the largest seed piece by area, then `id`.
+   Domination (4.8) has already settled where a more complex kind covers a simpler one, so this is today's rule ("the
+   simplest holding wins") among surfaces that hold different facets.
+4. **The last fit:** the winner is fitted once more on its seed piece (on a cloud if large). The new surface is kept
+   if every facet of the piece holds it, and the old one otherwise. The region's starting tolerance in `Game::seed`
+   comes from this surface's farthest corner, so it must not be an extrapolated birth fit.
+5. **The result** is the seed piece. Every other facet joined goes back to the free pool. With no proven candidate, a
+   plane on fewer facets, as now.
+
+### 4.11 Clouds
+
+- A hypothesis keeps no cloud.
+- A fit on more than `FIT_ON_FACETS` facets builds one (`Cloud::build`: 32 points, or 64 past 512 facets) and drops
+  it afterwards.
+- Refits happen at doublings, so the builds total a small multiple of the bin.
+- A cloud built fresh spreads over its whole bin. A cloud grown a facet at a time lags the region it samples.
+- If the sets show refits building too often, a cloud is cached per hypothesis, as an optimisation.
+
+### 4.12 What the rules decide, and what they don't
+
+- **Holding decides membership.** A surface that holds facets within the tolerance takes them, by the design rule
+  (outline over sub-micrometre deviation). A tangent cone ring a torus holds becomes part of the torus. When that is
+  wrong, the tolerance is wrong, not this rule.
+- **Proof decides who may win.** Two coaxial cones lie exactly on a torus through their three rings, and only the
+  proof rules (`profile_seen`, and the 3-point fillet rule in `tube_even`) keep that torus from winning. These rules
+  will change during debugging, each change driven by a test.
+
+## 5. Worked example: a plane strip into a fillet
+
+The `strip-fillet-C` pattern: a plane strip of 20 facets, tangent to a quarter-cylinder fillet. Facet counts are
+approximate; the test pins them.
+
+| Checkpoint | Region | Hypotheses (bin) | Orphans | What happens |
+|---|---|---|---|---|
+| 12 | 12 | — | 12 | spawn on the region: P (plane, proven) is born, holding 12 |
+| 24 | 24 | P (20) | 4 fillet facets | under `SPAWN_MIN` (6): no spawn; P starts missing at the strip's edge |
+| 36 | 36 | P (20), starved | 16 | spawn on the orphan piece: C1 (cylinder, unproven, through the strip's edge and the first fillet facets) and C2 (the fillet's cylinder, proven once its arc shows) |
+| 48–680 | grows | P (20), C1 (capped, misses), C2 (grows by guidance) | few | C2 takes the fillet; its bin also holds the strip if the strip lies within the tolerance of C2 |
+| end | 680 | C2 dominates C1; and P if it holds the strip | — | the winner is C2 if it holds the seed, else P on its 20 facets with C2's facets back to the pool |
+
+Today's walk ends as C2 on 680 facets, through waiting. Here it gets there without waiting, and without a wrong
+cylinder taking the plane's facets.
+
+## 6. Contract for implementers
+
+```rust
+fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plane_tol: f64, watch: &Watch)
+    -> (Surface, Vec<usize>)          // the winner's surface and seed piece; today also a Cloud
+```
+
+- `Game::seed` builds the region's cloud itself (`Fill::add_still` already does when given none).
+- Tolerances are unchanged: a plane is held at `plane_tol`, every other kind at `mesh.exact()`, as in the working
+  tree. No caller of `mesh.exact()` changes meaning here; RFC 0002 lists those that would.
+- New private types: `Hypothesis`, `Walk`. Nothing is exported.
+
+## 7. Constraints (AGENTS.md)
+
+- **No panics, always stoppable.**
+  - Loops over bins, the mask and the region ask the watch.
+  - `MAX_HYPS` bounds the inner loops.
+  - The watch is asked before any bin is picked in spawn, prune or the winner, and a stopped walk returns nothing.
+  - The bins, `member`, `orphans`, `tried` and fit clouds are counted in the ledger, and added to `tests/watch.rs`
+    and `tests/memory.rs`.
+- **Cost:** CPU time is measured at every step (CPU, not wall time, on parts fully on their surfaces). A significantly
+  slower step needs another solution, not re-recorded times.
+- **Core:** math only, `super::` paths, builds for WebAssembly, deterministic (ties by `id`, growth in `id` order).
+- **Generic:** constants are geometric; core comments describe the geometry and never name parts.
+- **Approvals:** any step that lengthens outlines or adds turns, or trades parts against each other, needs the user's
+  approval before its baselines are regenerated.
+
+## 8. Testing
+
+The suite is written first and kept growing. Its meshes are made with `shapes.rs`; none are stored. Each test is
+marked with the plan step it gates (section 10). Until that step lands, it is ignored with its known fault named.
+
+| Test | Gates step |
+|---|---|
+| each primitive read as itself, as made, turned, moved and scaled 0.001 (exists) | 1 (passes now) |
+| two planes at a crease stay two | 1 |
+| a plane beside a large-radius cylinder stays apart | 5c |
+| a cylinder beside a cone of a close angle stays apart | 5c |
+| a plane strip into a fillet: the walk ends as in section 5 | 5a |
+| a torus tube whose end ring is an exact cone is one torus | 5b |
+| two coaxial cones at a crease stay two cones (the torus through their rings never wins) | 5b |
+| a fillet tangent to a plane and a cylinder is one torus or cylinder, as made | 5c |
+| the same mesh seeded in each face returns that face | 5d |
+| coarse faceting of each case above; the rim-to-rim wall (ignored now) | 5d |
+| a run twice gives the same result | 3 |
+| every bin facet holds its surface after every refit (a check in tests only) | 4 |
+| a stopped watch returns nothing that is indexed | 3 |
+| a walk on a freeform patch no kind fits ends within a bounded number of fits | 4 |
+
+Each fault found while debugging becomes a test, ignored with the fault named until it passes. The gallery sets show
+what breaks; the suite shows why.
+
+## 9. Observability
+
+- Events (recorded with the steps feature only):
+  - `ExploreHypothesis { id, kind, home, proven, bin_len }`;
+  - `ExploreHypothesisEnded { id, why }`;
+  - `ExploreFit` gains the hypothesis id;
+  - `ExploreVerdict` lists the live ids.
+  - Bins are given as lengths; their facets follow from the joins and the ids.
+- `ci/equivalence.sh` compares the output files, not the events.
+- `web/debugger.js`: the bins in one colour each, shared facets hatched; the winner and why.
+
+## 10. Plan
+
+Each step is measured on its own (the suite, the small and medium sets, CPU time) and reported against the
+baselines before the next one starts.
+
+1. **The suite**, on today's walk: what passes, and what fails as known faults.
+2. **The reference commit.**
+   - The 100-diagonal plausibility limit on its own commit (a trade-off needing approval).
+   - `fit_probed`, the sag check and the 3-point fillet rule, behind constants, at their current behaviour.
+   - The resulting commit is the **reference**.
+3. **Restructure, no change in output** (`ci/equivalence.sh <reference>`). One hypothesis, the reference's
+   semantics exactly:
+   - a miss fits the region again;
+   - "held, not proven" is taken for now;
+   - no kind holding means going back to the last proven result;
+   - the end-of-walk refit of every kind stays;
+   - the result is the region's first n facets;
+   - the plane on fewer facets stays.
+4. **Bins and `holds` per facet**, one hypothesis: off facets become orphans rather than refuting it, and the end
+   follows 4.9. An output change, measured.
+5. Superposition, one mechanism at a time:
+   - **5a.** Two slots (`MAX_HYPS` = 2): the last proven result and one challenger, no births from orphans.
+   - **5b.** Births from orphans (4.4), `MAX_HYPS` = 4.
+   - **5c.** Starving and domination (4.7, 4.8).
+   - **5d.** The winner rule and the last fit (4.10).
+6. **Clouds removed** (4.11): fits up to `FIT_ON_FACETS` on facets, a cloud built for larger ones. This also changes
+   the fill, since `add_still` then builds each region's cloud afresh.
+7. **Tune the constants** against the suite and the sets. Every rule change comes with a test.
+
+Open questions blocking steps: 1 (no acceptance criterion for step 5's CPU time), 3 (step 5c, run both ways until
+decided).
+
+## 11. Constants
+
+Existing ones keep their values. New ones are starting values, all to be measured.
+
+| Name | Exists | Start | Unit | Meaning | Section |
+|---|---|---|---|---|---|
+| `EXPLORE_FIT_EVERY` | yes | 12 | facets | facets joined between checkpoints | 4.3 |
+| `SHORT_REACH` | yes | 2.5 | × tolerance | how far a facet's corners may lie off a surface that holds it | 2 |
+| `CURVED_SEED` | yes | 6 | facets | the least region a curved kind is fitted on | 4.4 |
+| `MAX_HYPS` | new | 4 | hypotheses | live at once (at most 8: the mask) | 4.8 |
+| `SPAWN_MIN` | new | `CURVED_SEED` | facets | an orphan piece that starts a spawn | 4.4 |
+| `FIT_ON_FACETS` | new | 64 | facets | the most facets fitted directly; more, on a cloud | 4.4, 4.6, 4.11 |
+| `PROVE_GROWTH` | new | 1.5 | ratio | bin growth that asks another proof check | 4.5 |
+| `REFIT_GROWTH` | new | 2 | ratio | bin growth that asks a refit | 4.6 |
+| `UNPROVEN_REACH` | new | 3 | ratio | an unproven hypothesis's guided growth, × `born_with` (above `PROVE_GROWTH`²) | 4.6 |
+| `STARVE_MISSES` | new | `EXPLORE_FIT_EVERY` | facets | misses with no gain that starve a hypothesis | 4.7 |
+| `DOMINATED` | new | 0.9 | share of area | of a home piece held by a larger proven one | 4.8 |
+| `WALK_IDLE` | new | 2 | checkpoints | with no bin gaining, that end the walk | 4.9 |
+| `ORPHAN_SHARE` | new | 0.5 | share of facets | orphans outside every bin's ring past which no soft barrier is crossed | 4.9 |
+
+## 12. Alternatives considered
+
+- **"Held, not proven" as the single result** (in the working tree). It fails the plane strip into a fillet: the
+  wrong fit displaces the proven plane and leaves nothing to fall back on.
+- **Two slots: the last proven result plus one challenger.** It covers the strip and the torus ring at about twice
+  today's fit cost. But a third surface has to wait, and which challenger is kept decides the result. It is step 5a.
+- **A fresh cloud for small regions only.** Cheap, and it may let the torus ring show, but it doesn't touch the
+  single-candidate problem. It is part of step 6.
+- **Fix the merge afterwards** (`merge_neighbours`, `merged_fit`). Local, but it repairs one pattern after the fact,
+  and the walk's wrong choice still shapes everything claimed after it.
+
+## 13. Open questions
+
+1. **CPU target** for step 5: what slowdown of exploring, on which set, is acceptable?
+2. **Runners-up:** should proven losers seed later walks? Cheaper, but it changes which walks run.
+3. **Domination across tolerances:** must B hold A's facets at A's tolerance when it is tighter? (A plane is held at
+   the planes' tolerance, a curved kind at the point tolerance.)
