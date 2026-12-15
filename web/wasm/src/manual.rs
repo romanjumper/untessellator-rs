@@ -110,6 +110,7 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
     }
     let explorer: &dyn Explorer = if which == 1 { &Superposition } else { &Classic };
     let name = if which == 1 { "superposition" } else { "classic" };
+    warm(explorer, t, m, record != 0);
     let t0 = page_clock();
     let (got, fields) = walk(explorer, t, m, record != 0);
     let secs = page_clock() - t0;
@@ -135,6 +136,22 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
     0
 }
 
+/// A walk to be recorded walked (and recorded) once before, its recording dropped: the browser compiles each of the
+/// module's functions as it is first called, which takes longer than a short walk's own work and would show as gaps in
+/// its times. The fits made on the mesh are set aside meanwhile, so the walk recorded makes its own.
+#[cfg(feature = "steps")]
+fn warm(explorer: &dyn Explorer, t: usize, m: &mut Manual, record: bool) {
+    if record {
+        let fits = std::mem::take(&mut m.mesh.fits);
+        walk(explorer, t, m, true);
+        m.mesh.fits = fits;
+    }
+}
+
+/// Nothing to warm (no recording in this build).
+#[cfg(not(feature = "steps"))]
+fn warm(_explorer: &dyn Explorer, _t: usize, _m: &mut Manual, _record: bool) {}
+
 /// The walk, recorded when `record` is asked of the debug build: what it explored and the recording's info fields
 /// (",..." or nothing).
 #[cfg(feature = "steps")]
@@ -144,7 +161,8 @@ fn walk(explorer: &dyn Explorer, t: usize, m: &Manual, record: bool) -> (paintin
     if !record {
         return (explorer.explore(t, &m.mesh, &m.owner, m.face, m.mesh.exact(), &Watch::none()), String::new());
     }
-    let recorder = Steps::new(Window::ALL, 256, 5_000_000);
+    // the clock read at every event: a walk's are few, and each then stands where it was made
+    let recorder = Steps::new(Window::ALL, 1, 5_000_000);
     let (never, told) = (|| false, |_: Progress<'_>| {});
     let watch = Watch::new(&never, &told).with_clock(&page_clock).with_steps(&recorder);
     let got = explorer.explore(t, &m.mesh, &m.owner, m.face, m.mesh.exact(), &watch);

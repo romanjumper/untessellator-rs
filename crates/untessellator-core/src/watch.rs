@@ -393,6 +393,13 @@ impl<'a> Watch<'a> {
         }
     }
 
+    /// Records work ended now, begun at `since` (a [`Watch::step_clock`] reading): `what` it was, over `count` facets
+    /// (see [`Event::Worked`](super::steps::Event::Worked)). Without the `steps` feature, nothing: compiled out.
+    #[inline]
+    pub fn worked(&self, what: &'static str, count: usize, since: f64) {
+        self.record_coarse(|| super::steps::Event::Worked { what, count, took: (self.step_clock() - since).max(0.0) });
+    }
+
     /// Tells `progress` a note on what the work did ([`Progress::Note`]).
     pub fn note(&self, note: impl FnOnce() -> String) {
         (self.progress)(Progress::Note(&note()));

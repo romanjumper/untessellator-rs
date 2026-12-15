@@ -111,6 +111,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
     let (mut share, mut total) = ([0.0f64; 4], 0.0);
     let (mut worst_rel, mut sq, mut sq_area) = (0.0f64, 0.0, 0.0);
     for g in watch.watched(&painted.groups) {
+        let t0 = watch.step_clock();
         let area: f64 = watch.watched(&g.tris).map(|&t| mesh.areas[t]).sum();
         let Some(surface) = g.surface else {
             groups.push(GroupDeviation { max: f64::NAN, rms: f64::NAN, p95: f64::NAN, mean: f64::NAN, max_rel: f64::NAN, verdict: Verdict::None });
@@ -158,6 +159,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
             Verdict::None => 3,
         }] += area;
         groups.push(gd);
+        watch.worked("a group's deviation measured", g.tris.len(), t0);
     }
     for t in watch.indices(mesh.count) {
         total += mesh.areas[t];

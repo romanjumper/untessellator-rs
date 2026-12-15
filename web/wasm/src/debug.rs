@@ -18,7 +18,7 @@ use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::{Progress, Watch};
 
 /// The events' names by code.
-pub const CODES: [&str; 29] = [
+pub const CODES: [&str; 30] = [
     "stage",
     "fill_begun",
     "region_added",
@@ -48,6 +48,7 @@ pub const CODES: [&str; 29] = [
     "explore_bin",
     "explore_missed",
     "explore_tally",
+    "worked",
 ];
 const KINDS: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
 const REFUSED: [&str; 6] = ["taken", "degenerate", "bend", "crease", "off", "soft"];
@@ -171,6 +172,8 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             *count as f32,
             *took as f32,
         ),
+        // a: the facets, c: what (strings), y: the seconds
+        Event::Worked { what, count, took } => Rec(29, 0, n32(*count), 0, string((*what).to_string()), 0, 0.0, *took as f32),
         // sub: the kind, a: the region (none: the facets set aside last), b: its numbers' offset in the lists (the
         // surface's eight, then `on`: nine f64)
         Event::Surfaced { region, surface, on } => {

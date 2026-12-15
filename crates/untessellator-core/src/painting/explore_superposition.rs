@@ -301,6 +301,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// The soft barriers met before that are none now (a hypothesis since trusted, holding the neighbour): back on
     /// the frontier.
     fn reopen(&mut self) {
+        let t0 = self.watch.step_clock();
         let soft = std::mem::take(&mut self.soft);
         for &(u, f, angle) in self.watch.watched(&soft) {
             if self.inside(u) {
@@ -312,6 +313,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 self.frontier.push(std::cmp::Reverse((self.seed_distance(u).to_bits(), u, f, angle.to_bits())));
             }
         }
+        self.watch.worked("the soft barriers met tried again", soft.len(), t0);
     }
 
     fn inside(&self, u: usize) -> bool {
@@ -476,21 +478,31 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// bin takes its facets within its hypothesis's limit, past the base reach where its uncertainty is high: held to
     /// the base reach its refit would never be taken).
     fn fit(&self, kind: Kind, tris: &[usize], own: bool) -> Option<Fitted> {
+        let t0 = self.watch.step_clock();
         let on = self.fit_on(tris);
         let reach = self.place_reach(kind);
-        let t0 = self.watch.step_clock();
         let mut far = 0.0;
         // what the facets show of the kind, on all of them: a cloud sampled over them (past FIT_ON_FACETS) is scattered
         // facets sharing no corner, no patch, and shows none of any curved kind's
-        let (out, why) = if !enough_for(kind, tris, Shown::Patch, self.mesh, self.watch) {
+        let enough = enough_for(kind, tris, Shown::Patch, self.mesh, self.watch);
+        self.watch.worked("what the facets show of the kind", tris.len(), t0);
+        let (out, why) = if !enough {
             (None, "too few to tell: the facets show too little of the kind")
         } else {
             // its uncertainty on every facet given, not only on those fitted on (a cloud of them past FIT_ON_FACETS)
-            let fitted = fit_region_why(kind, &on, self.mesh, reach, self.watch).map(|f| {
+            let begun = self.watch.step_clock();
+            let fitted = fit_region_why(kind, &on, self.mesh, reach, self.watch);
+            let (ok, said) = match &fitted {
+                Ok(_) => (true, "fitted"),
+                Err(_) => (false, "too few to tell: the fitter found none"),
+            };
+            self.watch.record_coarse(|| Event::Fitted { kind, on: on.len(), ok, why: said, took: (self.watch.step_clock() - begun).max(0.0) });
+            let checked = self.watch.step_clock();
+            let fitted = fitted.map(|f| {
                 let unc = if on.len() == tris.len() { f.uncertainty } else { uncertainty_of(&f.surface, tris, self.mesh, reach, self.watch) };
                 (f, unc)
             });
-            match fitted {
+            let judged = match fitted {
                 Err(_) => (None, "too few to tell: the fitter found none"),
                 Ok((f, _)) if !super::super::measurements::surface_plausible(&f.surface, self.mesh) => (None, "implausible"),
                 Ok((f, _)) if !uncut(&f.surface, tris, self.mesh, self.watch) => (None, "misfit: it cuts through a facet"),
@@ -510,7 +522,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                         (Some(Fitted { surface: f.surface, proven, unc, dev }), if proven { "held, proven" } else { "held, not proven" })
                     }
                 }
+            };
+            if ok {
+                self.watch.worked("the fit checked on its facets", tris.len(), checked);
             }
+            judged
         };
         let size = self.region.len();
         self.watch.record_coarse(|| Event::ExploreFit {
@@ -555,6 +571,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// Surface `s` taken by hypothesis `i`: every region facet tested against it again, its bin and bit rebuilt.
     fn rebin(&mut self, i: usize) {
         let Some(bit) = self.slot[i] else { return };
+        let t0 = self.watch.step_clock();
         let s = self.hyps[i].surface;
         let (id, reach, limit) = (self.hyps[i].id, self.dev_limit(i), self.limit_tols(i));
         let mut bin = Vec::new();
@@ -583,6 +600,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.hyps[i].bin = bin;
         self.hyps[i].fresh += gained;
         self.recount_orphans();
+        self.watch.worked("the region's facets tested against a hypothesis's new surface", self.region.len(), t0);
     }
 
     /// A hypothesis born of `surface`, its bin every region facet holding it: its index, or None with no slot free.
@@ -623,6 +641,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// The pieces of orphans, each in join order, the largest first (ties: the first joined).
     fn orphan_pieces(&self) -> Vec<Vec<usize>> {
+        let t0 = self.watch.step_clock();
         let mut left: Vec<usize> = self.orphans.clone();
         let order: HashMap<usize, usize> = self.watch.watched(self.region.iter().enumerate()).map(|(k, &u)| (u, k)).collect();
         let mut pieces = Vec::new();
@@ -638,6 +657,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             pieces.push(piece);
         }
         pieces.sort_by(|a, b| b.len().cmp(&a.len()).then(a[0].cmp(&b[0])));
+        self.watch.worked("the pieces of facets no hypothesis holds found", self.orphans.len(), t0);
         pieces
     }
 
@@ -721,6 +741,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     continue;
                 };
                 // the same surface again: one of its kind holding as much of the region
+                let t0 = self.watch.step_clock();
                 let s = fitted.surface;
                 let held: Vec<usize> = self.watch.watched(&self.region).copied().filter(|&u| self.holds(u, &s)).collect();
                 let twin = self.hyps.iter().any(|h| {
@@ -729,6 +750,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                         self.watch.watched(&held).filter(|u| theirs.contains(u)).count() as f64 >= DUPLICATE * held.len().max(h.bin.len()) as f64
                     }
                 });
+                self.watch.worked("a birth compared with the hypotheses of its kind", held.len(), t0);
                 if twin {
                     continue;
                 }
@@ -796,7 +818,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         if h.proven || !h.open() || ((h.bin.len() as f64) < PROVE_GROWTH * h.checked_at.max(1) as f64 && h.guided < cap) {
             return;
         }
+        let t0 = self.watch.step_clock();
         let proven = self.proven(&h.surface, &h.bin);
+        self.watch.worked("a hypothesis's proof looked for in its bin", h.bin.len(), t0);
         let h = &mut self.hyps[i];
         h.checked_at = h.bin.len();
         if proven {
@@ -867,8 +891,10 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         if !h.open() || h.due || h.unc.u <= 0.0 || h.bin.len() <= h.fitted_at || h.refused_at == h.bin.len() {
             return;
         }
+        let t0 = self.watch.step_clock();
         let reach = self.place_reach(h.kind());
         let now = uncertainty_of(&h.surface, &h.bin, self.mesh, reach, self.watch);
+        self.watch.worked("a grown bin's uncertainty measured", h.bin.len(), t0);
         if now.u <= SETTLE_SHARE * h.unc.u {
             self.hyps[i].due = true;
         }
@@ -912,6 +938,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// less sure past WIN_U: may_dominate), then the slot limit (past MAX_HYPS, the unproven first, then those past
     /// WIN_U, the smallest home piece first).
     fn prune(&mut self) {
+        let t0 = self.watch.step_clock();
         let homes: Vec<(Vec<usize>, f64)> = (0..self.hyps.len())
             .map(|i| {
                 let h = &self.hyps[i];
@@ -923,6 +950,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 (p, a)
             })
             .collect();
+        self.watch.worked("each hypothesis's home piece found", self.open_count(), t0);
         for a in 0..self.hyps.len() {
             if !self.hyps[a].open() || homes[a].1 <= 0.0 {
                 continue;
@@ -966,6 +994,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             if self.hyps[i].state != State::Live {
                 continue;
             }
+            let (t0, size) = (self.watch.step_clock(), self.region.len());
             let mut near = self.near_of(i);
             let mut popped = 0usize;
             loop {
@@ -994,6 +1023,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     self.near_of_into(i, u, &mut near);
                 }
             }
+            self.watch.worked("a hypothesis grown by its surface", self.region.len() - size, t0);
             if self.watch.stopped() {
                 return;
             }
@@ -1005,9 +1035,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     fn near_of(&self, i: usize) -> std::collections::BinaryHeap<Near> {
         let mut near = std::collections::BinaryHeap::new();
         if let Some(h) = self.hyps.get(i) {
+            let t0 = self.watch.step_clock();
             for &f in self.watch.watched(&h.bin) {
                 self.near_of_into(i, f, &mut near);
             }
+            self.watch.worked("the neighbours of a bin its surface holds gathered", h.bin.len(), t0);
         }
         near
     }
@@ -1095,6 +1127,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let mut charge = self.watch.charge("exploring's hypotheses");
         loop {
             let mut paused = false;
+            let (t0, size) = (self.watch.step_clock(), self.region.len());
             while let Some(std::cmp::Reverse((_, u, f, angle))) = self.frontier.pop() {
                 if self.watch.ticks(1) {
                     break;
@@ -1115,6 +1148,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     }
                 }
             }
+            self.watch.worked("the frontier walked, the facet nearest the seed first", self.region.len() - size, t0);
             if self.watch.stopped() {
                 break;
             }
@@ -1171,6 +1205,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// The winner (see [`Superposition`]): its surface, fitted once more on its seed piece, and that piece, sorted.
     fn winner(&mut self) -> (Surface, Vec<usize>) {
         let t = self.seed;
+        let t0 = self.watch.step_clock();
         let mut cands: Vec<(usize, Vec<usize>, Candidate)> = Vec::new();
         for i in 0..self.hyps.len() {
             let h = &self.hyps[i];
@@ -1186,6 +1221,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             cands.push((i, piece, c));
         }
         let ranked: Vec<Candidate> = cands.iter().map(|c| c.2).collect();
+        self.watch.worked("the hypotheses open at the end compared, on their pieces holding the seed", ranked.len(), t0);
         if let Some((i, piece, _)) = best_candidate(&ranked).and_then(|k| cands.into_iter().nth(k)) {
             let kind = self.hyps[i].kind();
             let surface = match self.fit(kind, &piece, false) {

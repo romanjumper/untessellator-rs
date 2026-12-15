@@ -108,6 +108,7 @@ pub fn bends(mesh: &Mesh, watch: &Watch) -> Bends {
     // each vertex's neighbours along the edges of facets with an area
     let mut around: HashMap<[u64; 3], (V3, Vec<V3>)> = HashMap::new();
     let mut charge = watch.charge("the mesh's bends");
+    let t0 = watch.step_clock();
     for (i, t) in watch.indices(mesh.count).enumerate() {
         if mesh.degenerate.get(t).copied().unwrap_or(true) {
             continue;
@@ -131,6 +132,8 @@ pub fn bends(mesh: &Mesh, watch: &Watch) -> Bends {
     // the vertices in their positions' order (the map's own is not fixed)
     let mut vertices: Vec<&(V3, Vec<V3>)> = around.values().collect();
     vertices.sort_unstable_by_key(|a| exact_key(a.0));
+    watch.worked("each vertex's neighbours along the edges found", vertices.len(), t0);
+    let t0 = watch.step_clock();
     let buckets = BENDS.len() - 1;
     let (mut pairs, mut length) = (vec![0usize; buckets], vec![0.0f64; buckets]);
     let mut sags: Vec<Vec<f64>> = vec![Vec::new(); buckets];
@@ -189,6 +192,7 @@ pub fn bends(mesh: &Mesh, watch: &Watch) -> Bends {
             }
         })
         .collect();
+    watch.worked("the bends at each vertex measured", vertices.len(), t0);
     Bends { buckets, vertices: vertices.len(), curve_chord_p95 }
 }
 

@@ -99,6 +99,7 @@ fn played_back(part: &str) -> std::collections::BTreeMap<&'static str, usize> {
             "Fitted" => "Fitted",
             "Tried" => "Tried",
             "Surfaced" => "Surfaced",
+            "Worked" => "Worked",
             _ => "other",
         };
         *kinds.entry(name).or_insert(0) += 1;
@@ -147,6 +148,7 @@ fn the_events_played_back_give_every_region_its_facets() {
         "Fitted",
         "Tried",
         "Surfaced",
+        "Worked",
     ] {
         assert!(all.get(k).is_some_and(|&n| n > 0), "no {k} event");
     }

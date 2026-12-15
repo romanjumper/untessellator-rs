@@ -111,6 +111,7 @@ impl Sums {
 /// Error::Cancelled once `watch` says so; Error::Refused past its memory quota.
 pub fn planes(mesh: &Mesh, facets: &[usize], settings: &Settings, watch: &Watch) -> Result<Vec<Plane>, Error> {
     let reach = settings.reach(mesh);
+    let mut since = watch.step_clock();
     // each facet's plane: NONE outside the region, FREE in it and on none yet, REJECTED on a plane too small
     const NONE: usize = usize::MAX;
     const FREE: usize = usize::MAX - 1;
@@ -126,6 +127,11 @@ pub fn planes(mesh: &Mesh, facets: &[usize], settings: &Settings, watch: &Watch)
     let mut order: Vec<usize> = watch.watched(facets).copied().filter(|&t| plane.get(t) == Some(&FREE)).collect();
     order.sort_unstable_by(|&a, &b| mesh.areas[b].total_cmp(&mesh.areas[a]).then(a.cmp(&b)));
     order.dedup();
+    watch.worked("the facets ordered, the largest first", order.len(), since);
+    since = watch.step_clock();
+    // the facets grown from seeds and given up since the last plane told: told together, a recording not filled with
+    // the many seeds of a curved face
+    let mut given_up = 0usize;
     watch.check()?;
     let mut out: Vec<Plane> = Vec::new();
     for &seed in watch.watched(&order) {
@@ -133,6 +139,7 @@ pub fn planes(mesh: &Mesh, facets: &[usize], settings: &Settings, watch: &Watch)
             continue;
         }
         let id = out.len();
+        let begun = watch.step_clock();
         plane[seed] = id;
         let mut sums = Sums::of(mesh, seed);
         let mut grown = vec![seed];
@@ -169,9 +176,21 @@ pub fn planes(mesh: &Mesh, facets: &[usize], settings: &Settings, watch: &Watch)
             for &t in &grown {
                 plane[t] = REJECTED;
             }
+            given_up += grown.len();
+            if !small {
+                watch.worked("facets grown on a plane, refused: no plane of the part", grown.len(), begun);
+            }
             continue;
         }
+        watch.worked("a plane found: grown from its largest facet and judged", grown.len(), begun);
+        if given_up > 0 {
+            watch.worked("a plane looked for (the seeds given up before it inside)", given_up, since);
+        }
+        (since, given_up) = (watch.step_clock(), 0);
         out.push(Plane { facets: grown, normal: sums.normal(), point: sums.point() });
+    }
+    if given_up > 0 {
+        watch.worked("planes looked for in the facets left: none", given_up, since);
     }
     watch.check()?;
     Ok(out)

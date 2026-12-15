@@ -207,6 +207,7 @@ fn seed_curvature(t: usize, mesh: &Mesh) -> f64 {
 pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings: &Settings) -> Result<(Vec<Region>, f64), Error> {
     let (passes, face_tol) = (settings.passes, settings.face_tol());
     watch.hold(Holder::Mesh, mesh.bytes())?;
+    let t0 = watch.step_clock();
     let budget = work_per_facet * mesh.count as f64;
     let mut order: Vec<usize> = watch.indices(mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
     // the most curved facet first (seed_curvature), then the largest
@@ -217,6 +218,7 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     watch.check()?;
     order.sort_by(|&a, &b| bent[b].total_cmp(&bent[a]).then(mesh.areas[b].total_cmp(&mesh.areas[a])).then(a.cmp(&b)));
     let mut taken = Taken { mesh, held: vec![false; mesh.count], regions: Vec::new(), seeds: Vec::new(), regions_held: 0, work: 0, plane_tol: None };
+    watch.worked("the seeds ordered, the most curved facet first", order.len(), t0);
     // 4.1 The planes among the facets (PD)
     drop(bent);
     drop(charged);
@@ -227,11 +229,15 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     let step = watch.begin("4.2", "the game");
     let Taken { regions, seeds, held, mut work, plane_tol, .. } = taken;
     drop(held);
+    let t0 = watch.step_clock();
     let mut game = Game::playing(mesh, face_tol, settings.explorer.explorer());
+    watch.worked("the game set up", mesh.count, t0);
     game.fill.plane_tol = plane_tol.unwrap_or_else(|| mesh.exact());
     watch.record_coarse(|| Event::FillBegun);
     for (v, seed) in watch.watched(regions.into_iter().zip(&seeds)) {
+        let t0 = watch.step_clock();
         game.fill.add(v, seed, seed.len(), mesh, watch);
+        watch.worked("a plane added to the fill, its border reached", seed.len(), t0);
     }
     drop(seeds);
     work += game.play(mesh, &order, budget - work as f64, passes, watch);
@@ -242,7 +248,9 @@ pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings
     let moved = settle_borders(&mut game.fill, mesh, watch);
     watch.check()?;
     step.done(|| format!("{moved} facets moved onto the surface beside them"));
+    let t0 = watch.step_clock();
     let mut regions: Vec<Region> = watch.watched(game.fill.into_regions(mesh, watch)).filter(|v| !v.support.is_empty()).collect();
+    watch.worked("the fill's regions taken out", mesh.count, t0);
     watch.check()?;
     watch.progress(Stage::Painting, order.len(), order.len());
     regions.sort_by(by_size);
@@ -266,6 +274,7 @@ fn settle_borders(fill: &mut Fill, mesh: &Mesh, watch: &Watch) -> usize {
     let mut held = watch.charge("the borders: the facets to judge");
     // the facets to judge: at first every facet beside another region
     let owner_of = |fill: &Fill, t: usize| fill.owner.get(t).copied().unwrap_or(usize::MAX);
+    let t0 = watch.step_clock();
     let mut judge: Vec<usize> = watch
         .indices(mesh.count)
         .filter(|&t| {
@@ -273,6 +282,7 @@ fn settle_borders(fill: &mut Fill, mesh: &Mesh, watch: &Watch) -> usize {
             o != usize::MAX && mesh.adjacency[t].iter().any(|e| owner_of(fill, e.neighbor) != o && owner_of(fill, e.neighbor) != usize::MAX)
         })
         .collect();
+    watch.worked("the facets on the borders found", judge.len(), t0);
     let mut moved = 0;
     for _ in 0..BORDER_ROUNDS {
         if judge.is_empty() || held.set(super::watch::vec_bytes(&judge)) {
@@ -463,12 +473,14 @@ pub fn calibrate(mesh: &mut Mesh, point: bool, settings: &mut Settings, watch: &
     if !point && settings.face_floor.is_none() {
         return Ok(0);
     }
+    let t0 = watch.step_clock();
     // the facets a trial may explore: usize::MAX those free (explore's owners), set afresh for each trial
     let near = std::cell::RefCell::new(vec![0usize; mesh.count]);
     watch.hold(Holder::Regions, mesh.count * size_of::<usize>())?;
     // a trial region from facet `t`: its surface explored on the TRIAL_REACH facets nearest it (by rings through the
     // edges), then grown over every facet joined to it that surface holds, at the mesh's tolerance and `face`
     let trial = |mesh: &Mesh, t: usize, face: FaceTol| -> Vec<usize> {
+        let t0 = watch.step_clock();
         let mut free = near.borrow_mut();
         let mut ring = vec![t];
         let mut k = 0;
@@ -488,12 +500,16 @@ pub fn calibrate(mesh: &mut Mesh, point: bool, settings: &mut Settings, watch: &
                 }
             }
         }
+        watch.worked("a trial region: the facets nearest its seed gathered", ring.len(), t0);
         let Explored { surface, facets: seed, .. } = settings.explorer.explorer().explore(t, mesh, &free, face, mesh.exact(), watch);
+        let t0 = watch.step_clock();
         for &f in &ring {
             free[f] = 0;
         }
         drop(free);
-        grow_held(&seed, mesh, &surface, mesh.exact(), face, watch)
+        let grown = grow_held(&seed, mesh, &surface, mesh.exact(), face, watch);
+        watch.worked("a trial region grown over the facets its surface holds", grown.len(), t0);
+        grown
     };
     let area = |mesh: &Mesh, tris: &[usize]| -> f64 { watch.watched(tris).map(|&t| mesh.areas.get(t).copied().unwrap_or(0.0)).sum() };
     // the seeds' starting places: spread evenly over the facets (each the first facet from there on outside the trial
@@ -504,6 +520,7 @@ pub fn calibrate(mesh: &mut Mesh, point: bool, settings: &mut Settings, watch: &
     // any of them held, at any round
     let mut seeds: Vec<(usize, f64)> = Vec::new();
     let mut taken = vec![false; n];
+    watch.worked("the tolerance game set up", n, t0);
     for round in 1..=settings.tol_rounds {
         // as many new trial regions as there are (TRIAL_SEEDS at first), at the tolerances now, each seeded outside
         // those before, from starting places spread evenly over the facets
@@ -1335,12 +1352,14 @@ impl Game {
             phase(watch, "the facets left seeded and filled", true);
             self.seed_unpainted(mesh, order, budget, &mut work, &mut charge, false, watch);
             phase(watch, "the facets left seeded and filled", false);
+            let t0 = watch.step_clock();
             if !watch.stopped() {
                 for i in regions_before..self.fill.regions.len() {
                     watch.note(|| format!("pass {pass} seeded region {i}: {}", self.region_says(i, mesh, watch)));
                 }
             }
             let seeded = self.fill.regions.len() - regions_before;
+            watch.worked("the regions seeded measured for the log", seeded, t0);
             if watch.stopped() {
                 break;
             }
@@ -1512,13 +1531,18 @@ impl Game {
                 continue;
             }
             // each connected part on its own: each becomes a group of its own (parts_painted)
+            let t0 = watch.step_clock();
             let mine = self.fill.facets(i, watch);
-            for part in mesh.parts(&mine, watch) {
+            let parts = mesh.parts(&mine, watch);
+            watch.worked("a region's connected parts found", mine.len(), t0);
+            for part in parts {
+                let t0 = watch.step_clock();
                 if mesh.shared_corners(&part, inner_corners(kind), watch)
                     && profile_seen(&surface, &part, mesh, watch)
                     && arcs_seen(&surface, &part, mesh, watch)
                     && uncut(&surface, &part, mesh, watch)
                 {
+                    watch.worked("a part kept: enough of its kind seen in it", part.len(), t0);
                     continue;
                 }
                 watch.record_coarse(|| Event::Tried {
@@ -1528,8 +1552,9 @@ impl Game {
                     ok: false,
                     why: "too few vertices inside it or profile points for its kind: released",
                     count: part.len(),
-                    took: 0.0,
+                    took: (watch.step_clock() - t0).max(0.0),
                 });
+                let t0 = watch.step_clock();
                 watch.note(|| {
                     format!(
                         "pass {pass} gives up {} of region {i}'s facets: a {} part too few inner vertices or profile points for it",
@@ -1538,6 +1563,7 @@ impl Game {
                     )
                 });
                 self.fill.release(i, &part, mesh, watch);
+                watch.worked("a part's facets given up", part.len(), t0);
             }
         }
     }
@@ -1555,8 +1581,10 @@ impl Game {
             }
             let Some(v) = self.fill.regions.get(i) else { continue };
             let (surface, tol) = (v.surface, v.tol);
+            let t0 = watch.step_clock();
             let mine = self.fill.facets(i, watch);
             let mut far: Vec<usize> = watch.watched(&mine).copied().filter(|&t| !lies_along(t, mesh, &surface, tol, self.fill.face_tol)).collect();
+            watch.worked("a region's facets tested against its surface", mine.len(), t0);
             if far.is_empty() {
                 continue;
             }
@@ -1593,6 +1621,7 @@ impl Game {
                     continue;
                 }
             }
+            let t0 = watch.step_clock();
             watch.note(|| {
                 format!(
                     "pass {pass} removes {} of region {i}'s facets, their edges' midpoints past the face tolerance: {}",
@@ -1601,11 +1630,13 @@ impl Game {
                 )
             });
             self.fill.release(i, &far, mesh, watch);
+            watch.worked("the facets off a region's surface given up", far.len(), t0);
             if self.fill.count.get(i) == Some(&0) {
                 emptied += 1;
             }
             freed.extend(far);
         }
+        let t0 = watch.step_clock();
         for &t in watch.watched(&freed) {
             for e in &mesh.adjacency[t] {
                 if self.fill.owner.get(e.neighbor).is_some_and(|&o| o != usize::MAX) {
@@ -1613,6 +1644,7 @@ impl Game {
                 }
             }
         }
+        watch.worked("the facets given up offered to the regions beside them", freed.len(), t0);
         (freed.len(), emptied)
     }
 
@@ -1689,7 +1721,10 @@ impl Game {
     fn score(&self, mesh: &Mesh, watch: &Watch) -> Score {
         let (mut sq, mut area, mut worst) = (0.0, 0.0, 0.0f64);
         let (mut face_sq, mut face_worst) = (0.0, 0.0f64);
+        let t0 = watch.step_clock();
         let perimeter = owners_perimeter(mesh, &self.fill.owner, watch);
+        watch.worked("the outlines measured", mesh.count, t0);
+        let t0 = watch.step_clock();
         for t in watch.indices(mesh.count) {
             let o = self.fill.owner[t];
             if let Some(v) = self.fill.regions.get(o) {
@@ -1702,6 +1737,7 @@ impl Game {
                 face_worst = face_worst.max(f);
             }
         }
+        watch.worked("the facets' distances from their surfaces measured", mesh.count, t0);
         let rms = |sq: f64| if area > 0.0 { (sq / area).sqrt() } else { 0.0 };
         Score { perimeter, rms: rms(sq), worst, face_rms: rms(face_sq), face_worst }
     }
@@ -1845,8 +1881,10 @@ impl Game {
         self.merge_neighbours(i, mesh, watch);
         let support = self.fill.facets(i, watch);
         let v = self.fill.regions.get(i)?;
+        let t0 = watch.step_clock();
         let more = overfill_rings(&support, mesh, &v.surface, v.tol, self.fill.face_tol, watch);
         let n = more.len();
+        watch.worked("the rings past a region its surface holds found", support.len(), t0);
         self.moved.clear();
         self.claims.extend(more.into_iter().map(|u| (u, i)));
         Some(n)
@@ -2531,11 +2569,14 @@ fn parts_painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Painted {
     let mut groups: Vec<Group> = Vec::new();
     let mut owner = vec![-1i64; mesh.count];
     for v in watch.watched(regions) {
+        let t0 = watch.step_clock();
         for part in mesh.parts(&v.support, watch) {
             let max_deviation = worst_distance(&part, mesh, &v.surface, f64::INFINITY, watch);
             groups.push(Group { id: groups.len(), tris: part, surface: Some(v.surface), max_deviation, tol: Some(v.tol) });
         }
+        watch.worked("a region's connected parts made groups", v.support.len(), t0);
     }
+    let t0 = watch.step_clock();
     for g in watch.watched(&groups) {
         for &t in watch.watched(&g.tris) {
             owner[t] = g.id as i64;
@@ -2550,6 +2591,7 @@ fn parts_painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Painted {
     }
     // the facets in no group (those no region kept are in groups with no surface)
     let unpainted = watch.watched(&owner).filter(|&&o| o < 0).count();
+    watch.worked("the facets no region kept made groups", left.len(), t0);
     Painted { groups, owner, fills: regions.len(), unpainted }
 }
 

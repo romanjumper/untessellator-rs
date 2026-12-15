@@ -206,6 +206,10 @@ pub enum Event {
     /// An attempt (`what`: a merge of `region` with `other`, a region's simpler kind, ...) and its outcome: done or
     /// not (`ok`), `why`, on `count` facets, in `took` seconds (its fits inside it). Recorded as it ends.
     Tried { what: &'static str, region: usize, other: Option<usize>, ok: bool, why: &'static str, count: usize, took: f64 },
+    /// Work that decides nothing by itself but takes time (`what`: facets tested against a surface, pieces found, a
+    /// score measured, ...), over `count` facets (or what it names), in `took` seconds: so no stretch of the
+    /// recording passes with nothing told. Recorded as it ends, the work inside it before it.
+    Worked { what: &'static str, count: usize, took: f64 },
     /// Region `region`'s surface (None: that of the facets set aside last) is `surface` now: as it joined, merged,
     /// was fitted again or retyped. `on`: the distance its facets' corners are on it within (its tolerance, at least
     /// the mesh's), in model units.
@@ -233,6 +237,7 @@ impl Event {
                 | Event::ExploreCheck { .. }
                 | Event::Fitted { .. }
                 | Event::Tried { .. }
+                | Event::Worked { .. }
         )
     }
 }

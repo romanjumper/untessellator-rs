@@ -66,6 +66,9 @@ export async function start(ctx) {
   // simpler kind, a refit, an exploring fit) and, a row below, every fit of a region's facets as a kind
   const attempts = coarse.filter((e) => [C.tried, C.refit, C.explore_fit, C.explore_level, C.explore_check].includes(e.code));
   const fits = coarse.filter((e) => e.code === C.fitted);
+  // the work that decides nothing but takes time (facets tested, pieces found, scores measured), a row of its own
+  const works = coarse.filter((e) => e.code === C.worked);
+  const timed = new Set([C.tried, C.refit, C.explore_fit, C.explore_level, C.explore_check, C.fitted, C.worked]);
   // the superposition walk's hypotheses' changes (born, proven, refitted, refit refused, ...: steps::Change), each a
   // mark at every zoom; refits the brightest
   const hypChanges = coarse.filter((e) => e.code === C.explore_hypothesis);
@@ -77,7 +80,7 @@ export async function start(ctx) {
   {
     const pts = [];
     for (let i = 0; i < tSeq.length; i++) pts.push([tSeq[i], tAt[i]]);
-    for (const e of [...attempts, ...fits]) if (e.y > 0) pts.push([e.seq - 0.5, timeOf(e.seq) + t0 - e.y]);
+    for (const e of [...attempts, ...fits, ...works]) if (e.y > 0) pts.push([e.seq - 0.5, timeOf(e.seq) + t0 - e.y]);
     pts.sort((a, b) => a[0] - b[0]);
     for (let i = 1; i < pts.length; i++) pts[i][1] = Math.max(pts[i][1], pts[i - 1][1]);
     tSeq = Float64Array.from(pts, (p) => p[0]);
@@ -470,6 +473,7 @@ export async function start(ctx) {
       case C.fitted: return `${fitWords(e, s)} (on ${e.a} facets; ${ms(e.y)}).`;
       case C.surfaced: return `Region ${e.a}: on a ${K[e.sub]} now, within ${numbersAt(e.b)[8].toPrecision(3)}.`;
       case C.tried: return `${e.sub ? '✓' : '✗'} ${s[e.c]}${e.a !== NONE ? `: region ${e.a}` : ''}${e.b !== NONE ? ` with region ${e.b}` : ''} (${Math.round(e.x)} ${s[e.c] === 'overfill' ? 'facets claimed' : 'facets'}): ${s[e.d]}; ${ms(e.y)}.`;
+      case C.worked: return `Work: ${s[e.c]} (${e.a.toLocaleString()}); ${ms(e.y)}.`;
       default: return `event ${info.codes[e.code] ?? e.code}`;
     }
   }
@@ -637,7 +641,9 @@ export async function start(ctx) {
   // the whole painting by time (or by decision number), its rows top to bottom: the stages and their phases (a band
   // each, by depth); the attempts (a bar each, from start to end: a merge tried, a simpler kind, a refit, an exploring
   // fit; green done, red not); every fit of a region's facets as a kind (a bar each, by kind; pale when none came
-  // out); the fill's decisions and exploring's (a mark each, zoomed in far enough); what is loaded in full. The wheel
+  // out); the work round them that decides nothing (a bar each, the work inside another over it); the fill's decisions
+  // and exploring's (a mark each, zoomed in far enough, else how many there are, the darker the more); what is loaded
+  // in full. The wheel
   // zooms round the pointer, a drag pans (on the playhead: moves it, the decision under it selected as it goes), a double click on a decision or a bar turns the view onto its facets (the
   // camera looking at them face on, near). The pointer names what is under it: a mark, a
   // bar, or a stretch with nothing recorded (how long, between which decisions, inside which stage); a click
@@ -657,9 +663,12 @@ export async function start(ctx) {
   const byTime = () => $('dbgByTime').checked;
   let v0 = 0, v1 = 1; // the stretch [v0, v1] of the whole (0..1) in view
   const MARKS = 30000; // the most decisions drawn a mark each
-  const BANDS = 4; // band rows (stages, then phases)
-  const ROW = { attempts: BANDS, fits: BANDS + 1, fill: BANDS + 2, explore: BANDS + 3, hyps: BANDS + 4, loaded: BANDS + 5 };
-  const ROWS = BANDS + 6;
+  // band rows (stages, then phases), as many as they go deep: a walk alone has its phases only, exploring's own phases
+  // in a painting lie inside the passes'
+  const BANDS = Math.min(6, stages.reduce((d, s) => Math.max(d, s.depth + 1), 1));
+  const PHASES = stages.reduce((d, s) => (s.phase ? Math.min(d, s.depth) : d), BANDS); // the first row with a phase
+  const ROW = { attempts: BANDS, fits: BANDS + 1, work: BANDS + 2, fill: BANDS + 3, explore: BANDS + 4, hyps: BANDS + 5, loaded: BANDS + 6 };
+  const ROWS = BANDS + 7;
   const where = (seq) => (byTime() ? timeOf(seq) / Math.max(tEnd, 1e-12) : seq / Math.max(count, 1));
   const whereAt = (t) => t / Math.max(tEnd, 1e-12); // a time (seconds from the start) on the whole
   // the decision number at a point of the whole (fractional; by time between the clock's readings)
@@ -684,6 +693,7 @@ export async function start(ctx) {
   // a timed event's span on the whole: by time from its start to its end, by number a point
   const spanOf = (e) => (byTime() ? [whereAt(Math.max(0, timeOf(e.seq) - e.y)), where(e.seq)] : [where(e.seq), where(e.seq)]);
   const BAND = ['#5b8def', '#e8a33d', '#4bb57c', '#c45bd6', '#d65b5b', '#5bc4d6'];
+  const WORK_COL = ['#6c8ebf', '#b07d3c', '#5d9c7a', '#9673a6', '#b85c5c', '#4f9aa8', '#8a8f3c']; // by what the work is
   const KIND_COL = ['#7f8c8d', '#2f6fdb', '#e67e22', '#8e44ad', '#16a085'];
   const MARK = {
     stage: ['#555', 'fill'], fill_begun: ['#000', 'fill'], region_added: ['#1a7f37', 'fill'], reached: ['#2f9a3c', 'fill'],
@@ -691,7 +701,22 @@ export async function start(ctx) {
     cloud_set: ['#8e5ed6', 'fill'], explore_begun: ['#ff7b00', 'explore'], explore_joined: ['#ff9f1c', 'explore'], explore_reached: ['#d99a00', 'explore'],
     explore_refused: ['#9a6a45', 'explore'], explore_verdict: ['#c0392b', 'explore'], explore_ended: ['#ff7b00', 'explore'],
     explore_level: ['#d99a00', 'explore'], explore_check: ['#c0392b', 'explore'],
+    surfaced: ['#16a085', 'fill'], explore_checkpoint: ['#000', 'explore'], explore_bin: ['#5b9be6', 'explore'],
+    explore_missed: ['#d65b5b', 'explore'], explore_tally: ['#9aa5b1', 'explore'],
   };
+  // how many decisions each pixel column of the two decisions' rows holds, kept while the view stays as it is (the
+  // pointer moving draws it again)
+  let dense = null;
+  function density(w, from, to) {
+    const key = `${w} ${v0} ${v1} ${byTime()} ${rec.loaded} ${from} ${to}`;
+    if (dense?.key === key) return dense;
+    dense = { key, fill: new Uint32Array(w), explore: new Uint32Array(w) };
+    for (let i = from; i < to; i++) {
+      const e = rec.ev[i], m = MARK[info.codes[e.code]], x = m ? Math.floor(xOf(e.seq, w)) : -1;
+      if (x >= GUTTER() && x < w) dense[m[1]][x]++;
+    }
+    return dense;
+  }
   // the attempt a fit was made for (an exploring fit, a refit, a merge or a try): attempts are recorded as they end,
   // with the time they took; remembered by the fit's decision
   const judgedBy = new Map();
@@ -747,7 +772,7 @@ export async function start(ctx) {
     const [ok, why] = fitVerdict(e, s);
     return `${K[e.sub][0].toUpperCase()}${K[e.sub].slice(1)} ${ok ? '✓ accepted' : '✗ rejected'}: ${why}`;
   };
-  const okOf = (e) => (e.code === C.tried ? e.sub === 1 : e.code === C.refit ? e.sub >> 8 === 1 : e.code === C.explore_fit ? e.sub >> 8 === 1 : e.code === C.explore_level ? true : e.code === C.explore_check ? e.sub === 1 : e.c === 1);
+  const okOf = (e) => (e.code === C.tried ? e.sub === 1 : e.code === C.refit ? e.sub >> 8 === 1 : e.code === C.explore_fit ? e.sub >> 8 === 1 : e.code === C.explore_level ? true : e.code === C.explore_check ? e.sub === 1 : e.code === C.worked ? true : e.c === 1);
   // a band's label for `room` pixels: its full name, else (a stage) its number alone, else the name cut short with
   // an ellipsis; none when not even a letter and the ellipsis fit (the pointer still names it)
   function fitted(g, s, room) {
@@ -790,10 +815,12 @@ export async function start(ctx) {
       }
     }
     // the attempts and the fits, a bar each (by time: as long as each took)
-    const bars = (list, r, col, label) => {
-      const from = Math.max(0, firstIn(list, Math.floor(seqAt(v0))) - 1), to = Math.min(list.length, firstIn(list, Math.ceil(seqAt(v1)) + 1) + 1);
-      for (let i = from; i < to; i++) {
-        const e = list[i], [a, b] = spanOf(e);
+    // `nested`: bars inside others, recorded before those round them: drawn from the last, the inner over the outer,
+    // and every one past the view's end looked at (a long one may begin inside it)
+    const bars = (list, r, col, label, nested = false) => {
+      const from = Math.max(0, firstIn(list, Math.floor(seqAt(v0))) - 1), to = nested ? list.length : Math.min(list.length, firstIn(list, Math.ceil(seqAt(v1)) + 1) + 1);
+      for (let k = from; k < to; k++) {
+        const e = list[nested ? to - 1 - (k - from) : k], [a, b] = spanOf(e);
         const x0 = toX(a, w), x1 = toX(b, w);
         if (x1 < 0 || x0 > w) continue;
         g.fillStyle = col(e);
@@ -830,6 +857,7 @@ export async function start(ctx) {
     };
     bars(attempts, ROW.attempts, (e) => (okOf(e) ? '#2e9e4f' : '#d64545'), attemptWords);
     bars(fits, ROW.fits, (e) => KIND_COL[e.sub] ?? '#888', (e) => fitWords(e, strings));
+    bars(works, ROW.work, (e) => WORK_COL[e.c % WORK_COL.length], (e) => strings[e.c], true);
     // the hypotheses' changes, refits drawn last (on top) and wider
     {
       const tall = row - 2, x0 = GUTTER();
@@ -855,23 +883,31 @@ export async function start(ctx) {
         g.fillRect(Math.floor(xOf(e.seq, w)), ROW[m[1]] * row + 1, Math.max(1, Math.min(6 * devicePixelRatio, w / Math.max(1, to - from) - 1)), row - 2);
       }
     } else {
+      // past the loaded ones: the explorations begun, all the index tells of them
       g.fillStyle = '#888';
-      for (const q of explores) { const x = xOf(q, w); if (x >= 0 && x <= w) g.fillRect(x, ROW.explore * row, 1, row * 0.8); }
-      g.fillStyle = TEXT;
-      g.fillText(`${(to - from).toLocaleString()} decisions in view: zoom in (wheel) for each`, 4, ROW.fill * row + row * 0.75);
+      for (const q of explores) { const x = xOf(q, w); if (x >= 0 && x <= w && !(rec && q < rec.loaded)) g.fillRect(x, ROW.explore * row, 1, row * 0.8); }
+      if (rec) {
+        const many = density(w, from, to);
+        for (const [name, col] of [['fill', '#2f6fdb'], ['explore', '#ff7b00']]) {
+          const most = Math.log1p(many[name].reduce((a, b) => Math.max(a, b), 0)) || 1;
+          g.fillStyle = col;
+          many[name].forEach((c, x) => { if (c) { g.globalAlpha = 0.25 + 0.75 * Math.log1p(c) / most; g.fillRect(x, ROW[name] * row + 1, 1, row - 2); } });
+          g.globalAlpha = 1;
+        }
+      }
     }
     if (rec) { g.fillStyle = '#5b9be6'; const x = xOf(Math.max(0, rec.loaded - 1), w); g.fillRect(GUTTER(), ROW.loaded * row + 2, Math.max(0, Math.min(w, x) - GUTTER()), row - 4); }
     g.clearRect(0, BANDS * row, GUTTER(), (ROWS - BANDS) * row);
     g.fillStyle = TEXT;
-    g.fillText('steps', 4, row * 0.72);
-    g.fillText('phases', 4, (BANDS - 1) * row + row * 0.72);
-    for (const [r, caption] of [[ROW.attempts, 'attempts'], [ROW.fits, 'fits'], [ROW.fill, 'the fill'], [ROW.explore, 'exploring'], [ROW.hyps, 'hypotheses'], [ROW.loaded, 'loaded']]) {
+    if (PHASES > 0) g.fillText('steps', 4, row * 0.72);
+    if (PHASES < BANDS) g.fillText('phases', 4, PHASES * row + row * 0.72);
+    for (const [r, caption] of [[ROW.attempts, 'attempts'], [ROW.fits, 'fits'], [ROW.work, 'work'], [ROW.fill, 'the fill'], [ROW.explore, 'exploring'], [ROW.hyps, 'hypotheses'], [ROW.loaded, 'loaded']]) {
       g.fillStyle = TEXT;
       g.fillText(caption, 4, r * row + row * 0.72);
     }
     // what the pointer is on, and the decision selected (where the playing is)
     if (hover?.e) {
-      const [a, b] = hover.e.y && [C.tried, C.refit, C.explore_fit, C.explore_level, C.explore_check, C.fitted].includes(hover.e.code) ? spanOf(hover.e) : [where(hover.e.seq), where(hover.e.seq)];
+      const [a, b] = hover.e.y && timed.has(hover.e.code) ? spanOf(hover.e) : [where(hover.e.seq), where(hover.e.seq)];
       g.strokeStyle = '#00a0d0'; g.lineWidth = 2 * devicePixelRatio;
       g.strokeRect(toX(a, w) - 3, BANDS * row, Math.max(6, toX(b, w) - toX(a, w) + 6), (ROWS - BANDS - 1) * row);
     } else if (hover?.gap) {
@@ -881,7 +917,8 @@ export async function start(ctx) {
     const e = rec && cur();
     if (e) { const x = xOf(e.seq, w); g.fillStyle = '#ff00d4'; g.fillRect(x - devicePixelRatio, 0, 2 * devicePixelRatio, h); }
     const span = seqAt(v1) - seqAt(v0);
-    $('dbgSpan').textContent = v1 - v0 < 1 ? `×${(1 / (v1 - v0)).toFixed(v1 - v0 > 0.1 ? 1 : 0)} · ${Math.round(span).toLocaleString()} decisions${byTime() ? `, ${ms((v1 - v0) * tEnd)}` : ''}` : '';
+    const many = rec && to - from > MARKS ? ' (by how many: zoom in for each)' : '';
+    $('dbgSpan').textContent = v1 - v0 < 1 || many ? `×${(1 / (v1 - v0)).toFixed(v1 - v0 > 0.1 ? 1 : 0)} · ${Math.round(span).toLocaleString()} decisions${byTime() ? `, ${ms((v1 - v0) * tEnd)}` : ''}${many}` : '';
   }
   // what is at pixel (x, y): a bar of the attempts' or the fits' row, a decision's mark, else the stretch with nothing
   // recorded round it
@@ -900,6 +937,13 @@ export async function start(ctx) {
     }
     if (r === ROW.attempts) { const e = onBar(attempts); if (e) return { e, from: 'index' }; }
     if (r === ROW.fits) { const e = onBar(fits); if (e) return { e, from: 'index' }; }
+    // the innermost work there: the first to end past the pointer that began before it
+    if (r === ROW.work) {
+      for (let i = Math.max(0, firstIn(works, Math.floor(seqAt(u))) - 1); i < works.length; i++) {
+        const [a, b] = spanOf(works[i]);
+        if (u >= a - tol && u <= b + tol) return { e: works[i], from: 'index' };
+      }
+    }
     // a hypothesis's change: the nearest within a few pixels, a refit before any other there
     if (r === ROW.hyps) {
       const i = firstIn(hypChanges, Math.floor(seqAt(u)));
@@ -954,10 +998,12 @@ export async function start(ctx) {
     }
     const seq = Math.round(seqAt(uOfX(x, w)));
     const inside = stages.filter((q) => q.from <= seq && seq <= q.to).sort((a, b) => a.depth - b.depth).map((q) => q.name).join(' › ');
-    const bars = [...attempts, ...fits].filter((e) => { const [a, b] = spanOf(e); const u = uOfX(x, w); return u >= a && u <= b; });
-    const busy = bars.length ? ` · inside: ${bars.map((e) => (e.code === C.tried ? strings[e.c] : kindOf(e))).join(' › ')}` : '';
+    const bars = [...attempts, ...fits, ...works].filter((e) => { const [a, b] = spanOf(e); const u = uOfX(x, w); return u >= a && u <= b; });
+    // the longest (the outermost) first: what the time goes on there
+    const named = (e) => (e.code === C.tried || e.code === C.worked ? strings[e.c] : e.code === C.fitted ? `${K[e.sub]} fit` : e.code === C.explore_fit || e.code === C.refit ? `${kindOf(e)} (${K[e.sub & 0xff]})` : kindOf(e));
+    const busy = bars.sort((p, q) => q.y - p.y).map((e) => `${named(e)} (${ms(e.y)})`).join(' › ');
     const known = hit.list === coarse && rec && seq >= rec.loaded ? ' (decisions past the loaded ones not shown: click to load them)' : '';
-    return `nothing recorded for ${ms(hit.dt)}: between ${hit.before.seq.toLocaleString()} (${kindOf(hit.before)}) and ${hit.after.seq.toLocaleString()} (${kindOf(hit.after)}) · in ${inside || 'no stage'}${busy}${known}`;
+    return `${busy ? `inside ${busy}: no decision` : 'nothing recorded'} for ${ms(hit.dt)}, between ${hit.before.seq.toLocaleString()} (${kindOf(hit.before)}) and ${hit.after.seq.toLocaleString()} (${kindOf(hit.after)}) · in ${inside || 'no stage'}${known}`;
   }
   // selects decision `seq` (its state just after it), recording further first when it is past the loaded ones
   async function selectSeq(seq) {
