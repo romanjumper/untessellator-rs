@@ -155,7 +155,7 @@ export async function start(ctx) {
         break;
       }
       case C.cloud_set: st.clouds.set(e.a, new Set(list(e.b, e.c))); break;
-      case C.explore_begun: st.explore = { seed: e.b, facets: new Set([e.b]), border: new Set() }; st.hyps = new Map(); return true;
+      case C.explore_begun: st.explore = { seed: e.b, facets: new Set([e.b]), border: new Set(), held: new Set() }; st.hyps = new Map(); return true;
       // the NG walk's hypotheses (each entry replaced, never changed: the snapshots share them)
       case C.explore_hypothesis: {
         const h = st.hyps.get(e.a) ?? { id: e.a, born: e.seq, snap: null, changes: [] };
@@ -184,7 +184,7 @@ export async function start(ctx) {
         const h = st.hyps.get(e.a);
         if (!h?.snap) break;
         const snap = { ...h.snap, fresh: e.c, misses: e.d, followed: e.x, due: !!(e.sub & 2) };
-        if (e.sub & 1) snap.facets = [...h.snap.facets, e.b];
+        if (e.sub & 1) { snap.facets = [...h.snap.facets, e.b]; st.explore?.held.add(e.b); }
         st.hyps.set(e.a, { ...h, snap });
         break;
       }
@@ -196,12 +196,12 @@ export async function start(ctx) {
       }
       case C.explore_joined: if (st.explore) { st.explore.facets.add(e.b); st.explore.border.delete(e.b); } break;
       case C.explore_reached: st.explore?.border.add(e.b); break;
-      case C.explore_ended: { const was = st.explore; st.explore = null; return was ? [...was.facets, ...was.border] : true; }
+      case C.explore_ended: { const was = st.explore; st.explore = null; return was ? [...was.facets, ...was.border, ...was.held] : true; }
       default: break;
     }
     return false;
   }
-  const cloneOf = (s) => ({ owner: s.owner.slice(), surf: new Map(s.surf), size: new Map(s.size), reached: s.reached.slice(), clouds: new Map([...s.clouds].map(([k, v]) => [k, new Set(v)])), explore: s.explore && { seed: s.explore.seed, facets: new Set(s.explore.facets), border: new Set(s.explore.border) }, stages: s.stages, hyps: new Map(s.hyps) });
+  const cloneOf = (s) => ({ owner: s.owner.slice(), surf: new Map(s.surf), size: new Map(s.size), reached: s.reached.slice(), clouds: new Map([...s.clouds].map(([k, v]) => [k, new Set(v)])), explore: s.explore && { seed: s.explore.seed, facets: new Set(s.explore.facets), border: new Set(s.explore.border), held: new Set(s.explore.held) }, stages: s.stages, hyps: new Map(s.hyps) });
   // the state after the first `i` events: from the snapshot at or before, then forward
   function goTo(i) {
     i = Math.max(0, Math.min(i, rec.ev.length));
@@ -229,7 +229,7 @@ export async function start(ctx) {
   let view = ctx.view;
   geo.computeBoundingBox();
   const diag = geo.boundingBox.getSize(new THREE.Vector3()).length() || 1;
-  const COL = { explore: new THREE.Color(0xff9f1c), border: new THREE.Color(0xffe08a), reached: new THREE.Color(0xfff4c2), now: new THREE.Color(0xff00d4), from: new THREE.Color(0x00d0ff) };
+  const COL = { explore: new THREE.Color(0xff9f1c), border: new THREE.Color(0xffe08a), held: new THREE.Color(0x8bc34a), reached: new THREE.Color(0xfff4c2), now: new THREE.Color(0xff00d4), from: new THREE.Color(0x00d0ff) };
   const regionColor = new Map();
   const colorOfRegion = (r) => { if (!regionColor.has(r)) regionColor.set(r, planeColor(r)); return regionColor.get(r); };
   const TYPE = Object.fromEntries([...K, 'unpainted'].map((k) => [k, typeColor(k)]));
@@ -298,6 +298,7 @@ export async function start(ctx) {
     if (e && hl.length && f === hl[0]) return flat(f, COL.now);
     if (e && hl.length > 1 && f === hl[1]) return flat(f, COL.from);
     if (st.explore?.facets.has(f)) return flat(f, COL.explore);
+    if (st.explore?.held.has(f)) return flat(f, COL.held);
     if (st.explore?.border.has(f)) return flat(f, COL.border);
     if (st.owner[f] < 0 && st.reached[f] >= 0) return flat(f, COL.reached);
     const k = keyOf(f), s = k === null ? null : st.surf.get(k);
@@ -347,10 +348,10 @@ export async function start(ctx) {
   }
   lab.setView = setView;
   if (view === 'face') mesh.geometry = faceGeometry();
-  const facetEvent = (e) => e && [C.reached, C.not_reached, C.given, C.released, C.cloud, C.explore_joined, C.explore_reached, C.explore_refused, C.explore_begun, C.explore_ended, C.explore_missed].includes(e.code);
+  const facetEvent = (e) => e && [C.reached, C.not_reached, C.given, C.released, C.cloud, C.explore_joined, C.explore_reached, C.explore_refused, C.explore_begun, C.explore_ended, C.explore_missed, C.explore_admitted, C.explore_tally].includes(e.code);
   function highlightOf(e) {
     if (!facetEvent(e)) return [];
-    const two = [C.reached, C.not_reached, C.explore_reached, C.explore_refused].includes(e.code);
+    const two = [C.reached, C.not_reached, C.explore_reached, C.explore_refused, C.explore_admitted].includes(e.code);
     return two ? [e.b, e.c] : [e.b];
   }
 
@@ -457,10 +458,10 @@ export async function start(ctx) {
     const via = [
       `scouting took it (the open neighbour nearest the seed, its centre ${x(seedD)} from the seed's)`,
       `following took it (of the open neighbours of the bin its surface holds, the nearest it: its farthest corner ${x(corner)} off)`,
-      `a level's end crossed a soft barrier to it (the barrier nearest the seed, its centre ${x(seedD)} from the seed's)`,
+      `following crossed a shut gate to it, none open left (of the bin's, the nearest its surface: its farthest corner ${x(corner)} off)`,
     ][e.sub & 3];
     const gate = [
-      `the step from facet ${e.c} is open: trusted hypothesis ${g0} (U ${g1.toFixed(3)} < 0.1) holding facet ${e.c} holds it too`,
+      `the step from facet ${e.c} is open: hypothesis ${g0} is trusted (U ${g1.toFixed(3)} < 0.1), its hold test enough`,
       `the step from facet ${e.c} is a barrier (trusted hypotheses hold facet ${e.c}, none of them it)${(e.sub & 3) === 2 ? ', crossed' : ''}`,
       `the step from facet ${e.c} is ${g0 >= g1 ? 'open' : 'a barrier'}: likeness ${g0.toFixed(3)} ${g0 >= g1 ? '≥' : '<'} ${g1.toFixed(3)}${(e.sub & 3) === 2 && g0 < g1 ? ', crossed' : ''}`,
     ][e.sub >> 2] ?? '';
@@ -495,8 +496,8 @@ export async function start(ctx) {
       case C.explore_verdict: return `At ${e.a} facets: ${e.sub ? `a ${K[e.sub - 1]} alive` : 'no kind alive'}: ${s[e.b]}.`;
       case C.explore_ended: return `Exploring from facet ${e.b} ends: a ${K[e.sub]} on ${e.a} of the ${e.c} facets it grew over.`;
       case C.phase: return `${e.sub ? 'Begins' : 'Ends'}: ${s[e.a]}.`;
-      case C.explore_checkpoint: return `Checkpoint at ${e.a} facets: ${e.b} hypotheses open, ${e.c} facets in no bin.`;
-      case C.explore_hypothesis: return `Hypothesis ${e.a}, a ${K[e.sub & 0xff]}: ${CHANGES[e.sub >> 8] ?? e.sub >> 8}${e.d !== NONE ? ` by hypothesis ${e.d}` : ''} (its bin ${e.b} of the region's ${e.c} facets).`;
+      case C.explore_checkpoint: return `Checkpoint at ${e.a} facets scouted: ${e.b} hypotheses open, ${e.c} of those facets in no bin.`;
+      case C.explore_hypothesis: return `Hypothesis ${e.a}, a ${K[e.sub & 0xff]}: ${CHANGES[e.sub >> 8] ?? e.sub >> 8}${e.d !== NONE ? ` by hypothesis ${e.d}` : ''} (its bin ${e.b} facets, ${e.c} scouted).`;
       case C.explore_admitted: return admittedWords(e);
       case C.explore_tally: return `Hypothesis ${e.a}: ${e.sub & 1 ? `facet ${e.b} into its bin, ` : ''}${e.c} facets gained since its last refit, ${e.d} misses, joined by following ${e.x}${e.sub & 2 ? ', a refit due' : ''}.`;
       case C.explore_missed: return `Facet ${e.b} not in hypothesis ${e.a}'s bin: ${missWords(e.sub, e.x)}; its hold limit ${e.y.toFixed(2)} × tolerance.`;
@@ -536,6 +537,7 @@ export async function start(ctx) {
       <span class="sw" style="background:#00d0ff"></span>beside it
       <span class="sw" style="background:#ff9f1c"></span>explored
       <span class="sw" style="background:#ffe08a"></span>its border
+      <span class="sw" style="background:#8bc34a"></span>past it, in a hypothesis's bin
       <span class="sw" style="background:#fff4c2"></span>on a region's border; ● the cloud
     </div>
     <div id="dbgLegend" class="dbg-legend"></div>`);
@@ -1241,7 +1243,7 @@ export async function start(ctx) {
         bin ${sn.facets.length} facets${region ? ` (${((100 * sn.facets.length) / region).toFixed(1)}% of the region's ${region})` : ''}<br>
         born at decision ${h.born.toLocaleString()} with the region at ${sn.bornWith} facets; last fitted at ${sn.fittedAt}; ${sn.fresh} facets gained since (more than none: refitted again at the walk's end)<br>
         uncertainty U ${sn.u.toFixed(3)} (its last fit's: ${sn.nEff.toFixed(2)} effective places of ${sn.places} along its curvature); its fit's deviation ${mm(sn.fitDev)}, a facet joining it held to ${mm(sn.limit)}${sn.due ? ', a refit due' : ''}<br>
-        misses ${sn.misses} (facets beside its bin that failed it since it last gained), joined by following ${sn.followed}<br>
+        misses ${sn.misses} (facets beside its bin its surface does not hold), joined by following ${sn.followed}<br>
         ${h.admitted ? `the last facet into its bin: <a href="#" data-i="${rec.ev.findIndex((x) => x.seq === h.admitted.seq)}">facet ${h.admitted.facet}</a> (click: why it joined)` : 'no facet joined its bin by the walk yet'}<br>
         ${missedWords(h)}<br>
         ${surfaceWords(sn.s)}<br>

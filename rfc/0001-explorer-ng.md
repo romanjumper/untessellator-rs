@@ -11,6 +11,9 @@
   (one strip of a curve's faceting is flat, so a piece of orphans alone never shows a curve). Section 4.9's idle end
   counts the facets joined with no bin gaining (`WALK_IDLE` x `CHECK_EVERY`), not checkpoints: on a coarse curve every
   facet or two is a level's end.
+- **Superseded in part (2026-12-15) by section 4.13**: each hypothesis grows a region of its own, and scouting another.
+  The shared region, its orphans, the members' mask, extension, the slot limit, the idle end and the pieces (home, seed)
+  are gone from the code; what follows of them here is the design it came from.
 - Further departures (2026-12-15), each found tracing a misread walk; the walk fits with its own copies of the fitter
   and the checks (`fit_ng.rs`, `painting/proof_ng.rs`), so these may be relaxed without touching the classic walk:
   - Section 4.4, extension: before births, a piece of orphans beside an open curved hypothesis's bin is offered to it
@@ -276,6 +279,44 @@ facets.
 - **Proof decides who may win.** Two coaxial cones lie exactly on a torus through their three rings, and only the
   proof rules (`profile_seen`, and the 3-point fillet rule in `tube_even`) keep that torus from winning. These rules
   will change during debugging, each change driven by a test.
+
+### 4.13 Regions apart (as implemented, 2026-12-15)
+
+In the shared region a kind had to be born on whatever the walk had reached when its first hypotheses took over, and the
+walk ended once no bin gained: some kinds never had facets enough to be told. So:
+
+```text
+explore(seed):
+    scout = [seed]; hyps = []
+    loop:
+        while a kind is not decided: scout up to the next CHECK_EVERY facets (SCOUT_MOST at most)
+        checkpoint:
+            prove, settle and refit each hypothesis, on its own bin
+            births: each kind not decided, on the facets scouted
+            domination
+            follow each live hypothesis until nothing is left to follow
+        if nothing was scouted and no bin gained: break
+    return winner()
+```
+
+- **Scouting** takes the open neighbour nearest the seed; one unlike the facet beside it (`ALIKE`) is a soft barrier,
+  crossed when nothing else is left. No surface has a say in it.
+- **A kind is decided** when one of it is being followed or is sure (`SURE_U`), or when it was a misfit `BIRTH_TRIES`
+  times. On too few facets to tell it only waits. One starved and unsure decides nothing: born on too few facets, it
+  went nowhere, and a surer birth on more takes its place.
+- **Births**: a kind is tried on all the facets scouted, then on fewer from the seed on (`BIRTH_SHRINK`), since those past
+  an edge let no surface hold them all. At least `CURVED_SEED` facets, for a plane too: every two facets of a curve's
+  faceting are flat.
+- **Following** is a hypothesis's only growth. Its bin is its region: one piece, the seed in it; bins may share facets,
+  and none sees another's. Its gate: likeness until it is trusted, then its hold test alone. With only shut gates left it
+  crosses the nearest if it is sure, or if the facet is held within the base limit.
+- **Domination** is by whole bins. Two bins of the same facets are as large as each other (`SAME_AREA`), the simpler kind
+  staying.
+- **No slot limit**: at most one open hypothesis of each kind.
+
+Known limit: from a seed beside a tangent edge, the facets nearest the seed lie on both faces, and fewer of them show too
+little of either. Trying births on one side of each edge by the seed was measured and dropped: more walks misread (90
+against 70), at two thirds more CPU time.
 
 ## 5. Worked example: a plane strip into a fillet
 

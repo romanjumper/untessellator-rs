@@ -52,26 +52,25 @@ pub enum Missed {
     Facing(f64),
 }
 
-/// How the NG walk took a facet into its region.
+/// How the NG walk took a facet into a hypothesis's bin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Via {
-    /// Scouting: the open neighbour nearest the seed.
+    /// Scouting: the open neighbour nearest the seed (none now: a bin grows by following alone).
     Scouted,
     /// Following a live hypothesis's surface: the open neighbour of its bin nearest its surface.
     Followed,
-    /// A level's end: the soft barrier nearest the seed crossed.
+    /// Following with none but shut gates left: the one nearest its surface crossed.
     Crossed,
 }
 
 /// What let the NG walk step from a facet to its neighbour (its soft barrier test).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gate {
-    /// A trusted hypothesis (its uncertainty under TRUSTED_U) holding the facet stepped from holds the neighbour.
+    /// The hypothesis is trusted (its uncertainty under TRUSTED_U): its hold test alone lets the neighbour in.
     Trusted { id: usize, uncertainty: f64 },
-    /// Trusted hypotheses hold the facet stepped from, none of them the neighbour: a barrier (crossed at a level's
-    /// end).
+    /// Trusted hypotheses hold the facet stepped from, none of them the neighbour (none now: no bin is shared).
     Untrusted,
-    /// No trusted hypothesis holds the facet stepped from: how alike the two are, and the least that passes.
+    /// The hypothesis is not trusted yet: how alike the two facets are, and the least that passes.
     Alike { score: f64, least: f64 },
 }
 
@@ -121,7 +120,7 @@ pub enum CloudChange {
 /// What became of a hypothesis while exploring kept several (painting::ExplorerNg; RFC 0001).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// Fitted on a piece of facets no hypothesis held, and holding every facet it was fitted on.
+    /// Fitted on facets scouted round the seed, and holding every one it was fitted on.
     Born,
     /// Its shape seen in its facets (its profile and its largest arc): it may win.
     Proven,
@@ -129,20 +128,20 @@ pub enum Change {
     Refitted,
     /// Fitted again, the new surface not taken (off a facet of its bin, or no longer proven): kept as it was.
     RefitRefused,
-    /// Enough facets beside its bin failed it with none joining: at its border, no longer grown by its surface.
+    /// No facet beside its bin left to follow: at its border.
     Starved,
-    /// A facet joined its bin again after it starved.
+    /// Fitted again after it starved: followed again.
     Fed,
-    /// A larger proven one (`other`) holds most of its home piece: ended.
+    /// A larger proven one (`other`) holds most of its bin, or a surer one of its kind took its place: ended.
     Dominated,
     /// Unproven, and fitted again its surface held its own bin no longer: ended.
     Refuted,
-    /// Past the most kept at once, the least of them: ended.
+    /// Past the most kept at once, the least of them: ended (none now: one open of each kind at most).
     Pruned,
-    /// The walk's result, on its piece holding the seed.
+    /// The walk's result, on its bin.
     Won,
     /// Fitted again on its bin and a piece of facets beside it no hypothesis held, the new surface holding both: the
-    /// piece joins its bin (fed, if it had starved).
+    /// piece joins its bin (none now: a bin grows by following alone).
     Extended,
     /// Fitted again, its fit's deviation past the most any is let have (a fit that far off is no fit): ended.
     Deviated,
@@ -197,16 +196,16 @@ pub enum Event {
     ExploreVerdict { size: usize, alive: Option<Kind>, why: &'static str },
     /// Exploring ended: the kind picked, on `facets` facets of the `grown` the region grew to.
     ExploreEnded { seed: usize, kind: Kind, facets: usize, grown: usize },
-    /// Exploring with several hypotheses: a checkpoint begun with the region at `size` facets, `live` hypotheses and
-    /// `orphans` facets none holds.
+    /// Exploring with several hypotheses: a checkpoint begun with `size` facets scouted, `live` hypotheses and
+    /// `orphans` of those facets in no bin.
     ExploreCheckpoint { size: usize, live: usize, orphans: usize },
     /// Exploring with several hypotheses: hypothesis `id` (numbered by birth) of `kind` changed (`change`; `other` the
-    /// one dominating it), its bin `bin` facets, the region `size`.
+    /// one dominating it), its bin `bin` facets (a region of its own), `size` facets scouted.
     ExploreHypothesis { id: usize, kind: Kind, change: Change, other: Option<usize>, bin: usize, size: usize },
     /// Exploring with several hypotheses: hypothesis `id` as it is now (after each change, and at each checkpoint
     /// while open): its surface, whether it is proven, starved or ended, its bin's facets in the order they joined it,
-    /// the facets beside its bin that failed it since it last gained one (`misses`), those its following joined
-    /// while unproven (`followed`), and the region's size when it was born (`born_with`) and last fitted (`fitted_at`);
+    /// the facets beside its bin its surface does not hold (`misses`), those its following joined (`followed`), and
+    /// its bin's size when it was born (`born_with`) and last fitted (`fitted_at`);
     /// its last fit's uncertainty (RFC 0003: `uncertainty` from 1 to 0, of `n_eff` effective places of `places`) and
     /// `deviation` (the farthest corner of the facets it was fitted on), the hold limit a facet joining it is
     /// held to (`limit`, model units), and whether one joined far enough off it to ask it fitted again (`due`).
@@ -228,21 +227,20 @@ pub enum Event {
         deviation: f64,
         limit: f64,
         due: bool,
-        /// Facets its bin gained since its last refit (an end-of-walk refit round pending while more than none).
+        /// Facets its bin gained since its last refit.
         fresh: usize,
     },
-    /// Exploring with several hypotheses: facet `facet` of the region tested against hypothesis `id` (as it joined,
-    /// or as the hypothesis was fitted again and the facet left its bin) and not in its bin, and why. Fine-grained:
+    /// Exploring with several hypotheses: facet `facet`, beside hypothesis `id`'s bin, not held by its
+    /// surface (tested once for each surface it takes), and why. Fine-grained:
     /// in a full recording only. `limit`: the hypothesis's hold limit it was held to, in tolerances of the kind
     /// (RFC 0003).
     ExploreMissed { facet: usize, id: usize, why: Missed, limit: f64 },
-    /// Exploring with several hypotheses: hypothesis `id`'s counters as facet `facet` joined the region and changed
-    /// them (`joined`: into its bin; else a miss beside it counted, or its following counted), between its
-    /// snapshots (ExploreBin): the facets gained since its last refit, its misses, its following, whether a refit
+    /// Exploring with several hypotheses: hypothesis `id`'s counters as facet `facet` joined its bin
+    /// (`joined`), between its snapshots (ExploreBin): the facets gained since its last refit, its misses, its following, whether a refit
     /// is due. Fine-grained: in a full recording only.
     ExploreTally { id: usize, facet: usize, joined: bool, fresh: usize, misses: usize, followed: usize, due: bool },
     /// Exploring with several hypotheses: facet `facet`, stepped to from `from`, joins hypothesis `id`'s bin, and why:
-    /// how the walk took it (`via`, `seed_distance` its centre's from the seed's), what let it past the soft barrier
+    /// how the walk took it (`via`, `seed_distance` its centre's from the seed's), what let it through the gate
     /// (`gate`), and its test's measures (`held`). Fine-grained: in a full recording only.
     ExploreAdmitted { id: usize, facet: usize, from: usize, via: Via, seed_distance: f64, gate: Gate, held: Held },
     /// A phase of a stage begun or ended (a pass's merges, its seeding, its scoring): finer than the stages, told to

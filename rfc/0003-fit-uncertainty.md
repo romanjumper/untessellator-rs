@@ -1,8 +1,11 @@
 # RFC 0003: The fit's uncertainty, from its points' number and spread along the curvature
 
+- Since 2026-12-15 each hypothesis grows a region of its own ([RFC 0001](0001-explorer-ng.md) 4.13): no region is
+  retested after a refit (its neighbours are gathered again on the new surface), and no refit rounds end the walk (a
+  starved hypothesis with facets its fit has not seen is fitted again at the next checkpoint).
 - Status: implemented (2026-12-15), steps 1 to 3 of section 9, with the candidates of section 7 (7.4: `reach` an
   argument of `fit_region_why`). `fit_ng::{Uncertainty, uncertainty_of, HALVING}`; the walk's `DEV_TRUST`,
-  `DEV_FIXED`, `REFIT_SHARE`, `Walk::hold_limit`, `Walk::hold_test` and `refit`. A fit made on a cloud takes its
+  `DEV_FIXED`, `REFIT_SHARE`, `Walk::hold_limit`, `Walk::miss` and `refit`. A fit made on a cloud takes its
   uncertainty on every facet given, not only those fitted on. Tests: `tests/explore/uncertainty.rs` (section 8's),
   the trace tests of `ExploreMissed`'s limit and of refits as facets ask. A first version widened the holds limit
   (SHORT_REACH × (1 + U)) for every holds test and refitted on stretching or U halving: 33 and 26 misreads where the
