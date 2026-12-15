@@ -10,6 +10,18 @@
   (one strip of a curve's faceting is flat, so a piece of orphans alone never shows a curve). Section 4.9's idle end
   counts the facets joined with no bin gaining (`WALK_IDLE` x `CHECK_EVERY`), not checkpoints: on a coarse curve every
   facet or two is a level's end.
+- Further departures (2026-12-15), each found tracing a misread walk; the walk fits with its own copies of the fitter
+  and the checks (`fit_ng.rs`, `painting/proof_ng.rs`), so these may be relaxed without touching the classic walk:
+  - Section 4.4, extension: before births, a piece of orphans beside an open curved hypothesis's bin is offered to it
+    (`Change::Extended`): fitted again on its bin and the piece, it takes the piece where every facet holds the new
+    surface. A curve fitted on one strip of its faceting is any of several (a torus band is a cone's and a sphere's
+    too); the strip beside it tells which. A plane is offered none: its facets determine it.
+  - Section 4.4, orphans parted: orphans in several pieces (a plane on one strip of a curve parts them) are tried once
+    more all together with their ring, for the curved kinds only.
+  - Section 4.4, tried: a piece is marked tried whether a birth happened on it or not. A birth the prune ends at once
+    otherwise left the piece to be tried again at every checkpoint.
+  - Section 4.8, the slot limit: a checkpoint's births may go one past `MAX_HYPS`, the prune then keeping the best. A
+    birth the prune is sure to end (the slots full of proven hypotheses, each home piece larger) is not tried.
 - Scope: exploring (`explore_cloud`) keeps several candidate surfaces at once. Tolerances stay as today: the point
   tolerance (`mesh.exact()`) and the planes' tolerance. Learning a tolerance per kind is
   [RFC 0002](0002-tolerance-per-kind.md), which builds on this one.

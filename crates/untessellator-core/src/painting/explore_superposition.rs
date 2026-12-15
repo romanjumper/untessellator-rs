@@ -129,7 +129,7 @@ struct Walk<'a, 'w, 'b> {
     /// Each open hypothesis's slot (its bit), by its index in `hyps`.
     slot: Vec<Option<u8>>,
     orphans: Vec<usize>,
-    /// Failed births: the piece's first facet and its size then.
+    /// Failed births: the piece's first facet (usize::MAX: all the orphans together) and its size then.
     tried: Vec<(usize, usize)>,
     frontier: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>>,
     soft: Vec<(usize, usize, f64)>,
@@ -424,21 +424,31 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         pieces
     }
 
-    /// Births on each piece of orphans of SPAWN_MIN facets (with no hypothesis open, on any of two): every kind
-    /// holding the piece's first FIT_ON_FACETS facets, unless one of its kind open holds as much (DUPLICATE). A piece
-    /// with none born is not tried again until it has doubled.
+    /// Births on each piece of orphans of SPAWN_MIN facets (with no hypothesis open, on any of two), or smaller with
+    /// its ring of region facets CURVED_SEED (a curved kind's only try there): first the piece offered to each open
+    /// hypothesis beside it (extend); taken by none, every kind holding the piece's first FIT_ON_FACETS facets, unless
+    /// one of its kind open holds as much (DUPLICATE). A piece neither taken nor born on is not tried again until it
+    /// has doubled. Orphans in several pieces are tried once more all together, for the curved kinds only: a
+    /// hypothesis holding facets between them (a plane on one strip of a curve's faceting) parts what one curve holds.
     fn spawn(&mut self) {
         let none_open = self.open_count() == 0;
-        for piece in self.orphan_pieces() {
-            if self.watch.stopped() || self.open_count() >= MAX_HYPS {
+        let least = if none_open { 2 } else { SPAWN_MIN };
+        let mut pieces = self.orphan_pieces();
+        let parted = pieces.len();
+        if parted > 1 {
+            pieces.push(self.orphans.clone());
+        }
+        for (k, piece) in pieces.into_iter().enumerate() {
+            if self.watch.stopped() {
                 break;
             }
-            let least = if none_open { 2 } else { SPAWN_MIN };
-            if piece.len() < least {
-                continue;
-            }
             let first = piece[0];
-            if self.tried.iter().any(|&(f, n)| f == first && piece.len() < 2 * n) {
+            let key = if k == parted { usize::MAX } else { first };
+            if (piece.len() < least && k != parted)
+                || piece.len() < 2
+                || self.tried.iter().any(|&(f, n)| f == key && piece.len() < 2 * n)
+                || self.member.get(&first) != Some(&0)
+            {
                 continue;
             }
             let on: Vec<usize> = piece.iter().copied().take(FIT_ON_FACETS).collect();
@@ -457,12 +467,31 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 }
                 on.iter().copied().chain(ring).take(FIT_ON_FACETS).collect()
             };
-            let mut any = false;
+            // all the orphans together: no patch (no plane born on them)
+            let small = piece.len() < least || k == parted;
+            if small && ringed.len() < CURVED_SEED {
+                continue;
+            }
+            // the curved hypotheses beside it first: a curve fitted on one strip of its faceting is any of several (a
+            // band of a torus is one of a cone's and of a sphere's too), the strip beside it telling which; a plane
+            // its facets determine, the piece beside it already off it
+            let mut taken = false;
+            for i in 0..self.hyps.len() {
+                if self.hyps[i].open() && self.hyps[i].kind().curved() && self.borders(i, &piece) {
+                    taken |= self.extend(i, &piece);
+                }
+            }
+            if taken || self.pruned_at_once(&piece) {
+                continue;
+            }
             for &kind in &KINDS {
-                if self.open_count() >= MAX_HYPS {
+                // one past the limit at most: the prune that follows keeps the best (a hypothesis born late on what
+                // the first ones, proven on few facets, fail is no worse for being late)
+                if self.open_count() > MAX_HYPS {
                     break;
                 }
                 let tries: Vec<&[usize]> = match (kind.curved(), on.len() < CURVED_SEED) {
+                    (false, _) if small => continue,
                     (false, _) => vec![&on],
                     (true, false) => vec![&on, &ringed],
                     (true, true) => vec![&ringed],
@@ -483,13 +512,52 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 if twin {
                     continue;
                 }
-                any |= self.born(s, proven, first).is_some();
+                self.born(s, proven, first);
             }
-            if !any {
-                self.tried.retain(|&(f, _)| f != first);
-                self.tried.push((first, piece.len()));
-            }
+            // born on or not, tried: a birth the prune ends at once leaves the piece to its orphans again, not to be
+            // tried before it has doubled
+            self.tried.retain(|&(f, _)| f != key);
+            self.tried.push((key, piece.len()));
         }
+    }
+
+    /// Whether a birth on `piece` would be the one the slot limit ends at once (prune): the slots full of proven
+    /// hypotheses, each home piece larger than it by area.
+    fn pruned_at_once(&self, piece: &[usize]) -> bool {
+        if self.open_count() < MAX_HYPS {
+            return false;
+        }
+        let area = self.area(piece);
+        self.hyps.iter().filter(|h| h.open()).all(|h| h.proven && self.area(&self.piece(&h.bin, h.home)) > area)
+    }
+
+    /// Whether a facet of `piece` lies beside one of hypothesis `i`'s bin.
+    fn borders(&self, i: usize, piece: &[usize]) -> bool {
+        let Some(bit) = self.slot[i] else { return false };
+        self.watch.watched(piece).any(|&u| self.mesh.adjacency[u].iter().any(|e| self.member.get(&e.neighbor).is_some_and(|m| m & (1 << bit) != 0)))
+    }
+
+    /// Hypothesis `i` fitted again on its bin and `piece`: taken where every facet of both holds the new surface (a
+    /// proven one only proven still), the piece then in its bin. Whether it was taken.
+    fn extend(&mut self, i: usize, piece: &[usize]) -> bool {
+        let h = &self.hyps[i];
+        let (kind, was_proven) = (h.kind(), h.proven);
+        let tris: Vec<usize> = self.watch.watched(&h.bin).chain(piece).copied().collect();
+        let Some((s, proven)) = self.fit(kind, &tris) else { return false };
+        if was_proven && !proven {
+            return false;
+        }
+        self.hyps[i].surface = s;
+        self.rebin(i);
+        let h = &mut self.hyps[i];
+        (h.state, h.misses, h.gained, h.fitted_at) = (State::Live, 0, true, h.bin.len());
+        self.record(i, Change::Extended, None);
+        if proven && !was_proven {
+            let h = &mut self.hyps[i];
+            (h.proven, h.checked_at) = (true, h.bin.len());
+            self.record(i, Change::Proven, None);
+        }
+        true
     }
 
     /// Each unproven hypothesis whose bin grew PROVE_GROWTH times since last checked (or whose guided growth reached

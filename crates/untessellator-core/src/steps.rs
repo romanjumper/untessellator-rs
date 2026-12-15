@@ -86,6 +86,9 @@ pub enum Change {
     Pruned,
     /// The walk's result, on its piece holding the seed.
     Won,
+    /// Fitted again on its bin and a piece of facets beside it no hypothesis held, the new surface holding both: the
+    /// piece joins its bin (fed, if it had starved).
+    Extended,
 }
 
 /// One decision of the painting. Facets and regions by their numbers in the whole mesh and in the game's fill.

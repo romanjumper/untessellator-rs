@@ -22,7 +22,7 @@ fn trace(m: &Mesh, seed: usize) -> Vec<Event> {
 
 /// The meshes the order is checked on, each with its seeds: primitives, faces joined tangent and at creases.
 fn cases() -> Vec<(&'static str, Mesh, Vec<usize>)> {
-    use shapes::{Profile, cylinder, plane, torus};
+    use shapes::{Profile, cylinder, plane, sphere, torus};
     let flat = plane(4.0, 3.0, 4, 3);
     let swept = [
         (
@@ -40,6 +40,7 @@ fn cases() -> Vec<(&'static str, Mesh, Vec<usize>)> {
         ("two planes at a crease", flat.clone().and(&flat.map(|[x, y, _]| [0.0, y, x])).mesh(), vec![0, 47]),
         ("a quarter cylinder", cylinder(5.0, 4.0, 3, 0.0, 90.0, 12).mesh(), vec![0, 36]),
         ("a torus's outer quarter", torus(10.0, 2.0, -45.0, 45.0, 6, 0.0, 60.0, 12).mesh(), vec![0, 72]),
+        ("a sphere's band", sphere(5.0, -40.0, 40.0, 6, 0.0, 90.0, 12).mesh(), vec![0, 35, 70, 105]),
     ];
     for (name, s) in swept {
         let seeds = s.faces().iter().map(|f| f[f.len() / 2]).collect();
@@ -128,7 +129,7 @@ fn each_hypothesis_is_born_first_numbered_in_birth_order_and_nothing_follows_its
 fn made_in(c: Change) -> Option<usize> {
     match c {
         Change::Refitted | Change::RefitRefused | Change::Refuted => Some(0),
-        Change::Born => Some(1),
+        Change::Born | Change::Extended => Some(1),
         Change::Starved => Some(2),
         Change::Dominated | Change::Pruned => Some(3),
         Change::Proven | Change::Fed | Change::Won => None,
@@ -277,14 +278,13 @@ fn a_plane_strip_into_a_fillet_holds_the_plane_and_the_fillet_apart() {
     assert!(matches!(events.last(), Some(Event::ExploreEnded { kind: Kind::Plane, .. })), "{:?}", events.last());
 }
 
-/// The changes the cases above make, so the order tests see them (Pruned, Refuted, RefitRefused and Fed are made by
-/// none of them yet).
+/// The changes the cases above make, so the order tests see them (Pruned and Fed are made by none of them yet).
 #[test]
-fn the_cases_exercise_births_proofs_refits_starving_domination_and_wins() {
+fn the_cases_exercise_births_extensions_proofs_refits_starving_domination_and_wins() {
     let mut seen: Vec<Change> = traces().iter().flat_map(|(_, e)| changes(e)).map(|c| c.1).collect();
     seen.sort_by_key(|c| *c as u8);
     seen.dedup();
-    for c in [Change::Born, Change::Proven, Change::Refitted, Change::Starved, Change::Dominated, Change::Won] {
+    for c in [Change::Born, Change::Proven, Change::Refitted, Change::Starved, Change::Dominated, Change::Won, Change::Extended] {
         assert!(seen.contains(&c), "no {c:?} in {seen:?}");
     }
 }

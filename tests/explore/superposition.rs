@@ -76,15 +76,12 @@ fn superposition_twice_gives_the_same_result() {
 }
 
 #[test]
-#[ignore = "known fault: a torus's outer quarter is read from no seed (a cone on 24 facets, or a plane on 2)"]
 fn superposition_takes_a_torus_whole() {
     let bad = misread_by(&Superposition, &["torus"], |s, _, _| s.clone());
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
 #[test]
-#[ignore = "known fault: with the facets shuffled, a sphere's band is misread from some seeds (the walk depends on \
-            the facets' order)"]
 fn superposition_ignores_the_facets_order() {
     let bad = misread_by(&Superposition, &["cylinder", "cone", "sphere"], |s, seed, _| s.clone().shuffled(seed));
     assert!(bad.is_empty(), "{bad:#?}");
@@ -100,15 +97,10 @@ fn superposition_takes_curves_split_flipped_or_noisy() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-#[test]
-#[ignore = "known fault: faces joined tangent or at a crease read from some seeds as a single ring or strip (a cone, a \
-            sphere or a plane on a few facets): the wide strip into a fillet, a torus tube into a cone, cones at a 40 \
-            degree crease, a cup, a capped cylinder, a cylinder into a cone through a fillet"]
-fn superposition_reads_joined_faces_face_by_face() {
+/// Faces joined tangent or at a crease, as revolved and extruded profiles.
+fn joined() -> Vec<(&'static str, shapes::Swept)> {
     use shapes::Profile;
-    let cases = [
-        ("a wide strip into a fillet", Profile::start((0.0, 0.0)).line((6.0, 0.0), 3).arc((6.0, 5.0), 90.0, 6).tangent_line(10.0, 2).extrude(5.0, 2)),
-        ("a torus tube into a cone", Profile::start((12.0, 0.0)).arc((10.0, 0.0), 60.0, 4).tangent_line(3.0, 3).revolve(&quarter())),
+    vec![
         ("cones at a 40 degree crease", Profile::start((5.0, 0.0)).line((5.5, 3.0), 3).line((8.0, 5.0), 3).revolve(&quarter())),
         (
             "a cup",
@@ -119,7 +111,26 @@ fn superposition_reads_joined_faces_face_by_face() {
             "a cylinder into a cone through a fillet",
             Profile::start((5.0, 0.0)).line((5.0, 4.0), 2).arc((3.0, 4.0), 45.0, 3).tangent_line(4.0, 3).revolve(&quarter()),
         ),
-    ];
-    let bad: Vec<String> = cases.iter().flat_map(|(name, s)| misread_faces_by(&Superposition, name, s, true)).collect();
+        ("a torus tube into a cone", Profile::start((12.0, 0.0)).arc((10.0, 0.0), 60.0, 4).tangent_line(3.0, 3).revolve(&quarter())),
+        ("a wide strip into a fillet", Profile::start((0.0, 0.0)).line((6.0, 0.0), 3).arc((6.0, 5.0), 90.0, 6).tangent_line(10.0, 2).extrude(5.0, 2)),
+    ]
+}
+
+/// The joined faces read from every seed: the last (JOINED_FAULTS) a fault yet.
+const JOINED_FAULTS: usize = 1;
+
+#[test]
+fn superposition_reads_joined_faces_face_by_face() {
+    let cases = joined();
+    let bad: Vec<String> =
+        cases[..cases.len() - JOINED_FAULTS].iter().flat_map(|(name, s)| misread_faces_by(&Superposition, name, s, false)).collect();
+    assert!(bad.is_empty(), "{} misread: {bad:#?}", bad.len());
+}
+
+#[test]
+#[ignore = "known fault: the wide strip into a fillet read from the fillet's first strip as a plane on it (4 facets): \
+            a plane holds a strip of a curve's faceting exactly, and the simplest proven kind wins"]
+fn superposition_reads_joined_faces_face_by_face_from_every_seed() {
+    let bad: Vec<String> = joined().iter().flat_map(|(name, s)| misread_faces_by(&Superposition, name, s, true)).collect();
     assert!(bad.is_empty(), "{} misread: {bad:#?}", bad.len());
 }
