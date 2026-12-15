@@ -7,9 +7,9 @@
 
 use std::collections::HashMap;
 
-use super::geom::{V3, add, cross, dot, norm, scale, sub};
-use super::mesh::{Mesh, exact_key};
-use super::surface::Kind;
+use untessellator::geom::{V3, add, cross, dot, norm, scale, sub};
+use untessellator::mesh::{Mesh, exact_key};
+use untessellator::surface::Kind;
 
 /// A small random source (SplitMix64): the same numbers for the same seed, on every platform.
 #[derive(Clone, Debug)]
@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(c.count(), 48);
         assert!(on(&c, &|p| rho(p) - 3.0));
         assert!(on(&cone(1.0, 2.0, 1.0, 3, 0.0, 90.0, 6), &|p| rho(p) - 1.0 - p[2]));
-        assert!(on(&sphere(2.0, -30.0, 30.0, 4, 0.0, 90.0, 6), &|p| super::super::geom::norm(p) - 2.0));
+        assert!(on(&sphere(2.0, -30.0, 30.0, 4, 0.0, 90.0, 6), &|p| norm(p) - 2.0));
         assert!(on(&torus(5.0, 1.0, 0.0, 90.0, 4, 0.0, 60.0, 6), &|p| (rho(p) - 5.0).hypot(p[2]) - 1.0));
         // moved, turned and scaled: still on the same shape, about the new place
         let m = cylinder(3.0, 5.0, 2, 0.0, 180.0, 12).scaled(0.001).moved([1.0, 2.0, 3.0]);

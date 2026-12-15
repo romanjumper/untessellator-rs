@@ -131,7 +131,7 @@ if [[ -z $only ]]; then
   cargo clippy --release --workspace --all-targets -- -D warnings
 
   tests "unit (every crate), fitters, validator, solids, memory, zstd STEP" 120 \
-    --workspace --lib --test fits --test validate --test brep --test memory --test gallery --
+    --workspace --lib --test fits --test explore --test validate --test brep --test memory --test gallery --
   tests "steps: the painting's decisions played back (the steps feature)" 120 --features steps --test steps --
 else
   step "build"

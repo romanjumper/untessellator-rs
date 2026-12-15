@@ -381,6 +381,9 @@ cargo test --release -- --nocapture
 
 - `tests/fits.rs`: each fitter on an exact tessellation of its own primitive, posed off the axes. It checks the
   parameters come back and that the classifier names the type.
+- `tests/explore/`: exploring (`painting::Explorer`) on meshes made, not stored, by `tests/explore/shapes.rs`:
+  primitives, profiles of lines and arcs revolved or extruded into faces labelled per facet, and the same with noise,
+  split edges, flipped diagonals or shuffled facets. A fault found stays as an ignored test naming it.
 - `tests/validate.rs`: a clean part has no bugs, and a facet in two groups is one.
 - `tests/brep.rs`: the solids.
   - The exact test parts (tangent-fillet, ball-seat, cone-sweep, countersunk-plate, SampleBracket) become solids of
