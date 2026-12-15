@@ -101,8 +101,40 @@ async function trianglesWith(module, bytes) {
   return { triangles: take(w.triangles_ptr(), w.triangles_len()).buffer, info };
 }
 
+// experimental, manual painting: one instance kept from `manualOpen` on (the mesh read and its tolerances found once),
+// each facet clicked explored on it (`manualExplore`: { facets (u32, the walk's region), info, and with `debug` the
+// recording: steps, lists, times }), `manualReset` letting every region go. With `debug` the instance is the debug
+// module's, each walk recorded
+let manual = null;
+async function manualWith(module, bytes, a) {
+  const take = (w, ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const infoOf = (w) => JSON.parse(new TextDecoder().decode(take(w, w.info_ptr(), w.info_len())));
+  if (a.kind === 'manualOpen') {
+    manual = null;
+    const env = { now: () => performance.now() / 1000, tell: () => {} };
+    const w = (await WebAssembly.instantiate(a.debug ? await debugModule() : module, { env })).exports;
+    const at = w.input(bytes.length);
+    new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+    const failed = w.manual_open(a.tol ?? 0, a.face ?? 0);
+    const info = infoOf(w);
+    if (failed) return [{ error: info.error ?? 'the mesh could not be opened' }, []];
+    manual = { w, debug: !!a.debug };
+    return [{ info, debug: manual.debug }, []];
+  }
+  if (!manual) return [{ error: 'no mesh opened for manual painting' }, []];
+  const w = manual.w;
+  if (a.kind === 'manualReset') { w.manual_reset(); return [{ reset: true }, []]; }
+  const failed = w.manual_explore(a.seed, a.which ?? 0, manual.debug ? 1 : 0);
+  const info = infoOf(w);
+  if (failed) return [{ error: info.error ?? 'the walk failed' }, []];
+  const out = { info, facets: take(w, w.manual_ptr(), w.manual_len()).buffer };
+  if (info.recorded) Object.assign(out, { steps: take(w, w.steps_ptr(), w.steps_len()).buffer, lists: take(w, w.step_lists_ptr(), w.step_lists_len()).buffer, times: take(w, w.step_times_ptr(), w.step_times_len()).buffer });
+  return [out, [out.facets, out.steps, out.lists, out.times].filter(Boolean)];
+}
+
 // an experiment (or the facets, `triangles`) by its kind: its answer, and the buffers to hand over
 async function labWith(kind, module, bytes, a) {
+  if (kind.startsWith('manual')) return manualWith(module, bytes, { ...a, kind });
   if (kind === 'triangles') { const out = await trianglesWith(module, bytes); return [out, out.triangles ? [out.triangles] : []]; }
   if (kind === 'steps') { const out = await stepsWith(bytes, a); return [out, [out.steps, out.lists, out.times].filter(Boolean)]; }
   const out = await planesWith(module, bytes, a.tol);

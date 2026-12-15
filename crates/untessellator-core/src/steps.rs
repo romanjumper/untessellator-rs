@@ -146,6 +146,23 @@ pub enum Event {
     /// Exploring with several hypotheses: hypothesis `id` (numbered by birth) of `kind` changed (`change`; `other` the
     /// one dominating it), its bin `bin` facets, the region `size`.
     ExploreHypothesis { id: usize, kind: Kind, change: Change, other: Option<usize>, bin: usize, size: usize },
+    /// Exploring with several hypotheses: hypothesis `id` as it is now (after each change, and at each checkpoint
+    /// while open): its surface, whether it is proven, starved or ended, its bin's facets in the order they joined it,
+    /// the facets beside its bin that failed it since it last gained one (`misses`), those its guided growth joined
+    /// while unproven (`guided`), and the region's size when it was born (`born_with`) and last fitted (`fitted_at`).
+    /// Fine-grained: in a full recording only.
+    ExploreBin {
+        id: usize,
+        surface: Surface,
+        proven: bool,
+        starved: bool,
+        ended: bool,
+        facets: Vec<usize>,
+        misses: usize,
+        guided: usize,
+        born_with: usize,
+        fitted_at: usize,
+    },
     /// A phase of a stage begun or ended (a pass's merges, its seeding, its scoring): finer than the stages, told to
     /// the recorder only.
     Phase { name: &'static str, begun: bool },

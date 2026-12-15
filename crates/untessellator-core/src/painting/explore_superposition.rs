@@ -218,6 +218,24 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let h = &self.hyps[i];
         let (id, kind, bin, size) = (h.id, h.kind(), h.bin.len(), self.region.len());
         self.watch.record_coarse(|| Event::ExploreHypothesis { id, kind, change, other, bin, size });
+        self.record_bin(i);
+    }
+
+    /// Hypothesis `i` as it is now, for a full recording (its bin's facets copied only when one is made).
+    fn record_bin(&self, i: usize) {
+        let Some(h) = self.hyps.get(i) else { return };
+        self.watch.record_step(|| Event::ExploreBin {
+            id: h.id,
+            surface: h.surface,
+            proven: h.proven,
+            starved: h.state == State::Starved,
+            ended: h.state == State::Ended,
+            facets: h.bin.clone(),
+            misses: h.misses,
+            guided: h.guided,
+            born_with: h.born_with,
+            fitted_at: h.fitted_at,
+        });
     }
 
     /// Facet `u` joins the region (from `f`): into each open hypothesis's bin it holds, else among the orphans; a
@@ -336,8 +354,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     fn end(&mut self, i: usize, change: Change, other: Option<usize>) {
-        self.record(i, change, other);
+        // ended first: its snapshot says so
         self.hyps[i].state = State::Ended;
+        self.record(i, change, other);
         if let Some(bit) = self.slot[i].take() {
             for m in self.watch.watched(self.member.values_mut()) {
                 *m &= !(1 << bit);
@@ -692,6 +711,12 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     fn checkpoint(&mut self) -> bool {
         let (size, live, orphans) = (self.region.len(), self.open_count(), self.orphans.len());
         self.watch.record_coarse(|| Event::ExploreCheckpoint { size, live, orphans });
+        // each open hypothesis as the joins since the last checkpoint left it
+        for i in 0..self.hyps.len() {
+            if self.hyps[i].open() {
+                self.record_bin(i);
+            }
+        }
         phase(self.watch, PHASES[0], true);
         for i in 0..self.hyps.len() {
             if self.watch.stopped() {

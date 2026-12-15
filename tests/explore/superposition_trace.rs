@@ -9,7 +9,13 @@ use untessellator::steps::{Change, Event, Steps, Window};
 use untessellator::watch::Progress;
 
 /// The events of exploring `m` from `seed` with the superposition walk, in order.
+/// The walk's decisions from `seed`: its whole recording but the hypotheses' snapshots (Event::ExploreBin, states
+/// rather than decisions; checked by `each_hypothesis_is_snapshot_after_each_change_and_at_each_checkpoint`).
 fn trace(m: &Mesh, seed: usize) -> Vec<Event> {
+    recording(m, seed).into_iter().filter(|e| !matches!(e, Event::ExploreBin { .. })).collect()
+}
+
+fn recording(m: &Mesh, seed: usize) -> Vec<Event> {
     let recorder = Steps::new(Window::ALL, 1 << 20, 1 << 24);
     let (never, told) = (|| false, |_: Progress<'_>| {});
     let watch = Watch::new(&never, &told).with_steps(&recorder);
@@ -286,5 +292,51 @@ fn the_cases_exercise_births_extensions_proofs_refits_starving_domination_and_wi
     seen.dedup();
     for c in [Change::Born, Change::Proven, Change::Refitted, Change::Starved, Change::Dominated, Change::Won, Change::Extended] {
         assert!(seen.contains(&c), "no {c:?} in {seen:?}");
+    }
+}
+
+#[test]
+fn each_hypothesis_is_snapshot_after_each_change_and_at_each_checkpoint() {
+    for (name, m, seeds) in cases() {
+        for t in seeds {
+            let events = recording(&m, t);
+            // the hypotheses open: (bin) as their last change said
+            let mut open: HashMap<usize, usize> = HashMap::new();
+            for (k, e) in events.iter().enumerate() {
+                match *e {
+                    Event::ExploreHypothesis { id, change, bin, .. } => {
+                        // its snapshot next: the same bin, ended once its change ends it
+                        let Some(Event::ExploreBin { id: s, facets, ended, .. }) = events.get(k + 1) else {
+                            panic!("{name}, from {t}: hypothesis {id}'s {change:?} not followed by its snapshot")
+                        };
+                        assert_eq!((*s, facets.len()), (id, bin), "{name}, from {t}: {change:?}");
+                        assert_eq!(*ended, ends(change), "{name}, from {t}: hypothesis {id}'s {change:?}");
+                        if ends(change) {
+                            open.remove(&id);
+                        } else {
+                            open.insert(id, bin);
+                        }
+                    }
+                    Event::ExploreCheckpoint { .. } => {
+                        // every open one, each once, its bin from the region's facets
+                        let mut seen: Vec<usize> = events[k + 1..]
+                            .iter()
+                            .map_while(|e| match e {
+                                Event::ExploreBin { id, facets, .. } => {
+                                    assert!(facets.iter().all(|&f| f < m.count), "{name}, from {t}");
+                                    Some(*id)
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        seen.sort_unstable();
+                        let mut want: Vec<usize> = open.keys().copied().collect();
+                        want.sort_unstable();
+                        assert_eq!(seen, want, "{name}, from {t}: a checkpoint's snapshots");
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 }

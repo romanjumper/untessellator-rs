@@ -18,7 +18,7 @@ use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::{Progress, Watch};
 
 /// The events' names by code.
-pub const CODES: [&str; 26] = [
+pub const CODES: [&str; 27] = [
     "stage",
     "fill_begun",
     "region_added",
@@ -45,6 +45,7 @@ pub const CODES: [&str; 26] = [
     "explore_check",
     "explore_checkpoint",
     "explore_hypothesis",
+    "explore_bin",
 ];
 const KINDS: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
 const REFUSED: [&str; 6] = ["taken", "degenerate", "bend", "crease", "off", "soft"];
@@ -212,6 +213,19 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         Event::ExploreHypothesis { id, kind: k, change, other, bin, size } => {
             Rec(25, kind(*k) | ((*change as u16) << 8), n32(*id), n32(*bin), n32(*size), other.map_or(NONE, n32), 0.0, 0.0)
         }
+        // sub: the kind + 256 proven + 512 starved + 1024 ended, a: the hypothesis, b, c: its bin (lists), d: its
+        // numbers' offset in the lists (eight f64 as Surfaced's, then misses, guided, born_with, fitted_at as f64)
+        Event::ExploreBin { id, surface, proven, starved, ended, facets, misses, guided, born_with, fitted_at } => {
+            let (at, n) = list(facets);
+            let p = n32(lists.len());
+            let counts = [*misses, *guided, *born_with, *fitted_at].map(|x| x as f64);
+            for x in numbers(surface).into_iter().chain(counts) {
+                let bits = x.to_bits();
+                lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
+            }
+            let sub = kind(surface.kind()) | (u16::from(*proven) << 8) | (u16::from(*starved) << 9) | (u16::from(*ended) << 10);
+            Rec(26, sub, n32(*id), at, n, p, 0.0, 0.0)
+        }
     }
 }
 
@@ -233,6 +247,26 @@ pub fn encoded(events: &[(u64, Event)]) -> (Vec<u8>, Vec<u8>, Vec<String>) {
     (out, lists.iter().flat_map(|v| v.to_le_bytes()).collect(), strings)
 }
 
+/// The recording `recorded` kept for the page (steps, step_lists, step_times), and what it needs to read them: the
+/// info's fields (JSON, no braces: the events counted and kept, the codes', kinds' and refusals' names, the strings).
+pub(crate) fn kept(st: &mut super::State, recorded: &untessellator_core::steps::Recorded) -> String {
+    let (events, lists, strings) = encoded(&recorded.events);
+    st.steps = events;
+    st.step_lists = lists;
+    st.step_times = recorded.times.iter().flat_map(|&(s, t)| [(s as f64).to_le_bytes(), t.to_le_bytes()]).flatten().collect();
+    let names = |xs: &[&str]| xs.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(",");
+    format!(
+        "\"count\":{},\"kept\":{},\"truncated\":{},\"codes\":[{}],\"kinds\":[{}],\"refused\":[{}],\"strings\":[{}]",
+        recorded.count,
+        recorded.events.len(),
+        recorded.truncated,
+        names(&CODES),
+        names(&KINDS),
+        names(&REFUSED),
+        strings.iter().map(|s| format!("\"{}\"", esc(s))).collect::<Vec<_>>().join(",")
+    )
+}
+
 /// Paints the input recording its decisions: the fine ones numbered `from` to `to` (sequence numbers, as f64: the
 /// page's numbers), the clock read every `sample` events, at most `most` events kept; `tol` and `face` as `paint`'s.
 /// 0 when recorded (steps, step_lists, step_times and info set), 1 on an error (info: {"error": ...}).
@@ -251,22 +285,8 @@ pub extern "C" fn steps(tol: f64, face: f64, from: f64, to: f64, sample: f64, mo
     let mut st = state();
     match out {
         Ok(facets) => {
-            let (events, lists, strings) = encoded(&recorded.events);
-            st.steps = events;
-            st.step_lists = lists;
-            st.step_times = recorded.times.iter().flat_map(|&(s, t)| [(s as f64).to_le_bytes(), t.to_le_bytes()]).flatten().collect();
-            let names = |xs: &[&str]| xs.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(",");
-            st.info = format!(
-                "{{\"facets\":{facets},\"count\":{},\"kept\":{},\"truncated\":{},\"codes\":[{}],\"kinds\":[{}],\"refused\":[{}],\"strings\":[{}]}}",
-                recorded.count,
-                recorded.events.len(),
-                recorded.truncated,
-                names(&CODES),
-                names(&KINDS),
-                names(&REFUSED),
-                strings.iter().map(|s| format!("\"{}\"", esc(s))).collect::<Vec<_>>().join(",")
-            )
-            .into_bytes();
+            let fields = kept(&mut st, &recorded);
+            st.info = format!("{{\"facets\":{facets},{fields}}}").into_bytes();
             0
         }
         Err(e) => {

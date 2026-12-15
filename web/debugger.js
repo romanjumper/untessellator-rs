@@ -14,8 +14,14 @@ const NONE = 0xffffffff;
 const KEY = 1000; // events between snapshots
 const CHUNK = 400000; // events recorded at a time past the last loaded
 
+// `ctx.recorded` (optional): a recording made already (the worker's steps answer: { steps, lists, times, info }), played
+// in place of recording the painting; `ctx.before` its start ({ owner: each facet's region key, -1 none; surf, size:
+// Maps by key }), `ctx.back` ({ label, go }) a button out of it, `ctx.closed` told when the debugger closes otherwise
 export async function start(ctx) {
-  const { THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab } = ctx;
+  const { THREE, $, S, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab } = ctx;
+  const labRun = ctx.recorded ? async () => ctx.recorded : ctx.labRun;
+  // steps::Change, in order
+  const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'starved', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended'];
   const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
   const tol = num('tol'), face = num('face');
 
@@ -105,7 +111,8 @@ export async function start(ctx) {
   // the state the decisions move
   // regions by key: a region of the fill by its number; `surf` each one's surface
   // now ({ kind, p: its numbers, on: the distance its corners are on it within }), `size` its facets
-  const fresh = () => ({ owner: new Int32Array(n).fill(-1), reached: new Int32Array(n).fill(-1), clouds: new Map(), explore: null, stages: [], surf: new Map(), size: new Map() });
+  const before = ctx.before;
+  const fresh = () => ({ owner: before ? Int32Array.from(before.owner) : new Int32Array(n).fill(-1), reached: new Int32Array(n).fill(-1), clouds: new Map(), explore: null, stages: [], surf: new Map(before?.surf ?? []), size: new Map(before?.size ?? []), hyps: new Map() });
   let st = fresh();
   let at = 0; // the next event to apply (rec.ev index): the state is after rec.ev[at - 1]
   const keys = []; // [index, state], every KEY events
@@ -141,7 +148,21 @@ export async function start(ctx) {
         break;
       }
       case C.cloud_set: st.clouds.set(e.a, new Set(list(e.b, e.c))); break;
-      case C.explore_begun: st.explore = { seed: e.b, facets: new Set([e.b]), border: new Set() }; return true;
+      case C.explore_begun: st.explore = { seed: e.b, facets: new Set([e.b]), border: new Set() }; st.hyps = new Map(); return true;
+      // the superposition walk's hypotheses (each entry replaced, never changed: the snapshots share them)
+      case C.explore_hypothesis: {
+        const h = st.hyps.get(e.a) ?? { id: e.a, born: e.seq, snap: null, changes: [] };
+        st.hyps.set(e.a, { ...h, kind: K[e.sub & 0xff], changes: [...h.changes, { seq: e.seq, change: e.sub >> 8, other: e.d, bin: e.b, size: e.c }] });
+        break;
+      }
+      case C.explore_bin: {
+        const h = st.hyps.get(e.a) ?? { id: e.a, born: e.seq, snap: null, changes: [] };
+        const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = new Float64Array(12);
+        for (let i = 0; i < 12; i++) q[i] = dv.getFloat64(4 * (e.d + 2 * i), true);
+        const kind = K[e.sub & 0xff], p = q.slice(0, 8);
+        st.hyps.set(e.a, { ...h, kind, snap: { seq: e.seq, facets: list(e.b, e.c), s: { kind, p, cos: Math.cos(p[6]), sin: Math.sin(p[6]) }, proven: !!(e.sub & 256), starved: !!(e.sub & 512), ended: !!(e.sub & 1024), misses: q[8], guided: q[9], bornWith: q[10], fittedAt: q[11] } });
+        break;
+      }
       case C.explore_joined: if (st.explore) { st.explore.facets.add(e.b); st.explore.border.delete(e.b); } break;
       case C.explore_reached: st.explore?.border.add(e.b); break;
       case C.explore_ended: { const was = st.explore; st.explore = null; return was ? [...was.facets, ...was.border] : true; }
@@ -149,7 +170,7 @@ export async function start(ctx) {
     }
     return false;
   }
-  const cloneOf = (s) => ({ owner: s.owner.slice(), surf: new Map(s.surf), size: new Map(s.size), reached: s.reached.slice(), clouds: new Map([...s.clouds].map(([k, v]) => [k, new Set(v)])), explore: s.explore && { seed: s.explore.seed, facets: new Set(s.explore.facets), border: new Set(s.explore.border) }, stages: s.stages });
+  const cloneOf = (s) => ({ owner: s.owner.slice(), surf: new Map(s.surf), size: new Map(s.size), reached: s.reached.slice(), clouds: new Map([...s.clouds].map(([k, v]) => [k, new Set(v)])), explore: s.explore && { seed: s.explore.seed, facets: new Set(s.explore.facets), border: new Set(s.explore.border) }, stages: s.stages, hyps: new Map(s.hyps) });
   // the state after the first `i` events: from the snapshot at or before, then forward
   function goTo(i) {
     i = Math.max(0, Math.min(i, rec.ev.length));
@@ -413,6 +434,9 @@ export async function start(ctx) {
       case C.explore_verdict: return `At ${e.a} facets: ${e.sub ? `a ${K[e.sub - 1]} alive` : 'no kind alive'}: ${s[e.b]}.`;
       case C.explore_ended: return `Exploring from facet ${e.b} ends: a ${K[e.sub]} on ${e.a} of the ${e.c} facets it grew over.`;
       case C.phase: return `${e.sub ? 'Begins' : 'Ends'}: ${s[e.a]}.`;
+      case C.explore_checkpoint: return `Checkpoint at ${e.a} facets: ${e.b} hypotheses open, ${e.c} facets in no bin.`;
+      case C.explore_hypothesis: return `Hypothesis ${e.a}, a ${K[e.sub & 0xff]}: ${CHANGES[e.sub >> 8] ?? e.sub >> 8}${e.d !== NONE ? ` by hypothesis ${e.d}` : ''} (its bin ${e.b} of the region's ${e.c} facets).`;
+      case C.explore_bin: return `Hypothesis ${e.a} now: a ${K[e.sub & 0xff]} on ${e.c} facets${e.sub & 256 ? ', proven' : ''}${e.sub & 512 ? ', starved' : ''}${e.sub & 1024 ? ', ended' : ''}.`;
       case C.fitted: return `${fitWords(e, s)} (on ${e.a} facets; ${ms(e.y)}).`;
       case C.surfaced: return `Region ${e.a}: on a ${K[e.sub]} now, within ${numbersAt(e.b)[8].toPrecision(3)}.`;
       case C.tried: return `${e.sub ? '✓' : '✗'} ${s[e.c]}${e.a !== NONE ? `: region ${e.a}` : ''}${e.b !== NONE ? ` with region ${e.b}` : ''} (${Math.round(e.x)} ${s[e.c] === 'overfill' ? 'facets claimed' : 'facets'}): ${s[e.d]}; ${ms(e.y)}.`;
@@ -421,7 +445,7 @@ export async function start(ctx) {
   }
 
   // ── the panel ───────────────────────────────────────────────────────────────
-  labPanel('Debugger', `
+  labPanel('Debugger', `${ctx.back ? `<button id="dbgBackTo">${ctx.back.label}</button>` : ''}
     <div class="dbg-ctl">
       <button id="dbgFirst" title="The start">⏮</button>
       <button id="dbgBack" title="One decision back">◀</button>
@@ -478,6 +502,7 @@ export async function start(ctx) {
     $('dbgWhere').textContent = e ? `decision ${e.seq.toLocaleString()} of ${count.toLocaleString()} · ${timeOf(e.seq).toFixed(4)} s · ${st.stages.join(' › ') || 'between stages'}` : `${count.toLocaleString()} decisions in all`;
     showCloud(e);
     showOutline();
+    sp.refresh();
     // the decision selected kept in view: the view follows it when it leaves
     if (e && (where(e.seq) < v0 || where(e.seq) > v1)) { const span = v1 - v0, u = where(e.seq); v0 = Math.min(Math.max(0, u - span / 2), 1 - span); v1 = v0 + span; }
     drawTimeline();
@@ -1003,6 +1028,143 @@ export async function start(ctx) {
   $('dbgZoomAll').onclick = () => { v0 = 0; v1 = 1; drawTimeline(); };
   $('dbgByTime').onchange = () => { v0 = 0; v1 = 1; drawTimeline(); };
 
+  // ── the superposition window: the walk's hypotheses at the decision selected ───────
+  // one picked: its statistics, its bin drawn whole in its colour, the other bins and the mesh faded; none: every
+  // open bin half shown. Opened by itself when the recording has hypotheses, or by the panel's button
+  const sp = (() => {
+    const has = () => rec?.ev.some((e) => e.code === C.explore_hypothesis);
+    const win = document.createElement('div');
+    win.className = 'sp-win';
+    win.hidden = true;
+    win.innerHTML = `<div class="sp-head"><b>Superposition</b><span id="spWhere" class="small"></span><label class="small"><input type="checkbox" id="spEnded"> ended</label><button id="spClose" title="Close">×</button></div><div id="spList" class="sp-list"></div><div id="spStats" class="sp-stats small"></div>`;
+    ctx.stage.appendChild(win);
+    const group = new THREE.Group();
+    labRoot.add(group);
+    let picked = null, shownAt = -1;
+    const colorOf = (id) => planeColor(id * 3 + 1);
+    // dragged by its head
+    const head = win.querySelector('.sp-head');
+    head.addEventListener('pointerdown', (ev) => {
+      if (ev.target.closest('button, input, label')) return;
+      const r = win.getBoundingClientRect(), box = ctx.stage.getBoundingClientRect(), dx = ev.clientX - r.left, dy = ev.clientY - r.top;
+      const move = (m) => { win.style.left = `${Math.max(0, m.clientX - box.left - dx)}px`; win.style.top = `${Math.max(0, m.clientY - box.top - dy)}px`; };
+      const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
+      addEventListener('pointermove', move); addEventListener('pointerup', up);
+    });
+    const clearGroup = () => { group.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }); group.clear(); };
+    const fade = (on) => { mesh.material.transparent = on; mesh.material.opacity = on ? 0.22 : 1; mesh.material.depthWrite = !on; mesh.material.needsUpdate = true; };
+    function binMesh(facets, col, opacity) {
+      const P = new Float32Array(facets.length * 9);
+      facets.forEach((f, i) => { for (let k = 0; k < 3; k++) { P[9 * i + 3 * k] = pos.getX(3 * f + k); P[9 * i + 3 * k + 1] = pos.getY(3 * f + k); P[9 * i + 3 * k + 2] = pos.getZ(3 * f + k); } });
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(P, 3));
+      g.computeVertexNormals();
+      const m = new THREE.MeshStandardMaterial({ color: col, flatShading: true, side: THREE.DoubleSide, roughness: 0.6, transparent: opacity < 1, opacity, depthWrite: opacity >= 1, polygonOffset: true, polygonOffsetFactor: opacity >= 1 ? -2 : -1, polygonOffsetUnits: -4 });
+      const o = new THREE.Mesh(g, m);
+      o.raycast = () => {};
+      o.renderOrder = opacity >= 1 ? 1 : 2;
+      return o;
+    }
+    const stateOf = (h) => (!h.snap ? 'born' : h.snap.ended ? 'ended' : h.snap.starved ? 'starved' : h.snap.proven ? 'proven' : 'live');
+    const fmtN = (x) => (Math.abs(x) >= 1e4 || (Math.abs(x) < 1e-3 && x !== 0) ? x.toExponential(3) : +x.toFixed(4));
+    function surfaceWords(s) {
+      const v = (a, b) => `(${[...s.p.slice(a, b)].map(fmtN).join(', ')})`;
+      switch (s.kind) {
+        case 'plane': return `origin ${v(0, 3)}, normal ${v(3, 6)}`;
+        case 'sphere': return `centre ${v(0, 3)}, radius ${fmtN(s.p[3])}`;
+        case 'cylinder': return `axis ${v(0, 3)} through ${v(3, 6)}, radius ${fmtN(s.p[6])}`;
+        case 'cone': return `axis ${v(0, 3)}, apex ${v(3, 6)}, half angle ${fmtN((s.p[6] * 180) / Math.PI)}°`;
+        case 'torus': return `axis ${v(0, 3)}, centre ${v(3, 6)}, radii ${fmtN(s.p[6])} and ${fmtN(s.p[7])}`;
+        default: return '';
+      }
+    }
+    // the farthest corner, the RMS of the corners and the farthest centroid of `facets` off surface s
+    function deviation(facets, s) {
+      let worst = 0, sum = 0, k = 0, centroid = 0;
+      for (const f of facets) {
+        let cx = 0, cy = 0, cz = 0;
+        for (let c = 0; c < 3; c++) {
+          const x = pos.getX(3 * f + c), y = pos.getY(3 * f + c), z = pos.getZ(3 * f + c), d = Math.abs(dist(s, x, y, z));
+          worst = Math.max(worst, d); sum += d * d; k++; cx += x; cy += y; cz += z;
+        }
+        centroid = Math.max(centroid, Math.abs(dist(s, cx / 3, cy / 3, cz / 3)));
+      }
+      return { worst, rms: k ? Math.sqrt(sum / k) : 0, centroid };
+    }
+    // a hypothesis's deviation, kept with its snapshot (snapshots are never changed)
+    const devOf = (sn) => sn.dev ?? (sn.dev = deviation(sn.facets, sn.s));
+    const mm = (x) => (x === 0 ? '0' : x.toExponential(2));
+    function stats(h) {
+      const sn = h.snap, region = st.explore?.facets.size ?? 0;
+      if (!sn) return `<b>Hypothesis ${h.id}</b>: no snapshot yet (a recording without bins).`;
+      const d = devOf(sn);
+      const mine = new Set(sn.facets), shared = [];
+      for (const o of st.hyps.values()) {
+        if (o.id === h.id || !o.snap || o.snap.ended) continue;
+        let k = 0;
+        for (const f of o.snap.facets) if (mine.has(f)) k++;
+        if (k) shared.push(`${swatchOf(colorOf(o.id))}#${o.id}: ${k}`);
+      }
+      const hist = h.changes.map((c) => {
+        const i = rec.ev.findIndex((x) => x.seq === c.seq);
+        return `<a href="#" data-i="${i}">${c.seq.toLocaleString()}</a> ${CHANGES[c.change] ?? c.change}${c.other !== NONE ? ` by #${c.other}` : ''} · bin ${c.bin} of ${c.size}`;
+      }).join('<br>');
+      return `<b>${swatchOf(colorOf(h.id))}Hypothesis ${h.id}</b>, a ${h.kind}: ${stateOf(h)}<br>
+        bin ${sn.facets.length} facets${region ? ` (${((100 * sn.facets.length) / region).toFixed(1)}% of the region's ${region})` : ''}<br>
+        born at decision ${h.born.toLocaleString()} with the region at ${sn.bornWith} facets; last fitted at ${sn.fittedAt}<br>
+        misses ${sn.misses} (facets beside its bin that failed it since it last gained), grown guided ${sn.guided}<br>
+        its bin's corners off it: worst ${d.worst.toExponential(3)}, RMS ${d.rms.toExponential(3)} (${(d.worst / diag).toExponential(2)} of the diagonal); its facets' centroids: worst ${d.centroid.toExponential(3)}<br>
+        ${surfaceWords(sn.s)}<br>
+        shares facets with ${shared.length ? shared.join(', ') : 'no other open bin'}<br>
+        <div class="sp-hist"><b>Its changes</b> (click to go there)<br>${hist}</div>`;
+    }
+    const swatchOf = (c) => `<span class="sw" style="background:#${c.getHexString(THREE.SRGBColorSpace)}"></span>`;
+    function refresh(force = false) {
+      if (win.hidden) return;
+      if (!force && shownAt === at) return;
+      shownAt = at;
+      const all = [...st.hyps.values()].sort((a, b) => a.id - b.id);
+      const showEnded = $('spEnded').checked;
+      const list = all.filter((h) => showEnded || stateOf(h) !== 'ended' || h.id === picked);
+      const open = all.filter((h) => stateOf(h) !== 'ended');
+      const inBins = new Set();
+      for (const h of open) if (h.snap) for (const f of h.snap.facets) inBins.add(f);
+      const region = st.explore?.facets.size ?? 0;
+      $('spWhere').textContent = st.explore ? ` · ${open.length} open of ${all.length} · region ${region}, ${Math.max(0, region - inBins.size)} in no bin` : ' · no walk now';
+      const header = '<div class="sp-row sp-th" title="Max dev: the farthest corner of its bin off its surface; max centroid: the farthest facet centroid of its bin off it (model units)"><span></span><span>hypothesis</span><span>state</span><span>bin</span><span>max dev</span><span>max centroid</span><span>last change</span></div>';
+      $('spList').innerHTML = list.length ? header + list.map((h) => {
+        const last = h.changes[h.changes.length - 1], d = h.snap ? devOf(h.snap) : null;
+        return `<div class="sp-row${h.id === picked ? ' on' : ''}${stateOf(h) === 'ended' ? ' ended' : ''}" data-id="${h.id}">${swatchOf(colorOf(h.id))}<span>#${h.id} ${h.kind}</span><span class="sp-state">${stateOf(h)}</span><span>${h.snap?.facets.length ?? last?.bin ?? 0}</span><span>${d ? mm(d.worst) : '–'}</span><span>${d ? mm(d.centroid) : '–'}</span><span class="small">${last ? CHANGES[last.change] ?? '' : ''}</span></div>`;
+      }).join('') : '<div class="small">No hypotheses now.</div>';
+      for (const row of $('spList').querySelectorAll('.sp-row[data-id]')) row.onclick = () => { picked = +row.dataset.id === picked ? null : +row.dataset.id; refresh(true); };
+      const h = picked === null ? null : st.hyps.get(picked);
+      $('spStats').innerHTML = h ? stats(h) : '<span class="small">Click a hypothesis for its statistics; it is drawn whole, the rest faded.</span>';
+      for (const a of $('spStats').querySelectorAll('a[data-i]')) a.onclick = (ev) => { ev.preventDefault(); const i = +a.dataset.i; if (i >= 0) { pause(); goTo(i + 1); } };
+      // the preview
+      clearGroup();
+      fade(!!h);
+      for (const o of open) {
+        if (!o.snap || o.id === picked) continue;
+        group.add(binMesh(o.snap.facets, colorOf(o.id), h ? 0.15 : 0.5));
+      }
+      if (h?.snap) group.add(binMesh(h.snap.facets, colorOf(h.id), 1));
+    }
+    function show(on) {
+      win.hidden = !on;
+      if ($('dbgSp')) $('dbgSp').setAttribute('aria-pressed', String(on));
+      if (on) refresh(true); else { clearGroup(); fade(false); }
+    }
+    $('spClose').onclick = () => show(false);
+    $('spEnded').onchange = () => refresh(true);
+    return { refresh: (f) => refresh(f), show, has, shown: () => !win.hidden, close: () => { clearGroup(); fade(false); win.remove(); labRoot.remove(group); } };
+  })();
+  {
+    const b = document.createElement('button');
+    b.id = 'dbgSp'; b.textContent = 'Superposition'; b.title = "The superposition walk's hypotheses at the decision selected, in a window of their own";
+    b.onclick = () => sp.show(!sp.shown());
+    $('labPanel').prepend(b);
+  }
+
   // ── go ───────────────────────────────────────────────────────────────────────
   const themed = new MutationObserver(() => drawTimeline());
   themed.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
@@ -1017,11 +1179,16 @@ export async function start(ctx) {
     lab.setView = null;
     lab.cloudsShown = null;
     faceGeo?.dispose();
+    sp.close();
+    if (!backing) ctx.closed?.();
   };
+  let backing = false;
+  if (ctx.back) $('dbgBackTo').onclick = () => { backing = true; lab.cleanup?.(); ctx.back.go(); };
   // the whole painting recorded (as far as it may be), the timeline at its end; too much for the module at once, the
   // first CHUNK decisions (the rest loaded as the playing reaches them); none, the debugger closed
   if (!(await load(count)) && !(count > CHUNK && (await load(CHUNK)))) { lab.cleanup?.(); return; }
   goTo(rec.ev.length);
+  if (sp.has()) sp.show(true);
   if (rec.loaded < count) labStatus(`Debugger: the whole painting was too much to record at once: the first ${rec.ev.length.toLocaleString()} decisions loaded of ${count.toLocaleString()}, the rest as the playing reaches them.`);
 
   // the 40-byte records (web/wasm/src/debug.rs), decoded

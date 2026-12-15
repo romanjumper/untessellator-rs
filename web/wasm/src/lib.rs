@@ -17,6 +17,9 @@
 //! input, as the CI's plane check does: at the tolerance given, else the bends'. Its outputs: `planes_ptr`/
 //! `planes_len` (each facet's plane, a little-endian u32; u32::MAX for none) and the info (JSON).
 //!
+//! Experimental: manual painting (manual.rs): `manual_open(tol, face)`, then `manual_explore(facet, explorer,
+//! record)` for each facet clicked (`manual_ptr`/`manual_len`: its walk's facets), `manual_reset()`.
+//!
 //! The debug build (the `steps` feature: pkg/untessellator_web_debug.wasm) adds `steps(..)`: the painting recorded
 //! decision by decision for the page's debugger (see debug.rs).
 //!
@@ -28,6 +31,7 @@
 
 #[cfg(feature = "steps")]
 pub mod debug;
+pub mod manual;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::pipeline::{self, Options, Untessellated};
@@ -44,6 +48,8 @@ struct State {
     planes: Vec<u8>,
     triangles: Vec<u8>,
     clouds: Vec<u8>,
+    // the last manual walk's facets (manual.rs)
+    manual: Vec<u8>,
     // the debug build's recording (debug.rs)
     #[cfg(feature = "steps")]
     steps: Vec<u8>,
@@ -61,6 +67,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     planes: Vec::new(),
     triangles: Vec::new(),
     clouds: Vec::new(),
+    manual: Vec::new(),
     #[cfg(feature = "steps")]
     steps: Vec::new(),
     #[cfg(feature = "steps")]
@@ -178,6 +185,7 @@ getters! {
     planes_ptr, planes_len, planes;
     triangles_ptr, triangles_len, triangles;
     clouds_ptr, clouds_len, clouds;
+    manual_ptr, manual_len, manual;
 }
 // the debug build's recording (debug.rs)
 #[cfg(feature = "steps")]

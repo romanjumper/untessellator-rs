@@ -544,6 +544,7 @@ function sidePanel(shown) {
 for (const b of modeButtons) b.addEventListener('click', () => {
   // out of an experiment's view first: back to the mode's
   // the debugger: its view at the decision selected
+  if (lab.view === 'manual') { manualSetView(b.dataset.mode); return; }
   if (lab.view === 'debug' && lab.setView) { sidePanel(true); pressMode(b.dataset.mode); lab.setView(b.dataset.mode); return; }
   if (lab.view) { labClear(); sidePanel(true); setMode(b.dataset.mode); return; }
   if (b.dataset.mode === S.mode) { sidePanel($('side').hidden); return; }
@@ -721,7 +722,10 @@ const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
 let down = null;
 renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
 renderer.domElement.addEventListener('pointerup', (e) => {
-  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 || !S.report) return;
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+  if (manual.on && lab.view === 'manual') { manualClick(e); return; }
+  if (manual.on) return;
+  if (!S.report) return;
   const r = renderer.domElement.getBoundingClientRect();
   ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ptr, camera);
@@ -798,6 +802,7 @@ function labOpened() {
   if (lab.view) labClear();
   labStop();
   $('labPlanes').disabled = false;
+  $('labManual').disabled = false;
   // the debugger's module is not in the one-file page
   $('labDebug').disabled = !!ONE;
   labStatus('');
@@ -896,6 +901,298 @@ function showPlanes(owner, info, secs) {
   labStatus(`Planes (PD): ${info.planes} planes, ${pct(info.held, info.free)} of the facets, in ${secs.toFixed(2)} s.`);
 }
 $('labClear').addEventListener('click', labClear);
+
+// Manual painting (experimental): the mesh opened once in a worker of its own (its tolerances found as the flow finds
+// them), then each facet clicked explored from (the walk chosen: Classic or Superposition), its facets a region of
+// their own coloured as it is found; with Debug each walk is recorded and its events listed. Manual again, Clear or a
+// view above ends it
+const manual = { on: false, worker: null, owner: null, regions: [], busy: false, debug: false, geo: null, opened: null, view: 'group', faceGeo: null };
+const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'starved', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended'];
+function manualStop() {
+  manual.worker?.terminate();
+  // the split geometry (Face distance) and the plain one: either may be off the mesh now
+  manual.faceGeo?.dispose(); manual.geo?.dispose();
+  Object.assign(manual, { on: false, worker: null, owner: null, regions: [], busy: false, geo: null, opened: null, faceGeo: null });
+  $('labManual').setAttribute('aria-pressed', 'false');
+  lab.cleanup = null;
+}
+// one request to the manual worker (the page's own thread when none can start; its instance kept there alike)
+function manualRun(kind, args = {}) {
+  const here = async () => {
+    if (!self.untessellatorLab) { if (!ONE) throw new Error('no worker could start'); (0, eval)(ONE.worker); }
+    return self.untessellatorLab(kind, await wasmModule(), args.bytes ?? new Uint8Array(0), args);
+  };
+  if (!manual.worker) {
+    try { manual.worker = newWorker(); } catch { return here(); }
+  }
+  const worker = manual.worker;
+  return new Promise((done, fail) => {
+    worker.onmessage = (e) => done(e.data);
+    worker.onerror = (e) => { e.preventDefault?.(); fail(new Error(e.message || 'the worker failed')); };
+    wasmModule().then((module) => worker.postMessage({ kind, module, ...args }), fail);
+  });
+}
+async function manualStart() {
+  if (!S.bytes) return;
+  if (!labMesh(null, 'Manual')) return;
+  lab.view = 'manual';
+  manual.on = true;
+  lab.cleanup = manualStop;
+  $('labManual').setAttribute('aria-pressed', 'true');
+  manual.geo = labRoot.children.find((o) => o.isMesh)?.geometry ?? null;
+  manual.view = S.mode === 'mesh' ? 'group' : S.mode;
+  for (const b of modeButtons) b.disabled = false;
+  pressMode(manual.view);
+  manual.owner = new Uint32Array(manual.geo ? manual.geo.getAttribute('position').count / 3 : 0).fill(0xffffffff);
+  manualRepaint();
+  manual.debug = $('labDebug').checked && !ONE;
+  const num = (x) => (x == null ? '' : $(x).value);
+  const tol = parseFloat(num('tol')), face = parseFloat(num('face'));
+  labStatus(`Manual: opening ${S.file.name}${manual.debug ? ' (debug module: each walk recorded)' : ''}…`, 'busy');
+  manualPanel();
+  manual.busy = true;
+  let out;
+  try {
+    out = await manualRun('manualOpen', { bytes: S.bytes.slice(), tol: Number.isFinite(tol) && tol > 0 ? tol : 0, face: Number.isFinite(face) && face > 0 ? face : 0, debug: manual.debug });
+  } catch (err) { out = { error: err.message ?? String(err) }; }
+  manual.busy = false;
+  if (!manual.on) return;
+  if (out.error) { labStatus(`Manual failed: ${out.error}`, 'error'); manualStop(); return; }
+  manual.opened = out.info;
+  if (manual.opened.facets !== manual.owner.length) { labStatus(`Manual: the preview has ${manual.owner.length} facets, the module ${manual.opened.facets}.`, 'error'); manualStop(); return; }
+  labStatus(`Manual: click a facet to explore from it (${$('labExplorer').selectedOptions[0].text} walk). Opened in ${out.info.seconds.toFixed(2)} s.`);
+  manualPanel();
+}
+$('labManual').addEventListener('click', () => { if (manual.on) labClear(); else manualStart(); });
+// region `r`'s walk in the debugger (its timeline), from the regions painted before it; its Back button returns to
+// manual painting as it was, Clear ends both
+async function manualTimeline(r) {
+  const g = manual.regions[r];
+  if (!g?.rec || manual.busy) return;
+  // the manual mesh and its edges kept aside while the debugger draws its own
+  const kept = [...labRoot.children];
+  for (const o of kept) labRoot.remove(o);
+  const view = manual.view === 'mesh' ? 'group' : manual.view;
+  lab.view = null; lab.cleanup = null;
+  const surf = new Map(), size = new Map();
+  for (const h of manual.regions) if (h && h.region !== r && g.before.includes(h.region)) { surf.set(h.region, h.s); size.set(h.region, h.facets); }
+  const back = () => {
+    labRoot.traverse((o) => { if (o.userData.wide) wideLines.delete(o.userData.wide); o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
+    labRoot.clear();
+    for (const o of kept) labRoot.add(o);
+    lab.view = 'manual';
+    lab.cleanup = manualStop;
+    manualSetView(manual.view);
+    labStatus(`Manual: back from region ${r + 1}'s timeline.`);
+  };
+  try {
+    const { start } = await import('./debugger.js');
+    const views = { typeColor, VERDICTS, heatAt, HEAT, HEAT_STOPS, NO_SURFACE };
+    const opened = () => { for (const b of modeButtons) b.disabled = false; pressMode(view); };
+    await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, cloudPoints, wideSegments, stage: $('drop'),
+      recorded: g.rec, before: { owner: g.before, surf, size }, back: { label: '← Back to manual painting', go: back },
+      // Clear: the manual mesh goes too
+      closed: () => { for (const o of kept) { o.geometry?.dispose(); [].concat(o.material ?? []).forEach((m) => m.dispose()); } manualStop(); } });
+    if (lab.view !== 'debug') back();
+    else labStatus(`Manual: region ${r + 1}'s walk, ${g.rec.info.kept.toLocaleString()} decisions. ← Back returns to manual painting.`);
+  } catch (err) { labStatus(`Timeline failed: ${err.message ?? err}`, 'error'); back(); }
+}
+// a click on the mesh while manual painting: the walk from the facet clicked
+async function manualClick(e) {
+  if (!manual.opened || !manual.geo) { labStatus(manual.busy ? 'Manual: still opening…' : 'Manual: not open.', 'busy'); return; }
+  if (manual.busy) { labStatus('Manual: a walk is running…', 'busy'); return; }
+  const r = renderer.domElement.getBoundingClientRect();
+  ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  const hit = ray.intersectObjects(labRoot.children.filter((o) => o.isMesh), false)[0];
+  if (!hit || hit.faceIndex == null) return;
+  const seed = manual.view === 'face' ? Math.floor(hit.faceIndex / 4) : hit.faceIndex;
+  if (manual.owner[seed] !== 0xffffffff) { labStatus(`Manual: facet ${seed} is region ${manual.owner[seed] + 1}'s already.`); return; }
+  const which = +$('labExplorer').value;
+  manual.busy = true;
+  labStatus(`Manual: exploring from facet ${seed}…`, 'busy');
+  let out;
+  try { out = await manualRun('manualExplore', { seed, which }); } catch (err) { out = { error: err.message ?? String(err) }; }
+  manual.busy = false;
+  if (!manual.on) return;
+  if (out.error) { labStatus(`Manual: ${out.error}`, 'error'); return; }
+  const facets = new Uint32Array(out.facets);
+  const region = out.info.region;
+  // the regions before the walk: the timeline's start
+  const before = out.steps ? Int32Array.from(manual.owner, (o) => (o === 0xffffffff ? -1 : o)) : null;
+  for (const f of facets) if (f < manual.owner.length) manual.owner[f] = region;
+  const trace = out.steps ? manualTrace(out) : null;
+  const p = out.info.p ?? [];
+  const rec = out.steps ? { steps: out.steps, lists: out.lists, times: out.times ?? new ArrayBuffer(0), info: { ...out.info, facets: manual.owner.length } } : null;
+  manual.regions[region] = { ...out.info, trace, rec, before, s: { kind: out.info.kind, p, on: manual.opened.tol, cos: Math.cos(p[6]), sin: Math.sin(p[6]) } };
+  manualRepaint();
+  labStatus(`Manual: region ${region + 1}, ${out.info.kind} on ${facets.length} facets from facet ${seed} (${out.info.explorer}), ${out.info.seconds.toFixed(3)} s${trace ? `, ${trace.length} events` : ''}.`);
+  manualPanel();
+}
+// the signed distance of (x, y, z) from surface s ({ kind, p, cos, sin }: surface.rs's Surface::distance, as the
+// debugger measures)
+function surfDist(s, x, y, z) {
+  const p = s.p;
+  switch (s.kind) {
+    case 'plane': return (x - p[0]) * p[3] + (y - p[1]) * p[4] + (z - p[2]) * p[5];
+    case 'sphere': return Math.hypot(x - p[0], y - p[1], z - p[2]) - p[3];
+    default: {
+      const dx = x - p[3], dy = y - p[4], dz = z - p[5], t = dx * p[0] + dy * p[1] + dz * p[2];
+      const rx = dx - t * p[0], ry = dy - t * p[1], rz = dz - t * p[2], r = Math.hypot(rx, ry, rz);
+      if (s.kind === 'cylinder') return r - p[6];
+      if (s.kind === 'cone') return r * s.cos - t * s.sin;
+      if (r < 1e-12) return Math.hypot(t, p[6]) - p[7];
+      return Math.hypot(dx - (p[6] * rx) / r, dy - (p[6] * ry) / r, dz - (p[6] * rz) / r) - p[7];
+    }
+  }
+}
+// the manual mesh coloured as view `manual.view` asks (Mesh, Groups, Type, Fit, Deviation, Face distance; Surface as
+// Groups): each region by its surface; the facets in none the preview's grey (no surface's under Deviation and Face)
+function manualRepaint() {
+  const mesh = labRoot.children.find((o) => o.isMesh);
+  if (!mesh || !manual.geo || !manual.owner) return;
+  const view = manual.view, geo = manual.geo, pos = geo.getAttribute('position'), n = manual.owner.length;
+  if (!geo.boundingBox) geo.computeBoundingBox();
+  const diag = geo.boundingBox.getSize(new THREE.Vector3()).length() || 1;
+  if (view === 'face' && !manual.faceGeo) {
+    const P = new Float32Array(n * 36), v = (f, k) => new THREE.Vector3().fromBufferAttribute(pos, 3 * f + k);
+    let w = 0;
+    for (let f = 0; f < n; f++) {
+      const a = v(f, 0), b = v(f, 1), c = v(f, 2), ab = a.clone().lerp(b, 0.5), bc = b.clone().lerp(c, 0.5), ca = c.clone().lerp(a, 0.5);
+      for (const q of [a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca]) { q.toArray(P, w); w += 3; }
+    }
+    manual.faceGeo = new THREE.BufferGeometry();
+    manual.faceGeo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+    manual.faceGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 36), 3));
+    manual.faceGeo.computeVertexNormals();
+  }
+  mesh.geometry = view === 'face' ? manual.faceGeo : geo;
+  const colors = mesh.geometry.getAttribute('color'), per = view === 'face' ? 12 : 3;
+  const corner = (f, k) => [pos.getX(3 * f + k), pos.getY(3 * f + k), pos.getZ(3 * f + k)];
+  const flat = (f, c) => { for (let k = 0; k < per; k++) colors.setXYZ(per * f + k, c.r, c.g, c.b); };
+  // Fit: each region's verdict by its farthest corner (measurements.rs's Verdict::of)
+  const verdict = new Map();
+  if (view === 'fit') {
+    const worst = new Map();
+    for (let f = 0; f < n; f++) {
+      const g = manual.regions[manual.owner[f]];
+      if (!g) continue;
+      let d = worst.get(g.region) ?? 0;
+      for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(surfDist(g.s, ...corner(f, k))));
+      worst.set(g.region, d);
+    }
+    for (const [r, w] of worst) { const on = manual.regions[r].s.on; verdict.set(r, w <= on ? 'on' : w <= Math.max(1e-3 * diag, 2 * on) ? 'maybe' : 'off'); }
+    for (const g of manual.regions) if (g) g.verdict = verdict.get(g.region) ?? 'none';
+  }
+  const tmp = new THREE.Color(), mid = (u, v) => [(u[0] + v[0]) / 2, (u[1] + v[1]) / 2, (u[2] + v[2]) / 2];
+  for (let f = 0; f < n; f++) {
+    const g = manual.regions[manual.owner[f]] ?? null, s = g?.s;
+    if (view === 'mesh') { flat(f, PREVIEW); continue; }
+    if (view === 'type') { flat(f, s ? typeColor(s.kind) : PREVIEW); continue; }
+    if (view === 'fit') { flat(f, g ? new THREE.Color(VERDICTS[verdict.get(g.region) ?? 'none'][0]) : PREVIEW); continue; }
+    if (view === 'deviation' || view === 'face') {
+      if (!s) { flat(f, g ? NO_SURFACE : PREVIEW); continue; }
+      if (view === 'deviation') {
+        for (let k = 0; k < 3; k++) {
+          const d = Math.abs(surfDist(s, ...corner(f, k)));
+          heatAt(d > 0 ? Math.max(-12, Math.log10(d / diag)) : -12, HEAT.deviation, tmp);
+          colors.setXYZ(3 * f + k, tmp.r, tmp.g, tmp.b);
+        }
+      } else {
+        const [a, b, c] = [0, 1, 2].map((q) => corner(f, q));
+        const at = [a, mid(a, b), mid(c, a), mid(a, b), b, mid(b, c), mid(c, a), mid(b, c), c, mid(a, b), mid(b, c), mid(c, a)];
+        for (let q = 0; q < 12; q++) {
+          heatAt(Math.log10(Math.max(Math.abs(surfDist(s, ...at[q])), 1e-30)), HEAT.face, tmp);
+          colors.setXYZ(12 * f + q, tmp.r, tmp.g, tmp.b);
+        }
+      }
+      continue;
+    }
+    flat(f, g ? planeColor(g.region) : PREVIEW);
+  }
+  colors.needsUpdate = true;
+}
+// a view chosen on the mode bar while manual painting
+function manualSetView(mode) {
+  manual.view = mode;
+  pressMode(mode);
+  sidePanel(true);
+  manualRepaint();
+  manualPanel();
+}
+// the key of the view shown
+function manualKey() {
+  const v = manual.view;
+  const key = (pairs) => `<div class="key">${pairs.map(([c, t]) => `${swatch(c)}<span>${t}</span><span></span>`).join('')}</div>`;
+  if (v === 'type') return key([...new Set(manual.regions.filter(Boolean).map((g) => g.kind))].map((k) => [typeColor(k), k]).concat([[PREVIEW, 'not painted']]));
+  if (v === 'fit') return `<div class="small">Each region by its farthest corner from its surface (on: within the point tolerance; doubtful: within twice it, or 1e-3 of the diagonal).</div>` + key(['on', 'maybe', 'off'].map((k) => [VERDICTS[k][0], VERDICTS[k][1]]));
+  if (v === 'deviation') return `<div class="small">Each corner's distance from its region's surface, by the part's diagonal (10<sup>${HEAT.deviation}</sup> and up).</div>`;
+  if (v === 'face') return `<div class="small">How far each facet's edge midpoints lie from its region's surface (mm, 10<sup>${HEAT.face}</sup> and up).</div>`;
+  if (v === 'mesh') return '<div class="small">The mesh as read.</div>';
+  return '';
+}
+// a walk's recorded events as lines (40 bytes each: web/wasm/src/debug.rs), the exploring ones in words
+function manualTrace(out) {
+  const v = new DataView(out.steps), info = out.info, lines = [];
+  const NONE = 0xffffffff, kind = (k) => info.kinds[k] ?? k, str = (i) => info.strings[i] ?? i, opt = (x) => (x === NONE ? '–' : x);
+  for (let o = 0; o + 40 <= v.byteLength; o += 40) {
+    const seq = Number(v.getBigUint64(o, true)), code = v.getUint16(o + 8, true), sub = v.getUint16(o + 10, true);
+    const [a, b, c, d] = [12, 16, 20, 24].map((k) => v.getUint32(o + k, true));
+    const [x, y] = [28, 32].map((k) => v.getFloat32(o + k, true));
+    const name = info.codes[code] ?? `code ${code}`;
+    let say;
+    switch (name) {
+      case 'explore_begun': say = `begun from facet ${b}`; break;
+      case 'explore_joined': say = `facet ${b} joined (${a})`; break;
+      case 'explore_reached': say = `facet ${b} reached from ${c}, bend ${x.toFixed(1)}°`; break;
+      case 'explore_refused': say = `facet ${b} refused from ${c}`; break;
+      case 'explore_fit': say = `fit ${kind(sub & 0xff)} on ${b} of ${a}: ${sub >> 8 ? 'held' : 'not'} (${str(d)}), farthest ${x.toExponential(2)}`; break;
+      case 'explore_verdict': say = `verdict at ${a}: ${sub ? kind(sub - 1) : 'none'} (${str(b)})`; break;
+      case 'explore_ended': say = `ended: ${kind(sub)} on ${a} facets, grown over ${c}`; break;
+      case 'explore_checkpoint': say = `checkpoint at ${a}: ${b} open, ${c} orphans`; break;
+      case 'explore_hypothesis': say = `hypothesis ${a} ${kind(sub & 0xff)} ${CHANGES[sub >> 8] ?? sub >> 8}${d !== NONE ? ` by ${d}` : ''} (bin ${b} of ${c})`; break;
+      case 'phase': say = `${str(a)} ${sub ? 'begun' : 'ended'}`; break;
+      default: say = `sub ${sub} a ${opt(a)} b ${opt(b)} c ${opt(c)} d ${opt(d)} x ${x} y ${y}`;
+    }
+    lines.push(`${String(seq).padStart(6)}  ${name.replace(/^explore_/, '').padEnd(12)} ${say}`);
+  }
+  return lines;
+}
+// the side panel: the mesh opened, each region found (the last first), with its trace when recorded
+function manualPanel() {
+  const o = manual.opened;
+  const head = o ? `<div class="small">${o.facets} facets; tolerances: ${escHtml(o.tolerances)}.${manual.debug ? ' Debug: each walk recorded.' : ''}</div>` : '<div class="small">Opening…</div>';
+  const rows = manual.regions.filter(Boolean).reverse().map((g, i) => {
+    const n = manual.regions.length - i;
+    const trace = g.trace ? `<details><summary class="small">${g.trace.length} events${g.truncated ? ' (truncated)' : ''}</summary><div class="manual-trace">${escHtml(g.trace.join('\n'))}</div><button class="manual-save" data-region="${n - 1}">Save trace</button></details><button class="manual-timeline" data-region="${n - 1}" title="The walk decision by decision on the mesh, with the debugger's timeline">Timeline</button>` : '';
+    const fit = manual.view === 'fit' && g.verdict ? ` · ${VERDICTS[g.verdict]?.[1] ?? ''}` : '';
+    return `<div>${swatch(planeColor(g.region))}<b>region ${n}</b> · ${g.kind} · ${g.facets} facets · from ${g.seed} · ${g.explorer} · ${g.seconds.toFixed(3)} s${fit}${trace}</div>`;
+  }).join('');
+  labPanel('Manual painting', `${head}<div class="small">Click a facet to explore from it.</div>${manualKey()}${rows}${manual.regions.length ? '<button id="manualReset">Let every region go</button>' : ''}`);
+  $('manualReset')?.addEventListener('click', async () => {
+    if (manual.busy) return;
+    manual.busy = true;
+    try { await manualRun('manualReset'); } catch { /* the regions stay */ }
+    manual.busy = false;
+    manual.owner.fill(0xffffffff);
+    manual.regions = [];
+    manualRepaint();
+    manualPanel();
+  });
+  for (const b of $('labPanel').querySelectorAll('.manual-timeline')) b.addEventListener('click', () => manualTimeline(+b.dataset.region));
+  for (const b of $('labPanel').querySelectorAll('.manual-save')) {
+    b.addEventListener('click', () => {
+      const g = manual.regions[+b.dataset.region];
+      const { rec, before, ...said } = g;
+      const blob = new Blob([JSON.stringify({ file: S.file?.name, ...said }, null, 1)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${(S.file?.name ?? 'mesh').replace(/\.[^.]*$/, '')}-region${g.region + 1}-trace.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
+  }
+}
 
 // segments `pos` (six numbers each), coloured `col` (one colour: a THREE.Color; else six numbers a segment), `width`
 // pixels wide, drawn after the mesh
