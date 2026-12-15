@@ -92,6 +92,9 @@ struct Hypothesis {
     /// hold limit follows from them.
     unc: Uncertainty,
     dev: f64,
+    /// The most its hold limit may be: the limit its last fit was taken under (at birth none, infinite). A limit that
+    /// followed the deviation up would feed itself: the facets it lets in, farther off, raise the deviation.
+    cap: f64,
     /// Whether a facet joined it far enough off it to ask it fitted again (REFIT_SHARE).
     due: bool,
     /// Facets its own following joined while unproven.
@@ -230,10 +233,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Hypothesis `i`'s hold limit (RFC 0003, model units): its fit's deviation (at least the kind's tolerance) x
-    /// DEV_TRUST^U, at least DEV_FIXED, and at least SHORT_REACH x the tolerance.
+    /// DEV_TRUST^U, at least DEV_FIXED, and at least SHORT_REACH x the tolerance; never wider than before its last fit
+    /// (Hypothesis::cap).
     fn hold_limit(&self, i: usize) -> f64 {
         let h = &self.hyps[i];
-        self.hold_limit_of(h.kind(), h.unc.u, h.dev)
+        self.hold_limit_of(h.kind(), h.unc.u, h.dev).min(h.cap)
     }
 
     /// Whether a fit's deviation `dev` is past the most any may have (DEV_DIAG x the diagonal's tolerance).
@@ -506,10 +510,10 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// Kind `kind` fitted on `tris` (as fit_on gives them): the surface, whether it is proven (its profile and its
     /// largest arc seen), its uncertainty (on every facet given) and deviation (on those fitted on), when the facets
     /// show enough of the kind, it is plausible, it cuts no facet and holds every facet: within the base reach
-    /// (SHORT_REACH x the tolerance), or with `own` (a bin fitted again) within the new fit's own hold limit (a
-    /// bin takes its facets within its hypothesis's limit, past the base reach where its uncertainty is high: held to
-    /// the base reach its refit would never be taken).
-    fn try_fit(&self, kind: Kind, tris: &[usize], own: bool) -> Option<Fitted> {
+    /// (SHORT_REACH x the tolerance), or for a bin fitted again (`again`: its hypothesis's hold limit now) within the
+    /// new fit's own hold limit, no wider than that (a bin takes its facets within its hypothesis's limit, past the
+    /// base reach where its uncertainty is high: held to the base reach its refit would never be taken).
+    fn try_fit(&self, kind: Kind, tris: &[usize], again: Option<f64>) -> Option<Fitted> {
         let t0 = self.watch.step_clock();
         let on = self.fit_on(tris);
         let reach = self.base_limit(kind);
@@ -546,7 +550,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     // limit, x 100^U, from that bar, not from nothing)
                     let dev =
                         if kind == Kind::Plane { measured.max(super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal) } else { measured };
-                    let reach = if own { self.hold_limit_of(kind, unc.u, dev) } else { SHORT_REACH * self.tol(kind) };
+                    let reach = again.map_or(self.base_limit(kind), |limit| self.hold_limit_of(kind, unc.u, dev).min(limit));
                     if !self.watch.watched(tris).all(|&u| self.miss(u, &f.surface, reach).is_none()) {
                         (None, "misfit: off a facet it was fitted on")
                     } else {
@@ -652,6 +656,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             born_with: 0,
             unc,
             dev,
+            cap: f64::INFINITY,
             due: false,
             followed: 0,
             misses: 0,
@@ -768,7 +773,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 let Some(fitted) = tries
                     .into_iter()
                     .filter(|tris| !kind.curved() || tris.len() >= CURVED_SEED)
-                    .find_map(|tris| self.try_fit(kind, tris, false).filter(|f| !self.strayed(f.dev)))
+                    .find_map(|tris| self.try_fit(kind, tris, None).filter(|f| !self.strayed(f.dev)))
                 else {
                     continue;
                 };
@@ -820,7 +825,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let h = &self.hyps[i];
         let (kind, was_proven) = (h.kind(), h.proven);
         let tris: Vec<usize> = self.watch.watched(&h.bin).chain(piece).copied().collect();
-        let Some(fitted) = self.try_fit(kind, &tris, false) else { return false };
+        let Some(fitted) = self.try_fit(kind, &tris, None) else { return false };
         if self.strayed(fitted.dev) {
             self.end(i, Change::Deviated, None);
             return false;
@@ -861,10 +866,12 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// Fit `fitted` taken by hypothesis `i`: its surface, uncertainty and deviation (its hold limit with them).
+    /// Fit `fitted` taken by hypothesis `i`: its surface, uncertainty and deviation, its hold limit with them, tighter or
+    /// as it was (Hypothesis::cap).
     fn take(&mut self, i: usize, fitted: Fitted) {
+        let cap = self.hold_limit(i);
         let h = &mut self.hyps[i];
-        (h.surface, h.unc, h.dev) = (fitted.surface, fitted.unc, fitted.dev);
+        (h.surface, h.unc, h.dev, h.cap) = (fitted.surface, fitted.unc, fitted.dev, cap);
     }
 
     /// Hypothesis `i`, if a facet joined it far enough off it (`due`, REFIT_SHARE), fitted again on its bin: the new
@@ -875,10 +882,10 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         if !h.open() || !h.due {
             return;
         }
-        let (kind, bin, was_proven) = (h.kind(), h.bin.clone(), h.proven);
+        let (kind, bin, was_proven, limit) = (h.kind(), h.bin.clone(), h.proven, self.hold_limit(i));
         let h = &mut self.hyps[i];
         h.due = false;
-        match self.try_fit(kind, &bin, true) {
+        match self.try_fit(kind, &bin, Some(limit)) {
             Some(fitted) if self.strayed(fitted.dev) => self.end(i, Change::Deviated, None),
             Some(fitted) if fitted.proven || !was_proven => {
                 let proven = fitted.proven;
@@ -1256,7 +1263,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.watch.worked("the hypotheses open at the end compared, on their pieces holding the seed", ranked.len(), t0);
         if let Some((i, piece, _)) = best_candidate(&ranked).and_then(|k| cands.into_iter().nth(k)) {
             let kind = self.hyps[i].kind();
-            let surface = match self.try_fit(kind, &piece, false) {
+            let surface = match self.try_fit(kind, &piece, None) {
                 Some(f) => f.surface,
                 None => self.hyps[i].surface,
             };
@@ -1269,7 +1276,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let n = CURVED_SEED.min(self.region.len());
         for n in (2..=n).rev() {
             let tris: Vec<usize> = self.region[..n].to_vec();
-            if let Some(f) = self.try_fit(Kind::Plane, &tris, false) {
+            if let Some(f) = self.try_fit(Kind::Plane, &tris, None) {
                 let mut facets = tris;
                 facets.sort_unstable();
                 return (f.surface, facets);

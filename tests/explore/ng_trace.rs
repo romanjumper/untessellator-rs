@@ -519,3 +519,32 @@ fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
     }
     assert!(told > 0 && followed > 0, "no join told ({told}), or none by following ({followed})");
 }
+
+/// A hypothesis's hold limit never widens: its deviation is measured on the facets its limit let in, so a limit
+/// following it up lets in facets farther off, and those raise it again.
+#[test]
+fn a_hypothesis_s_hold_limit_never_widens() {
+    let (mut tightened, mut widened) = (0, Vec::new());
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            // each hypothesis's limit, uncertainty and deviation as its last snapshot gave them
+            let mut last: HashMap<usize, (f64, f64, f64)> = HashMap::new();
+            for e in recording(&m, seed) {
+                let Event::ExploreBin { id, surface, uncertainty, deviation, limit, facets, .. } = e else { continue };
+                if let Some((was, u, dev)) = last.insert(id, (limit, uncertainty, deviation)) {
+                    tightened += usize::from(limit < was);
+                    if limit > was {
+                        widened.push(format!(
+                                "{name}, from {seed}: hypothesis {id} ({:?}) on {} facets: {was:.3e} -> {limit:.3e} (x {:.1}; U {u:.2} -> {uncertainty:.2}, deviation {dev:.2e} -> {deviation:.2e})",
+                                surface.kind(),
+                                facets.len(),
+                                limit / was
+                            ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(widened.is_empty(), "{} widened: {widened:#?}", widened.len());
+    assert!(tightened > 0, "no limit ever tightened");
+}

@@ -188,6 +188,11 @@ plane's facets lie on it to their rounding, and a zero deviation is no measure o
 | 0.5 | dev × 10 |
 | 0.1 or less | dev × 1.5 |
 
+**It never widens.** `dev` is measured on facets the limit let in, so a limit following it up would feed itself: at
+U = 1 a facet let in at 50 × dev raises `dev` at the refit, and the next limit is 100 × that (an exact torus's limit
+widened 64 times in one refit). A hypothesis's limit is therefore at most the one its last fit was taken under
+(`Hypothesis::cap`), and a refit is taken only if the new surface holds the bin within that limit too.
+
 Never under today's `SHORT_REACH` × tol. Both the corner test and `lies_along`'s `tol` take the limit. The other
 holds tests stay at `SHORT_REACH` × tol: the fit's own facets (a fit is taken only if every facet it was fitted on
 holds it), the duplicate test of births and domination. `Missed` keeps its number in the kind's tolerances, and
@@ -241,6 +246,9 @@ The ignored whole-set tests (`ng.rs`), misreads and CPU (user) seconds:
 | off, with 4.1 and 4.2 | 21 | 141 | 6.29 |
 | on, before | 25 | 1 | 17.91 |
 | on, with 4.1 and 4.2 | 17 | 1 | 19.59 |
+
+The limit never widening (4.1), the same tests after the walk's later changes: 23 -> 21 and 119 -> 105 with later
+births off, 19 -> 17 and 59 -> 59 with them on; no walk read before misread after, the CPU the same.
 
 With later births on: two sphere bands and three torus walks read whole now; two torus walks read worse (a plane
 on 1 or 2 facets where a torus on 91 or 123 of 144 was).
@@ -316,6 +324,7 @@ See 6. *Candidate:* only if 7.2 shows the uniform limit is wrong next to or far 
 | a full cylinder round its axis on 12 places | no ends: n_eff = 12 |
 | a torus patch far round its axis, 4 places across its tube | U from the tube's count |
 | a patch moved, turned or scaled | the same U |
+| a hypothesis's hold limit, from each of its snapshots to the next | never wider |
 | the walk, step 1 (U computed, no user) | no output changed (`ci/equivalence.sh`) |
 | the walk, step 3 | the whole-set misreads (`ng.rs`, the ignored tests) counted before and after |
 
