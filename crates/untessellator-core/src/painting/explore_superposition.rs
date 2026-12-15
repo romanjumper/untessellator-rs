@@ -6,7 +6,7 @@
 
 use super::super::fit_ng::fit_region_why;
 use super::super::steps::Change;
-use super::proof_ng::{Shown, arcs_seen, enough_for, profile_seen, uncut};
+use super::proof_ng::{Shown, arcs_seen, enough_for, lies_along, profile_seen, uncut};
 use super::*;
 
 /// The region is checked (proofs, refits, births, starving, domination) each time it reaches a multiple of this many
@@ -515,9 +515,12 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 self.born(s, proven, first);
             }
             // born on or not, tried: a birth the prune ends at once leaves the piece to its orphans again, not to be
-            // tried before it has doubled
-            self.tried.retain(|&(f, _)| f != key);
-            self.tried.push((key, piece.len()));
+            // tried before it has doubled; but only once every kind could be tried on it (a piece too small for a
+            // curved kind is tried again as it grows)
+            if ringed.len() >= CURVED_SEED {
+                self.tried.retain(|&(f, _)| f != key);
+                self.tried.push((key, piece.len()));
+            }
         }
     }
 
@@ -719,9 +722,16 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Whether a soft barrier may be crossed: the orphans beside no open bin no more than ORPHAN_SHARE of the region.
+    /// Only the orphans of pieces births were tried on twice count (2 x SPAWN_MIN facets: tried at SPAWN_MIN, then
+    /// again doubled): a fit on the fewest facets a kind needs is a poor test (a torus is not found on six of its own
+    /// facets), so a smaller piece's facets are none that nothing holds yet.
     fn may_cross(&self) -> bool {
+        if self.orphans.len() < 2 * SPAWN_MIN {
+            return true;
+        }
         let beside = |u: usize| self.mesh.adjacency[u].iter().any(|e| self.member.get(&e.neighbor).is_some_and(|&m| m != 0));
-        let far = self.watch.watched(&self.orphans).filter(|&&u| !beside(u)).count();
+        let far: usize =
+            self.orphan_pieces().iter().filter(|p| p.len() >= 2 * SPAWN_MIN).map(|p| self.watch.watched(p).filter(|&&u| !beside(u)).count()).sum();
         (far as f64) <= ORPHAN_SHARE * self.region.len() as f64
     }
 

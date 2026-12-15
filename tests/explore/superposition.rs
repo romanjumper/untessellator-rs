@@ -88,13 +88,24 @@ fn superposition_ignores_the_facets_order() {
 }
 
 #[test]
-#[ignore = "known fault: curves split onto them, with flipped diagonals or with noise are misread from many seeds, \
-            more than by the classic walk"]
 fn superposition_takes_curves_split_flipped_or_noisy() {
-    let mut bad = misread_by(&Superposition, &CURVES, split_onto);
-    bad.extend(misread_by(&Superposition, &CURVES, |s, seed, _| s.clone().flipped(seed, 0.5)));
-    bad.extend(misread_by(&Superposition, &["sphere", "torus"], noisy));
+    let flip = |s: &shapes::Soup, seed: u64, _: &dyn Fn(V3) -> V3| s.clone().flipped(seed, 0.5);
+    let mut bad = misread_by(&Superposition, &["cylinder", "sphere"], split_onto);
+    bad.extend(misread_by(&Superposition, &["cylinder", "cone"], flip));
+    bad.extend(misread_by(&Superposition, &["cylinder", "cone"], noisy));
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+#[ignore = "known fault: a cone and a torus split onto them, a sphere and a torus with flipped diagonals or with noise, \
+            misread from some seeds (fewer than by the classic walk, but for noise on a sphere): a torus not fitted on \
+            a dozen small facets of its own (its starts' tube found wrong), a flipped quad past the bend limit"]
+fn superposition_takes_curves_split_flipped_or_noisy_all() {
+    let flip = |s: &shapes::Soup, seed: u64, _: &dyn Fn(V3) -> V3| s.clone().flipped(seed, 0.5);
+    let mut bad = misread_by(&Superposition, &["cone", "torus"], split_onto);
+    bad.extend(misread_by(&Superposition, &["sphere", "torus"], flip));
+    bad.extend(misread_by(&Superposition, &["sphere", "torus"], noisy));
+    assert!(bad.is_empty(), "{} misread: {bad:#?}", bad.len());
 }
 
 /// Faces joined tangent or at a crease, as revolved and extruded profiles.

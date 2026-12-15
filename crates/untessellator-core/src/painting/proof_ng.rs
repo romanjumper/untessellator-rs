@@ -346,3 +346,45 @@ fn distinct_corners(tris: &[usize], most: usize, mesh: &Mesh, watch: &Watch) -> 
     }
     seen.len()
 }
+
+/// Facet `t` lies along `s` (measurements::lies_along, the walk's own copy): its edges' midpoints within what `face`
+/// allows past `tol`, and it faces as the surface does at its centre to within half the angle its edges span
+/// (CHORD_LEAN_SLACK more), or, facing off it, its centre lies within what its edges allow. Three corners nearly on
+/// one line (a sliver) fix their plane poorly, so it may face far off a surface it lies on, while its centre lies no
+/// farther off than its longest edge sags; a facet across a curve (a cap with its corners on a rim) faces off it and
+/// lies off it at its centre, by more than its edges sag. A degenerate facet: true.
+pub(super) fn lies_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: FaceTol) -> bool {
+    use super::super::measurements::{CHORD_LEAN_SLACK, CHORD_SAG_MARGIN, chord_sag};
+    if mesh.degenerate.get(t).copied().unwrap_or(true) {
+        return true;
+    }
+    let p = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
+    let mut span = 0.0f64;
+    let mut most = 0.0f64;
+    let along = (0..3).all(|k| {
+        let (a, b) = (p[k], p[(k + 1) % 3]);
+        let allowed = match face {
+            FaceTol::Within(f) => f.max(tol),
+            FaceTol::Chord | FaceTol::ChordAtLeast(_) => {
+                let sag = chord_sag(s, a, b);
+                // half the angle the chord spans of its curve: its half length over the curve's radius, the radius
+                // from the sag (r = (h^2 + g^2) / 2g)
+                let half = 0.5 * norm(sub(b, a));
+                if sag > 0.0 && half > 0.0 {
+                    let r = (half * half + sag * sag) / (2.0 * sag);
+                    span = span.max((half / r).min(1.0).asin());
+                }
+                let chord = tol + CHORD_SAG_MARGIN * sag;
+                if let FaceTol::ChordAtLeast(f) = face { chord.max(f) } else { chord }
+            }
+        };
+        most = most.max(allowed);
+        s.distance(scale(add(a, b), 0.5)).abs() <= allowed
+    });
+    along
+        && (matches!(face, FaceTol::Within(_)) || {
+            let c = s.normal(mesh.centroids[t]);
+            let lean = dot(mesh.normals[t], c).abs().min(1.0).acos();
+            lean <= span + CHORD_LEAN_SLACK.to_radians() || s.distance(mesh.centroids[t]).abs() <= most
+        })
+}

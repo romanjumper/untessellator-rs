@@ -22,6 +22,14 @@
     otherwise left the piece to be tried again at every checkpoint.
   - Section 4.8, the slot limit: a checkpoint's births may go one past `MAX_HYPS`, the prune then keeping the best. A
     birth the prune is sure to end (the slots full of proven hypotheses, each home piece larger) is not tried.
+  - Section 4.4, tried (2): a piece is marked tried only once every kind could be tried on it (with its ring,
+    `CURVED_SEED` facets); a smaller one is tried again as it grows.
+  - Section 4.9, crossing: only the orphans of pieces births were tried on twice (2 x `SPAWN_MIN` facets) count
+    against crossing a soft barrier. A fit on the fewest facets a kind needs is a poor test, so a smaller piece's
+    facets are none that nothing holds yet.
+  - Holding: the walk's own `lies_along` (`painting/proof_ng.rs`) takes a facet that faces off the surface when its
+    centre lies within what its edges allow: a sliver's three corners fix its plane poorly, while a facet across a
+    curve (a cap on a rim) lies off it at its centre.
 - Scope: exploring (`explore_cloud`) keeps several candidate surfaces at once. Tolerances stay as today: the point
   tolerance (`mesh.exact()`) and the planes' tolerance. Learning a tolerance per kind is
   [RFC 0002](0002-tolerance-per-kind.md), which builds on this one.
