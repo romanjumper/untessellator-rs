@@ -3,6 +3,9 @@
 //! fault found is kept as an ignored test naming it, until the walk reads it.
 
 mod shapes;
+mod superposition;
+#[cfg(feature = "steps")]
+mod superposition_trace;
 
 use untessellator::geom::*;
 use untessellator::measurements::FaceTol;
@@ -92,9 +95,15 @@ fn a_crease_stops_the_curve() {
 
 /// Exploring `m` from `seed` with nothing owned: the kind found and its facets, sorted.
 fn explored(m: &Mesh, seed: usize) -> (Kind, Vec<usize>) {
-    let (s, mut tris) = explore(seed, m, &vec![usize::MAX; m.count], FaceTol::Chord, &Watch::none());
+    explored_by(&Classic, m, seed)
+}
+
+/// [`explored`], by explorer `e`.
+fn explored_by(e: &dyn Explorer, m: &Mesh, seed: usize) -> (Kind, Vec<usize>) {
+    let got = e.explore(seed, m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &Watch::none());
+    let mut tris = got.facets;
     tris.sort_unstable();
-    (s.kind(), tris)
+    (got.surface.kind(), tris)
 }
 
 #[test]
@@ -226,13 +235,18 @@ fn primitives() -> Vec<Primitive> {
 /// Where exploring misreads the primitives named in `names`, each changed by `change` (from a seed, 1 to 4): from
 /// its first, middle and last facet, anything but its own kind on every facet.
 fn misread(names: &[&str], change: impl Fn(&shapes::Soup, u64, &dyn Fn(V3) -> V3) -> shapes::Soup) -> Vec<String> {
+    misread_by(&Classic, names, change)
+}
+
+/// [`misread`], by explorer `e`.
+fn misread_by(e: &dyn Explorer, names: &[&str], change: impl Fn(&shapes::Soup, u64, &dyn Fn(V3) -> V3) -> shapes::Soup) -> Vec<String> {
     let mut bad = Vec::new();
     for (name, soup, want, onto) in primitives().iter().filter(|p| names.iter().any(|n| p.0.contains(n))) {
         for seed in 1..=4 {
             let m = change(soup, seed, onto).mesh();
             let all: Vec<usize> = (0..m.count).collect();
             for t in [0, m.count / 2, m.count - 1] {
-                let (kind, tris) = explored(&m, t);
+                let (kind, tris) = explored_by(e, &m, t);
                 if (kind, &tris) != (*want, &all) {
                     bad.push(format!("{name}, seed {seed}, from {t}: {kind:?} on {} of {}", tris.len(), m.count));
                 }
@@ -322,6 +336,11 @@ fn exploring_takes_curves_split_flipped_and_shuffled() {
 /// from `every` facet, or from each face's first, middle and last (a walk takes tens of milliseconds: the tests
 /// that run with the rest sample).
 fn misread_faces(name: &str, s: &shapes::Swept, every: bool) -> Vec<String> {
+    misread_faces_by(&Classic, name, s, every)
+}
+
+/// [`misread_faces`], by explorer `e`.
+fn misread_faces_by(e: &dyn Explorer, name: &str, s: &shapes::Swept, every: bool) -> Vec<String> {
     let m = s.soup.mesh();
     let faces = s.faces();
     let mut seeds: Vec<usize> = faces.iter().flat_map(|f| [f[0], f[f.len() / 2], f[f.len() - 1]]).collect();
@@ -332,7 +351,7 @@ fn misread_faces(name: &str, s: &shapes::Swept, every: bool) -> Vec<String> {
     let mut bad = Vec::new();
     for t in seeds {
         let want = (s.kinds[s.face[t]], faces[s.face[t]].clone());
-        let got = explored(&m, t);
+        let got = explored_by(e, &m, t);
         if got != want {
             let on: Vec<usize> = (0..faces.len()).map(|f| got.1.iter().filter(|&&u| s.face[u] == f).count()).collect();
             bad.push(format!("{name}, from {t} (face {} {:?}): {:?} on {on:?} facets by face", s.face[t], want.0, got.0));

@@ -18,7 +18,7 @@ use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::{Progress, Watch};
 
 /// The events' names by code.
-pub const CODES: [&str; 24] = [
+pub const CODES: [&str; 26] = [
     "stage",
     "fill_begun",
     "region_added",
@@ -43,6 +43,8 @@ pub const CODES: [&str; 24] = [
     "surfaced",
     "explore_level",
     "explore_check",
+    "explore_checkpoint",
+    "explore_hypothesis",
 ];
 const KINDS: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
 const REFUSED: [&str; 6] = ["taken", "degenerate", "bend", "crease", "off", "soft"];
@@ -203,6 +205,13 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         }
         // b: the seed, sub: the kind picked, a: its facets, c: the facets grown over
         Event::ExploreEnded { seed, kind: k, facets, grown } => Rec(16, kind(*k), n32(*facets), n32(*seed), n32(*grown), 0, 0.0, 0.0),
+        // a: the size, b: the hypotheses open, c: the orphans
+        Event::ExploreCheckpoint { size, live, orphans } => Rec(24, 0, n32(*size), n32(*live), n32(*orphans), 0, 0.0, 0.0),
+        // sub: the kind + 256 x the change (steps::Change, in order), a: the hypothesis, b: its bin, c: the size, d: the
+        // one dominating it (none: NONE)
+        Event::ExploreHypothesis { id, kind: k, change, other, bin, size } => {
+            Rec(25, kind(*k) | ((*change as u16) << 8), n32(*id), n32(*bin), n32(*size), other.map_or(NONE, n32), 0.0, 0.0)
+        }
     }
 }
 

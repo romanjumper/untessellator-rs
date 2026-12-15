@@ -1,6 +1,15 @@
 # RFC 0001: Superposition tracking in exploring
 
 - Status: draft, second revision after two reviews (2026-12-14)
+- Implementation: started (2026-12-15), not in the painting's flow. `painting::Superposition` in
+  `crates/untessellator-core/src/painting/explore_superposition.rs`, an `Explorer` no `Exploring` picks yet. Its
+  checkpoints record their phases (`Event::Phase`, `SUPERPOSITION_PHASES`) and every hypothesis's changes
+  (`Event::ExploreCheckpoint`, `Event::ExploreHypothesis`). Tests: `tests/explore/superposition.rs` (what it reads),
+  `tests/explore/superposition_trace.rs` (the order of operations, from the events; the `steps` feature). A first
+  departure from section 4.4: a curved kind not born on an orphan piece alone is tried on the piece and its ring
+  (one strip of a curve's faceting is flat, so a piece of orphans alone never shows a curve). Section 4.9's idle end
+  counts the facets joined with no bin gaining (`WALK_IDLE` x `CHECK_EVERY`), not checkpoints: on a coarse curve every
+  facet or two is a level's end.
 - Scope: exploring (`explore_cloud`) keeps several candidate surfaces at once. Tolerances stay as today: the point
   tolerance (`mesh.exact()`) and the planes' tolerance. Learning a tolerance per kind is
   [RFC 0002](0002-tolerance-per-kind.md), which builds on this one.

@@ -23,6 +23,8 @@ use std::collections::{HashMap, HashSet};
 
 mod explore_classic;
 pub use explore_classic::Classic;
+mod explore_superposition;
+pub use explore_superposition::{PHASES as SUPERPOSITION_PHASES, Superposition};
 
 /// A painted region: its surface, the facets it holds (sorted), the tolerance (model units) it holds them within, and
 /// whether it is kept as it was taken (a plane the plane detection found: no pass fits it again).

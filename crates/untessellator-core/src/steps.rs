@@ -63,6 +63,31 @@ pub enum CloudChange {
     Dropped,
 }
 
+/// What became of a hypothesis while exploring kept several (painting::Superposition; RFC 0001).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Fitted on a piece of facets no hypothesis held, and holding every facet it was fitted on.
+    Born,
+    /// Its shape seen in its facets (its profile and its largest arc): it may win.
+    Proven,
+    /// Fitted again on its bin grown, the new surface holding every facet of it.
+    Refitted,
+    /// Fitted again, the new surface not taken (off a facet of its bin, or no longer proven): kept as it was.
+    RefitRefused,
+    /// Enough facets beside its bin failed it with none joining: at its border, no longer grown by its surface.
+    Starved,
+    /// A facet joined its bin again after it starved.
+    Fed,
+    /// A larger proven one (`other`) holds most of its home piece: ended.
+    Dominated,
+    /// Unproven, and fitted again its surface held its own bin no longer: ended.
+    Refuted,
+    /// Past the most kept at once, the least of them: ended.
+    Pruned,
+    /// The walk's result, on its piece holding the seed.
+    Won,
+}
+
 /// One decision of the painting. Facets and regions by their numbers in the whole mesh and in the game's fill.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -112,6 +137,12 @@ pub enum Event {
     ExploreVerdict { size: usize, alive: Option<Kind>, why: &'static str },
     /// Exploring ended: the kind picked, on `facets` facets of the `grown` the region grew to.
     ExploreEnded { seed: usize, kind: Kind, facets: usize, grown: usize },
+    /// Exploring with several hypotheses: a checkpoint begun with the region at `size` facets, `live` hypotheses and
+    /// `orphans` facets none holds.
+    ExploreCheckpoint { size: usize, live: usize, orphans: usize },
+    /// Exploring with several hypotheses: hypothesis `id` (numbered by birth) of `kind` changed (`change`; `other` the
+    /// one dominating it), its bin `bin` facets, the region `size`.
+    ExploreHypothesis { id: usize, kind: Kind, change: Change, other: Option<usize>, bin: usize, size: usize },
     /// A phase of a stage begun or ended (a pass's merges, its seeding, its scoring): finer than the stages, told to
     /// the recorder only.
     Phase { name: &'static str, begun: bool },
@@ -138,6 +169,8 @@ impl Event {
                 | Event::Merged { .. }
                 | Event::ExploreBegun { .. }
                 | Event::ExploreEnded { .. }
+                | Event::ExploreCheckpoint { .. }
+                | Event::ExploreHypothesis { .. }
                 | Event::Phase { .. }
                 // the timed ones: kept in an index with the clock read at their ends, so their spans are exact
                 | Event::Refit { .. }

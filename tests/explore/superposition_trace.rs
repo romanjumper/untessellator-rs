@@ -1,0 +1,290 @@
+//! The superposition walk's order of operations (RFC 0001), read from its recorded events (the `steps` feature):
+//! each hypothesis's life, the checkpoint's phases in order, the region's growth, the winner. Built only with the
+//! feature (`cargo test --features steps --test explore`).
+
+use super::*;
+use std::collections::HashMap;
+use untessellator::painting::{SUPERPOSITION_PHASES, Superposition};
+use untessellator::steps::{Change, Event, Steps, Window};
+use untessellator::watch::Progress;
+
+/// The events of exploring `m` from `seed` with the superposition walk, in order.
+fn trace(m: &Mesh, seed: usize) -> Vec<Event> {
+    let recorder = Steps::new(Window::ALL, 1 << 20, 1 << 24);
+    let (never, told) = (|| false, |_: Progress<'_>| {});
+    let watch = Watch::new(&never, &told).with_steps(&recorder);
+    Superposition.explore(seed, m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &watch);
+    drop(watch);
+    let recorded = recorder.into_recorded();
+    assert!(!recorded.truncated);
+    recorded.events.into_iter().map(|(_, e)| e).collect()
+}
+
+/// The meshes the order is checked on, each with its seeds: primitives, faces joined tangent and at creases.
+fn cases() -> Vec<(&'static str, Mesh, Vec<usize>)> {
+    use shapes::{Profile, cylinder, plane, torus};
+    let flat = plane(4.0, 3.0, 4, 3);
+    let swept = [
+        (
+            "a plane strip into a fillet",
+            Profile::start((0.0, 0.0)).line((6.0, 0.0), 3).arc((6.0, 5.0), 90.0, 6).tangent_line(10.0, 2).extrude(5.0, 2),
+        ),
+        ("two cones at a crease", Profile::start((5.0, 0.0)).line((6.0, 3.0), 3).line((8.0, 5.0), 3).revolve(&quarter())),
+        (
+            "a cup",
+            Profile::start((2.0, 0.0)).line((8.0, 0.0), 3).arc((8.0, 2.0), 90.0, 4).line((10.0, 8.0), 3).line((11.0, 10.0), 2).revolve(&quarter()),
+        ),
+    ];
+    let mut out: Vec<(&str, Mesh, Vec<usize>)> = vec![
+        ("a plane patch", flat.mesh(), vec![0, 11]),
+        ("two planes at a crease", flat.clone().and(&flat.map(|[x, y, _]| [0.0, y, x])).mesh(), vec![0, 47]),
+        ("a quarter cylinder", cylinder(5.0, 4.0, 3, 0.0, 90.0, 12).mesh(), vec![0, 36]),
+        ("a torus's outer quarter", torus(10.0, 2.0, -45.0, 45.0, 6, 0.0, 60.0, 12).mesh(), vec![0, 72]),
+    ];
+    for (name, s) in swept {
+        let seeds = s.faces().iter().map(|f| f[f.len() / 2]).collect();
+        out.push((name, s.soup.mesh(), seeds));
+    }
+    out
+}
+
+/// Every trace of every case and seed, named.
+fn traces() -> Vec<(String, Vec<Event>)> {
+    cases().into_iter().flat_map(|(name, m, seeds)| seeds.into_iter().map(move |t| (format!("{name}, from {t}"), trace(&m, t)))).collect()
+}
+
+/// The hypothesis events of a trace: (id, change, other, bin, size).
+fn changes(events: &[Event]) -> Vec<(usize, Change, Option<usize>, usize, usize)> {
+    events
+        .iter()
+        .filter_map(|e| match *e {
+            Event::ExploreHypothesis { id, change, other, bin, size, .. } => Some((id, change, other, bin, size)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ends(c: Change) -> bool {
+    matches!(c, Change::Dominated | Change::Refuted | Change::Pruned)
+}
+
+#[test]
+fn a_walk_begins_first_ends_last_and_wins_once_just_before_it_ends() {
+    for (name, events) in traces() {
+        let explore: Vec<&Event> = events.iter().filter(|e| matches!(e, Event::ExploreBegun { .. } | Event::ExploreEnded { .. })).collect();
+        assert!(matches!(events.first(), Some(Event::ExploreBegun { .. })), "{name}: begins with {:?}", events.first());
+        assert!(matches!(events.last(), Some(Event::ExploreEnded { .. })), "{name}: ends with {:?}", events.last());
+        assert_eq!(explore.len(), 2, "{name}: one walk");
+        let won: Vec<usize> =
+            events.iter().enumerate().filter(|(_, e)| matches!(e, Event::ExploreHypothesis { change: Change::Won, .. })).map(|(k, _)| k).collect();
+        assert!(won.len() <= 1, "{name}: won {} times", won.len());
+        if let Some(&k) = won.first() {
+            // after the last checkpoint and the last facet joined; only its last fit (ExploreFit) between it and the end
+            let last_checkpoint = events.iter().rposition(|e| matches!(e, Event::ExploreCheckpoint { .. }));
+            let last_join = events.iter().rposition(|e| matches!(e, Event::ExploreJoined { .. }));
+            assert!(last_checkpoint.is_none_or(|c| c < k) && last_join.is_none_or(|j| j < k), "{name}: won before the walk was done");
+            assert!(events[k + 1..events.len() - 1].iter().all(|e| matches!(e, Event::ExploreFit { .. })), "{name}: more after the win");
+            // the kind ended with is the winner's
+            let (Event::ExploreHypothesis { kind, .. }, Some(Event::ExploreEnded { kind: ended, .. })) = (&events[k], events.last()) else {
+                unreachable!()
+            };
+            assert_eq!(kind, ended, "{name}");
+        }
+    }
+}
+
+#[test]
+fn each_hypothesis_is_born_first_numbered_in_birth_order_and_nothing_follows_its_end() {
+    for (name, events) in traces() {
+        let mut born = 0;
+        let mut ended: HashMap<usize, Change> = HashMap::new();
+        let mut proven: HashMap<usize, usize> = HashMap::new();
+        for (id, change, other, bin, size) in changes(&events) {
+            assert!(bin <= size, "{name}: hypothesis {id}'s bin {bin} past the region {size}");
+            if change == Change::Born {
+                assert_eq!(id, born, "{name}: born out of order");
+                born += 1;
+                continue;
+            }
+            assert!(id < born, "{name}: hypothesis {id} {change:?} before it was born");
+            assert!(!ended.contains_key(&id), "{name}: hypothesis {id} {change:?} after it {:?}", ended[&id]);
+            if change == Change::Proven {
+                *proven.entry(id).or_insert(0) += 1;
+                assert_eq!(proven[&id], 1, "{name}: hypothesis {id} proven twice");
+            }
+            if change == Change::Dominated {
+                let by = other.expect("a domination names who dominates");
+                assert!(by < born && by != id && !ended.contains_key(&by), "{name}: {id} dominated by {by}, not open");
+                assert!(proven.contains_key(&by), "{name}: {id} dominated by {by}, not proven");
+            }
+            if ends(change) {
+                ended.insert(id, change);
+            }
+        }
+    }
+}
+
+/// The phase each change is made in (SUPERPOSITION_PHASES' index); None: any (a newborn's proof is in its birth's).
+fn made_in(c: Change) -> Option<usize> {
+    match c {
+        Change::Refitted | Change::RefitRefused | Change::Refuted => Some(0),
+        Change::Born => Some(1),
+        Change::Starved => Some(2),
+        Change::Dominated | Change::Pruned => Some(3),
+        Change::Proven | Change::Fed | Change::Won => None,
+    }
+}
+
+#[test]
+fn a_checkpoint_proves_and_refits_then_spawns_then_starves_then_prunes_then_grows() {
+    for (name, events) in traces() {
+        let mut checkpoints = 0;
+        // the phases begun since the last checkpoint, and the one open
+        let (mut seen, mut open): (Vec<usize>, Option<usize>) = (Vec::new(), None);
+        for e in &events {
+            match *e {
+                Event::ExploreCheckpoint { .. } => {
+                    assert!(seen.is_empty() || seen == [0, 1, 2, 3, 4], "{name}: checkpoint {checkpoints}'s phases {seen:?}");
+                    assert_eq!(open, None, "{name}: a checkpoint inside a phase");
+                    (seen, checkpoints) = (Vec::new(), checkpoints + 1);
+                }
+                Event::Phase { name: p, begun } => {
+                    let k = SUPERPOSITION_PHASES.iter().position(|&q| q == p).unwrap_or_else(|| panic!("{name}: phase {p}"));
+                    if begun {
+                        assert_eq!(open, None, "{name}: {p} begun inside another");
+                        assert_eq!(k, seen.len(), "{name}: {p} begun after {seen:?}");
+                        seen.push(k);
+                        open = Some(k);
+                    } else {
+                        assert_eq!(open, Some(k), "{name}: {p} ended, not begun");
+                        open = None;
+                    }
+                }
+                Event::ExploreHypothesis { change, id, .. } => {
+                    if let Some(k) = made_in(change) {
+                        assert_eq!(open, Some(k), "{name}: hypothesis {id} {change:?} in phase {open:?}");
+                    }
+                    if change == Change::Fed {
+                        // a facet joining a starved bin: by the walk or the guided growth, never in another phase
+                        assert!(open.is_none() || open == Some(4), "{name}: {id} fed in phase {open:?}");
+                    }
+                }
+                Event::ExploreJoined { .. } => {
+                    assert!(open.is_none() || open == Some(4), "{name}: a facet joined in phase {open:?}");
+                }
+                _ => {}
+            }
+        }
+        assert!(seen.is_empty() || seen == [0, 1, 2, 3, 4], "{name}: the last checkpoint's phases {seen:?}");
+        assert!(checkpoints > 0, "{name}: no checkpoint");
+    }
+}
+
+#[test]
+fn births_happen_only_at_checkpoints_and_the_live_count_matches_them() {
+    for (name, events) in traces() {
+        let (mut open, mut in_checkpoint) = (0usize, false);
+        for e in &events {
+            match *e {
+                Event::ExploreCheckpoint { live, .. } => {
+                    assert_eq!(live, open, "{name}: the checkpoint counts {live} open, the events {open}");
+                    assert!(open <= 4, "{name}: {open} open past the slot limit");
+                    in_checkpoint = true;
+                }
+                Event::ExploreHypothesis { change: Change::Born, .. } => {
+                    assert!(in_checkpoint, "{name}: a birth outside a checkpoint");
+                    open += 1;
+                }
+                Event::ExploreHypothesis { change, .. } if ends(change) => open -= 1,
+                // the checkpoint's guided growth, or the walk on: no birth until the next checkpoint
+                Event::ExploreJoined { .. } => in_checkpoint = false,
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn the_region_grows_one_facet_at_a_time_and_every_event_names_its_size() {
+    for (name, events) in traces() {
+        let mut size = 1;
+        for e in &events {
+            match *e {
+                Event::ExploreJoined { size: s, .. } => {
+                    assert_eq!(s, size + 1, "{name}: joined at {s} after {size}");
+                    size = s;
+                }
+                Event::ExploreHypothesis { size: s, .. } | Event::ExploreCheckpoint { size: s, .. } => {
+                    assert_eq!(s, size, "{name}: {e:?} at a region of {size}");
+                }
+                Event::ExploreEnded { grown, .. } => assert_eq!(grown, size, "{name}"),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn the_same_walk_twice_records_the_same_decisions() {
+    // the timed events aside (their seconds differ): the joins, checkpoints and hypotheses
+    let decisions = |events: Vec<Event>| -> Vec<Event> {
+        events
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Event::ExploreJoined { .. } | Event::ExploreCheckpoint { .. } | Event::ExploreHypothesis { .. } | Event::ExploreEnded { .. }
+                )
+            })
+            .collect()
+    };
+    for (name, m, seeds) in cases() {
+        for t in seeds {
+            assert_eq!(decisions(trace(&m, t)), decisions(trace(&m, t)), "{name}, from {t}");
+        }
+    }
+}
+
+#[test]
+fn a_plane_strip_into_a_fillet_holds_the_plane_and_the_fillet_apart() {
+    use shapes::Profile;
+    let s = Profile::start((0.0, 0.0)).line((1.0, 0.0), 1).arc((1.0, 5.0), 90.0, 6).tangent_line(10.0, 2).extrude(5.0, 2);
+    let m = s.soup.mesh();
+    let faces = s.faces();
+    // from the fillet's middle: a cylinder born and winning; a plane, if born, never winning
+    let events = trace(&m, faces[1][faces[1].len() / 2]);
+    let c = changes(&events);
+    let kinds: HashMap<usize, Kind> = events
+        .iter()
+        .filter_map(|e| match *e {
+            Event::ExploreHypothesis { id, kind, change: Change::Born, .. } => Some((id, kind)),
+            _ => None,
+        })
+        .collect();
+    let won = c.iter().find(|h| h.1 == Change::Won).map(|h| h.0);
+    assert_eq!(won.map(|w| kinds[&w]), Some(Kind::Cylinder), "{c:?}");
+    // from the strip: the plane born first, the cylinder after it, the plane winning on the strip
+    let events = trace(&m, faces[0][0]);
+    let born: Vec<Kind> = events
+        .iter()
+        .filter_map(|e| match *e {
+            Event::ExploreHypothesis { kind, change: Change::Born, .. } => Some(kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(born.first(), Some(&Kind::Plane), "{born:?}");
+    assert!(born.contains(&Kind::Cylinder), "{born:?}");
+    assert!(matches!(events.last(), Some(Event::ExploreEnded { kind: Kind::Plane, .. })), "{:?}", events.last());
+}
+
+/// The changes the cases above make, so the order tests see them (Pruned, Refuted, RefitRefused and Fed are made by
+/// none of them yet).
+#[test]
+fn the_cases_exercise_births_proofs_refits_starving_domination_and_wins() {
+    let mut seen: Vec<Change> = traces().iter().flat_map(|(_, e)| changes(e)).map(|c| c.1).collect();
+    seen.sort_by_key(|c| *c as u8);
+    seen.dedup();
+    for c in [Change::Born, Change::Proven, Change::Refitted, Change::Starved, Change::Dominated, Change::Won] {
+        assert!(seen.contains(&c), "no {c:?} in {seen:?}");
+    }
+}
