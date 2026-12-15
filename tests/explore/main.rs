@@ -6,6 +6,7 @@ mod shapes;
 mod superposition;
 #[cfg(feature = "steps")]
 mod superposition_trace;
+mod uncertainty;
 
 use untessellator::geom::*;
 use untessellator::measurements::FaceTol;

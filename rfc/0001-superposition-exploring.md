@@ -190,7 +190,9 @@ explore(seed):
 
 ### 4.6 Refit and guided growth
 
-- **Refit:** when a bin reaches `REFIT_GROWTH` × `fitted_at`, its own kind is fitted again: on its facets up to
+- **Refit:** (as implemented, [RFC 0003](0003-fit-uncertainty.md) 4.2, in place of `REFIT_GROWTH`) at once, when a
+  facet joins the bin `min(REFIT_SHARE, 1 − U)` × its deviation limit or farther off it (at U = 1, every facet), its
+  own kind is fitted again: on its facets up to
   `FIT_ON_FACETS`, on a cloud built for the fit past that (4.11). The refit is taken only if every facet of the bin
   holds it, and, for a proven hypothesis, it is still proven. Then:
   - unproven hypotheses are proof-checked (4.5);
@@ -399,7 +401,7 @@ Existing ones keep their values. New ones are starting values, all to be measure
 | `SPAWN_MIN` | new | `CURVED_SEED` | facets | an orphan piece that starts a spawn | 4.4 |
 | `FIT_ON_FACETS` | new | 64 | facets | the most facets fitted directly; more, on a cloud | 4.4, 4.6, 4.11 |
 | `PROVE_GROWTH` | new | 1.5 | ratio | bin growth that asks another proof check | 4.5 |
-| `REFIT_GROWTH` | new | 2 | ratio | bin growth that asks a refit | 4.6 |
+| `REFIT_GROWTH` | replaced | — | — | by RFC 0003's refit as a facet asks (`REFIT_SHARE`) | 4.6 |
 | `UNPROVEN_REACH` | new | 3 | ratio | an unproven hypothesis's guided growth, × `born_with` (above `PROVE_GROWTH`²) | 4.6 |
 | `STARVE_MISSES` | new | `EXPLORE_FIT_EVERY` | facets | misses with no gain that starve a hypothesis | 4.7 |
 | `DOMINATED` | new | 0.9 | share of area | of a home piece held by a larger proven one | 4.8 |

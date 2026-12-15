@@ -160,7 +160,10 @@ pub enum Event {
     /// Exploring with several hypotheses: hypothesis `id` as it is now (after each change, and at each checkpoint
     /// while open): its surface, whether it is proven, starved or ended, its bin's facets in the order they joined it,
     /// the facets beside its bin that failed it since it last gained one (`misses`), those its guided growth joined
-    /// while unproven (`guided`), and the region's size when it was born (`born_with`) and last fitted (`fitted_at`).
+    /// while unproven (`guided`), and the region's size when it was born (`born_with`) and last fitted (`fitted_at`);
+    /// its last fit's uncertainty (RFC 0003: `uncertainty` from 1 to 0, of `n_eff` effective places of `places`) and
+    /// `deviation` (the farthest corner of the facets it was fitted on), the deviation limit a facet joining it is
+    /// held to (`limit`, model units), and whether one joined far enough off it to ask it fitted again (`due`).
     /// Fine-grained: in a full recording only.
     ExploreBin {
         id: usize,
@@ -173,11 +176,18 @@ pub enum Event {
         guided: usize,
         born_with: usize,
         fitted_at: usize,
+        uncertainty: f64,
+        n_eff: f64,
+        places: usize,
+        deviation: f64,
+        limit: f64,
+        due: bool,
     },
     /// Exploring with several hypotheses: facet `facet` of the region tested against hypothesis `id` (as it joined,
     /// or as the hypothesis was fitted again and the facet left its bin) and not in its bin, and why. Fine-grained:
-    /// in a full recording only.
-    ExploreMissed { facet: usize, id: usize, why: Missed },
+    /// in a full recording only. `limit`: the hypothesis's deviation limit it was held to, in tolerances of the kind
+    /// (RFC 0003).
+    ExploreMissed { facet: usize, id: usize, why: Missed, limit: f64 },
     /// A phase of a stage begun or ended (a pass's merges, its seeding, its scoring): finer than the stages, told to
     /// the recorder only.
     Phase { name: &'static str, begun: bool },

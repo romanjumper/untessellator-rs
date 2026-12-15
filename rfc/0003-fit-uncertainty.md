@@ -1,0 +1,302 @@
+# RFC 0003: The fit's uncertainty, from its points' number and spread along the curvature
+
+- Status: implemented (2026-12-15), steps 1 to 3 of section 9, with the candidates of section 7 (7.4: `reach` an
+  argument of `fit_region_why`). `fit_ng::{Uncertainty, uncertainty_of, HALVING}`; the walk's `DEV_TRUST`,
+  `DEV_FIXED`, `REFIT_SHARE`, `Walk::dev_limit`, `Walk::test` and `refit`. A fit made on a cloud takes its
+  uncertainty on every facet given, not only those fitted on. Tests: `tests/explore/uncertainty.rs` (section 8's),
+  the trace tests of `ExploreMissed`'s limit and of refits as facets ask. A first version widened the holds limit
+  (SHORT_REACH × (1 + U)) for every holds test and refitted on stretching or U halving: 33 and 26 misreads where the
+  walk had 30 and 25 (later births off, on); replaced by section 4's.
+- Depends on: nothing. Its user is the superposition walk ([RFC 0001](0001-superposition-exploring.md)): the holds
+  check's limit (4.2) and when to refit (4.5).
+- Touches: `fit_ng.rs` (`Fit`, a new `Uncertainty` and `uncertainty_of`), `painting/explore_superposition.rs`
+  (`holds`, refit scheduling), `steps.rs` (`ExploreBin`, `ExploreMissed`), the debugger (`web/wasm/src/debug.rs`,
+  `web/debugger.js`), `tests/fits.rs`, `tests/explore/`.
+
+## 1. Motivation
+
+A fit reports which surface and how far its points lie from it (`Fit::residual`). It doesn't report **how well its
+points determine it**. That depends on how many points there are and how they are spread, and the residual shows
+neither:
+
+- A cylinder fitted on the few facets a walk starts with has its vertices at only 3 or 4 places round its axis.
+  Any 3 points lie on some circle, so the radius and axis it gives are a guess that its own points can't check.
+  Its residual is still near 0.
+- The same cylinder on 15 places spread evenly round its axis is pinned down. Its residual is near 0 as well.
+
+The walk treats both alike. A facet's corners must lie within the same `SHORT_REACH` × the kind's tolerance of
+either surface. On the guess, that limit is too tight: facets of the true surface lie off the guess beyond it and
+are left out of the bin (the trace's `Missed::Corner`). Refits are scheduled by how many times the bin has grown
+(`REFIT_GROWTH`, `PROVE_GROWTH`), not by whether the new facets tell the fit anything it didn't know.
+
+## 2. Idea
+
+Each fit reports an **uncertainty U**, from 1 (its points barely fix it) to 0 (fixed beyond doubt). U comes from
+the **effective count of places its points take along the surface's curvature**: round the axis for a cylinder or
+a cone, round the tube for a torus.
+
+- **Number:** each place past those that fix the profile circle whatever it is (3) checks the fit, and U falls with
+  each check.
+- **Spread:** places bunched together are worth fewer than the same number spread evenly, so an uneven spread
+  raises U.
+
+The walk then holds a facet joining a hypothesis to a limit from the hypothesis's own deviation, the wider the
+larger U, and refits it as soon as a facet joins far enough off it, the sooner the larger U.
+
+The shape the formula aims for (estimates, not targets to tune to):
+
+| places along the curvature | U |
+|---|---|
+| 3 or 4 (a walk's start), or unevenly spread | 1.0 |
+| 5, evenly spread | 0.5 |
+| 7 or more, evenly spread | 0.2–0.3 |
+| above 15 | near 0 |
+
+## 3. The formula
+
+### 3.1 The places along the curvature
+
+Each kind has its **curvature coordinate**, an angle:
+
+| kind | coordinate | its points fixed by (k) | merged within |
+|---|---|---|---|
+| cylinder | angle round the axis | 3 (a circle) | arc length ≤ reach (the angle × the radius) |
+| cone | angle round the axis | 3 (a circle) | arc length ≤ reach (× the radius at the vertex's height) |
+| torus | angle round the axis, and angle round the tube: two counts | 3 each | arc length ≤ reach (× the major radius at the vertex, × the minor) |
+| sphere | angle along the patch's longest direction through the centre | 3 | arc length ≤ reach (× the radius) |
+| plane | position across its thinner in-plane direction | 2 (a line's tilt) | distance ≤ reach |
+
+1. Take each distinct vertex of the facets fitted on to its coordinate.
+2. Sort the coordinates and merge those closer than the merge length into one **place**, at their mean. Vertices
+   along one ruling of a cylinder are one place; vertices closer than the tolerance add nothing new.
+   The merge length is the larger of `reach` and `PLACE_SHARE` (0.5) × the faceting's step along the coordinate
+   (the median facet's span along it): a sphere's (or a torus's) rows of vertices do not line up exactly with the
+   direction measured along, and vertices the faceting tells no step between are one place, not one each (without
+   it a dozen facets of a sphere, 2 rows by 3, counted 12 places and U = 0.11 instead of 4 places and U = 1).
+   `reach` is the limit the walk holds the kind to at U = 0 (`SHORT_REACH` × the kind's tolerance), given by the
+   caller (4.1).
+
+A patch round the whole circle (no gap wider than the rest at the ends) is taken as circular: its gaps wrap round,
+and it has no ends.
+
+### 3.2 The effective count
+
+Each place gets a **cell**: the half gaps on either side of it. A place at an end takes its one neighbour's gap for
+its missing side, so evenly spread places get equal cells. The effective count is the Kish count of the cells:
+
+```
+n_eff = (Σ cell)² / Σ cell²
+```
+
+- **n places evenly spread:** every cell is equal, so n_eff = n.
+- **Bunched places:** small cells beside large ones, so n_eff < n. For example, 5 places at 0, 1, 2, 3, 6 have
+  cells 1, 1, 1, 2, 3, so n_eff = 64 / 16 = 4.
+- **4 places bunched, one far away:** 0, 0.1, 0.2, 0.3, 4 give n_eff ≈ 2.
+
+n_eff doesn't depend on the scale of the coordinate, so angles serve directly. It changes smoothly as a place is
+added or moves, so there are no steps.
+
+### 3.3 The uncertainty
+
+```
+U = 1 / max(1, n_eff − k)
+```
+
+Here `n_eff − k` is the number of **checks**: the places past those that fix the curve whatever it is. U is the
+inverse of the checks, capped at 1:
+
+| n_eff | 3 | 4 | 5 | 6 | 7 | 10 | 15 | 30 |
+|---|---|---|---|---|---|---|---|---|
+| U | 1 | 1 | 0.5 | 0.33 | 0.25 | 0.14 | 0.08 | 0.04 |
+
+- **A torus:** the larger of its two U, from round the axis and round the tube. A fillet's patch can go far round
+  the axis while it crosses its tube on few places, and the tube is what is in doubt.
+- **A plane:** its own count, with k = 2. A plane's tolerance is set apart (plane detection), so U widens it only
+  for patches thin across.
+
+No numbers are hard-coded. U follows from k (a property of the curve), the formula, and `reach` (the caller's
+tolerance). If the halving should come faster or slower, the formula has a single place to change: `HALVING`, in
+the generalized form `U = min(1, HALVING / (n_eff − k))`, taken as 1 for n_eff ≤ k. `HALVING` is 1 above.
+
+### 3.4 What the fit carries
+
+```rust
+pub struct Fit {
+    // ...as today, plus:
+    pub uncertainty: Uncertainty,
+}
+
+/// How well a fit's points fix its surface along its curvature (RFC 0003).
+pub struct Uncertainty {
+    /// From 1 (the points barely fix it) to 0: 1 / max(1, n_eff − k), the larger of a torus's two.
+    pub u: f64,
+    /// The effective count of places along the curvature (a torus's: the one giving u).
+    pub n_eff: f64,
+    /// The places before the Kish count: how many distinct positions the points take.
+    pub places: usize,
+}
+
+/// The uncertainty of `surface` on the facets `tris`: computed by the fit on its own facets, and by the walk on a
+/// bin it has grown since.
+pub fn uncertainty_of(surface: &Surface, tris: &[usize], mesh: &Mesh, reach: f64, watch: &Watch) -> Uncertainty;
+```
+
+`fit_region_why` takes `reach` from its caller (7.4) and fills `uncertainty` for the surface it returns, once,
+whichever start found it.
+
+**Cost:** one pass over the distinct vertices (an angle each), a sort and one pass over the places:
+O(n log n), where the fit itself refines several starts with up to 100 LM steps each. Every loop is counted to the
+watch, nothing panics, and it builds for WebAssembly.
+
+## 4. How the walk uses it
+
+### 4.1 The deviation limit (the fit holds check)
+
+A facet tested against a hypothesis (as it joins, in guided growth, and as the bin is rebuilt after a refit) is held
+to the hypothesis's **deviation limit**:
+
+```
+limit = max(SHORT_REACH × tol, max(DEV_FIXED, DEV_TRUST^U) × max(dev, tol))
+```
+
+`dev` is the hypothesis's deviation: the farthest corner of the facets its fit was made on from its surface. It is
+at least the kind's tolerance, since an exact tessellation's corners lie on the surface to its rounding. With
+`DEV_TRUST` = 100 and `DEV_FIXED` = 1.5:
+
+| U | limit |
+|---|---|
+| 1 (points barely fix it) | dev × 100 |
+| 0.5 | dev × 10 |
+| 0.1 or less | dev × 1.5 |
+
+Never under today's `SHORT_REACH` × tol. Both the corner test and `lies_along`'s `tol` take the limit. The other
+holds tests stay at `SHORT_REACH` × tol: the fit's own facets (a fit is taken only if every facet it was fitted on
+holds it), the duplicate test of births and domination. `Missed` keeps its number in the kind's tolerances, and
+`ExploreMissed` adds the limit in the same units.
+
+### 4.2 Refit necessity
+
+A facet joining a bin `min(REFIT_SHARE, 1 − U)` × the limit or farther off the surface has the hypothesis fitted
+again at once, after the join (in guided growth, before its growth goes on, from its bin's start). `REFIT_SHARE`
+= 0.5:
+
+| U | refit when a facet joins |
+|---|---|
+| 1 | any (every facet) |
+| 0.5 or less | at half the limit or more |
+
+This replaces `REFIT_GROWTH`. The refit's surface, U and deviation set the new limit, and the region is tested
+against it again (`rebin`): facets held only by the old limit leave the bin, each traced with why
+(`ExploreMissed`). A refit refused keeps the hypothesis as it was, until the next facet asks again.
+
+### 4.3 What stays
+
+Proof (`profile_seen`, `arcs_seen`), births, domination and the winner don't change in this RFC. U could later
+stand in for the proof's counts (7.5), but that would be a separate change.
+
+### 4.4 Measured (2026-12-15)
+
+The ignored whole-set tests (`superposition.rs`), misreads and CPU (user) seconds:
+
+| later births | split, flipped or noisy curves | joined faces from every seed | CPU |
+|---|---|---|---|
+| off, before | 30 | 141 | 5.15 |
+| off, with 4.1 and 4.2 | 21 | 141 | 6.29 |
+| on, before | 25 | 1 | 17.91 |
+| on, with 4.1 and 4.2 | 17 | 1 | 19.59 |
+
+With later births on: two sphere bands and three torus walks read whole now; two torus walks read worse (a plane
+on 1 or 2 facets where a torus on 91 or 123 of 144 was).
+
+## 5. Observability
+
+- `ExploreBin` carries U, n_eff and the places of the hypothesis's last fit, its deviation, its deviation limit,
+  and whether a refit is due.
+- `ExploreMissed` carries the limit the facet was held to.
+- `ExploreFit`'s `far` is the fit's deviation in tolerances.
+- The superposition window gets a U column. The hypothesis's stats show its places, n_eff, deviation, limit and the
+  share of it a joining facet asks a refit at.
+
+## 6. Alternatives considered
+
+- **Covariance from the fit's Jacobian.** LM's derivatives at the solution give the parameters' covariance and,
+  from it, the spread of the surface at any point. It is principled, and it grows away from the support. But it
+  needs a noise level: CAD vertices lie on the surface to their rounding, so any small fit reads as certain unless
+  a tolerance is taken as the noise, and the result is hard to read as one number. U is what the walk needs to set
+  one limit. The covariance could later shape the limit by distance from the support (7.6).
+- **Counts alone** (the proof's `PROFILE_POINTS`): blind to the spread. 5 places bunched would count the same as
+  5 spread.
+- **The largest gap alone** (n_eff = 1 + span / largest gap): it ignores every gap but one. It jumps as places are
+  added, where Kish's count changes smoothly.
+
+## 7. Open issues, each with a candidate solution
+
+### 7.1 The span of the arc
+
+U ignores how wide an arc the places span: 7 places over 10° count as 7 places over 90°. On a tessellation, places
+along the curvature are spaced by its faceting's step, so their count already measures the span in steps. A part
+faceted finely over a narrow arc (a small fillet in many steps) is the exception. *Candidate:* leave the span out
+until the trace shows a case where it matters.
+
+### 7.2 Where the doubt lies
+
+U is one number for the whole fit, so the limit is the same next to the support and far from it. A guess is surer
+next to its points. *Candidate:* uniform first, as it is today. If 7.6's covariance is added later, scale the
+widening by distance.
+
+### 7.3 The sphere's direction and the plane's
+
+A sphere patch has no one curvature direction. *Candidate:* its longest direction through the centre, the
+direction a strip runs along. A plane's doubt is its tilt across a thin patch. *Candidate:* its thinner in-plane
+direction, with k = 2. Both are checked by the tests below before they are used.
+
+### 7.4 Who gives `reach`
+
+`fit_ng` doesn't know the walk's tolerances: a plane's comes from plane detection. *Candidate:* `fit_region_why`
+gains a `reach` argument. Its existing callers pass `SHORT_REACH × mesh.exact()`; the walk passes its own per kind.
+
+### 7.5 The proof's counts
+
+`PROFILE_POINTS` (4 places on the profile) is a count without spread, and `arcs_seen` asks for the faceting's step
+twice. *Candidate:* later, a proof by `U ≤ PROOF_U`, run first beside today's checks to compare them on the
+whole-set tests.
+
+### 7.6 The covariance as a second step
+
+See 6. *Candidate:* only if 7.2 shows the uniform limit is wrong next to or far from the support.
+
+## 8. Tests
+
+| test | expected |
+|---|---|
+| a cylinder patch with 3, 4, 5, 7, 15 and 30 places evenly spread round its axis | U = 1, 1, 0.5, 0.25, 0.083, 0.037 (to 1e-9) |
+| 5 places at 0, 1, 2, 3, 6 steps | n_eff = 4, U = 1 |
+| 5 places evenly spread, then one moved toward its neighbour step by step | U rises steadily from 0.5, 1 once within half a step |
+| a sphere band 60° round in 6 columns, a strip 60° along the meridians in 6 rows, either turned | 7 places, U = 0.25 |
+| a sphere patch of 12 facets, 2 rows by 3 columns | 4 places, U = 1 |
+| a strip of facets one wide along a cylinder's axis (one or two places round it) | U = 1 |
+| the same places, each with 1 to 6 vertices along the ruling | the same U (merged per place) |
+| a full cylinder round its axis on 12 places | no ends: n_eff = 12 |
+| a torus patch far round its axis, 4 places across its tube | U from the tube's count |
+| a patch moved, turned or scaled | the same U |
+| the walk, step 1 (U computed, no user) | no output changed (`ci/equivalence.sh`) |
+| the walk, step 3 | the whole-set misreads (`superposition.rs`, the ignored tests) counted before and after |
+
+## 9. Plan
+
+1. `Uncertainty` and `uncertainty_of` in `fit_ng.rs`, filled for every fit, with section 8's formula tests. No user
+   yet, and no output changed.
+2. The trace and the debugger (section 5): U shown on real walks before anything depends on it.
+3. The deviation limit (4.1) and refit necessity (4.2) in the superposition walk, with its whole-set misreads and CPU
+   time compared before and after. Any trade-off goes to the user for approval.
+
+## 10. Constants (starting values)
+
+| name | value | unit | what |
+|---|---|---|---|
+| k | 3 (a circle), 2 (a plane) | places | those that fix the curve whatever it is: from geometry, not tuned |
+| `PLACE_SHARE` | 0.5 | of a step | vertices closer along the coordinate than this × the faceting's step are one place |
+| `HALVING` | 1 | checks | U = min(1, HALVING / (n_eff − k)), 1 for n_eff ≤ k |
+| `DEV_TRUST` | 100 | — | the deviation limit is the fit's deviation × DEV_TRUST^U |
+| `DEV_FIXED` | 1.5 | — | ... at least this × the deviation |
+| `REFIT_SHARE` | 0.5 | — | a facet joining past min(REFIT_SHARE, 1 − U) × the limit asks a refit |

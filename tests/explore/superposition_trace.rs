@@ -135,7 +135,8 @@ fn each_hypothesis_is_born_first_numbered_in_birth_order_and_nothing_follows_its
 /// The phase each change is made in (SUPERPOSITION_PHASES' index); None: any (a newborn's proof is in its birth's).
 fn made_in(c: Change) -> Option<usize> {
     match c {
-        Change::Refitted | Change::RefitRefused | Change::Refuted => Some(0),
+        // as a facet asks (RFC 0003): wherever facets join (the walk, guided growth), or proofs and refits
+        Change::Refitted | Change::RefitRefused | Change::Refuted => None,
         Change::Born | Change::Extended => Some(1),
         Change::Starved => Some(2),
         Change::Dominated | Change::Pruned => Some(3),
@@ -171,6 +172,9 @@ fn a_checkpoint_proves_and_refits_then_spawns_then_starves_then_prunes_then_grow
                 Event::ExploreHypothesis { change, id, .. } => {
                     if let Some(k) = made_in(change) {
                         assert_eq!(open, Some(k), "{name}: hypothesis {id} {change:?} in phase {open:?}");
+                    }
+                    if matches!(change, Change::Refitted | Change::RefitRefused | Change::Refuted) {
+                        assert!(matches!(open, None | Some(0) | Some(4)), "{name}: hypothesis {id} {change:?} in phase {open:?}");
                     }
                     if change == Change::Fed {
                         // a facet joining a starved bin: by the walk or the guided growth, never in another phase
@@ -412,13 +416,15 @@ fn a_facet_left_out_of_a_bin_is_told_why_with_how_far_past_the_test() {
                     Event::ExploreHypothesis { id, .. } => {
                         born.insert(id);
                     }
-                    Event::ExploreMissed { facet, id, why } => {
+                    Event::ExploreMissed { facet, id, why, limit } => {
                         assert!(reached.contains(&facet), "{name}, from {seed}: facet {facet} missed before the walk reached it");
                         assert!(born.contains(&id), "{name}, from {seed}: hypothesis {id} missed before it was born");
-                        // each test's number past its limit: a corner past SHORT_REACH (2.5) tolerances, an edge past
-                        // what it allows, a facing past its edges' lean
+                        // the hypothesis's deviation limit: never under SHORT_REACH (2.5) tolerances
+                        assert!(limit >= 2.5 && limit.is_finite(), "{name}, from {seed}: facet {facet} held to {limit} tolerances");
+                        // each test's number past its limit: a corner past the limit, an edge past what it allows, a
+                        // facing past its edges' lean
                         let past = match why {
-                            Missed::Corner(d) => d > 2.5,
+                            Missed::Corner(d) => d > limit,
                             Missed::Edge(d) => d > 1.0,
                             Missed::Facing(d) => d > 0.0,
                         };

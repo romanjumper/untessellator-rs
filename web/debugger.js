@@ -157,10 +157,10 @@ export async function start(ctx) {
       }
       case C.explore_bin: {
         const h = st.hyps.get(e.a) ?? { id: e.a, born: e.seq, snap: null, changes: [] };
-        const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = new Float64Array(12);
-        for (let i = 0; i < 12; i++) q[i] = dv.getFloat64(4 * (e.d + 2 * i), true);
+        const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = new Float64Array(17);
+        for (let i = 0; i < 17; i++) q[i] = dv.getFloat64(4 * (e.d + 2 * i), true);
         const kind = K[e.sub & 0xff], p = q.slice(0, 8);
-        st.hyps.set(e.a, { ...h, kind, snap: { seq: e.seq, facets: list(e.b, e.c), s: { kind, p, cos: Math.cos(p[6]), sin: Math.sin(p[6]) }, proven: !!(e.sub & 256), starved: !!(e.sub & 512), ended: !!(e.sub & 1024), misses: q[8], guided: q[9], bornWith: q[10], fittedAt: q[11] } });
+        st.hyps.set(e.a, { ...h, kind, snap: { seq: e.seq, facets: list(e.b, e.c), s: { kind, p, cos: Math.cos(p[6]), sin: Math.sin(p[6]) }, proven: !!(e.sub & 256), starved: !!(e.sub & 512), ended: !!(e.sub & 1024), misses: q[8], guided: q[9], bornWith: q[10], fittedAt: q[11], u: q[12], nEff: q[13], places: q[14], fitDev: q[15], limit: q[16], due: !!(e.sub & 2048) } });
         break;
       }
       // a facet not in a hypothesis's bin: counted by why, the farthest of each, the last kept
@@ -421,7 +421,7 @@ export async function start(ctx) {
   // in words; `s` the strings of the recording it comes from (the index's or the full one's)
   // why a facet is not in a hypothesis's bin (Event::ExploreMissed), with its number
   const missWords = (sub, x) => [
-    `a corner ${x.toFixed(2)} × its kind's tolerance off it (a bin holds up to 2.5)`,
+    `a corner ${x.toFixed(2)} × its kind's tolerance off it`,
     `an edge's midpoint ${x.toFixed(2)} × what that edge allows off it (a bin holds up to 1)`,
     `it faces ${x.toFixed(1)}° past what its edges allow, its centre off it too`,
   ][sub] ?? `why ${sub}`;
@@ -451,8 +451,8 @@ export async function start(ctx) {
       case C.phase: return `${e.sub ? 'Begins' : 'Ends'}: ${s[e.a]}.`;
       case C.explore_checkpoint: return `Checkpoint at ${e.a} facets: ${e.b} hypotheses open, ${e.c} facets in no bin.`;
       case C.explore_hypothesis: return `Hypothesis ${e.a}, a ${K[e.sub & 0xff]}: ${CHANGES[e.sub >> 8] ?? e.sub >> 8}${e.d !== NONE ? ` by hypothesis ${e.d}` : ''} (its bin ${e.b} of the region's ${e.c} facets).`;
-      case C.explore_missed: return `Facet ${e.b} not in hypothesis ${e.a}'s bin: ${missWords(e.sub, e.x)}.`;
-      case C.explore_bin: return `Hypothesis ${e.a} now: a ${K[e.sub & 0xff]} on ${e.c} facets${e.sub & 256 ? ', proven' : ''}${e.sub & 512 ? ', starved' : ''}${e.sub & 1024 ? ', ended' : ''}.`;
+      case C.explore_missed: return `Facet ${e.b} not in hypothesis ${e.a}'s bin: ${missWords(e.sub, e.x)}; its deviation limit ${e.y.toFixed(2)} × tolerance.`;
+      case C.explore_bin: return `Hypothesis ${e.a} now: a ${K[e.sub & 0xff]} on ${e.c} facets${e.sub & 256 ? ', proven' : ''}${e.sub & 512 ? ', starved' : ''}${e.sub & 1024 ? ', ended' : ''}${e.sub & 2048 ? ', a refit due' : ''}.`;
       case C.fitted: return `${fitWords(e, s)} (on ${e.a} facets; ${ms(e.y)}).`;
       case C.surfaced: return `Region ${e.a}: on a ${K[e.sub]} now, within ${numbersAt(e.b)[8].toPrecision(3)}.`;
       case C.tried: return `${e.sub ? '✓' : '✗'} ${s[e.c]}${e.a !== NONE ? `: region ${e.a}` : ''}${e.b !== NONE ? ` with region ${e.b}` : ''} (${Math.round(e.x)} ${s[e.c] === 'overfill' ? 'facets claimed' : 'facets'}): ${s[e.d]}; ${ms(e.y)}.`;
@@ -1138,6 +1138,7 @@ export async function start(ctx) {
       return `<b>${swatchOf(colorOf(h.id))}Hypothesis ${h.id}</b>, a ${h.kind}: ${stateOf(h)}<br>
         bin ${sn.facets.length} facets${region ? ` (${((100 * sn.facets.length) / region).toFixed(1)}% of the region's ${region})` : ''}<br>
         born at decision ${h.born.toLocaleString()} with the region at ${sn.bornWith} facets; last fitted at ${sn.fittedAt}<br>
+        uncertainty U ${sn.u.toFixed(3)} (its last fit's: ${sn.nEff.toFixed(2)} effective places of ${sn.places} along its curvature); its fit's deviation ${mm(sn.fitDev)}, a facet joining it held to ${mm(sn.limit)} (refitted at once from ${(Math.min(0.5, 1 - sn.u) * 100).toFixed(0)}% of it)${sn.due ? ', a refit due' : ''}<br>
         misses ${sn.misses} (facets beside its bin that failed it since it last gained), grown guided ${sn.guided}<br>
         ${missedWords(h)}<br>
         its bin's corners off it: worst ${d.worst.toExponential(3)}, RMS ${d.rms.toExponential(3)} (${(d.worst / diag).toExponential(2)} of the diagonal); its facets' centroids: worst ${d.centroid.toExponential(3)}<br>
@@ -1167,10 +1168,10 @@ export async function start(ctx) {
       for (const h of open) if (h.snap) for (const f of h.snap.facets) inBins.add(f);
       const region = st.explore?.facets.size ?? 0;
       $('spWhere').textContent = st.explore ? ` · ${open.length} open of ${all.length} · region ${region}, ${Math.max(0, region - inBins.size)} in no bin` : ' · no walk now';
-      const header = '<div class="sp-row sp-th" title="Max dev: the farthest corner of its bin off its surface; max centroid: the farthest facet centroid of its bin off it (model units)"><span></span><span>hypothesis</span><span>state</span><span>bin</span><span>max dev</span><span>max centroid</span><span>last change</span></div>';
+      const header = '<div class="sp-row sp-th" title="U: the uncertainty of its last fit (1: its points barely fix it, 0: fixed; its deviation limit is the deviation of its fit x 100^U); max dev: the farthest corner of its bin off its surface; max centroid: the farthest facet centroid of its bin off it (model units)"><span></span><span>hypothesis</span><span>state</span><span>bin</span><span>U</span><span>max dev</span><span>max centroid</span><span>last change</span></div>';
       $('spList').innerHTML = list.length ? header + list.map((h) => {
         const last = h.changes[h.changes.length - 1], d = h.snap ? devOf(h.snap) : null;
-        return `<div class="sp-row${h.id === picked ? ' on' : ''}${stateOf(h) === 'ended' ? ' ended' : ''}" data-id="${h.id}">${swatchOf(colorOf(h.id))}<span>#${h.id} ${h.kind}</span><span class="sp-state">${stateOf(h)}</span><span>${h.snap?.facets.length ?? last?.bin ?? 0}</span><span>${d ? mm(d.worst) : '–'}</span><span>${d ? mm(d.centroid) : '–'}</span><span class="small">${last ? CHANGES[last.change] ?? '' : ''}</span></div>`;
+        return `<div class="sp-row${h.id === picked ? ' on' : ''}${stateOf(h) === 'ended' ? ' ended' : ''}" data-id="${h.id}">${swatchOf(colorOf(h.id))}<span>#${h.id} ${h.kind}</span><span class="sp-state">${stateOf(h)}</span><span>${h.snap?.facets.length ?? last?.bin ?? 0}</span><span>${h.snap ? h.snap.u.toFixed(2) : '–'}</span><span>${d ? mm(d.worst) : '–'}</span><span>${d ? mm(d.centroid) : '–'}</span><span class="small">${last ? CHANGES[last.change] ?? '' : ''}</span></div>`;
       }).join('') : '<div class="small">No hypotheses now.</div>';
       for (const row of $('spList').querySelectorAll('.sp-row[data-id]')) row.onclick = () => { picked = +row.dataset.id === picked ? null : +row.dataset.id; refresh(true); };
       const h = picked === null ? null : st.hyps.get(picked);

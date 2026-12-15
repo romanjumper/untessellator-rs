@@ -214,28 +214,49 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         Event::ExploreHypothesis { id, kind: k, change, other, bin, size } => {
             Rec(25, kind(*k) | ((*change as u16) << 8), n32(*id), n32(*bin), n32(*size), other.map_or(NONE, n32), 0.0, 0.0)
         }
-        // sub: the kind + 256 proven + 512 starved + 1024 ended, a: the hypothesis, b, c: its bin (lists), d: its
-        // numbers' offset in the lists (eight f64 as Surfaced's, then misses, guided, born_with, fitted_at as f64)
-        Event::ExploreBin { id, surface, proven, starved, ended, facets, misses, guided, born_with, fitted_at } => {
+        // sub: the kind + 256 proven + 512 starved + 1024 ended + 2048 a refit due, a: the hypothesis, b, c: its bin
+        // (lists), d: its numbers' offset in the lists (eight f64 as Surfaced's, then misses, guided, born_with,
+        // fitted_at, the uncertainty, n_eff, the places, the deviation and the deviation limit as f64)
+        Event::ExploreBin {
+            id,
+            surface,
+            proven,
+            starved,
+            ended,
+            facets,
+            misses,
+            guided,
+            born_with,
+            fitted_at,
+            uncertainty,
+            n_eff,
+            places,
+            deviation,
+            limit,
+            due,
+        } => {
             let (at, n) = list(facets);
             let p = n32(lists.len());
-            let counts = [*misses, *guided, *born_with, *fitted_at].map(|x| x as f64);
+            let counts =
+                [*misses as f64, *guided as f64, *born_with as f64, *fitted_at as f64, *uncertainty, *n_eff, *places as f64, *deviation, *limit];
             for x in numbers(surface).into_iter().chain(counts) {
                 let bits = x.to_bits();
                 lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
             }
-            let sub = kind(surface.kind()) | (u16::from(*proven) << 8) | (u16::from(*starved) << 9) | (u16::from(*ended) << 10);
+            let sub =
+                kind(surface.kind()) | (u16::from(*proven) << 8) | (u16::from(*starved) << 9) | (u16::from(*ended) << 10) | (u16::from(*due) << 11);
             Rec(26, sub, n32(*id), at, n, p, 0.0, 0.0)
         }
         // sub: why (0 a corner off, x in tolerances of the kind; 1 an edge's midpoint off, x in what the edge allows;
-        // 2 facing off, x degrees past what its edges allow), a: the hypothesis, b: the facet
-        Event::ExploreMissed { facet, id, why } => {
+        // 2 facing off, x degrees past what its edges allow), a: the hypothesis, b: the facet, y: the deviation limit
+        // it was held to (tolerances of the kind)
+        Event::ExploreMissed { facet, id, why, limit } => {
             let (sub, x) = match *why {
                 Missed::Corner(d) => (0, d),
                 Missed::Edge(d) => (1, d),
                 Missed::Facing(d) => (2, d),
             };
-            Rec(27, sub, n32(*id), n32(*facet), 0, 0, x as f32, 0.0)
+            Rec(27, sub, n32(*id), n32(*facet), 0, 0, x as f32, *limit as f32)
         }
     }
 }
