@@ -4,7 +4,9 @@
 //! alone, by the tests, while the RFC is worked on. Every decision is recorded (Event::ExploreCheckpoint,
 //! Event::ExploreHypothesis), so its order can be checked.
 
+use super::super::fit_ng::fit_region_why;
 use super::super::steps::Change;
+use super::proof_ng::{Shown, arcs_seen, enough_for, profile_seen, uncut};
 use super::*;
 
 /// The region is checked (proofs, refits, births, starving, domination) each time it reaches a multiple of this many

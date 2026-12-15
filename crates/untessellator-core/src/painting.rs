@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 mod explore_classic;
 pub use explore_classic::Classic;
 mod explore_superposition;
+mod proof_ng;
 pub use explore_superposition::{PHASES as SUPERPOSITION_PHASES, Superposition};
 
 /// A painted region: its surface, the facets it holds (sorted), the tolerance (model units) it holds them within, and
