@@ -69,7 +69,7 @@ export async function start(ctx) {
   // the work that decides nothing but takes time (facets tested, pieces found, scores measured), a row of its own
   const works = coarse.filter((e) => e.code === C.worked);
   const timed = new Set([C.tried, C.refit, C.explore_fit, C.explore_level, C.explore_check, C.fitted, C.worked]);
-  // the superposition walk's hypotheses' changes (born, proven, refitted, refit refused, ...: steps::Change), each a
+  // the NG walk's hypotheses' changes (born, proven, refitted, refit refused, ...: steps::Change), each a
   // mark at every zoom; refits the brightest
   const hypChanges = coarse.filter((e) => e.code === C.explore_hypothesis);
   const CHANGE_COL = ['#2f6fdb', '#1a7f37', '#00c853', '#ff6d00', '#9e9e9e', '#5b9be6', '#8e44ad', '#c0392b', '#7f8c8d', '#000000', '#16a085', '#d50000'];
@@ -156,7 +156,7 @@ export async function start(ctx) {
       }
       case C.cloud_set: st.clouds.set(e.a, new Set(list(e.b, e.c))); break;
       case C.explore_begun: st.explore = { seed: e.b, facets: new Set([e.b]), border: new Set() }; st.hyps = new Map(); return true;
-      // the superposition walk's hypotheses (each entry replaced, never changed: the snapshots share them)
+      // the NG walk's hypotheses (each entry replaced, never changed: the snapshots share them)
       case C.explore_hypothesis: {
         const h = st.hyps.get(e.a) ?? { id: e.a, born: e.seq, snap: null, changes: [] };
         st.hyps.set(e.a, { ...h, kind: K[e.sub & 0xff], changes: [...h.changes, { seq: e.seq, change: e.sub >> 8, other: e.d, bin: e.b, size: e.c }] });
@@ -1170,7 +1170,7 @@ export async function start(ctx) {
   $('dbgZoomAll').onclick = () => { v0 = 0; v1 = 1; drawTimeline(); };
   $('dbgByTime').onchange = () => { v0 = 0; v1 = 1; drawTimeline(); };
 
-  // ── the superposition window: the walk's hypotheses at the decision selected ───────
+  // ── the NG window: the walk's hypotheses at the decision selected ───────
   // one picked: its statistics, its bin drawn whole in its colour, the other bins and the mesh faded; none: every
   // open bin half shown. Opened by itself when the recording has hypotheses, or by the panel's button
   const sp = (() => {
@@ -1178,7 +1178,7 @@ export async function start(ctx) {
     const win = document.createElement('div');
     win.className = 'sp-win';
     win.hidden = true;
-    win.innerHTML = `<div class="sp-head"><b>Superposition</b><span id="spWhere" class="small"></span><label class="small"><input type="checkbox" id="spEnded"> ended</label><button id="spClose" title="Close">×</button></div><div id="spList" class="sp-list"></div><div id="spStats" class="sp-stats small"></div>`;
+    win.innerHTML = `<div class="sp-head"><b>NG walk</b><span id="spWhere" class="small"></span><label class="small"><input type="checkbox" id="spEnded"> ended</label><button id="spClose" title="Close">×</button></div><div id="spList" class="sp-list"></div><div id="spStats" class="sp-stats small"></div>`;
     ctx.stage.appendChild(win);
     const group = new THREE.Group();
     labRoot.add(group);
@@ -1299,7 +1299,7 @@ export async function start(ctx) {
   })();
   {
     const b = document.createElement('button');
-    b.id = 'dbgSp'; b.textContent = 'Superposition'; b.title = "The superposition walk's hypotheses at the decision selected, in a window of their own";
+    b.id = 'dbgSp'; b.textContent = 'NG walk'; b.title = "The NG walk's hypotheses at the decision selected, in a window of their own";
     b.onclick = () => sp.show(!sp.shown());
     $('labPanel').prepend(b);
   }

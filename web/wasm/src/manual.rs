@@ -1,6 +1,6 @@
 //! Experimental: manual painting. The page opens the input once (`manual_open`: the mesh read and its tolerances found
 //! as the flow's steps 1 and 2 find them), then each facet clicked is explored from (`manual_explore`: one walk of an
-//! explorer, painting::Classic or painting::Superposition, leaving the facets earlier walks took), its facets a region
+//! explorer, painting::Classic or painting::ExplorerNg, leaving the facets earlier walks took), its facets a region
 //! of their own. In the debug build (the `steps` feature) a walk may be recorded event by event, as the debugger's
 //! recording is (debug.rs): steps, step_lists and step_times.
 //!
@@ -10,7 +10,7 @@ use super::{esc, mesh_of, page_clock, state};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::measurements::FaceTol;
 use untessellator_core::mesh::Mesh;
-use untessellator_core::painting::{self, Classic, Explorer, Superposition};
+use untessellator_core::painting::{self, Classic, Explorer, ExplorerNg};
 use untessellator_core::surface::Surface;
 use untessellator_core::watch::Watch;
 use untessellator_core::{bends, pipeline};
@@ -84,7 +84,7 @@ fn open(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result<(Manual, Str
     Ok((Manual { face: settings.face_tol(), mesh, owner, regions: 0 }, said))
 }
 
-/// Explores from facet `seed` with explorer `which` (0: the classic walk, 1: the superposition walk), the facets
+/// Explores from facet `seed` with explorer `which` (0: the classic walk, 1: the NG walk), the facets
 /// earlier walks took left out; its facets (those no earlier region holds) a new region. `record` (the debug build
 /// only; 0: not): the walk recorded event by event (steps, step_lists, step_times; the info's fields as `steps`'s).
 /// 0 when explored (manual and info set: the region, the kind, the surface and its numbers `p`, the facets, the
@@ -108,8 +108,8 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
     if m.owner[t] != usize::MAX {
         return fail(format!("facet {t} is region {}'s already", m.owner[t]));
     }
-    let explorer: &dyn Explorer = if which == 1 { &Superposition } else { &Classic };
-    let name = if which == 1 { "superposition" } else { "classic" };
+    let explorer: &dyn Explorer = if which == 1 { &ExplorerNg } else { &Classic };
+    let name = if which == 1 { "ng" } else { "classic" };
     warm(explorer, t, m, record != 0);
     let t0 = page_clock();
     let (got, fields) = walk(explorer, t, m, record != 0);
@@ -236,11 +236,11 @@ mod tests {
         assert!(first > 0);
         // the same facet again: taken
         assert_eq!(manual_explore(0.0, 1, 0), 1);
-        // the superposition walk from the last facet, then everything let go
+        // the NG walk from the last facet, then everything let go
         let last = manual().as_ref().map_or(0, |m| m.mesh.count - 1);
         assert_eq!(manual_explore(last as f64, 1, 1), 0, "{}", String::from_utf8_lossy(&state().info));
         let info = String::from_utf8_lossy(&state().info).to_string();
-        assert!(info.contains("\"explorer\":\"superposition\""), "{info}");
+        assert!(info.contains("\"explorer\":\"ng\""), "{info}");
         manual_reset();
         assert_eq!(manual_explore(0.0, 0, 0), 0);
         assert_eq!(state().manual.len() / 4, first);

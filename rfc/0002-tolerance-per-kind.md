@@ -1,7 +1,7 @@
 # RFC 0002: Tolerance per kind, learned while exploring
 
 - Status: early draft. Its open issues (section 4) are to be resolved before the design is final.
-- Depends on: [RFC 0001](0001-superposition-exploring.md) (hypotheses, bins, births, the winner).
+- Depends on: [RFC 0001](0001-explorer-ng.md) (hypotheses, bins, births, the winner).
 - Touches: `painting.rs` (`calibrate`, `explore_cloud`, `Game::seed`, `Fill`, `Region`), `pipeline.rs` (step 2),
   `mesh.rs` (`on_rel`, `exact`), `tests/common/hints.rs` (the recorded tolerance), the baselines' `tol_rel` column
 

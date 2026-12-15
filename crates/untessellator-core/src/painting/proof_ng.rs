@@ -1,4 +1,4 @@
-//! The checks a fit must pass before the superposition walk takes it (painting::Superposition, RFC 0001): its own
+//! The checks a fit must pass before the NG walk takes it (painting::ExplorerNg, RFC 0001): its own
 //! copy of painting's (enough_data and its rules, profile_seen, arcs_seen, uncut), to be relaxed for it alone while
 //! the classic walk and the painting keep theirs.
 

@@ -7,9 +7,9 @@
   the trace tests of `ExploreMissed`'s limit and of refits as facets ask. A first version widened the holds limit
   (SHORT_REACH × (1 + U)) for every holds test and refitted on stretching or U halving: 33 and 26 misreads where the
   walk had 30 and 25 (later births off, on); replaced by section 4's.
-- Depends on: nothing. Its user is the superposition walk ([RFC 0001](0001-superposition-exploring.md)): the holds
+- Depends on: nothing. Its user is the NG walk ([RFC 0001](0001-explorer-ng.md)): the holds
   check's limit (4.2) and when to refit (4.5).
-- Touches: `fit_ng.rs` (`Fit`, a new `Uncertainty` and `uncertainty_of`), `painting/explore_superposition.rs`
+- Touches: `fit_ng.rs` (`Fit`, a new `Uncertainty` and `uncertainty_of`), `painting/explore_ng.rs`
   (`holds`, refit scheduling), `steps.rs` (`ExploreBin`, `ExploreMissed`), the debugger (`web/wasm/src/debug.rs`,
   `web/debugger.js`), `tests/fits.rs`, `tests/explore/`.
 
@@ -233,7 +233,7 @@ stand in for the proof's counts (7.5), but that would be a separate change.
 
 ### 4.5 Measured (2026-12-15)
 
-The ignored whole-set tests (`superposition.rs`), misreads and CPU (user) seconds:
+The ignored whole-set tests (`ng.rs`), misreads and CPU (user) seconds:
 
 | later births | split, flipped or noisy curves | joined faces from every seed | CPU |
 |---|---|---|---|
@@ -251,7 +251,7 @@ on 1 or 2 facets where a torus on 91 or 123 of 144 was).
   and whether a refit is due.
 - `ExploreMissed` carries the limit the facet was held to.
 - `ExploreFit`'s `far` is the fit's deviation in tolerances.
-- The superposition window gets a U column. The hypothesis's stats show its places, n_eff, deviation, limit and the
+- The NG window gets a U column. The hypothesis's stats show its places, n_eff, deviation, limit and the
   share of it a joining facet asks a refit at.
 
 ## 6. Alternatives considered
@@ -317,14 +317,14 @@ See 6. *Candidate:* only if 7.2 shows the uniform limit is wrong next to or far 
 | a torus patch far round its axis, 4 places across its tube | U from the tube's count |
 | a patch moved, turned or scaled | the same U |
 | the walk, step 1 (U computed, no user) | no output changed (`ci/equivalence.sh`) |
-| the walk, step 3 | the whole-set misreads (`superposition.rs`, the ignored tests) counted before and after |
+| the walk, step 3 | the whole-set misreads (`ng.rs`, the ignored tests) counted before and after |
 
 ## 9. Plan
 
 1. `Uncertainty` and `uncertainty_of` in `fit_ng.rs`, filled for every fit, with section 8's formula tests. No user
    yet, and no output changed.
 2. The trace and the debugger (section 5): U shown on real walks before anything depends on it.
-3. The deviation limit (4.1) and refit necessity (4.2) in the superposition walk, with its whole-set misreads and CPU
+3. The deviation limit (4.1) and refit necessity (4.2) in the NG walk, with its whole-set misreads and CPU
    time compared before and after. Any trade-off goes to the user for approval.
 
 ## 10. Constants (starting values)

@@ -41,7 +41,7 @@ pub enum Refused {
     Soft(f64),
 }
 
-/// Why a facet of the region explored is not in a hypothesis's bin (the superposition walk).
+/// Why a facet of the region explored is not in a hypothesis's bin (the NG walk).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Missed {
     /// A corner off the surface: the farthest, in tolerances of the hypothesis's kind (a bin holds up to SHORT_REACH).
@@ -52,7 +52,7 @@ pub enum Missed {
     Facing(f64),
 }
 
-/// How the superposition walk took a facet into its region.
+/// How the NG walk took a facet into its region.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Via {
     /// The frontier: the open neighbour nearest the seed.
@@ -63,7 +63,7 @@ pub enum Via {
     Crossed,
 }
 
-/// What let the superposition walk step from a facet to its neighbour (its soft barrier test).
+/// What let the NG walk step from a facet to its neighbour (its soft barrier test).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gate {
     /// A trusted hypothesis (its uncertainty under TRUSTED_U) holding the facet stepped from holds the neighbour.
@@ -118,7 +118,7 @@ pub enum CloudChange {
     Dropped,
 }
 
-/// What became of a hypothesis while exploring kept several (painting::Superposition; RFC 0001).
+/// What became of a hypothesis while exploring kept several (painting::ExplorerNg; RFC 0001).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     /// Fitted on a piece of facets no hypothesis held, and holding every facet it was fitted on.

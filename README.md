@@ -75,7 +75,7 @@ The painter, in `crates/untessellator-core/src/`:
 2. **The seeding** (`painting.rs`). From the largest facet down, each facet no region holds yet seeds a patch round
    it, explored along the curve its facets show. Exploring is behind a trait (`painting::Explorer`), picked by
    `Settings::explorer`, so a walk can be swapped or called alone; the classic walk is `painting/explore_classic.rs`
-   (`painting::Classic`); `painting::Superposition` (`painting/explore_superposition.rs`, RFC 0001) is in the
+   (`painting::Classic`); `painting::ExplorerNg` (`painting/explore_ng.rs`, RFC 0001) is in the
    works and not in the flow. Each kind is fitted to it and grown as it doubles, and the simplest kind that still holds all of it at the last size any did becomes
    a region, its tolerance a little past the farthest corner of that patch, up to 2.5 times the mesh's.
 3. **The passes.** The regions fill until none can go on; then each region overfills, its neighbours no larger than it

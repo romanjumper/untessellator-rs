@@ -1,12 +1,12 @@
-# RFC 0001: Superposition tracking in exploring
+# RFC 0001: Explorer NG: several hypotheses in exploring
 
 - Status: draft, second revision after two reviews (2026-12-14); the walk nearest the seed first, likeness its only
   soft barrier (2026-12-15, 4.3; a crease between alike facets not yet stopped at)
-- Implementation: started (2026-12-15), not in the painting's flow. `painting::Superposition` in
-  `crates/untessellator-core/src/painting/explore_superposition.rs`, an `Explorer` no `Exploring` picks yet. Its
-  checkpoints record their phases (`Event::Phase`, `SUPERPOSITION_PHASES`) and every hypothesis's changes
-  (`Event::ExploreCheckpoint`, `Event::ExploreHypothesis`). Tests: `tests/explore/superposition.rs` (what it reads),
-  `tests/explore/superposition_trace.rs` (the order of operations, from the events; the `steps` feature). A first
+- Implementation: started (2026-12-15), not in the painting's flow. `painting::ExplorerNg` in
+  `crates/untessellator-core/src/painting/explore_ng.rs`, an `Explorer` no `Exploring` picks yet. Its
+  checkpoints record their phases (`Event::Phase`, `EXPLORER_NG_PHASES`) and every hypothesis's changes
+  (`Event::ExploreCheckpoint`, `Event::ExploreHypothesis`). Tests: `tests/explore/ng.rs` (what it reads),
+  `tests/explore/ng_trace.rs` (the order of operations, from the events; the `steps` feature). A first
   departure from section 4.4: a curved kind not born on an orphan piece alone is tried on the piece and its ring
   (one strip of a curve's faceting is flat, so a piece of orphans alone never shows a curve). Section 4.9's idle end
   counts the facets joined with no bin gaining (`WALK_IDLE` x `CHECK_EVERY`), not checkpoints: on a coarse curve every
@@ -383,7 +383,7 @@ baselines before the next one starts.
    - the plane on fewer facets stays.
 4. **Bins and `holds` per facet**, one hypothesis: off facets become orphans rather than refuting it, and the end
    follows 4.9. An output change, measured.
-5. Superposition, one mechanism at a time:
+5. The NG walk, one mechanism at a time:
    - **5a.** Two slots (`MAX_HYPS` = 2): the last proven result and one challenger, no births from orphans.
    - **5b.** Births from orphans (4.4), `MAX_HYPS` = 4.
    - **5c.** Starving and domination (4.7, 4.8).

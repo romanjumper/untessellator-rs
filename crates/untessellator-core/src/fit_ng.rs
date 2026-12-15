@@ -1,5 +1,5 @@
-//! Primitive fitting of a set of facets (js/gaussMap.js): the superposition walk's own copy of fit.rs
-//! (painting::Superposition, RFC 0001), to be relaxed for it alone (fits on fewer facets, starts given) while the
+//! Primitive fitting of a set of facets (js/gaussMap.js): the NG walk's own copy of fit.rs
+//! (painting::ExplorerNg, RFC 0001), to be relaxed for it alone (fits on fewer facets, starts given) while the
 //! classic walk and the painting keep fit.rs. Kept in no cache: Mesh::fits holds fit.rs's fits, keyed by the facets
 //! alone.
 //!

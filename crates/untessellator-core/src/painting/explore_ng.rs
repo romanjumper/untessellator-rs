@@ -1,4 +1,4 @@
-//! Exploring with several hypotheses at once ([`Superposition`], an [`Explorer`]; rfc/0001-superposition-exploring.md):
+//! Exploring with several hypotheses at once ([`ExplorerNg`], an [`Explorer`]; rfc/0001-explorer-ng.md):
 //! the walk grows a region from a seed facet as the classic walk does, and keeps a few candidate surfaces, each with
 //! its bin of the region's facets that hold it. Not in the painting's flow yet (no [`Exploring`] picks it): called
 //! alone, by the tests, while the RFC is worked on. Every decision is recorded (Event::ExploreCheckpoint,
@@ -149,9 +149,9 @@ impl Hypothesis {
 /// largest piece, then the first born; fitted once more on that piece. None: a plane on fewer facets, as the classic
 /// walk's. No cloud returned: a region seeded with it builds its own.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Superposition;
+pub struct ExplorerNg;
 
-impl Explorer for Superposition {
+impl Explorer for ExplorerNg {
     fn explore(&self, seed: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plane_tol: f64, watch: &Watch) -> Explored {
         let mut walk = Walk::new(seed, mesh, owner, face_tol, plane_tol, watch);
         let (surface, facets) = walk.run();
@@ -163,7 +163,7 @@ impl Explorer for Superposition {
 /// bend between them (bits); the nearest first.
 type Near = std::cmp::Reverse<(u64, usize, usize, u64)>;
 
-/// The walk's state (see [`Superposition`]).
+/// The walk's state (see [`ExplorerNg`]).
 struct Walk<'a, 'w, 'b> {
     seed: usize,
     mesh: &'a Mesh,
@@ -1239,7 +1239,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         Surface::Plane { origin: self.mesh.centroids[t], normal: self.mesh.normals[t] }
     }
 
-    /// The winner (see [`Superposition`]): its surface, fitted once more on its seed piece, and that piece, sorted.
+    /// The winner (see [`ExplorerNg`]): its surface, fitted once more on its seed piece, and that piece, sorted.
     fn winner(&mut self) -> (Surface, Vec<usize>) {
         let t = self.seed;
         let t0 = self.watch.step_clock();

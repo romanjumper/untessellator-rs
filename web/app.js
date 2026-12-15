@@ -903,7 +903,7 @@ function showPlanes(owner, info, secs) {
 $('labClear').addEventListener('click', labClear);
 
 // Manual painting (experimental): the mesh opened once in a worker of its own (its tolerances found as the flow finds
-// them), then each facet clicked explored from (the walk chosen: Classic or Superposition), its facets a region of
+// them), then each facet clicked explored from (the walk chosen: Classic or ExplorerNg), its facets a region of
 // their own coloured as it is found; with Debug each walk is recorded and its events listed. Manual again, Clear or a
 // view above ends it
 const manual = { on: false, worker: null, owner: null, regions: [], busy: false, debug: false, geo: null, opened: null, view: 'group', faceGeo: null };

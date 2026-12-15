@@ -1,14 +1,14 @@
-//! The superposition walk's order of operations (RFC 0001), read from its recorded events (the `steps` feature):
+//! The NG walk's order of operations (RFC 0001), read from its recorded events (the `steps` feature):
 //! each hypothesis's life, the checkpoint's phases in order, the region's growth, the winner. Built only with the
 //! feature (`cargo test --features steps --test explore`).
 
 use super::*;
 use std::collections::{HashMap, HashSet};
-use untessellator::painting::{SUPERPOSITION_PHASES, Superposition};
+use untessellator::painting::{EXPLORER_NG_PHASES, ExplorerNg};
 use untessellator::steps::{Change, Event, Steps, Window};
 use untessellator::watch::Progress;
 
-/// The events of exploring `m` from `seed` with the superposition walk, in order.
+/// The events of exploring `m` from `seed` with the NG walk, in order.
 /// The walk's decisions from `seed`: its whole recording but the hypotheses' snapshots (Event::ExploreBin, states
 /// rather than decisions; checked by `each_hypothesis_is_snapshot_after_each_change_and_at_each_checkpoint`) and the
 /// facets missing a bin (Event::ExploreMissed, the why of a bin's test).
@@ -20,7 +20,7 @@ fn recording(m: &Mesh, seed: usize) -> Vec<Event> {
     let recorder = Steps::new(Window::ALL, 1 << 20, 1 << 24);
     let (never, told) = (|| false, |_: Progress<'_>| {});
     let watch = Watch::new(&never, &told).with_steps(&recorder);
-    Superposition.explore(seed, m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &watch);
+    ExplorerNg.explore(seed, m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &watch);
     drop(watch);
     let recorded = recorder.into_recorded();
     assert!(!recorded.truncated);
@@ -132,7 +132,7 @@ fn each_hypothesis_is_born_first_numbered_in_birth_order_and_nothing_follows_its
     }
 }
 
-/// The phase each change is made in (SUPERPOSITION_PHASES' index); None: any (a newborn's proof is in its birth's).
+/// The phase each change is made in (EXPLORER_NG_PHASES' index); None: any (a newborn's proof is in its birth's).
 fn made_in(c: Change) -> Option<usize> {
     match c {
         // as a facet asks (RFC 0003): wherever facets join (the walk, guided growth), or proofs and refits
@@ -158,7 +158,7 @@ fn a_checkpoint_proves_and_refits_then_spawns_then_starves_then_prunes_then_grow
                     (seen, checkpoints) = (Vec::new(), checkpoints + 1);
                 }
                 Event::Phase { name: p, begun } => {
-                    let k = SUPERPOSITION_PHASES.iter().position(|&q| q == p).unwrap_or_else(|| panic!("{name}: phase {p}"));
+                    let k = EXPLORER_NG_PHASES.iter().position(|&q| q == p).unwrap_or_else(|| panic!("{name}: phase {p}"));
                     if begun {
                         assert_eq!(open, None, "{name}: {p} begun inside another");
                         assert_eq!(k, seen.len(), "{name}: {p} begun after {seen:?}");
