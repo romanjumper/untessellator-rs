@@ -13,7 +13,6 @@ use super::*;
 /// facets, and at each level's end.
 const CHECK_EVERY: usize = 12;
 /// The walk's soft barrier: a step more than this times its average step so far (as the classic walk's).
-const STEP_JUMP: f64 = 1.2;
 /// The walk's other soft barrier: two facets side by side less alike than this (similarity::score).
 const ALIKE: f64 = 0.7;
 /// The most hypotheses kept at once (at most 8: one bit each in a facet's mask).
@@ -89,9 +88,10 @@ impl Hypothesis {
     }
 }
 
-/// EXPLORING WITH SEVERAL HYPOTHESES (RFC 0001). The walk as the classic one's: from the seed, the neighbour of the
-/// least step first, a step past STEP_JUMP times the average or a neighbour less alike than ALIKE a soft barrier, a
-/// level's end crossing the best of them; across no edge bending past BEND_MAX, onto facets no region has. Each facet
+/// EXPLORING WITH SEVERAL HYPOTHESES (RFC 0001). The walk keeps its perimeter (the region's open neighbours) and takes
+/// the one nearest the seed first (its centre's distance from the seed's), a neighbour less alike than ALIKE the facet
+/// beside it a soft barrier, a level's end crossing the one of them nearest the seed; across no edge bending past
+/// BEND_MAX, onto facets no region has. Each facet
 /// joined is tested against every hypothesis kept (holds: its corners within SHORT_REACH x its kind's tolerance, its
 /// edges along it) and goes into each bin it holds, or among the orphans. At each checkpoint (CHECK_EVERY facets, and
 /// each level's end), in this order: unproven hypotheses proof-checked as their bins grow (PROVE_GROWTH), each
@@ -133,7 +133,6 @@ struct Walk<'a, 'w, 'b> {
     tried: Vec<(usize, usize)>,
     frontier: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>>,
     soft: Vec<(usize, usize, f64)>,
-    steps: (f64, usize),
     /// The region's size when a bin last gained.
     gained_at: usize,
 }
@@ -155,7 +154,6 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             tried: Vec::new(),
             frontier: std::collections::BinaryHeap::new(),
             soft: Vec::new(),
-            steps: (0.0, 0),
             gained_at: 0,
         }
     }
@@ -170,15 +168,19 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         corner_dist(u, self.mesh, s) <= reach && lies_along(u, self.mesh, s, reach, self.face_tol)
     }
 
-    /// The step between `f` and its neighbour `u`: each one's centre off the other's plane, the larger.
-    fn step(&self, f: usize, u: usize) -> f64 {
+    /// How far facet `u`'s centre lies from the seed's: the walk takes its perimeter's nearest first.
+    fn seed_distance(&self, u: usize) -> f64 {
         let m = self.mesh;
-        let d = sub(m.centroids[u], m.centroids[f]);
-        dot(d, m.normals[f]).abs().max(dot(d, m.normals[u]).abs())
+        norm(sub(m.centroids[u], m.centroids[self.seed]))
     }
 
     fn alike(&self, f: usize, u: usize) -> bool {
         super::super::similarity::score(self.mesh, f, u) >= ALIKE
+    }
+
+    /// Whether the walk's way from `f` to its neighbour `u` is a soft barrier: a facet unlike `f`.
+    fn barrier(&self, f: usize, u: usize) -> bool {
+        !self.alike(f, u)
     }
 
     fn inside(&self, u: usize) -> bool {
@@ -210,7 +212,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 continue;
             }
             let angle = e.angle;
-            self.frontier.push(std::cmp::Reverse((self.step(g, u).to_bits(), u, g, angle.to_bits())));
+            self.frontier.push(std::cmp::Reverse((self.seed_distance(u).to_bits(), u, g, angle.to_bits())));
         }
     }
 
@@ -676,8 +678,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// Each live hypothesis grown by its surface, in birth order: every open neighbour of its bin that holds it joins
-    /// (an unproven one's growth capped at UNPROVEN_REACH x its bin at birth), until none does.
+    /// Each live hypothesis grown by its surface, in birth order: every open neighbour of its bin that holds it and is
+    /// no soft barrier (alike, its step within the average's jump) joins (an unproven one's growth capped at
+    /// UNPROVEN_REACH x its bin at birth), until none does. A barrier waits for the level's end, as the frontier's.
     fn guide(&mut self) {
         for i in 0..self.hyps.len() {
             if self.hyps[i].state != State::Live {
@@ -695,7 +698,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 for k in 0..self.mesh.adjacency[f].len() {
                     let e = &self.mesh.adjacency[f][k];
                     let (u, angle) = (e.neighbor, e.angle);
-                    if self.inside(u) || !self.open_edge(f, k) || !self.holds(u, &self.hyps[i].surface) {
+                    if self.inside(u) || !self.open_edge(f, k) || self.barrier(f, u) || !self.holds(u, &self.hyps[i].surface) {
                         continue;
                     }
                     if self.join(u, f, angle) && !self.hyps[i].proven {
@@ -760,10 +763,6 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         (far as f64) <= ORPHAN_SHARE * self.region.len() as f64
     }
 
-    fn average_step(&self) -> f64 {
-        (STEP_JUMP * self.steps.0 / self.steps.1.max(1) as f64).max(self.mesh.exact())
-    }
-
     /// The walk, then the winner.
     fn run(&mut self) -> (Surface, Vec<usize>) {
         let t = self.seed;
@@ -772,34 +771,25 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.region.push(t);
         self.orphans.push(t);
         self.offer(t);
-        // the seed's neighbour of the least step joins unchecked: its step the walk's first average
-        if let Some(std::cmp::Reverse((d, u, f, angle))) = self.frontier.pop()
-            && self.join(u, f, f64::from_bits(angle))
-        {
-            self.steps = (f64::from_bits(d), 1);
-        }
         let mut next = CHECK_EVERY;
         let mut charge = self.watch.charge("exploring's hypotheses");
         loop {
             let mut paused = false;
-            while let Some(std::cmp::Reverse((d, u, f, angle))) = self.frontier.pop() {
+            while let Some(std::cmp::Reverse((_, u, f, angle))) = self.frontier.pop() {
                 if self.watch.ticks(1) {
                     break;
                 }
                 if self.inside(u) {
                     continue;
                 }
-                let (d, angle) = (f64::from_bits(d), f64::from_bits(angle));
-                if (self.steps.1 > 0 && d > self.average_step()) || !self.alike(f, u) {
+                let angle = f64::from_bits(angle);
+                if self.barrier(f, u) {
                     self.soft.push((u, f, angle));
                     continue;
                 }
-                if self.join(u, f, angle) {
-                    self.steps = (self.steps.0 + d, self.steps.1 + 1);
-                    if self.region.len() >= next {
-                        paused = true;
-                        break;
-                    }
+                if self.join(u, f, angle) && self.region.len() >= next {
+                    paused = true;
+                    break;
                 }
             }
             if self.watch.stopped() {
@@ -818,7 +808,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             if paused || !self.frontier.is_empty() {
                 continue;
             }
-            // the level's end: the soft barrier of the least step crossed, unless too many orphans
+            // the level's end: the soft barrier nearest the seed crossed, unless too many orphans
             self.soft.retain(|b| !self.member.contains_key(&b.0));
             if self.soft.is_empty() || !self.may_cross() {
                 break;
@@ -826,14 +816,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             let best = self.watch.indices(self.soft.len()).min_by(|&a, &b| {
                 let (ua, fa, _) = self.soft[a];
                 let (ub, fb, _) = self.soft[b];
-                self.step(fa, ua).total_cmp(&self.step(fb, ub)).then(a.cmp(&b))
+                self.seed_distance(ua).total_cmp(&self.seed_distance(ub)).then(ua.cmp(&ub)).then(fa.cmp(&fb))
             });
             let Some(k) = best else { break };
             let (u, f, angle) = self.soft.swap_remove(k);
-            let d = self.step(f, u);
-            if self.join(u, f, angle) {
-                self.steps = (self.steps.0 + d, self.steps.1 + 1);
-            }
+            self.join(u, f, angle);
         }
         drop(charge);
         let (surface, facets) = if self.watch.stopped() { (self.own_plane(), vec![t]) } else { self.winner() };

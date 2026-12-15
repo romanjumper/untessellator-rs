@@ -3,7 +3,7 @@
 //! feature (`cargo test --features steps --test explore`).
 
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use untessellator::painting::{SUPERPOSITION_PHASES, Superposition};
 use untessellator::steps::{Change, Event, Steps, Window};
 use untessellator::watch::Progress;
@@ -338,5 +338,60 @@ fn each_hypothesis_is_snapshot_after_each_change_and_at_each_checkpoint() {
                 }
             }
         }
+    }
+}
+
+/// A flat rectangle: 6 x 6 unit cells inside, each halved, and round them one row of cells 3 wide (those beside the
+/// inner ones 1 x 3, the corners 3 x 3), halved too, listed first (so by index the walk would take them first). Alike
+/// facets inside, long ones round them unlike them, every step 0. The ring's facets and the inner ones.
+fn ringed_rectangle() -> (Mesh, Vec<usize>, Vec<usize>) {
+    let mut soup = shapes::Soup::default();
+    let at = [0.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 12.0];
+    let p = |i: usize, j: usize| [at[i], at[j], 0.0];
+    let inside = |i: usize, j: usize| (1..7).contains(&i) && (1..7).contains(&j);
+    let (mut ring, mut inner) = (Vec::new(), Vec::new());
+    for pass in [false, true] {
+        for (i, j) in (0..8).flat_map(|i| (0..8).map(move |j| (i, j))).filter(|&(i, j)| inside(i, j) == pass) {
+            (if pass { &mut inner } else { &mut ring }).extend([soup.count(), soup.count() + 1]);
+            soup.quad(p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1));
+        }
+    }
+    (soup.mesh(), ring, inner)
+}
+
+/// The facets in the order they joined the walk.
+fn joined_order(events: &[Event]) -> Vec<usize> {
+    events.iter().filter_map(|e| if let Event::ExploreJoined { facet, .. } = *e { Some(facet) } else { None }).collect()
+}
+
+#[test]
+fn the_walk_takes_alike_facets_first_and_crosses_to_unlike_ones_at_its_level_end() {
+    // the walk's order by its frontier: the least step first, then the least facet number; every step 0 here, so the
+    // ring (numbered first) would join first but for likeness holding it back as a soft barrier
+    use untessellator::similarity::score;
+    let (m, ring, inner) = ringed_rectangle();
+    assert_eq!(m.count, ring.len() + inner.len());
+    // the mesh as meant: the inner facets alike, the ring's unlike them (the walk's ALIKE is 0.7)
+    let in_ring: HashSet<usize> = ring.iter().copied().collect();
+    let (mut within, mut across) = (f64::INFINITY, 0f64);
+    for &f in &inner {
+        for e in &m.adjacency[f] {
+            let s = score(&m, f, e.neighbor);
+            if in_ring.contains(&e.neighbor) { across = across.max(s) } else { within = within.min(s) }
+        }
+    }
+    assert!(within >= 0.7 && across < 0.7, "alike within {within}, across {across}");
+    for (seed, first, then) in [(inner[0], &inner, &ring), (inner[inner.len() / 2], &inner, &ring), (inner[inner.len() - 1], &inner, &ring)] {
+        let events = recording(&m, seed);
+        let order = joined_order(&events);
+        let first_set: HashSet<usize> = first.iter().copied().collect();
+        // every facet alike the seed's joins before any unlike one: likeness, not the facets' order, leads the walk
+        let crossed = order.iter().position(|u| !first_set.contains(u)).unwrap_or(order.len());
+        assert_eq!(crossed, first.len() - 1, "from {seed}: {crossed} joined before the first unlike facet of {}", first.len() - 1);
+        // the barrier is soft: past it, the walk takes the unlike part whole, one plane holding all
+        let all: HashSet<usize> = order.iter().copied().chain([seed]).collect();
+        assert!(then.iter().all(|u| all.contains(u)), "from {seed}: the unlike part not crossed into");
+        let Some(Event::ExploreEnded { kind, facets, .. }) = events.last() else { panic!("from {seed}: no end") };
+        assert_eq!((*kind, *facets), (Kind::Plane, m.count), "from {seed}");
     }
 }

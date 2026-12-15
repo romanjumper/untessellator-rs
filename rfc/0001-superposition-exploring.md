@@ -1,6 +1,7 @@
 # RFC 0001: Superposition tracking in exploring
 
-- Status: draft, second revision after two reviews (2026-12-14)
+- Status: draft, second revision after two reviews (2026-12-14); the walk nearest the seed first, likeness its only
+  soft barrier (2026-12-15, 4.3; a crease between alike facets not yet stopped at)
 - Implementation: started (2026-12-15), not in the painting's flow. `painting::Superposition` in
   `crates/untessellator-core/src/painting/explore_superposition.rs`, an `Explorer` no `Exploring` picks yet. Its
   checkpoints record their phases (`Event::Phase`, `SUPERPOSITION_PHASES`) and every hypothesis's changes
@@ -66,7 +67,7 @@ as it is debugged, so the design rests on a test suite that grows with every fau
 | Term | Meaning | In the code |
 |---|---|---|
 | region | every facet the walk has joined, in join order | `Grown::facets` |
-| frontier, soft barrier | the walk's candidates, the least step first; a step too large, or facets too unlike, wait as soft barriers until the level's end | `explore_cloud`'s `frontier`, `soft` |
+| frontier, soft barrier | the walk's perimeter (the region's open neighbours), the nearest the seed first (centre to centre); a facet too unlike the one beside it waits as a soft barrier until the level's end (no step rule, for now) | `explore_cloud`'s `frontier`, `soft` |
 | level | the walk up to the point where only soft barriers are left; then the best of them is crossed | `explore_cloud` |
 | checkpoint | every `EXPLORE_FIT_EVERY` (12) facets joined, and at each level's end | `next_fit` |
 | holds | facet `u`'s corners within `SHORT_REACH` × the kind's tolerance of surface `s`, and `u` lies along `s` | `holds`, `corner_dist`, `lies_along` |
@@ -146,10 +147,10 @@ ledger.
 explore(seed):
     region = [seed]; hyps = []; orphans = []
     loop:
-        u = next facet from the frontier            # as now: least step, soft barriers kept for the level's end
+        u = the perimeter's facet nearest the seed  # one unlike the facet beside it kept as a soft barrier
         if none:
             if not may_cross(): break               # 4.9
-            u = best soft barrier, crossed          # as now
+            u = the soft barrier nearest the seed, crossed
         join(u):
             for h in live hyps (id order):
                 if holds(u, h): add u to h.bin, set bit, h gains
@@ -199,7 +200,9 @@ explore(seed):
   A refit that is not taken leaves the hypothesis as it was. An unproven hypothesis whose refit fails to hold its own
   bin ends (refuted).
 - **Guided growth:** from each live hypothesis's bin border, in `id` order, the open neighbours that hold its surface
-  join the region (and every bin they hold).
+  and are no soft barrier (alike the facet beside them) join the region (and every bin they hold). A soft barrier
+  waits for the level's end, as the frontier's: a surface holding a neighbour does not carry the walk past a change
+  of faceting.
   - An unproven hypothesis's guided growth stops at `UNPROVEN_REACH` × `born_with` facets until it is proven. That
     cap is above two proof checks (`UNPROVEN_REACH` > `PROVE_GROWTH`²), so a hypothesis growing by guidance alone
     still reaches its next check.
