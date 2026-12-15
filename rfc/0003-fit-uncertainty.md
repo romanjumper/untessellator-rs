@@ -176,6 +176,11 @@ holds it), the duplicate test of births and domination. `Missed` keeps its numbe
 
 ### 4.2 Refit necessity
 
+A refit also comes due at a checkpoint when the bin, measured on the hypothesis's own surface, would leave
+`SETTLE_SHARE` (0.5) of its fit's U or less: on a clean surface no facet joins far enough off to ask a refit, and
+the fit's U (and its deviation limit) would otherwise stay those of the facets it was born on however far the bin
+grows. The refit's rebin then tests the region again against the tighter limit, orphans included.
+
 A facet joining a bin `min(REFIT_SHARE, 1 − U)` × the limit or farther off the surface has the hypothesis fitted
 again at once, after the join (in guided growth, before its growth goes on, from its bin's start). `REFIT_SHARE`
 = 0.5:
@@ -189,12 +194,20 @@ This replaces `REFIT_GROWTH`. The refit's surface, U and deviation set the new l
 against it again (`rebin`): facets held only by the old limit leave the bin, each traced with why
 (`ExploreMissed`). A refit refused keeps the hypothesis as it was, until the next facet asks again.
 
-### 4.3 What stays
+### 4.3 Trusted hypotheses and the walk's barrier
+
+A hypothesis whose fit's U is below `TRUSTED_U` (0.1) is trusted. From a facet in its bin, the walk's way to a
+neighbour is decided by its test alone: a neighbour that holds it (within the deviation limit) is no barrier however
+unlike (similarity's ALIKE dropped there), one that fails it is a soft barrier however alike. Soft barriers met
+before a hypothesis became trusted are tested again at each checkpoint and put back on the frontier when they hold
+it. U is kept current by the refits of 4.2, the checkpoint one included.
+
+### 4.4 What stays
 
 Proof (`profile_seen`, `arcs_seen`), births, domination and the winner don't change in this RFC. U could later
 stand in for the proof's counts (7.5), but that would be a separate change.
 
-### 4.4 Measured (2026-12-15)
+### 4.5 Measured (2026-12-15)
 
 The ignored whole-set tests (`superposition.rs`), misreads and CPU (user) seconds:
 
@@ -296,6 +309,8 @@ See 6. *Candidate:* only if 7.2 shows the uniform limit is wrong next to or far 
 |---|---|---|---|
 | k | 3 (a circle), 2 (a plane) | places | those that fix the curve whatever it is: from geometry, not tuned |
 | `PLACE_SHARE` | 0.5 | of a step | vertices closer along the coordinate than this × the faceting's step are one place |
+| `SETTLE_SHARE` | 0.5 | of U | at a checkpoint, a bin whose own U on the surface is this share of its fit's or less asks a refit |
+| `TRUSTED_U` | 0.1 | U | below it a hypothesis is trusted: from its bin the walk's barrier is its test, not similarity |
 | `HALVING` | 1 | checks | U = min(1, HALVING / (n_eff − k)), 1 for n_eff ≤ k |
 | `DEV_TRUST` | 100 | — | the deviation limit is the fit's deviation × DEV_TRUST^U |
 | `DEV_FIXED` | 1.5 | — | ... at least this × the deviation |
