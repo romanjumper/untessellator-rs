@@ -18,7 +18,7 @@ use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::{Progress, Watch};
 
 /// The events' names by code.
-pub const CODES: [&str; 28] = [
+pub const CODES: [&str; 29] = [
     "stage",
     "fill_begun",
     "region_added",
@@ -47,6 +47,7 @@ pub const CODES: [&str; 28] = [
     "explore_hypothesis",
     "explore_bin",
     "explore_missed",
+    "explore_tally",
 ];
 const KINDS: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
 const REFUSED: [&str; 6] = ["taken", "degenerate", "bend", "crease", "off", "soft"];
@@ -216,7 +217,8 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         }
         // sub: the kind + 256 proven + 512 starved + 1024 ended + 2048 a refit due, a: the hypothesis, b, c: its bin
         // (lists), d: its numbers' offset in the lists (eight f64 as Surfaced's, then misses, guided, born_with,
-        // fitted_at, the uncertainty, n_eff, the places, the deviation and the deviation limit as f64)
+        // fitted_at, the uncertainty, n_eff, the places, the deviation, the deviation limit and the facets gained since
+        // its last refit as f64)
         Event::ExploreBin {
             id,
             surface,
@@ -234,11 +236,22 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             deviation,
             limit,
             due,
+            fresh,
         } => {
             let (at, n) = list(facets);
             let p = n32(lists.len());
-            let counts =
-                [*misses as f64, *guided as f64, *born_with as f64, *fitted_at as f64, *uncertainty, *n_eff, *places as f64, *deviation, *limit];
+            let counts = [
+                *misses as f64,
+                *guided as f64,
+                *born_with as f64,
+                *fitted_at as f64,
+                *uncertainty,
+                *n_eff,
+                *places as f64,
+                *deviation,
+                *limit,
+                *fresh as f64,
+            ];
             for x in numbers(surface).into_iter().chain(counts) {
                 let bits = x.to_bits();
                 lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
@@ -257,6 +270,11 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 Missed::Facing(d) => (2, d),
             };
             Rec(27, sub, n32(*id), n32(*facet), 0, 0, x as f32, *limit as f32)
+        }
+        // sub: 1 joined its bin + 2 a refit due, a: the hypothesis, b: the facet, c: the facets gained since its last
+        // refit, d: its misses, x: its guided growth
+        Event::ExploreTally { id, facet, joined, fresh, misses, guided, due } => {
+            Rec(28, u16::from(*joined) | (u16::from(*due) << 1), n32(*id), n32(*facet), n32(*fresh), n32(*misses), *guided as f32, 0.0)
         }
     }
 }

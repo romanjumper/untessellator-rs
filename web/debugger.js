@@ -21,7 +21,7 @@ export async function start(ctx) {
   const { THREE, $, S, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab } = ctx;
   const labRun = ctx.recorded ? async () => ctx.recorded : ctx.labRun;
   // steps::Change, in order
-  const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'starved', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended'];
+  const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'starved', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended', 'deviated'];
   const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
   const tol = num('tol'), face = num('face');
 
@@ -66,6 +66,10 @@ export async function start(ctx) {
   // simpler kind, a refit, an exploring fit) and, a row below, every fit of a region's facets as a kind
   const attempts = coarse.filter((e) => [C.tried, C.refit, C.explore_fit, C.explore_level, C.explore_check].includes(e.code));
   const fits = coarse.filter((e) => e.code === C.fitted);
+  // the superposition walk's hypotheses' changes (born, proven, refitted, refit refused, ...: steps::Change), each a
+  // mark at every zoom; refits the brightest
+  const hypChanges = coarse.filter((e) => e.code === C.explore_hypothesis);
+  const CHANGE_COL = ['#2f6fdb', '#1a7f37', '#00c853', '#ff6d00', '#9e9e9e', '#5b9be6', '#8e44ad', '#c0392b', '#7f8c8d', '#000000', '#16a085', '#d50000'];
   // the timed events' starts as readings too: the decisions before one (by number) were made before it began, so
   // they are not spread over the time it took (the clock is read at its end, not between the decisions before it). A
   // start goes just before its event's number; one round others (an attempt round its fits) begins before them, so
@@ -157,10 +161,10 @@ export async function start(ctx) {
       }
       case C.explore_bin: {
         const h = st.hyps.get(e.a) ?? { id: e.a, born: e.seq, snap: null, changes: [] };
-        const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = new Float64Array(17);
-        for (let i = 0; i < 17; i++) q[i] = dv.getFloat64(4 * (e.d + 2 * i), true);
+        const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = new Float64Array(18);
+        for (let i = 0; i < 18; i++) q[i] = dv.getFloat64(4 * (e.d + 2 * i), true);
         const kind = K[e.sub & 0xff], p = q.slice(0, 8);
-        st.hyps.set(e.a, { ...h, kind, snap: { seq: e.seq, facets: list(e.b, e.c), s: { kind, p, cos: Math.cos(p[6]), sin: Math.sin(p[6]) }, proven: !!(e.sub & 256), starved: !!(e.sub & 512), ended: !!(e.sub & 1024), misses: q[8], guided: q[9], bornWith: q[10], fittedAt: q[11], u: q[12], nEff: q[13], places: q[14], fitDev: q[15], limit: q[16], due: !!(e.sub & 2048) } });
+        st.hyps.set(e.a, { ...h, kind, snap: { seq: e.seq, facets: list(e.b, e.c), s: { kind, p, cos: Math.cos(p[6]), sin: Math.sin(p[6]) }, proven: !!(e.sub & 256), starved: !!(e.sub & 512), ended: !!(e.sub & 1024), misses: q[8], guided: q[9], bornWith: q[10], fittedAt: q[11], u: q[12], nEff: q[13], places: q[14], fitDev: q[15], limit: q[16], fresh: q[17], due: !!(e.sub & 2048) } });
         break;
       }
       // a facet not in a hypothesis's bin: counted by why, the farthest of each, the last kept
@@ -170,6 +174,15 @@ export async function start(ctx) {
         const n = m.n.slice(), far = m.far.slice();
         n[e.sub]++; far[e.sub] = Math.max(far[e.sub], e.x);
         st.hyps.set(e.a, { ...h, missed: { n, far, last: { seq: e.seq, facet: e.b, sub: e.sub, x: e.x } } });
+        break;
+      }
+      // a hypothesis's counters between its snapshots, as the walk holds them (the facet into its bin when it joined)
+      case C.explore_tally: {
+        const h = st.hyps.get(e.a);
+        if (!h?.snap) break;
+        const snap = { ...h.snap, fresh: e.c, misses: e.d, guided: e.x, due: !!(e.sub & 2) };
+        if (e.sub & 1) snap.facets = [...h.snap.facets, e.b];
+        st.hyps.set(e.a, { ...h, snap });
         break;
       }
       case C.explore_joined: if (st.explore) { st.explore.facets.add(e.b); st.explore.border.delete(e.b); } break;
@@ -451,6 +464,7 @@ export async function start(ctx) {
       case C.phase: return `${e.sub ? 'Begins' : 'Ends'}: ${s[e.a]}.`;
       case C.explore_checkpoint: return `Checkpoint at ${e.a} facets: ${e.b} hypotheses open, ${e.c} facets in no bin.`;
       case C.explore_hypothesis: return `Hypothesis ${e.a}, a ${K[e.sub & 0xff]}: ${CHANGES[e.sub >> 8] ?? e.sub >> 8}${e.d !== NONE ? ` by hypothesis ${e.d}` : ''} (its bin ${e.b} of the region's ${e.c} facets).`;
+      case C.explore_tally: return `Hypothesis ${e.a}: ${e.sub & 1 ? `facet ${e.b} into its bin, ` : ''}${e.c} facets gained since its last refit, ${e.d} misses, grown guided ${e.x}${e.sub & 2 ? ', a refit due' : ''}.`;
       case C.explore_missed: return `Facet ${e.b} not in hypothesis ${e.a}'s bin: ${missWords(e.sub, e.x)}; its deviation limit ${e.y.toFixed(2)} × tolerance.`;
       case C.explore_bin: return `Hypothesis ${e.a} now: a ${K[e.sub & 0xff]} on ${e.c} facets${e.sub & 256 ? ', proven' : ''}${e.sub & 512 ? ', starved' : ''}${e.sub & 1024 ? ', ended' : ''}${e.sub & 2048 ? ', a refit due' : ''}.`;
       case C.fitted: return `${fitWords(e, s)} (on ${e.a} facets; ${ms(e.y)}).`;
@@ -644,8 +658,8 @@ export async function start(ctx) {
   let v0 = 0, v1 = 1; // the stretch [v0, v1] of the whole (0..1) in view
   const MARKS = 30000; // the most decisions drawn a mark each
   const BANDS = 4; // band rows (stages, then phases)
-  const ROW = { attempts: BANDS, fits: BANDS + 1, fill: BANDS + 2, explore: BANDS + 3, loaded: BANDS + 4 };
-  const ROWS = BANDS + 5;
+  const ROW = { attempts: BANDS, fits: BANDS + 1, fill: BANDS + 2, explore: BANDS + 3, hyps: BANDS + 4, loaded: BANDS + 5 };
+  const ROWS = BANDS + 6;
   const where = (seq) => (byTime() ? timeOf(seq) / Math.max(tEnd, 1e-12) : seq / Math.max(count, 1));
   const whereAt = (t) => t / Math.max(tEnd, 1e-12); // a time (seconds from the start) on the whole
   // the decision number at a point of the whole (fractional; by time between the clock's readings)
@@ -816,6 +830,21 @@ export async function start(ctx) {
     };
     bars(attempts, ROW.attempts, (e) => (okOf(e) ? '#2e9e4f' : '#d64545'), attemptWords);
     bars(fits, ROW.fits, (e) => KIND_COL[e.sub] ?? '#888', (e) => fitWords(e, strings));
+    // the hypotheses' changes, refits drawn last (on top) and wider
+    {
+      const tall = row - 2, x0 = GUTTER();
+      for (const pass of [0, 1]) {
+        for (let i = firstIn(hypChanges, Math.floor(seqAt(v0))); i < hypChanges.length; i++) {
+          const e = hypChanges[i], x = xOf(e.seq, w);
+          if (x > w) break;
+          const change = e.sub >> 8, refit = change === 2 || change === 3;
+          if (x < x0 || refit !== !!pass) continue;
+          g.fillStyle = CHANGE_COL[change] ?? '#888';
+          const wide = (refit ? 3 : 1) * devicePixelRatio;
+          g.fillRect(Math.floor(x - wide / 2), ROW.hyps * row + 1, wide, tall);
+        }
+      }
+    }
     // the decisions: a mark each when few enough are in view, else the explorations' ticks and a word
     const from = firstAt(Math.floor(seqAt(v0))), to = firstAt(Math.ceil(seqAt(v1)) + 1);
     if (rec && to - from <= MARKS) {
@@ -836,7 +865,7 @@ export async function start(ctx) {
     g.fillStyle = TEXT;
     g.fillText('steps', 4, row * 0.72);
     g.fillText('phases', 4, (BANDS - 1) * row + row * 0.72);
-    for (const [r, caption] of [[ROW.attempts, 'attempts'], [ROW.fits, 'fits'], [ROW.fill, 'the fill'], [ROW.explore, 'exploring'], [ROW.loaded, 'loaded']]) {
+    for (const [r, caption] of [[ROW.attempts, 'attempts'], [ROW.fits, 'fits'], [ROW.fill, 'the fill'], [ROW.explore, 'exploring'], [ROW.hyps, 'hypotheses'], [ROW.loaded, 'loaded']]) {
       g.fillStyle = TEXT;
       g.fillText(caption, 4, r * row + row * 0.72);
     }
@@ -871,6 +900,16 @@ export async function start(ctx) {
     }
     if (r === ROW.attempts) { const e = onBar(attempts); if (e) return { e, from: 'index' }; }
     if (r === ROW.fits) { const e = onBar(fits); if (e) return { e, from: 'index' }; }
+    // a hypothesis's change: the nearest within a few pixels, a refit before any other there
+    if (r === ROW.hyps) {
+      const i = firstIn(hypChanges, Math.floor(seqAt(u)));
+      let best = null, bd = 6 * devicePixelRatio;
+      for (let k = Math.max(0, i - 40); k < Math.min(hypChanges.length, i + 40); k++) {
+        const e = hypChanges[k], change = e.sub >> 8, d = Math.abs(xOf(e.seq, w) - x) - (change === 2 || change === 3 ? 2 * devicePixelRatio : 0);
+        if (d < bd) { bd = d; best = e; }
+      }
+      if (best) return { e: best, from: 'index' };
+    }
     // a mark: on the decisions' rows only, the row's own kinds
     if (rec && (r === ROW.fill || r === ROW.explore)) {
       const mine = (e) => MARK[info.codes[e.code]] && ROW[MARK[info.codes[e.code]][1]] === r;
@@ -1091,7 +1130,9 @@ export async function start(ctx) {
       o.renderOrder = opacity >= 1 ? 1 : 2;
       return o;
     }
-    const stateOf = (h) => (!h.snap ? 'born' : h.snap.ended ? 'ended' : h.snap.starved ? 'starved' : h.snap.proven ? 'proven' : 'live');
+    // its state (live, starved, ended; born before its first snapshot) and, apart from it, whether it is proven
+    const stateOf = (h) => (!h.snap ? 'born' : h.snap.ended ? 'ended' : h.snap.starved ? 'starved' : 'live');
+    const provenOf = (h) => !!h.snap?.proven;
     const fmtN = (x) => (Math.abs(x) >= 1e4 || (Math.abs(x) < 1e-3 && x !== 0) ? x.toExponential(3) : +x.toFixed(4));
     function surfaceWords(s) {
       const v = (a, b) => `(${[...s.p.slice(a, b)].map(fmtN).join(', ')})`;
@@ -1104,26 +1145,10 @@ export async function start(ctx) {
         default: return '';
       }
     }
-    // the farthest corner, the RMS of the corners and the farthest centroid of `facets` off surface s
-    function deviation(facets, s) {
-      let worst = 0, sum = 0, k = 0, centroid = 0;
-      for (const f of facets) {
-        let cx = 0, cy = 0, cz = 0;
-        for (let c = 0; c < 3; c++) {
-          const x = pos.getX(3 * f + c), y = pos.getY(3 * f + c), z = pos.getZ(3 * f + c), d = Math.abs(dist(s, x, y, z));
-          worst = Math.max(worst, d); sum += d * d; k++; cx += x; cy += y; cz += z;
-        }
-        centroid = Math.max(centroid, Math.abs(dist(s, cx / 3, cy / 3, cz / 3)));
-      }
-      return { worst, rms: k ? Math.sqrt(sum / k) : 0, centroid };
-    }
-    // a hypothesis's deviation, kept with its snapshot (snapshots are never changed)
-    const devOf = (sn) => sn.dev ?? (sn.dev = deviation(sn.facets, sn.s));
     const mm = (x) => (x === 0 ? '0' : x.toExponential(2));
     function stats(h) {
       const sn = h.snap, region = st.explore?.facets.size ?? 0;
       if (!sn) return `<b>Hypothesis ${h.id}</b>: no snapshot yet (a recording without bins).`;
-      const d = devOf(sn);
       const mine = new Set(sn.facets), shared = [];
       for (const o of st.hyps.values()) {
         if (o.id === h.id || !o.snap || o.snap.ended) continue;
@@ -1135,13 +1160,12 @@ export async function start(ctx) {
         const i = rec.ev.findIndex((x) => x.seq === c.seq);
         return `<a href="#" data-i="${i}">${c.seq.toLocaleString()}</a> ${CHANGES[c.change] ?? c.change}${c.other !== NONE ? ` by #${c.other}` : ''} · bin ${c.bin} of ${c.size}`;
       }).join('<br>');
-      return `<b>${swatchOf(colorOf(h.id))}Hypothesis ${h.id}</b>, a ${h.kind}: ${stateOf(h)}<br>
+      return `<b>${swatchOf(colorOf(h.id))}Hypothesis ${h.id}</b>, a ${h.kind}: ${stateOf(h)}, ${provenOf(h) ? 'proven' : 'not proven'}<br>
         bin ${sn.facets.length} facets${region ? ` (${((100 * sn.facets.length) / region).toFixed(1)}% of the region's ${region})` : ''}<br>
-        born at decision ${h.born.toLocaleString()} with the region at ${sn.bornWith} facets; last fitted at ${sn.fittedAt}<br>
-        uncertainty U ${sn.u.toFixed(3)} (its last fit's: ${sn.nEff.toFixed(2)} effective places of ${sn.places} along its curvature); its fit's deviation ${mm(sn.fitDev)}, a facet joining it held to ${mm(sn.limit)} (refitted at once from ${(Math.min(0.5, 1 - sn.u) * 100).toFixed(0)}% of it)${sn.due ? ', a refit due' : ''}<br>
+        born at decision ${h.born.toLocaleString()} with the region at ${sn.bornWith} facets; last fitted at ${sn.fittedAt}; ${sn.fresh} facets gained since (more than none: refitted again at the walk's end)<br>
+        uncertainty U ${sn.u.toFixed(3)} (its last fit's: ${sn.nEff.toFixed(2)} effective places of ${sn.places} along its curvature); its fit's deviation ${mm(sn.fitDev)}, a facet joining it held to ${mm(sn.limit)}${sn.due ? ', a refit due' : ''}<br>
         misses ${sn.misses} (facets beside its bin that failed it since it last gained), grown guided ${sn.guided}<br>
         ${missedWords(h)}<br>
-        its bin's corners off it: worst ${d.worst.toExponential(3)}, RMS ${d.rms.toExponential(3)} (${(d.worst / diag).toExponential(2)} of the diagonal); its facets' centroids: worst ${d.centroid.toExponential(3)}<br>
         ${surfaceWords(sn.s)}<br>
         shares facets with ${shared.length ? shared.join(', ') : 'no other open bin'}<br>
         <div class="sp-hist"><b>Its changes</b> (click to go there)<br>${hist}</div>`;
@@ -1168,10 +1192,10 @@ export async function start(ctx) {
       for (const h of open) if (h.snap) for (const f of h.snap.facets) inBins.add(f);
       const region = st.explore?.facets.size ?? 0;
       $('spWhere').textContent = st.explore ? ` · ${open.length} open of ${all.length} · region ${region}, ${Math.max(0, region - inBins.size)} in no bin` : ' · no walk now';
-      const header = '<div class="sp-row sp-th" title="U: the uncertainty of its last fit (1: its points barely fix it, 0: fixed; its deviation limit is the deviation of its fit x 100^U); max dev: the farthest corner of its bin off its surface; max centroid: the farthest facet centroid of its bin off it (model units)"><span></span><span>hypothesis</span><span>state</span><span>bin</span><span>U</span><span>max dev</span><span>max centroid</span><span>last change</span></div>';
+      const header = '<div class="sp-row sp-th" title="State: live, starved (no guided growth) or ended; proven: its shape shows in its facets (profile and arcs), apart from its state; U: the uncertainty of its last fit (1: its points barely fix it, 0: fixed; its deviation limit is the deviation of its fit x 100^U); new: facets its bin gained since its last refit (more than none: refitted again as the walk ends); deviation: the deviation of its fit as the walk holds it (for a plane at least the tolerance of the diagonal); limit: the deviation a facet joining it is held to (both model units, as the walk holds them)"><span></span><span>hypothesis</span><span>state</span><span>proven</span><span>bin</span><span>U</span><span>new</span><span>deviation</span><span>limit</span><span>last change</span></div>';
       $('spList').innerHTML = list.length ? header + list.map((h) => {
-        const last = h.changes[h.changes.length - 1], d = h.snap ? devOf(h.snap) : null;
-        return `<div class="sp-row${h.id === picked ? ' on' : ''}${stateOf(h) === 'ended' ? ' ended' : ''}" data-id="${h.id}">${swatchOf(colorOf(h.id))}<span>#${h.id} ${h.kind}</span><span class="sp-state">${stateOf(h)}</span><span>${h.snap?.facets.length ?? last?.bin ?? 0}</span><span>${h.snap ? h.snap.u.toFixed(2) : '–'}</span><span>${d ? mm(d.worst) : '–'}</span><span>${d ? mm(d.centroid) : '–'}</span><span class="small">${last ? CHANGES[last.change] ?? '' : ''}</span></div>`;
+        const last = h.changes[h.changes.length - 1], sn = h.snap;
+        return `<div class="sp-row${h.id === picked ? ' on' : ''}${stateOf(h) === 'ended' ? ' ended' : ''}" data-id="${h.id}">${swatchOf(colorOf(h.id))}<span>#${h.id} ${h.kind}</span><span class="sp-state">${stateOf(h)}</span><span>${provenOf(h) ? '✓' : ''}</span><span>${h.snap?.facets.length ?? last?.bin ?? 0}</span><span>${h.snap ? h.snap.u.toFixed(2) : '–'}</span><span>${h.snap ? h.snap.fresh : '–'}</span><span>${sn ? mm(sn.fitDev) : '–'}</span><span>${sn ? mm(sn.limit) : '–'}</span><span class="small">${last ? CHANGES[last.change] ?? '' : ''}</span></div>`;
       }).join('') : '<div class="small">No hypotheses now.</div>';
       for (const row of $('spList').querySelectorAll('.sp-row[data-id]')) row.onclick = () => { picked = +row.dataset.id === picked ? null : +row.dataset.id; refresh(true); };
       const h = picked === null ? null : st.hyps.get(picked);
