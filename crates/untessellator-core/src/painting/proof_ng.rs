@@ -2,6 +2,7 @@
 //! copy of painting's (enough_data and its rules, profile_seen, arcs_seen, uncut), to be relaxed for it alone while
 //! the classic walk and the painting keep theirs.
 
+use super::super::steps::Missed;
 use super::*;
 
 /// The vertices a curved kind of two curvatures needs inside a patch (each a corner of 3 or more of its facets) before
@@ -347,21 +348,22 @@ fn distinct_corners(tris: &[usize], most: usize, mesh: &Mesh, watch: &Watch) -> 
     seen.len()
 }
 
-/// Facet `t` lies along `s` (measurements::lies_along, the walk's own copy): its edges' midpoints within what `face`
+/// Whether facet `t` lies along `s` (measurements::lies_along, the walk's own copy): its edges' midpoints within what `face`
 /// allows past `tol`, and it faces as the surface does at its centre to within half the angle its edges span
 /// (CHORD_LEAN_SLACK more), or, facing off it, its centre lies within what its edges allow. Three corners nearly on
 /// one line (a sliver) fix their plane poorly, so it may face far off a surface it lies on, while its centre lies no
 /// farther off than its longest edge sags; a facet across a curve (a cap with its corners on a rim) faces off it and
-/// lies off it at its centre, by more than its edges sag. A degenerate facet: true.
-pub(super) fn lies_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: FaceTol) -> bool {
+/// lies off it at its centre, by more than its edges sag. A degenerate facet lies along. Why not, if not: its first
+/// edge off, or its facing; None: it lies along.
+pub(super) fn along_miss(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: FaceTol) -> Option<Missed> {
     use super::super::measurements::{CHORD_LEAN_SLACK, CHORD_SAG_MARGIN, chord_sag};
     if mesh.degenerate.get(t).copied().unwrap_or(true) {
-        return true;
+        return None;
     }
     let p = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
     let mut span = 0.0f64;
     let mut most = 0.0f64;
-    let along = (0..3).all(|k| {
+    for k in 0..3 {
         let (a, b) = (p[k], p[(k + 1) % 3]);
         let allowed = match face {
             FaceTol::Within(f) => f.max(tol),
@@ -379,12 +381,16 @@ pub(super) fn lies_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: Fac
             }
         };
         most = most.max(allowed);
-        s.distance(scale(add(a, b), 0.5)).abs() <= allowed
-    });
-    along
-        && (matches!(face, FaceTol::Within(_)) || {
-            let c = s.normal(mesh.centroids[t]);
-            let lean = dot(mesh.normals[t], c).abs().min(1.0).acos();
-            lean <= span + CHORD_LEAN_SLACK.to_radians() || s.distance(mesh.centroids[t]).abs() <= most
-        })
+        let off = s.distance(scale(add(a, b), 0.5)).abs();
+        if !(off <= allowed) {
+            return Some(Missed::Edge(off / allowed));
+        }
+    }
+    if matches!(face, FaceTol::Within(_)) {
+        return None;
+    }
+    let c = s.normal(mesh.centroids[t]);
+    let lean = dot(mesh.normals[t], c).abs().min(1.0).acos();
+    let allowed = span + CHORD_LEAN_SLACK.to_radians();
+    if lean <= allowed || s.distance(mesh.centroids[t]).abs() <= most { None } else { Some(Missed::Facing((lean - allowed).to_degrees())) }
 }

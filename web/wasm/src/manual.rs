@@ -44,13 +44,8 @@ pub extern "C" fn manual_open(tol: f64, face: f64) -> u32 {
     st.manual = Vec::new();
     match out {
         Ok((m, said)) => {
-            st.info = format!(
-                "{{\"facets\":{},\"tol\":{},\"tolerances\":\"{}\",\"seconds\":{secs}}}",
-                m.mesh.count,
-                m.mesh.exact(),
-                esc(&said)
-            )
-            .into_bytes();
+            st.info = format!("{{\"facets\":{},\"tol\":{},\"tolerances\":\"{}\",\"seconds\":{secs}}}", m.mesh.count, m.mesh.exact(), esc(&said))
+                .into_bytes();
             *manual() = Some(m);
             0
         }

@@ -41,6 +41,17 @@ pub enum Refused {
     Soft(f64),
 }
 
+/// Why a facet of the region explored is not in a hypothesis's bin (the superposition walk).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Missed {
+    /// A corner off the surface: the farthest, in tolerances of the hypothesis's kind (a bin holds up to SHORT_REACH).
+    Corner(f64),
+    /// An edge's midpoint off the surface: the first off, in what that edge allows (a bin holds up to 1).
+    Edge(f64),
+    /// It faces off the surface, its centre off it too: how far it leans past what its edges allow (degrees).
+    Facing(f64),
+}
+
 /// How a facet came to a region.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Given {
@@ -163,6 +174,10 @@ pub enum Event {
         born_with: usize,
         fitted_at: usize,
     },
+    /// Exploring with several hypotheses: facet `facet` of the region tested against hypothesis `id` (as it joined,
+    /// or as the hypothesis was fitted again and the facet left its bin) and not in its bin, and why. Fine-grained:
+    /// in a full recording only.
+    ExploreMissed { facet: usize, id: usize, why: Missed },
     /// A phase of a stage begun or ended (a pass's merges, its seeding, its scoring): finer than the stages, told to
     /// the recorder only.
     Phase { name: &'static str, begun: bool },

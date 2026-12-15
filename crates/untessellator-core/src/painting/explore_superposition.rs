@@ -5,15 +5,14 @@
 //! Event::ExploreHypothesis), so its order can be checked.
 
 use super::super::fit_ng::fit_region_why;
-use super::super::steps::Change;
-use super::proof_ng::{Shown, arcs_seen, enough_for, lies_along, profile_seen, uncut};
+use super::super::steps::{Change, Missed};
+use super::proof_ng::{Shown, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::*;
 
 /// The region is checked (proofs, refits, births, starving, domination) each time it reaches a multiple of this many
 /// facets, and at each level's end.
 const CHECK_EVERY: usize = 12;
-/// The walk's soft barrier: a step more than this times its average step so far (as the classic walk's).
-/// The walk's other soft barrier: two facets side by side less alike than this (similarity::score).
+/// The walk's soft barrier: two facets side by side less alike than this (similarity::score).
 const ALIKE: f64 = 0.7;
 /// The most hypotheses kept at once (at most 8: one bit each in a facet's mask).
 const MAX_HYPS: usize = 4;
@@ -164,8 +163,19 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// Whether facet `u` holds surface `s`: its corners within SHORT_REACH x the kind's tolerance, its edges along it.
     fn holds(&self, u: usize, s: &Surface) -> bool {
-        let reach = SHORT_REACH * self.tol(s.kind());
-        corner_dist(u, self.mesh, s) <= reach && lies_along(u, self.mesh, s, reach, self.face_tol)
+        self.miss(u, s).is_none()
+    }
+
+    /// Why facet `u` does not hold surface `s` (holds' test): its farthest corner off it, in the kind's tolerances,
+    /// or how it does not lie along it; None: it holds it.
+    fn miss(&self, u: usize, s: &Surface) -> Option<Missed> {
+        let tol = self.tol(s.kind());
+        let reach = SHORT_REACH * tol;
+        let corner = corner_dist(u, self.mesh, s);
+        if !(corner <= reach) {
+            return Some(Missed::Corner(corner / tol));
+        }
+        along_miss(u, self.mesh, s, reach, self.face_tol)
     }
 
     /// How far facet `u`'s centre lies from the seed's: the walk takes its perimeter's nearest first.
@@ -251,7 +261,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let mut bits = 0u8;
         for i in 0..self.hyps.len() {
             let Some(bit) = self.slot[i] else { continue };
-            if self.holds(u, &self.hyps[i].surface) {
+            let why = self.miss(u, &self.hyps[i].surface);
+            if why.is_none() {
                 bits |= 1 << bit;
                 let h = &mut self.hyps[i];
                 h.bin.push(u);
@@ -261,8 +272,14 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     h.state = State::Live;
                     self.record(i, Change::Fed, None);
                 }
-            } else if self.mesh.adjacency[u].iter().any(|e| self.member.get(&e.neighbor).is_some_and(|m| m & (1 << bit) != 0)) {
-                self.hyps[i].misses += 1;
+            } else {
+                if let Some(why) = why {
+                    let id = self.hyps[i].id;
+                    self.watch.record_step(|| Event::ExploreMissed { facet: u, id, why });
+                }
+                if self.mesh.adjacency[u].iter().any(|e| self.member.get(&e.neighbor).is_some_and(|m| m & (1 << bit) != 0)) {
+                    self.hyps[i].misses += 1;
+                }
             }
         }
         self.member.insert(u, bits);
@@ -379,8 +396,13 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let mut bin = Vec::new();
         for k in self.watch.indices(self.region.len()) {
             let u = self.region[k];
-            let on = self.holds(u, &s);
+            let why = self.miss(u, &s);
+            let on = why.is_none();
             if let Some(m) = self.member.get_mut(&u) {
+                if let Some(why) = why.filter(|_| *m & (1 << bit) != 0) {
+                    let id = self.hyps[i].id;
+                    self.watch.record_step(|| Event::ExploreMissed { facet: u, id, why });
+                }
                 if on {
                     *m |= 1 << bit;
                 } else {

@@ -346,6 +346,11 @@ what breaks; the suite shows why.
   - `ExploreFit` gains the hypothesis id;
   - `ExploreVerdict` lists the live ids.
   - Bins are given as lengths; their facets follow from the joins and the ids.
+  - As implemented, in a full recording only: `ExploreBin` (each hypothesis's snapshot) and
+    `ExploreMissed { facet, id, why }`, a facet tested against a hypothesis (as it joins, or as a refit drops it from
+    the bin) and left out, with why and how far: a corner off (in the kind's tolerances, a bin holds up to
+    `SHORT_REACH`), an edge's midpoint off (in what the edge allows, up to 1), or its facing (degrees past what its
+    edges allow).
 - `ci/equivalence.sh` compares the output files, not the events.
 - `web/debugger.js`: the bins in one colour each, shared facets hatched; the winner and why.
 

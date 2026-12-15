@@ -10,9 +10,10 @@ use untessellator::watch::Progress;
 
 /// The events of exploring `m` from `seed` with the superposition walk, in order.
 /// The walk's decisions from `seed`: its whole recording but the hypotheses' snapshots (Event::ExploreBin, states
-/// rather than decisions; checked by `each_hypothesis_is_snapshot_after_each_change_and_at_each_checkpoint`).
+/// rather than decisions; checked by `each_hypothesis_is_snapshot_after_each_change_and_at_each_checkpoint`) and the
+/// facets missing a bin (Event::ExploreMissed, the why of a bin's test).
 fn trace(m: &Mesh, seed: usize) -> Vec<Event> {
-    recording(m, seed).into_iter().filter(|e| !matches!(e, Event::ExploreBin { .. })).collect()
+    recording(m, seed).into_iter().filter(|e| !matches!(e, Event::ExploreBin { .. } | Event::ExploreMissed { .. })).collect()
 }
 
 fn recording(m: &Mesh, seed: usize) -> Vec<Event> {
@@ -394,4 +395,41 @@ fn the_walk_takes_alike_facets_first_and_crosses_to_unlike_ones_at_its_level_end
         let Some(Event::ExploreEnded { kind, facets, .. }) = events.last() else { panic!("from {seed}: no end") };
         assert_eq!((*kind, *facets), (Kind::Plane, m.count), "from {seed}");
     }
+}
+
+#[test]
+fn a_facet_left_out_of_a_bin_is_told_why_with_how_far_past_the_test() {
+    use untessellator::steps::Missed;
+    let mut corners = 0;
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            let (mut reached, mut born) = (HashSet::from([seed]), HashSet::new());
+            for e in recording(&m, seed) {
+                match e {
+                    Event::ExploreReached { facet, .. } => {
+                        reached.insert(facet);
+                    }
+                    Event::ExploreHypothesis { id, .. } => {
+                        born.insert(id);
+                    }
+                    Event::ExploreMissed { facet, id, why } => {
+                        assert!(reached.contains(&facet), "{name}, from {seed}: facet {facet} missed before the walk reached it");
+                        assert!(born.contains(&id), "{name}, from {seed}: hypothesis {id} missed before it was born");
+                        // each test's number past its limit: a corner past SHORT_REACH (2.5) tolerances, an edge past
+                        // what it allows, a facing past its edges' lean
+                        let past = match why {
+                            Missed::Corner(d) => d > 2.5,
+                            Missed::Edge(d) => d > 1.0,
+                            Missed::Facing(d) => d > 0.0,
+                        };
+                        assert!(past, "{name}, from {seed}: facet {facet} out of hypothesis {id}'s bin by {why:?}, within its test");
+                        corners += usize::from(matches!(why, Missed::Corner(_)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    // the creases' far faces lie off the near faces' surfaces
+    assert!(corners > 0, "no facet ever left out of a bin for a corner off it");
 }

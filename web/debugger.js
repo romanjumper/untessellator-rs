@@ -163,6 +163,15 @@ export async function start(ctx) {
         st.hyps.set(e.a, { ...h, kind, snap: { seq: e.seq, facets: list(e.b, e.c), s: { kind, p, cos: Math.cos(p[6]), sin: Math.sin(p[6]) }, proven: !!(e.sub & 256), starved: !!(e.sub & 512), ended: !!(e.sub & 1024), misses: q[8], guided: q[9], bornWith: q[10], fittedAt: q[11] } });
         break;
       }
+      // a facet not in a hypothesis's bin: counted by why, the farthest of each, the last kept
+      case C.explore_missed: {
+        const h = st.hyps.get(e.a) ?? { id: e.a, born: e.seq, snap: null, changes: [] };
+        const m = h.missed ?? { n: [0, 0, 0], far: [0, 0, 0], last: null };
+        const n = m.n.slice(), far = m.far.slice();
+        n[e.sub]++; far[e.sub] = Math.max(far[e.sub], e.x);
+        st.hyps.set(e.a, { ...h, missed: { n, far, last: { seq: e.seq, facet: e.b, sub: e.sub, x: e.x } } });
+        break;
+      }
       case C.explore_joined: if (st.explore) { st.explore.facets.add(e.b); st.explore.border.delete(e.b); } break;
       case C.explore_reached: st.explore?.border.add(e.b); break;
       case C.explore_ended: { const was = st.explore; st.explore = null; return was ? [...was.facets, ...was.border] : true; }
@@ -316,7 +325,7 @@ export async function start(ctx) {
   }
   lab.setView = setView;
   if (view === 'face') mesh.geometry = faceGeometry();
-  const facetEvent = (e) => e && [C.reached, C.not_reached, C.given, C.released, C.cloud, C.explore_joined, C.explore_reached, C.explore_refused, C.explore_begun, C.explore_ended].includes(e.code);
+  const facetEvent = (e) => e && [C.reached, C.not_reached, C.given, C.released, C.cloud, C.explore_joined, C.explore_reached, C.explore_refused, C.explore_begun, C.explore_ended, C.explore_missed].includes(e.code);
   function highlightOf(e) {
     if (!facetEvent(e)) return [];
     const two = [C.reached, C.not_reached, C.explore_reached, C.explore_refused].includes(e.code);
@@ -410,6 +419,12 @@ export async function start(ctx) {
     return r;
   };
   // in words; `s` the strings of the recording it comes from (the index's or the full one's)
+  // why a facet is not in a hypothesis's bin (Event::ExploreMissed), with its number
+  const missWords = (sub, x) => [
+    `a corner ${x.toFixed(2)} × its kind's tolerance off it (a bin holds up to 2.5)`,
+    `an edge's midpoint ${x.toFixed(2)} × what that edge allows off it (a bin holds up to 1)`,
+    `it faces ${x.toFixed(1)}° past what its edges allow, its centre off it too`,
+  ][sub] ?? `why ${sub}`;
   function say(e, s = rec.strings) {
     if (!e) return 'The start: nothing decided yet.';
     switch (e.code) {
@@ -436,6 +451,7 @@ export async function start(ctx) {
       case C.phase: return `${e.sub ? 'Begins' : 'Ends'}: ${s[e.a]}.`;
       case C.explore_checkpoint: return `Checkpoint at ${e.a} facets: ${e.b} hypotheses open, ${e.c} facets in no bin.`;
       case C.explore_hypothesis: return `Hypothesis ${e.a}, a ${K[e.sub & 0xff]}: ${CHANGES[e.sub >> 8] ?? e.sub >> 8}${e.d !== NONE ? ` by hypothesis ${e.d}` : ''} (its bin ${e.b} of the region's ${e.c} facets).`;
+      case C.explore_missed: return `Facet ${e.b} not in hypothesis ${e.a}'s bin: ${missWords(e.sub, e.x)}.`;
       case C.explore_bin: return `Hypothesis ${e.a} now: a ${K[e.sub & 0xff]} on ${e.c} facets${e.sub & 256 ? ', proven' : ''}${e.sub & 512 ? ', starved' : ''}${e.sub & 1024 ? ', ended' : ''}.`;
       case C.fitted: return `${fitWords(e, s)} (on ${e.a} facets; ${ms(e.y)}).`;
       case C.surfaced: return `Region ${e.a}: on a ${K[e.sub]} now, within ${numbersAt(e.b)[8].toPrecision(3)}.`;
@@ -970,7 +986,7 @@ export async function start(ctx) {
     const explored = () => (st.explore ? [...st.explore.facets] : []);
     switch (e.code) {
       case C.reached: case C.not_reached: case C.explore_reached: case C.explore_refused: return [e.b, e.c].filter((f) => f < n);
-      case C.given: case C.released: case C.cloud: return [e.b];
+      case C.given: case C.released: case C.cloud: case C.explore_missed: return [e.b];
       case C.region_added: case C.refit: case C.cloud_set: return regionFacets(e.a);
       case C.merged: return regionFacets(e.b);
       case C.tried: return [...regionFacets(e.a), ...(e.b !== NONE ? regionFacets(e.b) : [])];
@@ -1113,10 +1129,20 @@ export async function start(ctx) {
         bin ${sn.facets.length} facets${region ? ` (${((100 * sn.facets.length) / region).toFixed(1)}% of the region's ${region})` : ''}<br>
         born at decision ${h.born.toLocaleString()} with the region at ${sn.bornWith} facets; last fitted at ${sn.fittedAt}<br>
         misses ${sn.misses} (facets beside its bin that failed it since it last gained), grown guided ${sn.guided}<br>
+        ${missedWords(h)}<br>
         its bin's corners off it: worst ${d.worst.toExponential(3)}, RMS ${d.rms.toExponential(3)} (${(d.worst / diag).toExponential(2)} of the diagonal); its facets' centroids: worst ${d.centroid.toExponential(3)}<br>
         ${surfaceWords(sn.s)}<br>
         shares facets with ${shared.length ? shared.join(', ') : 'no other open bin'}<br>
         <div class="sp-hist"><b>Its changes</b> (click to go there)<br>${hist}</div>`;
+    }
+    // the facets tested against it and left out of its bin, by why, the farthest of each; the last one a link
+    function missedWords(h) {
+      const m = h.missed;
+      if (!m) return 'no facet left out of its bin yet';
+      const what = ['corner off', 'edge off', 'facing off'], unit = ['× tol', '× allowed', '°'];
+      const parts = m.n.map((k, i) => (k ? `${what[i]} ${k} (farthest ${m.far[i].toFixed(2)} ${unit[i]})` : '')).filter(Boolean);
+      const l = m.last, i = rec.ev.findIndex((x) => x.seq === l.seq);
+      return `left out of its bin: ${parts.join(', ')}; the last, <a href="#" data-i="${i}">facet ${l.facet}</a>: ${missWords(l.sub, l.x)}`;
     }
     const swatchOf = (c) => `<span class="sw" style="background:#${c.getHexString(THREE.SRGBColorSpace)}"></span>`;
     function refresh(force = false) {

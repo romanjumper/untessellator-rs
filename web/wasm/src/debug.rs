@@ -13,12 +13,12 @@
 //!   numbers and names, verdicts), how many events there were and whether the window was cut short.
 
 use super::{esc, page_clock, run_with_watch, state};
-use untessellator_core::steps::{CloudChange, Event, Given, Refused, Steps, Window};
+use untessellator_core::steps::{CloudChange, Event, Given, Missed, Refused, Steps, Window};
 use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::{Progress, Watch};
 
 /// The events' names by code.
-pub const CODES: [&str; 27] = [
+pub const CODES: [&str; 28] = [
     "stage",
     "fill_begun",
     "region_added",
@@ -46,6 +46,7 @@ pub const CODES: [&str; 27] = [
     "explore_checkpoint",
     "explore_hypothesis",
     "explore_bin",
+    "explore_missed",
 ];
 const KINDS: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
 const REFUSED: [&str; 6] = ["taken", "degenerate", "bend", "crease", "off", "soft"];
@@ -225,6 +226,16 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             }
             let sub = kind(surface.kind()) | (u16::from(*proven) << 8) | (u16::from(*starved) << 9) | (u16::from(*ended) << 10);
             Rec(26, sub, n32(*id), at, n, p, 0.0, 0.0)
+        }
+        // sub: why (0 a corner off, x in tolerances of the kind; 1 an edge's midpoint off, x in what the edge allows;
+        // 2 facing off, x degrees past what its edges allow), a: the hypothesis, b: the facet
+        Event::ExploreMissed { facet, id, why } => {
+            let (sub, x) = match *why {
+                Missed::Corner(d) => (0, d),
+                Missed::Edge(d) => (1, d),
+                Missed::Facing(d) => (2, d),
+            };
+            Rec(27, sub, n32(*id), n32(*facet), 0, 0, x as f32, 0.0)
         }
     }
 }
