@@ -1,7 +1,7 @@
 //! The fit's uncertainty along its curvature (fit_ng::uncertainty_of, rfc/0003-fit-uncertainty.md): from the places
 //! its points take round the curvature, their number and how evenly they are spread.
 
-use super::shapes::{Soup, cylinder, sphere, torus};
+use super::shapes::{Soup, cylinder, plane, sphere, torus};
 use super::*;
 use untessellator::fit_ng::{Uncertainty, fit_region_why, uncertainty_of};
 
@@ -139,4 +139,43 @@ fn a_spheres_places_are_its_rows_along_its_longest_direction() {
     let turned = of(&s, &band.turned(37.0));
     assert_eq!(turned.places, at.places, "a band at 40 degrees, turned: {turned:?}");
     assert!((turned.u - at.u).abs() < 1e-6, "a band at 40 degrees, turned: {turned:?} against {at:?}");
+}
+
+/// Points along a short arc fix its radius poorly however many: 15 rulings evenly spread (U 1/12 by their count)
+/// floored at 0.6 under 1 degree, 0.4 under 5, 0.2 under 10, by their count from 10 on; a whole circle is no arc.
+#[test]
+fn a_short_arc_floors_the_uncertainty() {
+    let s = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0, 0.0, 0.0], radius: 500.0 };
+    for (arc, u) in [(0.8, 0.6), (4.0, 0.4), (8.0, 0.2), (20.0, 1.0 / 12.0)] {
+        let got = of(&s, &cylinder(500.0, 4.0, 2, 0.0, arc, 14));
+        assert_eq!(got.places, 15, "{arc} degrees: {got:?}");
+        assert!((got.u - u).abs() < 1e-9, "{arc} degrees: U {} (expected {u}), {got:?}", got.u);
+    }
+    // the floor goes by the arc, not the places: 5 rulings over 4 degrees keep their own 0.5
+    let five = of(&s, &cylinder(500.0, 4.0, 2, 0.0, 4.0, 4));
+    assert!((five.u - 0.5).abs() < 1e-9, "{five:?}");
+}
+
+/// A plane's uncertainty: 1 on one facet, 0.5 on one with a right-angled corner (a face's rectangle split in two),
+/// that over the facets' number; 0.4 once a corner lies off it past the diagonal's tolerance, however many.
+#[test]
+fn a_planes_uncertainty_goes_by_its_facets_their_right_corners_and_how_flat() {
+    let z = Surface::Plane { origin: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0] };
+    let h = 3f64.sqrt() / 2.0;
+    let equilateral = |x: f64| [x, 0.0, 0.0, x + 1.0, 0.0, 0.0, x + 0.5, h, 0.0];
+    let one = Soup(equilateral(0.0).to_vec());
+    assert_eq!(of(&z, &one).u, 1.0, "one equilateral facet");
+    let right = Soup(vec![0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+    assert_eq!(of(&z, &right).u, 0.5, "one right-angled facet");
+    // three equilateral facets apart (no corner square): 1/3
+    let three = Soup([equilateral(0.0), equilateral(2.0), equilateral(4.0)].concat());
+    assert!((of(&z, &three).u - 1.0 / 3.0).abs() < 1e-12, "{:?}", of(&z, &three));
+    // a 2 x 2 grid of quads, 8 right-angled facets: 0.5 / 8
+    let grid = plane(4.0, 3.0, 2, 2);
+    let got = of(&z, &grid);
+    assert_eq!(got.places, 8, "{got:?}");
+    assert!((got.u - 0.5 / 8.0).abs() < 1e-12, "{got:?}");
+    // the same grid bent a little out of its plane (a corner 1e-3 off, past 1e-5 of the diagonal): 0.4
+    let bent = grid.map(|[x, y, zz]| [x, y, zz + 1e-3 * (x / 4.0) * (x / 4.0)]);
+    assert_eq!(of(&z, &bent).u, 0.4, "a bent grid");
 }
