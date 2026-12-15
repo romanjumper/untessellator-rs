@@ -220,8 +220,8 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             Rec(25, kind(*k) | ((*change as u16) << 8), n32(*id), n32(*bin), n32(*size), other.map_or(NONE, n32), 0.0, 0.0)
         }
         // sub: the kind + 256 proven + 512 starved + 1024 ended + 2048 a refit due, a: the hypothesis, b, c: its bin
-        // (lists), d: its numbers' offset in the lists (eight f64 as Surfaced's, then misses, guided, born_with,
-        // fitted_at, the uncertainty, n_eff, the places, the deviation, the deviation limit and the facets gained since
+        // (lists), d: its numbers' offset in the lists (eight f64 as Surfaced's, then misses, followed, born_with,
+        // fitted_at, the uncertainty, n_eff, the places, the deviation, the hold limit and the facets gained since
         // its last refit as f64)
         Event::ExploreBin {
             id,
@@ -231,7 +231,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             ended,
             facets,
             misses,
-            guided,
+            followed,
             born_with,
             fitted_at,
             uncertainty,
@@ -246,7 +246,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             let p = n32(lists.len());
             let counts = [
                 *misses as f64,
-                *guided as f64,
+                *followed as f64,
                 *born_with as f64,
                 *fitted_at as f64,
                 *uncertainty,
@@ -265,7 +265,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             Rec(26, sub, n32(*id), at, n, p, 0.0, 0.0)
         }
         // sub: why (0 a corner off, x in tolerances of the kind; 1 an edge's midpoint off, x in what the edge allows;
-        // 2 facing off, x degrees past what its edges allow), a: the hypothesis, b: the facet, y: the deviation limit
+        // 2 facing off, x degrees past what its edges allow), a: the hypothesis, b: the facet, y: the hold limit
         // it was held to (tolerances of the kind)
         Event::ExploreMissed { facet, id, why, limit } => {
             let (sub, x) = match *why {
@@ -276,15 +276,15 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             Rec(27, sub, n32(*id), n32(*facet), 0, 0, x as f32, *limit as f32)
         }
         // sub: 1 joined its bin + 2 a refit due, a: the hypothesis, b: the facet, c: the facets gained since its last
-        // refit, d: its misses, x: its guided growth
-        Event::ExploreTally { id, facet, joined, fresh, misses, guided, due } => {
-            Rec(28, u16::from(*joined) | (u16::from(*due) << 1), n32(*id), n32(*facet), n32(*fresh), n32(*misses), *guided as f32, 0.0)
+        // refit, d: its misses, x: its following
+        Event::ExploreTally { id, facet, joined, fresh, misses, followed, due } => {
+            Rec(28, u16::from(*joined) | (u16::from(*due) << 1), n32(*id), n32(*facet), n32(*fresh), n32(*misses), *followed as f32, 0.0)
         }
-        // sub: via (0 the frontier, 1 guided growth, 2 a soft barrier crossed) + 4 x the gate (0 a trusted hypothesis
+        // sub: via (0 scouting, 1 following, 2 a soft barrier crossed) + 4 x the gate (0 a trusted hypothesis
         // holds it, 1 trusted ones hold the facet stepped from but not it, 2 alike), a: the hypothesis, b: the facet,
         // c: the facet stepped from, d: its numbers' offset in the lists (eleven f64: the seed distance, the gate's two
         // (the trusted hypothesis and its uncertainty, or the likeness and the least that passes), the farthest corner
-        // off, the deviation limit, the kind's tolerance, the farthest edge off in what it allows, the lean past what
+        // off, the hold limit, the kind's tolerance, the farthest edge off in what it allows, the lean past what
         // its edges allow in degrees (NaN: not asked), the centre off, the most an edge allows, the refit threshold)
         Event::ExploreAdmitted { id, facet, from, via, seed_distance, gate, held } => {
             let p = n32(lists.len());
@@ -294,8 +294,8 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 Gate::Alike { score, least } => (2, score, least),
             };
             let v: u16 = match via {
-                Via::Frontier => 0,
-                Via::Guided => 1,
+                Via::Scouted => 0,
+                Via::Followed => 1,
                 Via::Crossed => 2,
             };
             let h = held;

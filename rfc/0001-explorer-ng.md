@@ -14,7 +14,7 @@
 - Further departures (2026-12-15), each found tracing a misread walk; the walk fits with its own copies of the fitter
   and the checks (`fit_ng.rs`, `painting/proof_ng.rs`), so these may be relaxed without touching the classic walk:
   - Section 4.4, extension: before births, a piece of orphans beside an open curved hypothesis's bin is offered to it
-    (`Change::Extended`): fitted again on its bin and the piece, it takes the piece where every facet holds the new
+    (`Change::Extended`): fitted again on its bin and the piece, it takes the piece where every facet is held by the new
     surface. A curve fitted on one strip of its faceting is any of several (a torus band is a cone's and a sphere's
     too); the strip beside it tells which. A plane is offered none: its facets determine it.
   - Section 4.4, orphans parted: orphans in several pieces (a plane on one strip of a curve parts them) are tried once
@@ -64,16 +64,19 @@ as it is debugged, so the design rests on a test suite that grows with every fau
 
 ## 2. Glossary
 
+The words as they are now, with their names in the code: [docs/glossary.md](../docs/glossary.md). Those this RFC began
+with:
+
 | Term | Meaning | In the code |
 |---|---|---|
 | region | every facet the walk has joined, in join order | `Grown::facets` |
 | frontier, soft barrier | the walk's perimeter (the region's open neighbours), the nearest the seed first (centre to centre); a facet too unlike the one beside it waits as a soft barrier until the level's end (no step rule, for now) | `explore_cloud`'s `frontier`, `soft` |
 | level | the walk up to the point where only soft barriers are left; then the best of them is crossed | `explore_cloud` |
 | checkpoint | every `EXPLORE_FIT_EVERY` (12) facets joined, and at each level's end | `next_fit` |
-| holds | facet `u`'s corners within `SHORT_REACH` × the kind's tolerance of surface `s`, and `u` lies along `s` | `holds`, `corner_dist`, `lies_along` |
+| holds | a surface `s` holds facet `u`: `u`'s corners within `SHORT_REACH` × the kind's tolerance of `s`, and `u` along `s` | `holds`, `corner_dist`, `lies_along` |
 | hypothesis | a candidate surface of one kind, with its bin | new |
-| bin | the region's facets that hold a hypothesis, in join order | new |
-| orphan | a region facet that holds no live hypothesis | new |
+| bin | the region's facets a hypothesis holds, in join order | new |
+| orphan | a region facet no live hypothesis holds | new |
 | piece | a connected part of a bin, through the mesh's edges | new |
 | home piece | the piece holding the facets a hypothesis was born on | new |
 | seed piece | the piece holding the seed facet (none if the bin doesn't hold the seed) | new |
@@ -106,7 +109,7 @@ Hypothesis {
     fitted_at: usize,             // bin size when last fitted
     checked_at: usize,            // bin size when last proof-checked
     born_with: usize,             // bin size at birth
-    guided: usize,                // facets its own guided growth joined, while unproven
+    followed: usize,                // facets its own following joined, while unproven
     misses: usize,                // facets joined beside its bin that failed it, since it last gained
     state: Live | Starved | Ended(Why),
 }
@@ -162,7 +165,7 @@ explore(seed):
                 refit(h)                            # 4.6
             spawn()                                 # 4.4
             starve(); prune()                       # 4.7, 4.8
-            guided growth, live hyps in id order    # 4.6
+            following, live hyps in id order    # 4.6
             if idle for WALK_IDLE checkpoints: break  # 4.9
     return winner()                                 # 4.10
 ```
@@ -178,20 +181,20 @@ explore(seed):
   the ring.
   - *Default chosen for now:* every kind, not only the first born. A cone beside a cone must be able to be born even
     where a torus through both holds as well.
-- **Its bin:** every region facet that holds it (one `holds` each). It is proof-checked at once.
+- **Its bin:** every region facet it holds (one `holds` each). It is proof-checked at once.
 - **A failed spawn** is recorded in `tried` and not retried until its piece has doubled.
 
 ### 4.5 Proof
 
 - An unproven hypothesis is proof-checked on its bin when the bin reaches `PROVE_GROWTH` × `checked_at`, when its
-  guided growth reaches its cap (4.6), and after every refit that is taken.
+  following reaches its cap (4.6), and after every refit that is taken.
 - No fit is needed: every facet in the bin holds the surface.
 - A proven hypothesis stays proven, except that a refit is taken only if it is still proven (4.6).
 
-### 4.6 Refit and guided growth
+### 4.6 Refit and following
 
 - **Refit:** (as implemented, [RFC 0003](0003-fit-uncertainty.md) 4.2, in place of `REFIT_GROWTH`) at once, when a
-  facet joins the bin `min(REFIT_SHARE, 1 − U)` × its deviation limit or farther off it (at U = 1, every facet), its
+  facet joins the bin `min(REFIT_SHARE, 1 − U)` × its hold limit or farther off it (at U = 1, every facet), its
   own kind is fitted again: on its facets up to
   `FIT_ON_FACETS`, on a cloud built for the fit past that (4.11). The refit is taken only if every facet of the bin
   holds it, and, for a proven hypothesis, it is still proven. Then:
@@ -201,21 +204,21 @@ explore(seed):
 
   A refit that is not taken leaves the hypothesis as it was. An unproven hypothesis whose refit fails to hold its own
   bin ends (refuted).
-- **Guided growth:** from each live hypothesis's bin border, in `id` order, the open neighbours that hold its surface
-  and are no soft barrier (alike the facet beside them) join the region (and every bin they hold), the one nearest the
+- **Following:** from each live hypothesis's bin border, in `id` order, the open neighbours its surface holds
+  and are no soft barrier (alike the facet beside them) join the region (and the bin of every hypothesis holding them), the one nearest the
   surface first (its farthest corner off it), each joined offering its own neighbours in turn; a refit gathers the
   candidates again round its rebuilt bin. A soft barrier
   waits for the level's end, as the frontier's: a surface holding a neighbour does not carry the walk past a change
   of faceting.
-  - An unproven hypothesis's guided growth stops at `UNPROVEN_REACH` × `born_with` facets until it is proven. That
+  - An unproven hypothesis's following stops at `UNPROVEN_REACH` × `born_with` facets until it is proven. That
     cap is above two proof checks (`UNPROVEN_REACH` > `PROVE_GROWTH`²), so a hypothesis growing by guidance alone
     still reaches its next check.
-  - The cap limits only its own guided growth. Facets the frontier brings still join it.
+  - The cap limits only its own following. Facets the frontier brings still join it.
 
 ### 4.7 Starving
 
 - A hypothesis whose `misses` reach `STARVE_MISSES` with no gain is starved: it has reached its border, and it
-  stops guided growth.
+  stops following.
 - It still takes facets the frontier brings. A gain resets `misses` and lifts the starving.
 - A starved hypothesis stays in the competition for the winner.
 
@@ -335,7 +338,7 @@ marked with the plan step it gates (section 10). Until that step lands, it is ig
 | the same mesh seeded in each face returns that face | 5d |
 | coarse faceting of each case above; the rim-to-rim wall (ignored now) | 5d |
 | a run twice gives the same result | 3 |
-| every bin facet holds its surface after every refit (a check in tests only) | 4 |
+| the surface holds every bin facet after every refit (a check in tests only) | 4 |
 | a stopped watch returns nothing that is indexed | 3 |
 | a walk on a freeform patch no kind fits ends within a bounded number of fits | 4 |
 
@@ -354,10 +357,10 @@ what breaks; the suite shows why.
     `ExploreMissed { facet, id, why }`, a facet tested against a hypothesis (as it joins, or as a refit drops it from
     the bin) and left out, with why and how far: a corner off (in the kind's tolerances, a bin holds up to
     `SHORT_REACH`), an edge's midpoint off (in what the edge allows, up to 1), or its facing (degrees past what its
-    edges allow). `ExploreTally { id, facet, joined, fresh, misses, guided, due }` carries a hypothesis's counters
-    between its snapshots as each facet changes them (into its bin, a miss beside it, its guided growth), so the
+    edges allow). `ExploreTally { id, facet, joined, fresh, misses, followed, due }` carries a hypothesis's counters
+    between its snapshots as each facet changes them (into its bin, a miss beside it, its following), so the
     debugger shows the walk's own state at every decision, not the last snapshot's. `ExploreAdmitted { id, facet, from, via, seed_distance,
-    gate, held }` says why a facet joins a bin: how the walk took it (the frontier, guided growth, a crossed barrier),
+    gate, held }` says why a facet joins a bin: how the walk took it (scouting, following, a barrier crossed),
     what let it past the soft barrier (a trusted hypothesis's test, or likeness against `ALIKE`), and its test's
     measures against their limits (corner, edges, facing, the refit threshold).
 - `ci/equivalence.sh` compares the output files, not the events.
@@ -409,7 +412,7 @@ Existing ones keep their values. New ones are starting values, all to be measure
 | `FIT_ON_FACETS` | new | 64 | facets | the most facets fitted directly; more, on a cloud | 4.4, 4.6, 4.11 |
 | `PROVE_GROWTH` | new | 1.5 | ratio | bin growth that asks another proof check | 4.5 |
 | `REFIT_GROWTH` | replaced | — | — | by RFC 0003's refit as a facet asks (`REFIT_SHARE`) | 4.6 |
-| `UNPROVEN_REACH` | new | 3 | ratio | an unproven hypothesis's guided growth, × `born_with` (above `PROVE_GROWTH`²) | 4.6 |
+| `UNPROVEN_REACH` | new | 3 | ratio | an unproven hypothesis's following, × `born_with` (above `PROVE_GROWTH`²) | 4.6 |
 | `STARVE_MISSES` | new | `EXPLORE_FIT_EVERY` | facets | misses with no gain that starve a hypothesis | 4.7 |
 | `DOMINATED` | new | 0.9 | share of area | of a home piece held by a larger proven one | 4.8 |
 | `WALK_IDLE` | new | 2 | checkpoints | with no bin gaining, that end the walk | 4.9 |

@@ -2,13 +2,13 @@
 
 - Status: implemented (2026-12-15), steps 1 to 3 of section 9, with the candidates of section 7 (7.4: `reach` an
   argument of `fit_region_why`). `fit_ng::{Uncertainty, uncertainty_of, HALVING}`; the walk's `DEV_TRUST`,
-  `DEV_FIXED`, `REFIT_SHARE`, `Walk::dev_limit`, `Walk::test` and `refit`. A fit made on a cloud takes its
+  `DEV_FIXED`, `REFIT_SHARE`, `Walk::hold_limit`, `Walk::hold_test` and `refit`. A fit made on a cloud takes its
   uncertainty on every facet given, not only those fitted on. Tests: `tests/explore/uncertainty.rs` (section 8's),
   the trace tests of `ExploreMissed`'s limit and of refits as facets ask. A first version widened the holds limit
   (SHORT_REACH × (1 + U)) for every holds test and refitted on stretching or U halving: 33 and 26 misreads where the
   walk had 30 and 25 (later births off, on); replaced by section 4's.
-- Depends on: nothing. Its user is the NG walk ([RFC 0001](0001-explorer-ng.md)): the holds
-  check's limit (4.2) and when to refit (4.5).
+- Depends on: nothing. Its user is the NG walk ([RFC 0001](0001-explorer-ng.md)): the hold
+  test's limit (4.2) and when to refit (4.5).
 - Touches: `fit_ng.rs` (`Fit`, a new `Uncertainty` and `uncertainty_of`), `painting/explore_ng.rs`
   (`holds`, refit scheduling), `steps.rs` (`ExploreBin`, `ExploreMissed`), the debugger (`web/wasm/src/debug.rs`,
   `web/debugger.js`), `tests/fits.rs`, `tests/explore/`.
@@ -166,10 +166,10 @@ watch, nothing panics, and it builds for WebAssembly.
 
 ## 4. How the walk uses it
 
-### 4.1 The deviation limit (the fit holds check)
+### 4.1 The hold limit (the hold test)
 
-A facet tested against a hypothesis (as it joins, in guided growth, and as the bin is rebuilt after a refit) is held
-to the hypothesis's **deviation limit**:
+A facet tested against a hypothesis (as it joins, in following, and as the bin is rebuilt after a refit) is held
+to the hypothesis's **hold limit**:
 
 ```
 limit = max(SHORT_REACH × tol, max(DEV_FIXED, DEV_TRUST^U) × max(dev, tol))
@@ -197,11 +197,11 @@ holds it), the duplicate test of births and domination. `Missed` keeps its numbe
 
 A refit also comes due at a checkpoint when the bin, measured on the hypothesis's own surface, would leave
 `SETTLE_SHARE` (0.5) of its fit's U or less: on a clean surface no facet joins far enough off to ask a refit, and
-the fit's U (and its deviation limit) would otherwise stay those of the facets it was born on however far the bin
-grows. The refit's rebin then tests the region again against the tighter limit, orphans included.
+the fit's U (and its hold limit) would otherwise stay those of the facets it was born on however far the bin
+grows. The refit's retest then tests the region again against the tighter limit, orphans included.
 
 A facet joining a bin `min(REFIT_SHARE, 1 − U)` × the limit or farther off the surface has the hypothesis fitted
-again at once, after the join (in guided growth, before its growth goes on, from its bin's start). `REFIT_SHARE`
+again at once, after the join (in following, before its growth goes on, from its bin's start). `REFIT_SHARE`
 = 0.5:
 
 | U | refit when a facet joins |
@@ -210,7 +210,7 @@ again at once, after the join (in guided growth, before its growth goes on, from
 | 0.5 or less | at half the limit or more |
 
 This replaces `REFIT_GROWTH`. The refit's surface, U and deviation set the new limit, and the region is tested
-against it again (`rebin`): facets held only by the old limit leave the bin, each traced with why
+against it again (`retest`): facets held only by the old limit leave the bin, each traced with why
 (`ExploreMissed`). A refit refused keeps the hypothesis as it was, until the next facet asks again.
 
 Each hypothesis counts the facets its bin gained since its last refit (`fresh`: joins, and facets taken in as the
@@ -221,7 +221,7 @@ and the walk goes on; at most `END_ROUNDS` (8) such rounds, a bound for refits t
 ### 4.3 Trusted hypotheses and the walk's barrier
 
 A hypothesis whose fit's U is below `TRUSTED_U` (0.1) is trusted. From a facet in its bin, the walk's way to a
-neighbour is decided by its test alone: a neighbour that holds it (within the deviation limit) is no barrier however
+neighbour is decided by its test alone: a neighbour it holds (within the hold limit) is no barrier however
 unlike (similarity's ALIKE dropped there), one that fails it is a soft barrier however alike. Soft barriers met
 before a hypothesis became trusted are tested again at each checkpoint and put back on the frontier when they hold
 it. U is kept current by the refits of 4.2, the checkpoint one included.
@@ -247,7 +247,7 @@ on 1 or 2 facets where a torus on 91 or 123 of 144 was).
 
 ## 5. Observability
 
-- `ExploreBin` carries U, n_eff and the places of the hypothesis's last fit, its deviation, its deviation limit,
+- `ExploreBin` carries U, n_eff and the places of the hypothesis's last fit, its deviation, its hold limit,
   and whether a refit is due.
 - `ExploreMissed` carries the limit the facet was held to.
 - `ExploreFit`'s `far` is the fit's deviation in tolerances.
@@ -324,7 +324,7 @@ See 6. *Candidate:* only if 7.2 shows the uniform limit is wrong next to or far 
 1. `Uncertainty` and `uncertainty_of` in `fit_ng.rs`, filled for every fit, with section 8's formula tests. No user
    yet, and no output changed.
 2. The trace and the debugger (section 5): U shown on real walks before anything depends on it.
-3. The deviation limit (4.1) and refit necessity (4.2) in the NG walk, with its whole-set misreads and CPU
+3. The hold limit (4.1) and refit necessity (4.2) in the NG walk, with its whole-set misreads and CPU
    time compared before and after. Any trade-off goes to the user for approval.
 
 ## 10. Constants (starting values)
@@ -342,6 +342,6 @@ See 6. *Candidate:* only if 7.2 shows the uniform limit is wrong next to or far 
 | `RIGHT_COS` | 1e-3 | cosine | a corner is right-angled within it (about 0.06°) |
 | `PLANE_OFF_U` | 0.4 | U | a plane with a corner off it past the diagonal's tolerance |
 | `HALVING` | 1 | checks | U = min(1, HALVING / (n_eff − k)), 1 for n_eff ≤ k |
-| `DEV_TRUST` | 100 | — | the deviation limit is the fit's deviation × DEV_TRUST^U |
+| `DEV_TRUST` | 100 | — | the hold limit is the fit's deviation × DEV_TRUST^U |
 | `DEV_FIXED` | 1.5 | — | ... at least this × the deviation |
 | `REFIT_SHARE` | 0.5 | — | a facet joining past min(REFIT_SHARE, 1 − U) × the limit asks a refit |

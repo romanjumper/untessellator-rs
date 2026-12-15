@@ -135,7 +135,7 @@ fn each_hypothesis_is_born_first_numbered_in_birth_order_and_nothing_follows_its
 /// The phase each change is made in (EXPLORER_NG_PHASES' index); None: any (a newborn's proof is in its birth's).
 fn made_in(c: Change) -> Option<usize> {
     match c {
-        // as a facet asks (RFC 0003): wherever facets join (the walk, guided growth), or proofs and refits
+        // as a facet asks (RFC 0003): wherever facets join (the walk, following), or proofs and refits
         Change::Refitted | Change::RefitRefused | Change::Refuted | Change::Deviated => None,
         Change::Born | Change::Extended => Some(1),
         Change::Starved => Some(2),
@@ -177,7 +177,7 @@ fn a_checkpoint_proves_and_refits_then_spawns_then_starves_then_prunes_then_grow
                         assert!(matches!(open, None | Some(0) | Some(4)), "{name}: hypothesis {id} {change:?} in phase {open:?}");
                     }
                     if change == Change::Fed {
-                        // a facet joining a starved bin: by the walk or the guided growth, never in another phase
+                        // a facet joining a starved bin: by the walk or following, never in another phase
                         assert!(open.is_none() || open == Some(4), "{name}: {id} fed in phase {open:?}");
                     }
                 }
@@ -208,7 +208,7 @@ fn births_happen_only_at_checkpoints_and_the_live_count_matches_them() {
                     open += 1;
                 }
                 Event::ExploreHypothesis { change, .. } if ends(change) => open -= 1,
-                // the checkpoint's guided growth, or the walk on: no birth until the next checkpoint
+                // the checkpoint's following, or the walk on: no birth until the next checkpoint
                 Event::ExploreJoined { .. } => in_checkpoint = false,
                 _ => {}
             }
@@ -425,7 +425,7 @@ fn a_facet_left_out_of_a_bin_is_told_why_with_how_far_past_the_test() {
                     Event::ExploreMissed { facet, id, why, limit } => {
                         assert!(reached.contains(&facet), "{name}, from {seed}: facet {facet} missed before the walk reached it");
                         assert!(born.contains(&id), "{name}, from {seed}: hypothesis {id} missed before it was born");
-                        // the hypothesis's deviation limit: never under SHORT_REACH (2.5) tolerances
+                        // the hypothesis's hold limit: never under SHORT_REACH (2.5) tolerances
                         assert!(limit >= 2.5 && limit.is_finite(), "{name}, from {seed}: facet {facet} held to {limit} tolerances");
                         // each test's number past its limit: a corner past the limit, an edge past what it allows, a
                         // facing past its edges' lean
@@ -459,25 +459,25 @@ fn the_tallies_carry_each_bin_and_its_counters_between_its_snapshots() {
             let mut rebuilt: HashSet<usize> = HashSet::new();
             for e in recording(&m, seed) {
                 match e {
-                    Event::ExploreTally { id, facet, joined, fresh, misses, guided, due } => {
+                    Event::ExploreTally { id, facet, joined, fresh, misses, followed, due } => {
                         if let Some(h) = held.get_mut(&id) {
                             if joined {
                                 h.0.push(facet);
                             }
-                            (h.1, h.2, h.3, h.4) = (fresh, misses, guided, due);
+                            (h.1, h.2, h.3, h.4) = (fresh, misses, followed, due);
                         }
                     }
                     Event::ExploreHypothesis { id, .. } => {
                         rebuilt.insert(id);
                     }
-                    Event::ExploreBin { id, facets, fresh, misses, guided, due, .. } => {
+                    Event::ExploreBin { id, facets, fresh, misses, followed, due, .. } => {
                         if let Some(h) = held.get(&id).filter(|_| !rebuilt.contains(&id)) {
                             assert_eq!(h.0, facets, "{name}, from {seed}: hypothesis {id}'s bin");
-                            assert_eq!((h.1, h.2, h.3, h.4), (fresh, misses, guided, due), "{name}, from {seed}: hypothesis {id}'s counters");
+                            assert_eq!((h.1, h.2, h.3, h.4), (fresh, misses, followed, due), "{name}, from {seed}: hypothesis {id}'s counters");
                             checked += 1;
                         }
                         rebuilt.remove(&id);
-                        held.insert(id, (facets, fresh, misses, guided, due));
+                        held.insert(id, (facets, fresh, misses, followed, due));
                     }
                     _ => {}
                 }
@@ -493,7 +493,7 @@ fn the_tallies_carry_each_bin_and_its_counters_between_its_snapshots() {
 #[test]
 fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
     use untessellator::steps::Via;
-    let (mut told, mut guided) = (0, 0);
+    let (mut told, mut followed) = (0, 0);
     for (name, m, seeds) in cases() {
         for seed in seeds {
             let mut last = None;
@@ -504,7 +504,7 @@ fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
                         assert!(h.corner <= h.limit, "{name}, from {seed}: facet {facet} into {id}: corner {} past {}", h.corner, h.limit);
                         assert!(h.edge <= 1.0, "{name}, from {seed}: facet {facet} into {id}: edge {}", h.edge);
                         assert!(h.lean.is_none_or(|l| l <= 0.0 || h.centre <= h.most), "{name}, from {seed}: facet {facet} into {id}: {h:?}");
-                        guided += usize::from(via == Via::Guided);
+                        followed += usize::from(via == Via::Followed);
                         last = Some((id, facet, h.corner >= h.refit_at));
                     }
                     Event::ExploreTally { id, facet, joined: true, .. } => {
@@ -517,5 +517,5 @@ fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
             }
         }
     }
-    assert!(told > 0 && guided > 0, "no join told ({told}), or none by guided growth ({guided})");
+    assert!(told > 0 && followed > 0, "no join told ({told}), or none by following ({followed})");
 }
