@@ -5,8 +5,8 @@
 //! Event::ExploreHypothesis), so its order can be checked.
 
 use super::super::fit_ng::{Uncertainty, fit_region_why, uncertainty_of};
-use super::super::steps::{Change, Missed};
-use super::proof_ng::{Shown, along_miss, arcs_seen, enough_for, profile_seen, uncut};
+use super::super::steps::{Change, Gate, Held, Missed, Via};
+use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::*;
 
 /// The region is checked (proofs, refits, births, starving, domination) each time it reaches a multiple of this many
@@ -387,9 +387,45 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.watch.record_step(|| Event::ExploreTally { id, facet: u, joined, fresh, misses, guided, due });
     }
 
+    /// Why facet `u`, stepped to from `f` (`via`), joins hypothesis `i`'s bin, for a full recording: what let it past
+    /// the soft barrier (barrier's own test) and its test's measures.
+    fn admitted(&self, i: usize, u: usize, f: usize, via: Via) {
+        self.watch.record_step(|| {
+            let bits = self.member.get(&f).copied().unwrap_or(0);
+            let mut gate = None;
+            for j in 0..self.hyps.len() {
+                let Some(bit) = self.slot[j] else { continue };
+                let h = &self.hyps[j];
+                if bits & (1 << bit) == 0 || !h.open() || h.unc.u >= TRUSTED_U {
+                    continue;
+                }
+                if self.test(u, j).is_ok() {
+                    gate = Some(Gate::Trusted { id: h.id, uncertainty: h.unc.u });
+                    break;
+                }
+                gate = Some(Gate::Untrusted);
+            }
+            let gate = gate.unwrap_or_else(|| Gate::Alike { score: super::super::similarity::score(self.mesh, f, u), least: ALIKE });
+            let h = &self.hyps[i];
+            let (limit, tol) = (self.dev_limit(i), self.tol(h.kind()));
+            let a = along(u, self.mesh, &h.surface, limit, self.face_tol);
+            let held = Held {
+                corner: corner_dist(u, self.mesh, &h.surface),
+                limit,
+                tol,
+                edge: a.edge,
+                lean: a.lean_past,
+                centre: a.centre,
+                most: a.most,
+                refit_at: REFIT_SHARE.min(1.0 - h.unc.u) * limit,
+            };
+            Event::ExploreAdmitted { id: h.id, facet: u, from: f, via, seed_distance: self.seed_distance(u), gate, held }
+        });
+    }
+
     /// Facet `u` joins the region (from `f`): into each open hypothesis's bin it holds, else among the orphans; a
     /// hypothesis it fails, beside its bin, misses it.
-    fn join(&mut self, u: usize, f: usize, bend: f64) -> bool {
+    fn join(&mut self, u: usize, f: usize, bend: f64, via: Via) -> bool {
         if self.inside(u) {
             return false;
         }
@@ -400,6 +436,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             let Some(bit) = self.slot[i] else { continue };
             let tested = self.test(u, i);
             if let Ok(due) = tested {
+                self.admitted(i, u, f, via);
                 bits |= 1 << bit;
                 let h = &mut self.hyps[i];
                 h.due |= due;
@@ -1011,7 +1048,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 if self.inside(u) || self.barrier(f, u) || self.test(u, i).is_err() {
                     continue;
                 }
-                if self.join(u, f, f64::from_bits(angle)) && !self.hyps[i].proven {
+                if self.join(u, f, f64::from_bits(angle), Via::Guided) && !self.hyps[i].proven {
                     self.hyps[i].guided += 1;
                     self.tally(i, u, false);
                 }
@@ -1140,7 +1177,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     self.soft.push((u, f, angle));
                     continue;
                 }
-                if self.join(u, f, angle) {
+                if self.join(u, f, angle, Via::Frontier) {
                     self.refit_due();
                     if self.region.len() >= next {
                         paused = true;
@@ -1188,7 +1225,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             });
             let Some(k) = best else { break };
             let (u, f, angle) = self.soft.swap_remove(k);
-            self.join(u, f, angle);
+            self.join(u, f, angle, Via::Crossed);
             self.refit_due();
         }
         drop(charge);

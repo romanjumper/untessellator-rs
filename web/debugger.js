@@ -188,6 +188,12 @@ export async function start(ctx) {
         st.hyps.set(e.a, { ...h, snap });
         break;
       }
+      // why the last facet joined a hypothesis's bin: the decision, for the details' link
+      case C.explore_admitted: {
+        const h = st.hyps.get(e.a);
+        if (h) st.hyps.set(e.a, { ...h, admitted: { seq: e.seq, facet: e.b } });
+        break;
+      }
       case C.explore_joined: if (st.explore) { st.explore.facets.add(e.b); st.explore.border.delete(e.b); } break;
       case C.explore_reached: st.explore?.border.add(e.b); break;
       case C.explore_ended: { const was = st.explore; st.explore = null; return was ? [...was.facets, ...was.border] : true; }
@@ -441,6 +447,30 @@ export async function start(ctx) {
     `an edge's midpoint ${x.toFixed(2)} × what that edge allows off it (a bin holds up to 1)`,
     `it faces ${x.toFixed(1)}° past what its edges allow, its centre off it too`,
   ][sub] ?? `why ${sub}`;
+  // why a facet joined a hypothesis's bin (explore_admitted), in words: how the walk took it, what let it past the
+  // soft barrier, and its test's measures against their limits
+  function admittedWords(e) {
+    const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = [];
+    for (let i = 0; i < 11; i++) q.push(dv.getFloat64(4 * (e.d + 2 * i), true));
+    const [seedD, g0, g1, corner, limit, tol, edge, lean, centre, most, refitAt] = q;
+    const x = (v) => v.toExponential(3), ok = (pass) => (pass ? 'passes' : 'FAILS');
+    const via = [
+      `the frontier took it (the open neighbour nearest the seed, its centre ${x(seedD)} from the seed's)`,
+      `guided growth took it (of the open neighbours of the bin that hold its surface, the nearest it: its farthest corner ${x(corner)} off)`,
+      `a level's end crossed a soft barrier to it (the barrier nearest the seed, its centre ${x(seedD)} from the seed's)`,
+    ][e.sub & 3];
+    const gate = [
+      `the step from facet ${e.c} is open: trusted hypothesis ${g0} (U ${g1.toFixed(3)} < 0.1) holding facet ${e.c} holds it too`,
+      `the step from facet ${e.c} is a barrier (trusted hypotheses hold facet ${e.c}, none of them it)${(e.sub & 3) === 2 ? ', crossed' : ''}`,
+      `the step from facet ${e.c} is ${g0 >= g1 ? 'open' : 'a barrier'}: likeness ${g0.toFixed(3)} ${g0 >= g1 ? '≥' : '<'} ${g1.toFixed(3)}${(e.sub & 3) === 2 && g0 < g1 ? ', crossed' : ''}`,
+    ][e.sub >> 2] ?? '';
+    const leanW = Number.isNaN(lean)
+      ? 'facing not asked (its edges tested within a fixed distance)'
+      : lean <= 0
+        ? `facing: within what its edges allow (${lean.toFixed(2)}°) — ${ok(true)}`
+        : `facing: leans ${lean.toFixed(2)}° past what its edges allow, its centre ${x(centre)} off within ${x(most)} — ${ok(centre <= most)}`;
+    return `Facet ${e.b} joins hypothesis ${e.a}'s bin. How: ${via}. Gate: ${gate}. Its test: farthest corner ${x(corner)} off (${(corner / tol).toFixed(2)} × the kind's tolerance ${x(tol)}), the limit ${x(limit)} (${(limit / tol).toFixed(2)} ×) — ${ok(corner <= limit)}; farthest edge midpoint ${edge.toFixed(3)} × what it allows (up to 1) — ${ok(edge <= 1)}; ${leanW}. Refit: ${corner >= refitAt ? `due, its corner at or past ${x(refitAt)}` : `not due (from ${x(refitAt)})`}.`;
+  }
   function say(e, s = rec.strings) {
     if (!e) return 'The start: nothing decided yet.';
     switch (e.code) {
@@ -467,6 +497,7 @@ export async function start(ctx) {
       case C.phase: return `${e.sub ? 'Begins' : 'Ends'}: ${s[e.a]}.`;
       case C.explore_checkpoint: return `Checkpoint at ${e.a} facets: ${e.b} hypotheses open, ${e.c} facets in no bin.`;
       case C.explore_hypothesis: return `Hypothesis ${e.a}, a ${K[e.sub & 0xff]}: ${CHANGES[e.sub >> 8] ?? e.sub >> 8}${e.d !== NONE ? ` by hypothesis ${e.d}` : ''} (its bin ${e.b} of the region's ${e.c} facets).`;
+      case C.explore_admitted: return admittedWords(e);
       case C.explore_tally: return `Hypothesis ${e.a}: ${e.sub & 1 ? `facet ${e.b} into its bin, ` : ''}${e.c} facets gained since its last refit, ${e.d} misses, grown guided ${e.x}${e.sub & 2 ? ', a refit due' : ''}.`;
       case C.explore_missed: return `Facet ${e.b} not in hypothesis ${e.a}'s bin: ${missWords(e.sub, e.x)}; its deviation limit ${e.y.toFixed(2)} × tolerance.`;
       case C.explore_bin: return `Hypothesis ${e.a} now: a ${K[e.sub & 0xff]} on ${e.c} facets${e.sub & 256 ? ', proven' : ''}${e.sub & 512 ? ', starved' : ''}${e.sub & 1024 ? ', ended' : ''}${e.sub & 2048 ? ', a refit due' : ''}.`;
@@ -702,7 +733,7 @@ export async function start(ctx) {
     explore_refused: ['#9a6a45', 'explore'], explore_verdict: ['#c0392b', 'explore'], explore_ended: ['#ff7b00', 'explore'],
     explore_level: ['#d99a00', 'explore'], explore_check: ['#c0392b', 'explore'],
     surfaced: ['#16a085', 'fill'], explore_checkpoint: ['#000', 'explore'], explore_bin: ['#5b9be6', 'explore'],
-    explore_missed: ['#d65b5b', 'explore'], explore_tally: ['#9aa5b1', 'explore'],
+    explore_missed: ['#d65b5b', 'explore'], explore_tally: ['#9aa5b1', 'explore'], explore_admitted: ['#1a7f37', 'explore'],
   };
   // how many decisions each pixel column of the two decisions' rows holds, kept while the view stays as it is (the
   // pointer moving draws it again)
@@ -1211,6 +1242,7 @@ export async function start(ctx) {
         born at decision ${h.born.toLocaleString()} with the region at ${sn.bornWith} facets; last fitted at ${sn.fittedAt}; ${sn.fresh} facets gained since (more than none: refitted again at the walk's end)<br>
         uncertainty U ${sn.u.toFixed(3)} (its last fit's: ${sn.nEff.toFixed(2)} effective places of ${sn.places} along its curvature); its fit's deviation ${mm(sn.fitDev)}, a facet joining it held to ${mm(sn.limit)}${sn.due ? ', a refit due' : ''}<br>
         misses ${sn.misses} (facets beside its bin that failed it since it last gained), grown guided ${sn.guided}<br>
+        ${h.admitted ? `the last facet into its bin: <a href="#" data-i="${rec.ev.findIndex((x) => x.seq === h.admitted.seq)}">facet ${h.admitted.facet}</a> (click: why it joined)` : 'no facet joined its bin by the walk yet'}<br>
         ${missedWords(h)}<br>
         ${surfaceWords(sn.s)}<br>
         shares facets with ${shared.length ? shared.join(', ') : 'no other open bin'}<br>

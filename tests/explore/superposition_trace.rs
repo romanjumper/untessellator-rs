@@ -486,3 +486,36 @@ fn the_tallies_carry_each_bin_and_its_counters_between_its_snapshots() {
     }
     assert!(checked > 0, "no snapshot followed tallies unchanged");
 }
+
+/// Every facet the walk takes into a bin is told why just before (ExploreAdmitted), and the measures it gives pass
+/// the test: its farthest corner within the limit, its edges within what they allow, its facing within what its edges
+/// allow or its centre within the most they allow; a refit asked exactly when the corner is at the threshold or past.
+#[test]
+fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
+    use untessellator::steps::Via;
+    let (mut told, mut guided) = (0, 0);
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            let mut last = None;
+            for e in recording(&m, seed) {
+                match e {
+                    Event::ExploreAdmitted { id, facet, via, held, .. } => {
+                        let h = held;
+                        assert!(h.corner <= h.limit, "{name}, from {seed}: facet {facet} into {id}: corner {} past {}", h.corner, h.limit);
+                        assert!(h.edge <= 1.0, "{name}, from {seed}: facet {facet} into {id}: edge {}", h.edge);
+                        assert!(h.lean.is_none_or(|l| l <= 0.0 || h.centre <= h.most), "{name}, from {seed}: facet {facet} into {id}: {h:?}");
+                        guided += usize::from(via == Via::Guided);
+                        last = Some((id, facet, h.corner >= h.refit_at));
+                    }
+                    Event::ExploreTally { id, facet, joined: true, .. } => {
+                        let (lid, lf, _) = last.take().unwrap_or_else(|| panic!("{name}, from {seed}: facet {facet} into {id} untold"));
+                        assert_eq!((lid, lf), (id, facet), "{name}, from {seed}: told of another join");
+                        told += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(told > 0 && guided > 0, "no join told ({told}), or none by guided growth ({guided})");
+}

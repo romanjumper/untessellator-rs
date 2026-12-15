@@ -52,6 +52,50 @@ pub enum Missed {
     Facing(f64),
 }
 
+/// How the superposition walk took a facet into its region.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Via {
+    /// The frontier: the open neighbour nearest the seed.
+    Frontier,
+    /// A live hypothesis's guided growth: the open neighbour of its bin nearest its surface.
+    Guided,
+    /// A level's end: the soft barrier nearest the seed crossed.
+    Crossed,
+}
+
+/// What let the superposition walk step from a facet to its neighbour (its soft barrier test).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gate {
+    /// A trusted hypothesis (its uncertainty under TRUSTED_U) holding the facet stepped from holds the neighbour.
+    Trusted { id: usize, uncertainty: f64 },
+    /// Trusted hypotheses hold the facet stepped from, none of them the neighbour: a barrier (crossed at a level's
+    /// end).
+    Untrusted,
+    /// No trusted hypothesis holds the facet stepped from: how alike the two are, and the least that passes.
+    Alike { score: f64, least: f64 },
+}
+
+/// A facet's measures against a hypothesis's surface, as its test took them (model units unless said).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Held {
+    /// Its farthest corner off the surface.
+    pub corner: f64,
+    /// The hypothesis's deviation limit: a corner farther off fails.
+    pub limit: f64,
+    /// The tolerance of the hypothesis's kind.
+    pub tol: f64,
+    /// Its edges' midpoints: the farthest off, in what each allows (more than 1 fails).
+    pub edge: f64,
+    /// How far it leans past what its edges allow (degrees, 0 or less within); None: not asked.
+    pub lean: Option<f64>,
+    /// Its centre off the surface; a facet leaning past passes with its centre within `most`.
+    pub centre: f64,
+    /// The most any of its edges allows.
+    pub most: f64,
+    /// A corner this far off or more asks the hypothesis fitted again at once.
+    pub refit_at: f64,
+}
+
 /// How a facet came to a region.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Given {
@@ -197,6 +241,10 @@ pub enum Event {
     /// snapshots (ExploreBin): the facets gained since its last refit, its misses, its guided growth, whether a refit
     /// is due. Fine-grained: in a full recording only.
     ExploreTally { id: usize, facet: usize, joined: bool, fresh: usize, misses: usize, guided: usize, due: bool },
+    /// Exploring with several hypotheses: facet `facet`, stepped to from `from`, joins hypothesis `id`'s bin, and why:
+    /// how the walk took it (`via`, `seed_distance` its centre's from the seed's), what let it past the soft barrier
+    /// (`gate`), and its test's measures (`held`). Fine-grained: in a full recording only.
+    ExploreAdmitted { id: usize, facet: usize, from: usize, via: Via, seed_distance: f64, gate: Gate, held: Held },
     /// A phase of a stage begun or ended (a pass's merges, its seeding, its scoring): finer than the stages, told to
     /// the recorder only.
     Phase { name: &'static str, begun: bool },

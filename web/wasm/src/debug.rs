@@ -13,12 +13,12 @@
 //!   numbers and names, verdicts), how many events there were and whether the window was cut short.
 
 use super::{esc, page_clock, run_with_watch, state};
-use untessellator_core::steps::{CloudChange, Event, Given, Missed, Refused, Steps, Window};
+use untessellator_core::steps::{CloudChange, Event, Gate, Given, Missed, Refused, Steps, Via, Window};
 use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::{Progress, Watch};
 
 /// The events' names by code.
-pub const CODES: [&str; 30] = [
+pub const CODES: [&str; 31] = [
     "stage",
     "fill_begun",
     "region_added",
@@ -48,6 +48,7 @@ pub const CODES: [&str; 30] = [
     "explore_bin",
     "explore_missed",
     "explore_tally",
+    "explore_admitted",
     "worked",
 ];
 const KINDS: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
@@ -173,7 +174,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             *took as f32,
         ),
         // a: the facets, c: what (strings), y: the seconds
-        Event::Worked { what, count, took } => Rec(29, 0, n32(*count), 0, string((*what).to_string()), 0, 0.0, *took as f32),
+        Event::Worked { what, count, took } => Rec(30, 0, n32(*count), 0, string((*what).to_string()), 0, 0.0, *took as f32),
         // sub: the kind, a: the region (none: the facets set aside last), b: its numbers' offset in the lists (the
         // surface's eight, then `on`: nine f64)
         Event::Surfaced { region, surface, on } => {
@@ -278,6 +279,32 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         // refit, d: its misses, x: its guided growth
         Event::ExploreTally { id, facet, joined, fresh, misses, guided, due } => {
             Rec(28, u16::from(*joined) | (u16::from(*due) << 1), n32(*id), n32(*facet), n32(*fresh), n32(*misses), *guided as f32, 0.0)
+        }
+        // sub: via (0 the frontier, 1 guided growth, 2 a soft barrier crossed) + 4 x the gate (0 a trusted hypothesis
+        // holds it, 1 trusted ones hold the facet stepped from but not it, 2 alike), a: the hypothesis, b: the facet,
+        // c: the facet stepped from, d: its numbers' offset in the lists (eleven f64: the seed distance, the gate's two
+        // (the trusted hypothesis and its uncertainty, or the likeness and the least that passes), the farthest corner
+        // off, the deviation limit, the kind's tolerance, the farthest edge off in what it allows, the lean past what
+        // its edges allow in degrees (NaN: not asked), the centre off, the most an edge allows, the refit threshold)
+        Event::ExploreAdmitted { id, facet, from, via, seed_distance, gate, held } => {
+            let p = n32(lists.len());
+            let (g, g0, g1) = match *gate {
+                Gate::Trusted { id, uncertainty } => (0, id as f64, uncertainty),
+                Gate::Untrusted => (1, f64::NAN, f64::NAN),
+                Gate::Alike { score, least } => (2, score, least),
+            };
+            let v: u16 = match via {
+                Via::Frontier => 0,
+                Via::Guided => 1,
+                Via::Crossed => 2,
+            };
+            let h = held;
+            let numbers = [*seed_distance, g0, g1, h.corner, h.limit, h.tol, h.edge, h.lean.unwrap_or(f64::NAN), h.centre, h.most, h.refit_at];
+            for x in numbers {
+                let bits = x.to_bits();
+                lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
+            }
+            Rec(29, v | (g << 2), n32(*id), n32(*facet), n32(*from), p, 0.0, 0.0)
         }
     }
 }

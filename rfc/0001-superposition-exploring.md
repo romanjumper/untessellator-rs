@@ -356,7 +356,10 @@ what breaks; the suite shows why.
     `SHORT_REACH`), an edge's midpoint off (in what the edge allows, up to 1), or its facing (degrees past what its
     edges allow). `ExploreTally { id, facet, joined, fresh, misses, guided, due }` carries a hypothesis's counters
     between its snapshots as each facet changes them (into its bin, a miss beside it, its guided growth), so the
-    debugger shows the walk's own state at every decision, not the last snapshot's.
+    debugger shows the walk's own state at every decision, not the last snapshot's. `ExploreAdmitted { id, facet, from, via, seed_distance,
+    gate, held }` says why a facet joins a bin: how the walk took it (the frontier, guided growth, a crossed barrier),
+    what let it past the soft barrier (a trusted hypothesis's test, or likeness against `ALIKE`), and its test's
+    measures against their limits (corner, edges, facing, the refit threshold).
 - `ci/equivalence.sh` compares the output files, not the events.
 - `web/debugger.js`: the bins in one colour each, shared facets hatched; the winner and why.
 

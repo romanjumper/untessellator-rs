@@ -356,13 +356,42 @@ fn distinct_corners(tris: &[usize], most: usize, mesh: &Mesh, watch: &Watch) -> 
 /// lies off it at its centre, by more than its edges sag. A degenerate facet lies along. Why not, if not: its first
 /// edge off, or its facing; None: it lies along.
 pub(super) fn along_miss(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: FaceTol) -> Option<Missed> {
+    let a = along(t, mesh, s, tol, face);
+    if let Some(off) = a.first_off {
+        return Some(Missed::Edge(off));
+    }
+    match a.lean_past {
+        Some(past) if !(past <= 0.0) && !(a.centre <= a.most) => Some(Missed::Facing(past)),
+        _ => None,
+    }
+}
+
+/// How facet `t` lies along `s`, every measure along_miss tests (as it would find them; nothing past its first edge
+/// off is measured once one is).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Along {
+    /// The first edge's midpoint off past what it allows: how far, in what it allows.
+    pub first_off: Option<f64>,
+    /// The edges' midpoints: the farthest off, in what each allows (1: at its limit).
+    pub edge: f64,
+    /// How far it leans past what its edges allow (degrees; within at 0 or less); None: not asked (`face` Within, or
+    /// an edge off).
+    pub lean_past: Option<f64>,
+    /// Its centre off the surface (model units).
+    pub centre: f64,
+    /// The most any of its edges allows (model units): a centre within it lies along, facing as it may.
+    pub most: f64,
+}
+
+/// Facet `t`'s measures along `s` (along_miss's).
+pub(super) fn along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: FaceTol) -> Along {
     use super::super::measurements::{CHORD_LEAN_SLACK, CHORD_SAG_MARGIN, chord_sag};
+    let mut out = Along::default();
     if mesh.degenerate.get(t).copied().unwrap_or(true) {
-        return None;
+        return out;
     }
     let p = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
     let mut span = 0.0f64;
-    let mut most = 0.0f64;
     for k in 0..3 {
         let (a, b) = (p[k], p[(k + 1) % 3]);
         let allowed = match face {
@@ -380,17 +409,22 @@ pub(super) fn along_miss(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: Fac
                 if let FaceTol::ChordAtLeast(f) = face { chord.max(f) } else { chord }
             }
         };
-        most = most.max(allowed);
+        out.most = out.most.max(allowed);
         let off = s.distance(scale(add(a, b), 0.5)).abs();
+        out.edge = out.edge.max(off / allowed);
         if !(off <= allowed) {
-            return Some(Missed::Edge(off / allowed));
+            out.first_off = Some(off / allowed);
+            return out;
         }
     }
+    out.centre = s.distance(mesh.centroids[t]).abs();
     if matches!(face, FaceTol::Within(_)) {
-        return None;
+        return out;
     }
     let c = s.normal(mesh.centroids[t]);
     let lean = dot(mesh.normals[t], c).abs().min(1.0).acos();
     let allowed = span + CHORD_LEAN_SLACK.to_radians();
-    if lean <= allowed || s.distance(mesh.centroids[t]).abs() <= most { None } else { Some(Missed::Facing((lean - allowed).to_degrees())) }
+    // NaN past (lean or allowed NaN) is tested as off, as along_miss's `lean <= allowed` would
+    out.lean_past = Some(if lean <= allowed { (lean - allowed).to_degrees().min(0.0) } else { (lean - allowed).to_degrees() });
+    out
 }
