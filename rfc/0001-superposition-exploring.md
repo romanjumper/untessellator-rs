@@ -352,7 +352,9 @@ what breaks; the suite shows why.
     `ExploreMissed { facet, id, why }`, a facet tested against a hypothesis (as it joins, or as a refit drops it from
     the bin) and left out, with why and how far: a corner off (in the kind's tolerances, a bin holds up to
     `SHORT_REACH`), an edge's midpoint off (in what the edge allows, up to 1), or its facing (degrees past what its
-    edges allow).
+    edges allow). `ExploreTally { id, facet, joined, fresh, misses, guided, due }` carries a hypothesis's counters
+    between its snapshots as each facet changes them (into its bin, a miss beside it, its guided growth), so the
+    debugger shows the walk's own state at every decision, not the last snapshot's.
 - `ci/equivalence.sh` compares the output files, not the events.
 - `web/debugger.js`: the bins in one colour each, shared facets hatched; the winner and why.
 

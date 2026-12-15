@@ -100,6 +100,8 @@ pub enum Change {
     /// Fitted again on its bin and a piece of facets beside it no hypothesis held, the new surface holding both: the
     /// piece joins its bin (fed, if it had starved).
     Extended,
+    /// Fitted again, its fit's deviation past the most any is let have (a fit that far off is no fit): ended.
+    Deviated,
 }
 
 /// One decision of the painting. Facets and regions by their numbers in the whole mesh and in the game's fill.
@@ -182,12 +184,19 @@ pub enum Event {
         deviation: f64,
         limit: f64,
         due: bool,
+        /// Facets its bin gained since its last refit (an end-of-walk refit round pending while more than none).
+        fresh: usize,
     },
     /// Exploring with several hypotheses: facet `facet` of the region tested against hypothesis `id` (as it joined,
     /// or as the hypothesis was fitted again and the facet left its bin) and not in its bin, and why. Fine-grained:
     /// in a full recording only. `limit`: the hypothesis's deviation limit it was held to, in tolerances of the kind
     /// (RFC 0003).
     ExploreMissed { facet: usize, id: usize, why: Missed, limit: f64 },
+    /// Exploring with several hypotheses: hypothesis `id`'s counters as facet `facet` joined the region and changed
+    /// them (`joined`: into its bin; else a miss beside it counted, or its guided growth counted), between its
+    /// snapshots (ExploreBin): the facets gained since its last refit, its misses, its guided growth, whether a refit
+    /// is due. Fine-grained: in a full recording only.
+    ExploreTally { id: usize, facet: usize, joined: bool, fresh: usize, misses: usize, guided: usize, due: bool },
     /// A phase of a stage begun or ended (a pass's merges, its seeding, its scoring): finer than the stages, told to
     /// the recorder only.
     Phase { name: &'static str, begun: bool },

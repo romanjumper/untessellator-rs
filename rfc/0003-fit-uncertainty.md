@@ -118,6 +118,22 @@ No numbers are hard-coded. U follows from k (a property of the curve), the formu
 tolerance). If the halving should come faster or slower, the formula has a single place to change: `HALVING`, in
 the generalized form `U = min(1, HALVING / (n_eff − k))`, taken as 1 for n_eff ≤ k. `HALVING` is 1 above.
 
+### 3.3b A plane
+
+A plane has no curvature to count places along. Its U goes by its facets: one facet 1, or 0.5 when it has a
+right-angled corner (a face's rectangle split in two: one facet of a quad already tells its face's edges); on n
+facets that over n. Once a corner lies off it past the diagonal's tolerance (`PREFLIGHT_DEV` × the diagonal), 0.4
+whatever their number: no exact plane (a near-flat curve's facets, or a rough face's). Its U falls fast (under 0.1
+from 6 facets with a right-angled corner, 11 without), so a plane is soon trusted (4.3) and the walk past its bin
+goes by its test, not by likeness. Whole set: 23/170 -> 23/134 misreads (36 walks on a cup's flat bottom read).
+
+### 3.3a A short arc
+
+Points along a curvature spanning a short arc fix its radius poorly however many they are: the arc's sagitta, the
+radius's only witness, goes as the arc's square. An open arc (not round the whole circle) floors U by its span
+(`ARC_FLOORS`): under 1° at least 0.6, under 5° at least 0.4, under 10° at least 0.2. A torus takes it on each of its
+two counts, a sphere along its longest direction; a plane has no arc.
+
 ### 3.4 What the fit carries
 
 ```rust
@@ -160,7 +176,10 @@ limit = max(SHORT_REACH × tol, max(DEV_FIXED, DEV_TRUST^U) × max(dev, tol))
 ```
 
 `dev` is the hypothesis's deviation: the farthest corner of the facets its fit was made on from its surface. It is
-at least the kind's tolerance, since an exact tessellation's corners lie on the surface to its rounding. With
+at least the kind's tolerance, since an exact tessellation's corners lie on the surface to its rounding. A plane's
+is at least the diagonal's tolerance (`PREFLIGHT_DEV` × the diagonal, the flat face's bar elsewhere): an exact
+plane's facets lie on it to their rounding, and a zero deviation is no measure of what it may hold (the trace's
+`far` keeps the measured one). With
 `DEV_TRUST` = 100 and `DEV_FIXED` = 1.5:
 
 | U | limit |
@@ -193,6 +212,11 @@ again at once, after the join (in guided growth, before its growth goes on, from
 This replaces `REFIT_GROWTH`. The refit's surface, U and deviation set the new limit, and the region is tested
 against it again (`rebin`): facets held only by the old limit leave the bin, each traced with why
 (`ExploreMissed`). A refit refused keeps the hypothesis as it was, until the next facet asks again.
+
+Each hypothesis counts the facets its bin gained since its last refit (`fresh`: joins, and facets taken in as the
+region is tested against a refit). Where the walk would end (no frontier and no soft barrier to cross, or idle), each
+open hypothesis with any is fitted again, the region tested against it and the soft barriers it now holds reopened,
+and the walk goes on; at most `END_ROUNDS` (8) such rounds, a bound for refits that keep moving a bin's edge.
 
 ### 4.3 Trusted hypotheses and the walk's barrier
 
@@ -311,6 +335,12 @@ See 6. *Candidate:* only if 7.2 shows the uniform limit is wrong next to or far 
 | `PLACE_SHARE` | 0.5 | of a step | vertices closer along the coordinate than this × the faceting's step are one place |
 | `SETTLE_SHARE` | 0.5 | of U | at a checkpoint, a bin whose own U on the surface is this share of its fit's or less asks a refit |
 | `TRUSTED_U` | 0.1 | U | below it a hypothesis is trusted: from its bin the walk's barrier is its test, not similarity |
+| `END_ROUNDS` | 8 | rounds | the most end-of-walk rounds of refits for bins grown since their last |
+| `ARC_FLOORS` | 1° 0.6, 5° 0.4, 10° 0.2 | degrees, U | the least U of points along an open arc shorter than each |
+| `DEV_DIAG` | 100 | x the diagonal's tolerance (1e-5 x the diagonal) | the most a fit may deviate: no birth past it; a refit or extension past it ends the hypothesis (`Change::Deviated`). Whole set 21/141 -> 23/170 misreads (tori in joined faces); kept for now (2026-12-15) |
+| `PLANE_RIGHT_U` | 0.5 | U | a plane on one facet with a right-angled corner (else 1); on n facets, over n |
+| `RIGHT_COS` | 1e-3 | cosine | a corner is right-angled within it (about 0.06°) |
+| `PLANE_OFF_U` | 0.4 | U | a plane with a corner off it past the diagonal's tolerance |
 | `HALVING` | 1 | checks | U = min(1, HALVING / (n_eff − k)), 1 for n_eff ≤ k |
 | `DEV_TRUST` | 100 | — | the deviation limit is the fit's deviation × DEV_TRUST^U |
 | `DEV_FIXED` | 1.5 | — | ... at least this × the deviation |

@@ -73,7 +73,7 @@ fn changes(events: &[Event]) -> Vec<(usize, Change, Option<usize>, usize, usize)
 }
 
 fn ends(c: Change) -> bool {
-    matches!(c, Change::Dominated | Change::Refuted | Change::Pruned)
+    matches!(c, Change::Dominated | Change::Refuted | Change::Pruned | Change::Deviated)
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn each_hypothesis_is_born_first_numbered_in_birth_order_and_nothing_follows_its
 fn made_in(c: Change) -> Option<usize> {
     match c {
         // as a facet asks (RFC 0003): wherever facets join (the walk, guided growth), or proofs and refits
-        Change::Refitted | Change::RefitRefused | Change::Refuted => None,
+        Change::Refitted | Change::RefitRefused | Change::Refuted | Change::Deviated => None,
         Change::Born | Change::Extended => Some(1),
         Change::Starved => Some(2),
         Change::Dominated | Change::Pruned => Some(3),
@@ -370,7 +370,7 @@ fn joined_order(events: &[Event]) -> Vec<usize> {
 }
 
 #[test]
-fn the_walk_takes_alike_facets_first_and_crosses_to_unlike_ones_at_its_level_end() {
+fn the_walk_takes_alike_facets_first_until_a_hypothesis_is_trusted_and_crosses_to_unlike_ones() {
     // the walk's order by its frontier: the least step first, then the least facet number; every step 0 here, so the
     // ring (numbered first) would join first but for likeness holding it back as a soft barrier
     use untessellator::similarity::score;
@@ -390,9 +390,15 @@ fn the_walk_takes_alike_facets_first_and_crosses_to_unlike_ones_at_its_level_end
         let events = recording(&m, seed);
         let order = joined_order(&events);
         let first_set: HashSet<usize> = first.iter().copied().collect();
-        // every facet alike the seed's joins before any unlike one: likeness, not the facets' order, leads the walk
+        // likeness, not the facets' order, leads the walk until a hypothesis is trusted (its fit's uncertainty under
+        // 0.1, RFC 0003 4.3), its own test the way from its bin on: no unlike facet joins before one is
+        let unlike = events.iter().position(|e| matches!(e, Event::ExploreJoined { facet, .. } if !first_set.contains(facet)));
+        let trusted = events.iter().position(|e| matches!(e, Event::ExploreBin { uncertainty, ended: false, .. } if *uncertainty < 0.1));
+        if let Some(k) = unlike {
+            assert!(trusted.is_some_and(|j| j < k), "from {seed}: an unlike facet joined at event {k}, none trusted before ({trusted:?})");
+        }
         let crossed = order.iter().position(|u| !first_set.contains(u)).unwrap_or(order.len());
-        assert_eq!(crossed, first.len() - 1, "from {seed}: {crossed} joined before the first unlike facet of {}", first.len() - 1);
+        assert!(crossed >= 1, "from {seed}: an unlike facet joined first");
         // the barrier is soft: past it, the walk takes the unlike part whole, one plane holding all
         let all: HashSet<usize> = order.iter().copied().chain([seed]).collect();
         assert!(then.iter().all(|u| all.contains(u)), "from {seed}: the unlike part not crossed into");
@@ -438,4 +444,45 @@ fn a_facet_left_out_of_a_bin_is_told_why_with_how_far_past_the_test() {
     }
     // the creases' far faces lie off the near faces' surfaces
     assert!(corners > 0, "no facet ever left out of a bin for a corner off it");
+}
+
+/// Between a hypothesis's snapshots, its tallies carry it as the walk holds it: the facets they say joined its bin,
+/// appended to the last snapshot's, are the bin wherever its next snapshot finds it unchanged by a refit (a refit,
+/// extension or end rebuilds it, and snapshots it), and the counters they carry are the next snapshot's.
+#[test]
+fn the_tallies_carry_each_bin_and_its_counters_between_its_snapshots() {
+    let mut checked = 0;
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            // per hypothesis: the bin as the last snapshot and the tallies since make it, and the counters
+            let mut held: HashMap<usize, (Vec<usize>, usize, usize, usize, bool)> = HashMap::new();
+            let mut rebuilt: HashSet<usize> = HashSet::new();
+            for e in recording(&m, seed) {
+                match e {
+                    Event::ExploreTally { id, facet, joined, fresh, misses, guided, due } => {
+                        if let Some(h) = held.get_mut(&id) {
+                            if joined {
+                                h.0.push(facet);
+                            }
+                            (h.1, h.2, h.3, h.4) = (fresh, misses, guided, due);
+                        }
+                    }
+                    Event::ExploreHypothesis { id, .. } => {
+                        rebuilt.insert(id);
+                    }
+                    Event::ExploreBin { id, facets, fresh, misses, guided, due, .. } => {
+                        if let Some(h) = held.get(&id).filter(|_| !rebuilt.contains(&id)) {
+                            assert_eq!(h.0, facets, "{name}, from {seed}: hypothesis {id}'s bin");
+                            assert_eq!((h.1, h.2, h.3, h.4), (fresh, misses, guided, due), "{name}, from {seed}: hypothesis {id}'s counters");
+                            checked += 1;
+                        }
+                        rebuilt.remove(&id);
+                        held.insert(id, (facets, fresh, misses, guided, due));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(checked > 0, "no snapshot followed tallies unchanged");
 }
