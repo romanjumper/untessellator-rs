@@ -1500,7 +1500,7 @@ fn refine_best<const K: usize, P: Primitive<K>>(g: &Gather, starts: Vec<Fit>, de
     for (_, _, s, e) in ordered {
         if dedupe && let Some(dir) = s.surface.direction() {
             let a = normalize(dir);
-            if axes.iter().any(|b| dot(a, *b).abs() > 0.9998) {
+            if axes.iter().any(|b| dot(a, *b).abs() > SAME_AXIS) {
                 continue;
             }
             axes.push(a);
@@ -1586,16 +1586,25 @@ fn axis_cost(f: Option<&Fit>) -> f64 {
     }
 }
 
+/// Two axes are one when the cosine between them is over this (about 1.1 degrees): of the starts along it one is refined.
+const SAME_AXIS: f64 = 0.9998;
+/// An axis search whose steps are this short (radians, about what SAME_AXIS allows) beside an axis found before is closing
+/// in on it.
+const CLOSING_STEP: f64 = 0.02;
+
 /// Pattern search over the axis direction of a cylinder or a cone: steps on the tangent plane, halved when nothing
 /// improves; a cylinder's by its algebraic residual (cylinder_algebraic), then fitted once. A cone's axis cost is its axis_spread, which depends on the axis alone: a candidate is fitted only when
 /// that beats the best, as the fit would not be taken otherwise.
-fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
+/// None, too, once it closes in on an axis of those `found` by the searches before: refine_best would drop one of the two.
+fn refine_axis(g: &Gather, axis0: V3, kind: Kind, found: &[Fit]) -> Option<Fit> {
     let fit = |axis: V3, spread: Option<f64>| match kind {
         Kind::Cone => fit_cone(g, axis, spread),
         _ => fit_cylinder(g, axis),
     };
     let mut axis = normalize(axis0);
     let mut step = 0.2;
+    let known =
+        |axis: V3, step: f64| step < CLOSING_STEP && found.iter().filter_map(|f| f.surface.direction()).any(|a| dot(a, axis).abs() > SAME_AXIS);
     // a fit this close is exact (refine_best takes the first exact fit it meets): no search past it
     let e = extent(g);
     // a cylinder's axis searched by the algebraic residual (no pass over the points; cylinder_algebraic), to the
@@ -1610,6 +1619,9 @@ fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
         let mut it = 0;
         while it < 80 && step > 1e-7 && !(best <= exact) {
             it += 1;
+            if known(axis, step) {
+                return None;
+            }
             let (t1, t2) = tangent_frame(axis);
             let mut improved = false;
             for (du, dv) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
@@ -1637,6 +1649,9 @@ fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
     let mut it = 0;
     while it < 80 && step > 1e-7 && !best.as_ref().is_some_and(|f| f.residual <= EXACT_REL * e) {
         it += 1;
+        if known(axis, step) {
+            return None;
+        }
         let (t1, t2) = tangent_frame(axis);
         let mut improved = false;
         for (du, dv) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
@@ -1668,7 +1683,7 @@ fn search_axes(g: &Gather, kind: Kind) -> Option<Search> {
     let mut best: Option<Fit> = None;
     let mut found: Vec<Fit> = Vec::new();
     for s in axis_seeds(g) {
-        let Some(r) = refine_axis(g, s, kind) else {
+        let Some(r) = refine_axis(g, s, kind, &found) else {
             continue;
         };
         if r.residual.is_finite() {
