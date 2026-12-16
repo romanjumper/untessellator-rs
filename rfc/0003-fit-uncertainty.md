@@ -383,4 +383,3 @@ See 6. *Candidate:* only if 7.2 shows the uniform limit is wrong next to or far 
 | `FIXED_U` | 0.1 | U | ... the U from which the limit tightens no more |
 | `REFIT_GROWTH` | 2 | — | a hypothesis is fitted again each time its bin has grown this many times |
 | `FORK_WIDER`, `FORKS` | 2, 5 | — | a fork's hold limit against its finished parent's; the most in a line |
-| `LEAP` | 2 | — | a fork stands for its line only with its farthest corner within this × the first's |

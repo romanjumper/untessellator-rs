@@ -132,8 +132,7 @@ fn each_hypothesis_is_born_first_numbered_in_birth_order_and_nothing_follows_its
             if change == Change::Dominated {
                 let by = other.expect("a domination names who dominates");
                 assert!(by < born && by != id && !ended.contains_key(&by), "{name}: {id} dominated by {by}, not open");
-                // or a surer one of its own kind in its place
-                assert!(proven.contains_key(&by) || kinds[&by] == kinds[&id], "{name}: {id} dominated by {by}, not proven");
+                assert!(kinds[&by] == kinds[&id], "{name}: {id} dominated by {by}, of another kind");
             }
             if ends(change) {
                 ended.insert(id, change);
@@ -147,19 +146,19 @@ fn made_in(c: Change) -> &'static [usize] {
     match c {
         Change::Proven => &[0, 1, 2],
         Change::Born => &[1],
-        // by a larger one, or by a surer one of its kind born
-        Change::Dominated => &[1, 3],
-        Change::Starved | Change::Overtaken | Change::Forked | Change::Outgrown => &[2],
+        // by a surer one of its kind born
+        Change::Dominated => &[1],
+        Change::Starved | Change::Overtaken | Change::Forked => &[2],
         // as a facet asks (RFC 0003): as it joins, or in proofs and refits
         Change::Refitted | Change::RefitRefused | Change::Refuted | Change::Deviated => &[0, 2],
         // a starved one is refitted at a checkpoint only
         Change::Fed => &[0],
-        Change::Won | Change::Pruned | Change::Extended => &[],
+        Change::Won | Change::Pruned | Change::Extended | Change::Outgrown => &[],
     }
 }
 
 #[test]
-fn a_checkpoint_proves_and_refits_then_spawns_then_once_settled_follows_then_dominates() {
+fn a_checkpoint_proves_and_refits_then_spawns_then_once_settled_follows() {
     for (name, events) in traces() {
         let mut checkpoints = 0;
         // the phases begun since the last checkpoint, and the one open
@@ -167,7 +166,7 @@ fn a_checkpoint_proves_and_refits_then_spawns_then_once_settled_follows_then_dom
         for e in &events {
             match *e {
                 Event::ExploreCheckpoint { .. } => {
-                    assert!(seen.is_empty() || seen == [0, 1] || seen == [0, 1, 2, 3], "{name}: checkpoint {checkpoints}'s phases {seen:?}");
+                    assert!(seen.is_empty() || seen == [0, 1] || seen == [0, 1, 2], "{name}: checkpoint {checkpoints}'s phases {seen:?}");
                     assert_eq!(open, None, "{name}: a checkpoint inside a phase");
                     (seen, checkpoints) = (Vec::new(), checkpoints + 1);
                 }
@@ -194,7 +193,7 @@ fn a_checkpoint_proves_and_refits_then_spawns_then_once_settled_follows_then_dom
                 _ => {}
             }
         }
-        assert!(seen.is_empty() || seen == [0, 1, 2, 3], "{name}: the last checkpoint's phases {seen:?}");
+        assert!(seen.is_empty() || seen == [0, 1, 2], "{name}: the last checkpoint's phases {seen:?}");
         assert!(checkpoints > 0, "{name}: no checkpoint");
     }
 }
@@ -202,20 +201,20 @@ fn a_checkpoint_proves_and_refits_then_spawns_then_once_settled_follows_then_dom
 #[test]
 fn births_happen_only_at_checkpoints_and_the_live_count_matches_them() {
     for (name, events) in traces() {
-        let (mut open, mut in_checkpoint) = (0usize, false);
+        let (mut open, mut forks, mut in_checkpoint) = (0usize, 0, false);
         for e in &events {
             match *e {
                 Event::ExploreCheckpoint { live, .. } => {
                     assert_eq!(live, open, "{name}: the checkpoint counts {live} open, the events {open}");
-                    assert!(open <= 5, "{name}: {open} open, more than one of a kind");
+                    assert!(open <= 5 + forks, "{name}: {open} open, more than one of a kind and its {forks} forks");
                     in_checkpoint = true;
                 }
                 Event::ExploreHypothesis { change: Change::Born, .. } => {
                     assert!(in_checkpoint, "{name}: a birth outside a checkpoint");
                     open += 1;
                 }
-                // beside the one it is forked from, until one of the line stands for them
-                Event::ExploreHypothesis { change: Change::Forked, .. } => open += 1,
+                // beside the one it is forked from
+                Event::ExploreHypothesis { change: Change::Forked, .. } => (open, forks) = (open + 1, forks + 1),
                 Event::ExploreHypothesis { change, .. } if ends(change) => open -= 1,
                 // scouting on: no birth until the next checkpoint
                 Event::ExploreJoined { .. } => in_checkpoint = false,
@@ -278,7 +277,7 @@ fn a_plane_strip_into_a_fillet_holds_the_plane_and_the_fillet_apart() {
     let kinds: HashMap<usize, Kind> = events
         .iter()
         .filter_map(|e| match *e {
-            Event::ExploreHypothesis { id, kind, change: Change::Born, .. } => Some((id, kind)),
+            Event::ExploreHypothesis { id, kind, change: Change::Born | Change::Forked, .. } => Some((id, kind)),
             _ => None,
         })
         .collect();
@@ -339,7 +338,7 @@ fn the_cases_exercise_births_proofs_refits_starving_domination_and_wins() {
     let mut seen: Vec<Change> = traces().iter().flat_map(|(_, e)| changes(e)).map(|c| c.1).collect();
     seen.sort_by_key(|c| *c as u8);
     seen.dedup();
-    for c in [Change::Born, Change::Proven, Change::Refitted, Change::Starved, Change::Forked, Change::Outgrown, Change::Dominated, Change::Won] {
+    for c in [Change::Born, Change::Proven, Change::Refitted, Change::Starved, Change::Forked, Change::Won] {
         assert!(seen.contains(&c), "no {c:?} in {seen:?}");
     }
 }
@@ -797,8 +796,7 @@ fn only_one_done_sure_and_holding_most_overtakes() {
     assert!(overtaken > 0, "none overtaken");
 }
 
-/// A fork begins on the bin of one finished, with a hold limit twice as wide at most, five in a line at most, and one of
-/// the line alone stands once following is over.
+/// A fork begins on the bin of one finished, with a hold limit twice as wide at most, five in a line at most.
 #[test]
 fn a_fork_goes_on_from_one_finished_with_a_limit_twice_as_wide_at_most() {
     let mut forks = 0;
@@ -842,4 +840,44 @@ fn a_seed_fenced_in_by_sharp_bends_is_explored() {
         let got = ExplorerNg.explore(seed, &m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &Watch::none());
         assert!(got.facets.contains(&seed) && got.facets.len() <= 2, "from {seed}: {:?}", got.facets);
     }
+}
+
+/// The winner is, of the hypotheses open at the end and sure (U at most 0.5), the one whose farthest corner lies least off
+/// its surface (at least the tolerance) for each facet it holds: the forks and those they began from all count.
+#[test]
+fn the_winner_lies_least_off_for_each_facet_it_holds_of_every_generation() {
+    let (mut compared, mut older) = (0, 0);
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            // the open ones as last told: the surface, the uncertainty and the bin; and those forked from
+            let mut now: HashMap<usize, (untessellator::surface::Surface, f64, Vec<usize>)> = HashMap::new();
+            let (mut won, mut parents) = (None, HashSet::new());
+            for e in recording(&m, seed) {
+                match e {
+                    Event::ExploreBin { id, ended: true, .. } => {
+                        now.remove(&id);
+                    }
+                    Event::ExploreBin { id, surface, uncertainty, facets, .. } => {
+                        now.insert(id, (surface, uncertainty, facets));
+                    }
+                    Event::ExploreHypothesis { change: Change::Forked, other, .. } => parents.extend(other),
+                    Event::ExploreHypothesis { id, change: Change::Won, .. } => won = Some(id),
+                    _ => {}
+                }
+            }
+            let Some(won) = won.filter(|w| now[w].1 <= 0.5) else { continue };
+            let per_facet = |id: usize| {
+                let (s, _, facets) = &now[&id];
+                let corners = facets.iter().flat_map(|&f| (0..3).map(move |k| (f, k)));
+                corners.map(|(f, k)| s.distance(m.corner(f, k)).abs()).fold(m.exact(), f64::max) / facets.len() as f64
+            };
+            older += usize::from(parents.contains(&won));
+            let least = per_facet(won) * (1.0 + 1e-9);
+            for &id in now.keys().filter(|id| now[id].1 <= 0.5) {
+                compared += 1;
+                assert!(least <= per_facet(id) * (1.0 + 2e-9), "{name}, from {seed}: {won} won at {least:.3e}, {id} at {:.3e}", per_facet(id));
+            }
+        }
+    }
+    assert!(compared > 0 && older > 0, "{compared} compared, {older} won by one it was forked from");
 }

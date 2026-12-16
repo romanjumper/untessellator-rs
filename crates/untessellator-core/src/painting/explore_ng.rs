@@ -1,3 +1,4 @@
+//[allow(dead_code)]
 //! Exploring with several hypotheses at once ([`ExplorerNg`], an [`Explorer`]; rfc/0001-explorer-ng.md): facets scouted
 //! round a seed, a candidate surface of each kind born on them, each grown along its own surface over a region of its
 //! own, the best of them the answer. The NG loop's walk ([`surfaces_ng`]); not the classic flow's (no [`Exploring`]
@@ -43,9 +44,6 @@ const REFIT_GROWTH: f64 = 2.0;
 /// this many times as wide, FORKS times in a row at most.
 const FORK_WIDER: f64 = 2.0;
 const FORKS: usize = 5;
-/// A fork stands for the one it began from only while its bin's farthest corner lies within this many times that one's
-/// (at least the kind's tolerance): past it, the wider limit let in another face.
-const LEAP: f64 = 2.0;
 /// A hypothesis's uncertainty is measured again, on its bin and its surface as they are, each time its bin has grown this
 /// many times since it last was: on few facets with every one, on many ever more rarely, so the measuring stays a
 /// small multiple of the bin.
@@ -54,16 +52,12 @@ const MEASURE_GROWTH: f64 = 1.125;
 /// it an unsure hypothesis takes in the faces beside its own. No fit deviates more either: one is taken only with every
 /// facet within the limit. SHORT_REACH x the kind's tolerance, where that is more, is the limit then.
 const LIMIT_DIAG: f64 = 30.0;
-/// A hypothesis is dominated when a larger proven one holds this share of its bin's area.
-const DOMINATED: f64 = 0.9;
 /// A hypothesis done following first is kept alone, the others ended, when its uncertainty is under DONE_U and it holds
 /// more than DONE_SHARE of the mesh's facets.
 const DONE_U: f64 = 0.1;
 const DONE_SHARE: f64 = 0.5;
-/// Two bins' areas within this share of each other are the same.
-const SAME_AREA: f64 = 1e-9;
 /// The checkpoint's phases, in their order, each recorded as it begins and ends (Event::Phase).
-pub const PHASES: [&str; 4] = ["exploring: proofs and refits", "exploring: births", "exploring: following", "exploring: domination"];
+pub const PHASES: [&str; 3] = ["exploring: proofs and refits", "exploring: births", "exploring: following"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -142,11 +136,10 @@ impl Hypothesis {
 /// as its bin grows);
 /// each time its bin doubles (REFIT_GROWTH) it is fitted again. With nothing left beside it within the limit it is
 /// finished, and a fork of it goes on with a wider one (FORK_WIDER, FORKS times at most): for a rough face, whose
-/// facets lie farther off than its first few told. The widest that stays as near its facets (LEAP) stands for the
-/// line. A bin is one piece, the seed in it. At each checkpoint, in this order: proofs and refits, births, and once every kind is settled each live
-/// hypothesis's following, then domination (DOMINATED): bins as born tell only how many facets were scouted then, not
-/// which surface holds more. The walk ends with nothing left to scout for and no bin gaining.
-/// The winner: of those proven or sure, the simplest kind, then the largest bin; fitted once more on it. None: a plane
+/// facets lie farther off than its first few told. Both stay open, to be compared at the end. A bin is one piece, the seed in it. At each checkpoint, in this order: proofs and refits, births, and once every kind is settled each live
+/// hypothesis's following. The walk ends with nothing left to scout for and no bin gaining.
+/// The winner: of those proven or sure, forks and forked alike, the least far off its facets for each it holds
+/// (Candidate::per_facet); fitted once more on them. None: a plane
 /// on fewer facets, as the classic walk's. No cloud returned: a region seeded with it builds its own.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ExplorerNg;
@@ -227,11 +220,6 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// How near two points along a surface of `kind` are one place (its fit's uncertainty): its holds limit when fixed.
     fn base_limit(&self, kind: Kind) -> f64 {
         SHORT_REACH * self.tol(kind)
-    }
-
-    /// Whether surface `s` holds facet `u`: its corners within SHORT_REACH x the kind's tolerance, its edges along it.
-    fn holds(&self, u: usize, s: &Surface) -> bool {
-        self.miss(u, s, SHORT_REACH * self.tol(s.kind())).is_none()
     }
 
     /// Why surface `s` does not hold facet `u` within `reach` (model units): its farthest corner off it, in the kind's
@@ -467,10 +455,6 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let n = self.scout.region.len() - before;
         self.watch.worked("facets scouted, the nearest the seed and the most alike first", n, t0);
         n > 0
-    }
-
-    fn area(&self, facets: &[usize]) -> f64 {
-        self.watch.watched(facets).map(|&f| self.mesh.areas[f]).sum()
     }
 
     /// The facets a fit on `tris` is made on: themselves up to FIT_ON_FACETS, else a cloud sampled over them.
@@ -744,66 +728,25 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         id
     }
 
-    /// Which of `line` (a hypothesis and its forks, each from the one before) stands for them: the last to gain facets with
-    /// its bin's farthest corner within LEAP x the first's. The others end, their bins let go.
-    fn stand(&mut self, line: &[usize]) -> Option<usize> {
-        let (&first, forks) = line.split_first()?;
-        let worst = |i: usize| {
-            let h = &self.hyps[i];
-            self.watch.watched(&h.bin).map(|&u| corner_dist(u, self.mesh, &h.surface)).fold(self.tol(h.kind()), f64::max)
-        };
-        let most = LEAP * worst(first);
-        let mut stands = first;
-        for &f in forks {
-            if self.hyps[f].bin.len() > self.hyps[stands].bin.len() && worst(f) <= most {
-                stands = f;
-            }
-        }
-        for &i in line.iter().filter(|&&i| i != stands) {
-            self.hyps[i].state = State::Ended;
-            self.record(i, Change::Outgrown, Some(stands));
-            let h = &mut self.hyps[i];
-            (h.bin, h.inside, h.failed) = (Vec::new(), HashSet::new(), HashSet::new());
-        }
-        Some(stands)
+    /// How far hypothesis `i`'s farthest corner lies off its surface (model units), at least its kind's tolerance: nearer is
+    /// the mesh's rounding.
+    fn off(&self, i: usize) -> f64 {
+        let h = &self.hyps[i];
+        self.watch.watched(&h.bin).map(|&u| corner_dist(u, self.mesh, &h.surface)).fold(self.tol(h.kind()), f64::max)
     }
 
-    /// Domination: a larger proven hypothesis holding DOMINATED of one's bin by area ends it, unless it is the less sure
-    /// past SURE_U (may_dominate). As large (SAME_AREA), only one of a simpler kind does: two bins of the same facets
-    /// differ by the rounding of their sums.
-    fn dominate(&mut self) {
-        let t0 = self.watch.step_clock();
-        let areas: Vec<f64> = self.hyps.iter().map(|h| if h.open() { self.area(&h.bin) } else { 0.0 }).collect();
-        self.watch.worked("each hypothesis's bin's area summed", self.open_count(), t0);
-        for a in 0..self.hyps.len() {
-            if !self.hyps[a].open() || areas[a] <= 0.0 {
-                continue;
-            }
-            let by = (0..self.hyps.len()).find(|&b| {
-                b != a
-                    && self.hyps[b].open()
-                    && self.hyps[b].proven
-                    && outranks((self.hyps[b].kind(), areas[b]), (self.hyps[a].kind(), areas[a]))
-                    && may_dominate(self.hyps[b].unc.u, self.hyps[a].unc.u)
-                    && {
-                        let s = self.hyps[b].surface;
-                        let held: f64 = self.watch.watched(&self.hyps[a].bin).filter(|&&u| self.holds(u, &s)).map(|&u| self.mesh.areas[u]).sum();
-                        held >= DOMINATED * areas[a]
-                    }
-            });
-            if let Some(b) = by {
-                let other = self.hyps[b].id;
-                self.end(a, Change::Dominated, Some(other));
-            }
-        }
+    /// Hypothesis `i` as it is compared with others.
+    fn candidate(&self, i: usize, proven: bool) -> Candidate {
+        let h = &self.hyps[i];
+        Candidate { kind: h.kind(), proven, u: h.unc.u, off: self.off(i), facets: h.bin.len() }
     }
 
     /// The live hypotheses followed along their surfaces by turns, in birth order, each turn up to a fit (the costly part):
     /// grown on its surface as it is (grow), then fitted again in place; or, nothing left within its hold limit, finished,
-    /// a fork of it going on with a wider one (fork). After FORKS of them, or with the limit at its widest, one of the
-    /// line stands for it (stand). Once one standing is sure and holds most (finished) the others end, the work they had
-    /// left not done; but the simpler kinds stay, the live ones going on, for domination to compare: a torus takes a
-    /// sphere's shape, and may be done before it.
+    /// a fork of it going on with a wider one (fork). After FORKS of them, or with the limit at its widest, its
+    /// line is done. Once one done is sure and holds most (finished) the others end, the work they had left not done; but
+    /// its own line and the simpler kinds stay, the live ones going on, to be compared: a torus takes a sphere's shape,
+    /// and may be done before it.
     fn follow(&mut self) {
         let mut charge = self.watch.charge("following's bins");
         // each one's line: itself, then its forks
@@ -826,8 +769,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     let next = self.fork(i);
                     turns[k].push(next);
                 } else {
-                    let line = turns.remove(k);
-                    if let Some(i) = self.stand(&line).filter(|&i| self.finished(i)) {
+                    turns.remove(k);
+                    if self.finished(i) {
                         self.overtake(i, &mut turns);
                         k = 0;
                     }
@@ -841,11 +784,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// Hypothesis `i` finished first: the others ended, but those of a simpler kind; `turns` left with the live.
+    /// Hypothesis `i` finished first: the others ended, but its own line and those of a simpler kind; `turns` left with the live.
     fn overtake(&mut self, i: usize, turns: &mut Vec<Vec<usize>>) {
         let kind = self.hyps[i].kind() as u8;
         for o in 0..self.hyps.len() {
-            if o != i && self.hyps[o].open() && self.hyps[o].kind() as u8 >= kind {
+            if o != i && self.hyps[o].open() && self.hyps[o].kind() as u8 > kind {
                 self.end(o, Change::Overtaken, Some(i));
             }
         }
@@ -966,7 +909,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         true
     }
 
-    /// The checkpoint: proofs and refits (birth order), births, then, with every kind settled, following and domination.
+    /// The checkpoint: proofs and refits (birth order), births, then, with every kind settled, following.
     /// Whether any bin gained.
     fn checkpoint(&mut self) -> bool {
         self.watch.record_coarse(|| {
@@ -992,16 +935,13 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         phase(self.watch, PHASES[1], true);
         self.births();
         phase(self.watch, PHASES[1], false);
-        // every kind settled first: no hypothesis grows, or is compared, while scouting may still go on for another
+        // every kind settled first: no hypothesis grows while scouting may still go on for another
         if self.may_scout() {
             return false;
         }
         phase(self.watch, PHASES[2], true);
         self.follow();
         phase(self.watch, PHASES[2], false);
-        phase(self.watch, PHASES[3], true);
-        self.dominate();
-        phase(self.watch, PHASES[3], false);
         self.hyps.iter().any(|h| h.gained)
     }
 
@@ -1045,7 +985,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let mut cands: Vec<(usize, Candidate)> = Vec::new();
         for (i, h) in self.hyps.iter().enumerate().filter(|(_, h)| h.open()) {
             let proven = h.proven || self.proven(&h.surface, &h.bin);
-            cands.push((i, Candidate { kind: h.kind(), proven, u: h.unc.u, area: self.area(&h.bin) }));
+            cands.push((i, self.candidate(i, proven)));
         }
         let ranked: Vec<Candidate> = cands.iter().map(|c| c.1).collect();
         self.watch.worked("the hypotheses open at the end compared", ranked.len(), t0);
@@ -1074,43 +1014,34 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 }
 
 /// A hypothesis open at the walk's end, as the winner is chosen among them: its kind, whether it is proven (or proves
-/// on its piece holding the seed), its fit's uncertainty and that piece's area.
+/// on its bin), its uncertainty, how far off its bin's facets it lies and how many they are.
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
     kind: Kind,
     proven: bool,
     u: f64,
-    area: f64,
+    /// Its farthest corner off its surface, at least its kind's tolerance (Walk::off).
+    off: f64,
+    facets: usize,
+}
+
+impl Candidate {
+    /// How far off its facets it lies for each it holds: the least wins. So of two, the one farther off wins only where it
+    /// holds more facets by a larger factor than it lies farther off.
+    fn per_facet(&self) -> f64 {
+        self.off / self.facets.max(1) as f64
+    }
 }
 
 /// The winner among `cands`: those proven, or whose fit's uncertainty is SURE_U or less (their facets fix the curve
 /// twice over past the least that fix it, a proof of its own); of them, those past SURE_U only when none is at or below
-/// it; then the simplest kind, then the largest area, then the first.
+/// it; then the least far off for each facet held (per_facet), then the simplest kind, then the first.
 fn best_candidate(cands: &[Candidate]) -> Option<usize> {
     let may = |c: &Candidate| c.proven || c.u <= SURE_U;
     let sure = cands.iter().any(|c| may(c) && c.u <= SURE_U);
     let fit = |c: &Candidate| may(c) && (!sure || c.u <= SURE_U);
-    let mut best: Option<usize> = None;
-    for (i, c) in cands.iter().enumerate() {
-        if !fit(c) {
-            continue;
-        }
-        let better = best.and_then(|b| cands.get(b)).is_none_or(|b| {
-            let (kb, ki) = (b.kind as u8, c.kind as u8);
-            ki < kb || (ki == kb && c.area > b.area)
-        });
-        if better {
-            best = Some(i);
-        }
-    }
-    best
-}
-
-/// Whether a hypothesis of uncertainty `by` may end one of uncertainty `u` by domination: not when it is past SURE_U
-/// and the other is not, more sure of its curve (holding a piece's facets within the base reach says little of a fit
-/// sure of nothing, as a large sphere passes close to a cylinder's facets).
-fn may_dominate(by: f64, u: f64) -> bool {
-    by <= SURE_U || by <= u
+    let nearer = |a: &Candidate, b: &Candidate| a.per_facet().total_cmp(&b.per_facet()).then((a.kind as u8).cmp(&(b.kind as u8)));
+    cands.iter().enumerate().filter(|(_, c)| fit(c)).min_by(|(_, a), (_, b)| nearer(a, b)).map(|(i, _)| i)
 }
 
 /// How many times its fit's deviation a hypothesis of uncertainty `u` may hold a facet off it: DEV_FIXED at FIXED_U or
@@ -1125,14 +1056,9 @@ fn limit_between(limit: f64, least: f64, most: f64) -> f64 {
     limit.min(most).max(least)
 }
 
-/// Whether a bin of kind and area `by` is larger than `one`, or as large (SAME_AREA) and of a simpler kind.
-fn outranks(by: (Kind, f64), one: (Kind, f64)) -> bool {
-    if (by.1 - one.1).abs() <= SAME_AREA * one.1 { (by.0 as u8) < one.0 as u8 } else { by.1 > one.1 }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, Kind, best_candidate, dev_times, limit_between, may_dominate, outranks};
+    use super::{Candidate, Kind, best_candidate, dev_times, limit_between};
 
     /// The hold limit's times: 1.5 at an uncertainty of 0.1 or less, 100 at 1, x 1.595 for every 0.1 between.
     #[test]
@@ -1150,19 +1076,25 @@ mod tests {
         }
     }
 
-    /// A sphere and a torus holding the same facets, their areas summed in other orders: the sphere outranks the torus
-    /// either way; a larger bin outranks whatever its kind.
-    #[test]
-    fn of_two_bins_as_large_the_simpler_kind_outranks() {
-        let (less, more) = (144.0, 144.0 + 1e-12);
-        assert!(outranks((Kind::Sphere, less), (Kind::Torus, more)));
-        assert!(!outranks((Kind::Torus, more), (Kind::Sphere, less)));
-        assert!(!outranks((Kind::Torus, less), (Kind::Torus, more)));
-        assert!(outranks((Kind::Torus, 150.0), (Kind::Sphere, less)));
+    /// A candidate `off` (tolerances) its farthest corner on `facets` facets.
+    fn c(kind: Kind, proven: bool, u: f64, off: f64, facets: usize) -> Candidate {
+        Candidate { kind, proven, u, off, facets }
     }
 
-    fn c(kind: Kind, proven: bool, u: f64, area: f64) -> Candidate {
-        Candidate { kind, proven, u, area }
+    /// One farther off its facets wins only where it holds more of them by a larger factor, whatever the kinds and
+    /// the order; as near for each facet, the simpler kind.
+    #[test]
+    fn the_least_far_off_for_each_facet_wins() {
+        let a = c(Kind::Cylinder, true, 0.1, 0.01, 50);
+        for (facets, b_wins) in [(105, true), (101, true), (100, false), (99, false), (50, false), (20, false)] {
+            let b = c(Kind::Torus, true, 0.1, 0.02, facets);
+            assert_eq!(best_candidate(&[a, b]), Some(usize::from(b_wins)), "{facets} facets twice as far off");
+            assert_eq!(best_candidate(&[b, a]), Some(usize::from(!b_wins)), "{facets} facets twice as far off, first");
+        }
+        // a plane on a strip, as near its few facets as a cone its many: the cone, no longer the simpler kind
+        assert_eq!(best_candidate(&[c(Kind::Plane, true, 0.1, 1.0, 5), c(Kind::Cone, true, 0.1, 1.0, 48)]), Some(1));
+        // both on the same facets, as near: the simpler
+        assert_eq!(best_candidate(&[c(Kind::Torus, true, 0.1, 1.0, 48), c(Kind::Sphere, true, 0.1, 1.0, 48)]), Some(1));
     }
 
     /// A cylinder and a cone fitted closely on many places, unproven, against a sphere proven on a bin it fits loosely
@@ -1170,7 +1102,7 @@ mod tests {
     /// the simpler kind).
     #[test]
     fn a_proven_sphere_sure_of_nothing_loses_to_a_cylinder_fitted_on_many_places() {
-        let cands = [c(Kind::Cylinder, false, 0.10, 24.0), c(Kind::Cone, false, 0.11, 22.0), c(Kind::Sphere, true, 1.0, 38.0)];
+        let cands = [c(Kind::Cylinder, false, 0.10, 1.0, 24), c(Kind::Cone, false, 0.11, 1.0, 22), c(Kind::Sphere, true, 1.0, 1.0, 38)];
         assert_eq!(best_candidate(&cands), Some(0));
     }
 
@@ -1178,52 +1110,41 @@ mod tests {
     /// both sure of nothing (U 1): the cylinder wins.
     #[test]
     fn a_proven_cylinder_sure_of_its_curve_beats_a_larger_sphere_and_torus_sure_of_nothing() {
-        let cands = [c(Kind::Cylinder, true, 0.07, 36.0), c(Kind::Sphere, true, 1.0, 48.0), c(Kind::Torus, true, 1.0, 47.0)];
+        let cands = [c(Kind::Cylinder, true, 0.07, 1.0, 36), c(Kind::Sphere, true, 1.0, 1.0, 48), c(Kind::Torus, true, 1.0, 1.0, 47)];
         assert_eq!(best_candidate(&cands), Some(0));
-    }
-
-    /// The same three before the winner is chosen: neither the sphere nor the torus (U 1), larger, ends the cylinder
-    /// (U 0.07) by domination; the cylinder sure of its curve still may end either, and two alike sure end each other.
-    #[test]
-    fn a_fit_sure_of_nothing_dominates_none_surer() {
-        assert!(!may_dominate(1.0, 0.07), "the sphere ended the cylinder");
-        assert!(!may_dominate(1.0, 0.5));
-        assert!(may_dominate(0.07, 1.0));
-        assert!(may_dominate(1.0, 1.0));
-        assert!(may_dominate(0.3, 0.1));
     }
 
     /// Past SURE_U a hypothesis loses to any that may win at it or below, whatever its kind or area; alone, proven, it
     /// still wins (a narrow strip or a torus's tube shows its curve few times over and is no worse for it).
     #[test]
     fn past_half_uncertainty_loses_to_any_surer() {
-        assert_eq!(best_candidate(&[c(Kind::Plane, true, 0.6, 100.0), c(Kind::Torus, true, 0.3, 10.0)]), Some(1));
-        assert_eq!(best_candidate(&[c(Kind::Plane, true, 0.51, 100.0), c(Kind::Cylinder, true, 0.5, 10.0)]), Some(1));
-        assert_eq!(best_candidate(&[c(Kind::Plane, true, 0.6, 100.0)]), Some(0));
+        assert_eq!(best_candidate(&[c(Kind::Plane, true, 0.6, 1.0, 100), c(Kind::Torus, true, 0.3, 1.0, 10)]), Some(1));
+        assert_eq!(best_candidate(&[c(Kind::Plane, true, 0.51, 1.0, 100), c(Kind::Cylinder, true, 0.5, 1.0, 10)]), Some(1));
+        assert_eq!(best_candidate(&[c(Kind::Plane, true, 0.6, 1.0, 100)]), Some(0));
         // unproven and past SURE_U too: no rival, the proven one wins
-        assert_eq!(best_candidate(&[c(Kind::Sphere, true, 0.9, 100.0), c(Kind::Plane, false, 0.6, 10.0)]), Some(0));
+        assert_eq!(best_candidate(&[c(Kind::Sphere, true, 0.9, 1.0, 100), c(Kind::Plane, false, 0.6, 1.0, 10)]), Some(0));
     }
 
     /// Unproven, a hypothesis wins only at SURE_U or less: its uncertainty its proof.
     #[test]
     fn unproven_wins_only_at_half_uncertainty_or_less() {
-        assert_eq!(best_candidate(&[c(Kind::Cylinder, false, 0.6, 50.0)]), None);
-        assert_eq!(best_candidate(&[c(Kind::Cylinder, false, 0.5, 50.0)]), Some(0));
-        assert_eq!(best_candidate(&[c(Kind::Cylinder, false, 0.1, 50.0)]), Some(0));
+        assert_eq!(best_candidate(&[c(Kind::Cylinder, false, 0.6, 1.0, 50)]), None);
+        assert_eq!(best_candidate(&[c(Kind::Cylinder, false, 0.5, 1.0, 50)]), Some(0));
+        assert_eq!(best_candidate(&[c(Kind::Cylinder, false, 0.1, 1.0, 50)]), Some(0));
     }
 
     /// A cylinder born late, unproven on 18 facets but fitted on enough places (U 0.2), against a sphere proven on 38
     /// with its uncertainty still 1: the cylinder wins.
     #[test]
     fn an_unproven_cylinder_at_low_uncertainty_beats_a_proven_sphere_sure_of_nothing() {
-        let cands = [c(Kind::Cylinder, false, 0.2, 18.0), c(Kind::Sphere, true, 1.0, 38.0)];
+        let cands = [c(Kind::Cylinder, false, 0.2, 1.0, 18), c(Kind::Sphere, true, 1.0, 1.0, 38)];
         assert_eq!(best_candidate(&cands), Some(0));
     }
 
-    /// Of those that may win: the simplest kind, then the largest area.
+    /// As near their facets, the one holding the most wins, though simpler kinds hold fewer.
     #[test]
-    fn the_simplest_kind_then_the_largest_area() {
-        let cands = [c(Kind::Cone, true, 0.2, 90.0), c(Kind::Cylinder, true, 0.2, 40.0), c(Kind::Cylinder, true, 0.05, 60.0)];
-        assert_eq!(best_candidate(&cands), Some(2));
+    fn as_near_the_most_facets_win_whatever_the_kind() {
+        let cands = [c(Kind::Cone, true, 0.2, 1.0, 90), c(Kind::Cylinder, true, 0.2, 1.0, 40), c(Kind::Cylinder, true, 0.05, 1.0, 60)];
+        assert_eq!(best_candidate(&cands), Some(0));
     }
 }

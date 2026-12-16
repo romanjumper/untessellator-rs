@@ -227,6 +227,8 @@ explore(seed):
 
 ### 4.8 Domination and the slot limit
 
+*(Both gone as implemented: 4.13.)*
+
 - **Dominated:** A is ended when a proven B holds at least `DOMINATED` of A's home piece by area, and B's home piece
   is larger. Kinds don't matter: if B holds A's facets within the tolerance, by the design rule B is that face too.
   This is where a more complex kind takes a simpler one's facets.
@@ -249,6 +251,8 @@ Every facet joined, and every fit, counts toward the painting's work (`WORK_PER_
 facets.
 
 ### 4.10 The winner
+
+*(Step 3 as implemented: the least off per facet, 4.13.)*
 
 1. Only a hypothesis whose bin holds the seed can win. It is judged on its seed piece. Others still dominate and are
    pruned by their home piece.
@@ -295,7 +299,6 @@ explore(seed):
             births: each kind not settled, on the facets scouted
             if a kind is not settled and scouting may go on: back to scouting
             follow the live hypotheses by turns, a fit a turn, each until its line of forks is done
-            domination
         if nothing was scouted and no bin gained: break
     return winner()
 ```
@@ -344,7 +347,8 @@ explore(seed):
   at a low U any no better than the fit's own worst, so a rough face was fitted again at almost every facet.
 - **Forks.** With nothing left within its hold limit a hypothesis is finished, and a fork goes on from it: the same bin, a
   surface fitted on all of it, the limit twice as wide (`FORK_WIDER`), `FORKS` (5) times at most and never past
-  `LIMIT_DIAG`. The largest bin whose farthest corner stays within `LEAP` (2) × the first's stands for the line.
+  `LIMIT_DIAG`. All stay open for the winner's comparison. (Before 2026-12-16 one stood for its line: the largest bin whose
+  farthest corner stayed within 2 × the first's.)
   Measured on two profiles with every corner moved, 108 walks, the share of the face held and (leaked):
 
   | corners moved by (× tolerance) | no forks | the largest stands | within 2 × | within 4 × |
@@ -356,9 +360,20 @@ explore(seed):
 
 - **The first done** with U under `DONE_U` (0.1) and more than `DONE_SHARE` (half) of the mesh's facets ends the others, but
   those of a simpler kind: a torus takes a sphere's shape, and may be done before it.
-- **Domination** is by whole bins. Two bins of the same facets are as large as each other (`SAME_AREA`), the simpler kind
-  staying.
-- **No slot limit**: at most one open hypothesis of each kind.
+- **The winner** (2026-12-16): of those proven or sure (4.10), the least *off per facet*: the farthest corner of the bin off the
+  surface, at least the kind's tolerance, ÷ the facets in the bin. So of two, one `k` times farther off wins only with more
+  than `k` times the facets. It replaces "the simplest kind, then the largest", domination (4.8) and the choice in a line
+  of forks, all of which dropped a nearer surface before it was compared. Measured by the NG pipeline on 39 parts:
+
+  | off per facet decides | parts ≥ 99.5% on their surface | mean |
+  |---|---|---|
+  | nothing (the rules before) | 23 | 96.3% |
+  | the winner alone | 23 | 96.2% |
+  | the winner and domination | 26 | 96.3% |
+  | and the choice in a line | 30 | 98.8% |
+  | among every generation, no domination | 30 | 98.6% |
+
+- **No slot limit**: at most one open hypothesis of each kind, and its forks.
 
 - **The flow** (2026-12-16): `painting::surfaces_ng`, the NG pipeline's loop, walks from each facet no region has, the most
   curved first; what wins is a region as it stands. A region's tolerance is capped at `SHORT_REACH` × the mesh's, as the
