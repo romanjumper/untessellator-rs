@@ -594,9 +594,9 @@ fn golden(lo: f64, hi: f64, tol: f64, iters: usize, f: &dyn Fn(f64) -> f64) -> f
 }
 
 /// Torus: offset every facet inward by the tube radius r and the points land on a circle (planar); scan r for the
-/// flattest offset cloud, then the major radius from the spine; several starts are refined.
+/// flattest offset cloud, then the major radius from the spine; several starts to refine.
 #[allow(clippy::needless_range_loop)] // weights and values of parallel arrays, summed in order
-fn fit_torus(g: &Gather) -> Option<Fit> {
+fn search_torus(g: &Gather) -> Option<Search> {
     let pos = positional(g);
     let (_, ext) = centre_extent(g.watch, &g.p, &g.w, g.wsum);
     if !(ext > 0.0) {
@@ -779,9 +779,7 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
             starts.push(Fit::start(Surface::Torus { axis: ax, center: c0, major: big_r, minor: r }));
         }
     }
-    let mut all: Vec<Fit> = fit.into_iter().collect();
-    all.extend(starts);
-    refine_best(g, &pos, all, false).or(fit)
+    Some(Search { best: fit, starts: fit.into_iter().chain(starts).collect(), dedupe: false })
 }
 
 fn fit_sphere(g: &Gather) -> Option<Fit> {
@@ -1008,7 +1006,7 @@ struct Robust<const K: usize> {
 }
 
 /// Iteratively re-weighted (Cauchy) LM: points far off the fit in units of the robust scale count less.
-fn robust_fit<const K: usize>(pos: &Pos, sample: &Sample, x0: [f64; K], shape: &impl Shape<K>) -> Option<Robust<K>> {
+fn robust_fit<const K: usize>(pos: &Pos, sample: &Sample, x0: [f64; K], shape: &impl Primitive<K>) -> Option<Robust<K>> {
     let n = pos.n();
     let watch = pos.watch;
     let (wn, ext, soa) = (&sample.wn, sample.ext, &sample.soa);
@@ -1110,9 +1108,25 @@ fn each<T>(watch: &Watch, soa: &Soa, out: &mut [T], f: impl Fn(V3) -> T) {
     }
 }
 
-/// A kind's surfaces round a start, as K parameters (lengths over the extent, so all are of one size): how far off one a
-/// point lies, and that distance's derivatives by the parameters.
-trait Shape<const K: usize> {
+/// What a kind's search finds in a region, to be refined.
+struct Search {
+    /// The best as the search left it: the fit where refining finds none.
+    best: Option<Fit>,
+    starts: Vec<Fit>,
+    /// Of the starts along one axis (a plane's: its normal) only the best-looking is refined.
+    dedupe: bool,
+}
+
+/// A kind of surface, all the fitter needs to know of it: how its starts are found, and its surfaces round a start as K
+/// parameters (lengths over the extent, so all are of one size), with how far off one a point lies and that distance's
+/// derivatives by the parameters. What is done with them is the same for every kind (fit_as).
+trait Primitive<const K: usize>: Sized {
+    /// The kind's starts in a region; None: its points do not determine one.
+    fn search(g: &Gather) -> Option<Search>;
+    /// The surfaces round `start`, and its parameters among them; None when it is of another kind.
+    fn round(start: &Surface, sample: &Sample) -> Option<(Self, [f64; K])>;
+    /// The surface of parameters `x`, told by its point level with `c` where any of it would do; None: not a valid one.
+    fn surface(&self, x: &[f64; K], c: V3) -> Option<Surface>;
     fn off(&self, x: &[f64; K]) -> impl Fn(V3) -> f64;
     fn slopes(&self, x: &[f64; K]) -> impl Fn(V3) -> [f64; K];
 }
@@ -1127,6 +1141,12 @@ struct Frame {
 }
 
 impl Frame {
+    /// The frame of a start round an axis: at the axis's point level with the vertices' centre.
+    fn level(p: V3, axis: V3, sample: &Sample) -> Frame {
+        let a = normalize(axis);
+        Frame::new(add(p, scale(a, dot(sub(sample.c, p), a))), axis, sample.ext)
+    }
+
     fn new(c0: V3, axis: V3, ext: f64) -> Frame {
         let ax0 = normalize(axis);
         let (t1, t2) = tangent_frame(ax0);
@@ -1164,7 +1184,26 @@ fn round_axis(d: V3, a: V3) -> (f64, f64, V3) {
 /// The tilts (2), the offset along the normal.
 struct PlaneShape(Frame);
 
-impl Shape<3> for PlaneShape {
+impl Primitive<3> for PlaneShape {
+    /// The least-squares plane, and the normals of a few spread facets.
+    fn search(g: &Gather) -> Option<Search> {
+        let base = fit_plane(g);
+        let mut starts = vec![base];
+        starts.extend(plane_starts(g, 8));
+        Some(Search { best: Some(base), starts, dedupe: true })
+    }
+
+    fn round(start: &Surface, sample: &Sample) -> Option<(Self, [f64; 3])> {
+        let Surface::Plane { origin, normal } = *start else { return None };
+        Some((PlaneShape(Frame::new(origin, normal, sample.ext)), [0.0; 3]))
+    }
+
+    fn surface(&self, x: &[f64; 3], c: V3) -> Option<Surface> {
+        let (normal, o) = (self.0.axis(x[0], x[1]), self.0.point(0.0, 0.0, x[2]));
+        let h = dot(sub(c, o), normal);
+        finite3(normal).then(|| Surface::Plane { origin: sub(c, scale(normal, h)), normal })
+    }
+
     fn off(&self, x: &[f64; 3]) -> impl Fn(V3) -> f64 {
         let (n, o) = (self.0.axis(x[0], x[1]), self.0.point(0.0, 0.0, x[2]));
         move |q| dot(sub(q, o), n)
@@ -1183,7 +1222,21 @@ impl Shape<3> for PlaneShape {
 /// The axis moved across (2) and tilted (2), the radius.
 struct CylinderShape(Frame);
 
-impl Shape<5> for CylinderShape {
+impl Primitive<5> for CylinderShape {
+    fn search(g: &Gather) -> Option<Search> {
+        search_axes(g, Kind::Cylinder)
+    }
+
+    fn round(start: &Surface, sample: &Sample) -> Option<(Self, [f64; 5])> {
+        let Surface::Cylinder { axis, point, radius } = *start else { return None };
+        Some((CylinderShape(Frame::level(point, axis, sample)), [0.0, 0.0, 0.0, 0.0, radius / sample.ext]))
+    }
+
+    fn surface(&self, x: &[f64; 5], _: V3) -> Option<Surface> {
+        let (point, axis, radius) = (self.0.point(x[0], x[1], 0.0), self.0.axis(x[2], x[3]), x[4] * self.0.ext);
+        (radius > 0.0 && finite3(point)).then_some(Surface::Cylinder { axis, point, radius })
+    }
+
     fn off(&self, x: &[f64; 5]) -> impl Fn(V3) -> f64 {
         let (p, a, r) = (self.0.point(x[0], x[1], 0.0), self.0.axis(x[2], x[3]), x[4] * self.0.ext);
         move |q| {
@@ -1207,7 +1260,27 @@ impl Shape<5> for CylinderShape {
 /// cone nearly a cylinder it lies far off, and moves far for a small change.
 struct ConeShape(Frame);
 
-impl Shape<6> for ConeShape {
+impl Primitive<6> for ConeShape {
+    fn search(g: &Gather) -> Option<Search> {
+        search_axes(g, Kind::Cone)
+    }
+
+    fn round(start: &Surface, sample: &Sample) -> Option<(Self, [f64; 6])> {
+        let Surface::Cone { axis, apex, half_angle } = *start else { return None };
+        let r0 = dot(sub(sample.c, apex), normalize(axis)) * half_angle.tan() / sample.ext;
+        Some((ConeShape(Frame::level(apex, axis, sample)), [0.0, 0.0, 0.0, 0.0, r0, half_angle]))
+    }
+
+    fn surface(&self, x: &[f64; 6], _: V3) -> Option<Surface> {
+        let (p, mut axis, mut half_angle) = (self.0.point(x[0], x[1], 0.0), self.0.axis(x[2], x[3]), x[5]);
+        if half_angle < 0.0 {
+            half_angle = -half_angle;
+            axis = neg(axis);
+        }
+        let apex = sub(p, scale(axis, x[4] * self.0.ext / half_angle.tan()));
+        (half_angle > 1e-4 && half_angle < MAX_HALF && finite3(apex)).then_some(Surface::Cone { axis, apex, half_angle })
+    }
+
     fn off(&self, x: &[f64; 6]) -> impl Fn(V3) -> f64 {
         let (p, a, r0) = (self.0.point(x[0], x[1], 0.0), self.0.axis(x[2], x[3]), x[4] * self.0.ext);
         let (ca, ta) = (x[5].cos(), x[5].tan());
@@ -1236,7 +1309,23 @@ impl Shape<6> for ConeShape {
 /// The centre moved (3), the radius.
 struct SphereShape(Frame);
 
-impl Shape<4> for SphereShape {
+impl Primitive<4> for SphereShape {
+    fn search(g: &Gather) -> Option<Search> {
+        fit_sphere(g).map(|base| Search { best: Some(base), starts: vec![base], dedupe: false })
+    }
+
+    fn round(start: &Surface, sample: &Sample) -> Option<(Self, [f64; 4])> {
+        let Surface::Sphere { center, radius } = *start else { return None };
+        // any frame: x, y and z
+        let frame = Frame { c0: center, ax0: [0.0, 0.0, 1.0], t1: [1.0, 0.0, 0.0], t2: [0.0, 1.0, 0.0], ext: sample.ext };
+        Some((SphereShape(frame), [0.0, 0.0, 0.0, radius / sample.ext]))
+    }
+
+    fn surface(&self, x: &[f64; 4], _: V3) -> Option<Surface> {
+        let (center, radius) = (self.0.point(x[0], x[1], x[2]), x[3] * self.0.ext);
+        (radius > 0.0 && finite3(center)).then_some(Surface::Sphere { center, radius })
+    }
+
     fn off(&self, x: &[f64; 4]) -> impl Fn(V3) -> f64 {
         let (c, r) = (self.0.point(x[0], x[1], x[2]), x[3] * self.0.ext);
         move |q| norm(sub(q, c)) - r
@@ -1257,7 +1346,23 @@ impl Shape<4> for SphereShape {
 /// The centre moved (3), the axis tilted (2), the ring's radius, the tube's.
 struct TorusShape(Frame);
 
-impl Shape<7> for TorusShape {
+impl Primitive<7> for TorusShape {
+    fn search(g: &Gather) -> Option<Search> {
+        search_torus(g)
+    }
+
+    fn round(start: &Surface, sample: &Sample) -> Option<(Self, [f64; 7])> {
+        let Surface::Torus { axis, center, major, minor } = *start else { return None };
+        let ext = sample.ext;
+        Some((TorusShape(Frame::new(center, axis, ext)), [0.0, 0.0, 0.0, 0.0, 0.0, major / ext, minor / ext]))
+    }
+
+    fn surface(&self, x: &[f64; 7], _: V3) -> Option<Surface> {
+        let (center, axis) = (self.0.point(x[0], x[1], x[2]), self.0.axis(x[3], x[4]));
+        let (major, minor) = (x[5] * self.0.ext, x[6] * self.0.ext);
+        (major > 0.0 && minor > 0.0 && finite3(center)).then_some(Surface::Torus { axis, center, major, minor })
+    }
+
     fn off(&self, x: &[f64; 7]) -> impl Fn(V3) -> f64 {
         let (c, a, ext) = (self.0.point(x[0], x[1], x[2]), self.0.axis(x[3], x[4]), self.0.ext);
         let (ring, tube) = (x[5] * ext, x[6] * ext);
@@ -1294,62 +1399,12 @@ struct Refined {
     fit: Option<Fit>,
 }
 
-/// Refine `start` of its kind.
-fn refine(pos: &Pos, sample: &Sample, start: &Surface) -> Option<Refined> {
-    let (c, ext) = (sample.c, sample.ext);
-    // the point of the start's axis level with the vertices' centre
-    let level = |p: V3, axis: V3| add(p, scale(axis, dot(sub(c, p), axis)));
-    Some(match *start {
-        Surface::Plane { origin, normal } => {
-            let shape = PlaneShape(Frame::new(origin, normal, ext));
-            let t = robust_fit(pos, sample, [0.0; 3], &shape)?;
-            let (n, o) = (shape.0.axis(t.x[0], t.x[1]), shape.0.point(0.0, 0.0, t.x[2]));
-            let fit = (finite3(n) && t.rms.is_finite()).then(|| {
-                let h = dot(sub(c, o), n);
-                Fit::new(Surface::Plane { origin: sub(c, scale(n, h)), normal: n }, t.rms)
-            });
-            Refined { d0: t.d0, d: t.d, fit }
-        }
-        Surface::Cylinder { axis, point, radius } => {
-            let shape = CylinderShape(Frame::new(level(point, normalize(axis)), axis, ext));
-            let t = robust_fit(pos, sample, [0.0, 0.0, 0.0, 0.0, radius / ext], &shape)?;
-            let (p, a, r) = (shape.0.point(t.x[0], t.x[1], 0.0), shape.0.axis(t.x[2], t.x[3]), t.x[4] * ext);
-            let fit = (r > 0.0 && finite3(p) && t.rms.is_finite()).then(|| Fit::new(Surface::Cylinder { axis: a, point: p, radius: r }, t.rms));
-            Refined { d0: t.d0, d: t.d, fit }
-        }
-        Surface::Cone { axis, apex, half_angle } => {
-            let ax0 = normalize(axis);
-            let shape = ConeShape(Frame::new(level(apex, ax0), axis, ext));
-            let r0 = dot(sub(c, apex), ax0) * half_angle.tan() / ext;
-            let t = robust_fit(pos, sample, [0.0, 0.0, 0.0, 0.0, r0, half_angle], &shape)?;
-            let (p, mut a, mut ang) = (shape.0.point(t.x[0], t.x[1], 0.0), shape.0.axis(t.x[2], t.x[3]), t.x[5]);
-            if ang < 0.0 {
-                ang = -ang;
-                a = neg(a);
-            }
-            let valid = ang > 1e-4 && ang < MAX_HALF && t.rms.is_finite();
-            let apex = sub(p, scale(a, t.x[4] * ext / ang.tan()));
-            let fit = (valid && finite3(apex)).then(|| Fit::new(Surface::Cone { axis: a, apex, half_angle: ang }, t.rms));
-            Refined { d0: t.d0, d: t.d, fit }
-        }
-        Surface::Sphere { center, radius } => {
-            // any frame: x, y and z
-            let shape = SphereShape(Frame { c0: center, ax0: [0.0, 0.0, 1.0], t1: [1.0, 0.0, 0.0], t2: [0.0, 1.0, 0.0], ext });
-            let t = robust_fit(pos, sample, [0.0, 0.0, 0.0, radius / ext], &shape)?;
-            let (cc, r) = (shape.0.point(t.x[0], t.x[1], t.x[2]), t.x[3] * ext);
-            let fit = (r > 0.0 && finite3(cc) && t.rms.is_finite()).then(|| Fit::new(Surface::Sphere { center: cc, radius: r }, t.rms));
-            Refined { d0: t.d0, d: t.d, fit }
-        }
-        Surface::Torus { axis, center, major, minor } => {
-            let shape = TorusShape(Frame::new(center, axis, ext));
-            let t = robust_fit(pos, sample, [0.0, 0.0, 0.0, 0.0, 0.0, major / ext, minor / ext], &shape)?;
-            let (cc, a) = (shape.0.point(t.x[0], t.x[1], t.x[2]), shape.0.axis(t.x[3], t.x[4]));
-            let (big_r, r) = (t.x[5] * ext, t.x[6] * ext);
-            let fit = (big_r > 0.0 && r > 0.0 && finite3(cc) && t.rms.is_finite())
-                .then(|| Fit::new(Surface::Torus { axis: a, center: cc, major: big_r, minor: r }, t.rms));
-            Refined { d0: t.d0, d: t.d, fit }
-        }
-    })
+/// Refine `start`, of kind `P`.
+fn refine<const K: usize, P: Primitive<K>>(pos: &Pos, sample: &Sample, start: &Surface) -> Option<Refined> {
+    let (shape, x0) = P::round(start, sample)?;
+    let t = robust_fit(pos, sample, x0, &shape)?;
+    let fit = shape.surface(&t.x, sample.c).filter(|_| t.rms.is_finite()).map(|s| Fit::new(s, t.rms));
+    Some(Refined { d0: t.d0, d: t.d, fit })
 }
 
 /// Starts for a plane: the normals of a few spread facets, besides the least-squares plane.
@@ -1421,7 +1476,8 @@ fn mad_of(watch: &Watch, a: &[f64]) -> f64 {
 /// Refine each start (best-looking first, one per axis when `dedupe`) and keep the candidate that explains the
 /// vertices' positions and the facets' normals best, each in units of its own robust scale.
 #[allow(clippy::needless_range_loop)] // weights and values of parallel arrays, summed in order
-fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, dedupe: bool) -> Option<Fit> {
+fn refine_best<const K: usize, P: Primitive<K>>(g: &Gather, starts: Vec<Fit>, dedupe: bool) -> Option<Fit> {
+    let pos = &positional(g);
     let sample = Sample::of(pos);
     let ext = sample.ext;
     // each start's normals' misfit, kept for its candidate
@@ -1445,7 +1501,7 @@ fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, dedupe: bool) -> Option<
             }
             axes.push(a);
         }
-        let Some(Refined { d0, d, fit }) = refine(pos, &sample, &s.surface) else {
+        let Some(Refined { d0, d, fit }) = refine::<K, P>(pos, &sample, &s.surface) else {
             continue;
         };
         if !s.start_only {
@@ -1596,6 +1652,31 @@ fn refine_axis(g: &Gather, axis0: V3, kind: Kind) -> Option<Fit> {
     best
 }
 
+/// The axis searches for a cylinder or a cone, in seed order, the rest not searched once one is exact (refine_best takes
+/// the first exact fit it meets): each axis found, the best first.
+fn search_axes(g: &Gather, kind: Kind) -> Option<Search> {
+    let ext = extent(g);
+    let mut best: Option<Fit> = None;
+    let mut found: Vec<Fit> = Vec::new();
+    for s in axis_seeds(g) {
+        let Some(r) = refine_axis(g, s, kind) else {
+            continue;
+        };
+        if r.residual.is_finite() {
+            found.push(r);
+            if axis_cost(Some(&r)) < axis_cost(best.as_ref()) {
+                best = Some(r);
+            }
+        }
+        if r.residual <= EXACT_REL * ext {
+            break;
+        }
+    }
+    let best = best?;
+    found.sort_by(|a, c| cmp_f64(axis_cost(Some(a)), axis_cost(Some(c))));
+    Some(Search { best: Some(best), starts: std::iter::once(best).chain(found).collect(), dedupe: true })
+}
+
 /// The facets' extent round their centre, 1 for none.
 fn extent(g: &Gather) -> f64 {
     let (_, e) = centre_extent(g.watch, &g.p, &g.w, g.wsum);
@@ -1632,55 +1713,21 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Resul
     if g.n < (if kind == Kind::Plane { 1 } else { 3 }) || g.wsum <= 0.0 {
         return Err(Rejected::TooFew);
     }
-    let ext = extent(&g);
-    let pos = positional(&g);
-    let fit = match kind {
-        Kind::Plane => {
-            let base = fit_plane(&g);
-            let mut starts = vec![base];
-            starts.extend(plane_starts(&g, 8));
-            Some(refine_best(&g, &pos, starts, true).unwrap_or(base))
-        }
-        Kind::Sphere => fit_sphere(&g).map(|base| refine_best(&g, &pos, vec![base], false).unwrap_or(base)),
-        Kind::Torus => fit_torus(&g),
-        Kind::Cylinder | Kind::Cone => {
-            let mut best: Option<Fit> = None;
-            let mut found: Vec<Fit> = Vec::new();
-            // the axis searches in seed order, the rest not searched once one is exact (refine_best takes the first
-            // exact fit it meets)
-            let seeds = axis_seeds(&g);
-            let mut searched: Vec<Option<Fit>> = Vec::new();
-            for &s in &seeds {
-                let r = refine_axis(&g, s, kind);
-                let exact = r.as_ref().is_some_and(|f| f.residual <= EXACT_REL * ext);
-                searched.push(r);
-                if exact {
-                    break;
-                }
-            }
-            for r in searched {
-                let Some(r) = r else {
-                    continue;
-                };
-                if !r.residual.is_finite() {
-                    continue;
-                }
-                found.push(r);
-                if axis_cost(Some(&r)) < axis_cost(best.as_ref()) {
-                    best = Some(r);
-                }
-            }
-            best.map(|b| {
-                found.sort_by(|a, c| cmp_f64(axis_cost(Some(a)), axis_cost(Some(c))));
-                let mut starts = vec![b];
-                starts.extend(found);
-                refine_best(&g, &pos, starts, true).unwrap_or(b)
-            })
-        }
+    match kind {
+        Kind::Plane => fit_as::<3, PlaneShape>(&g),
+        Kind::Cylinder => fit_as::<5, CylinderShape>(&g),
+        Kind::Cone => fit_as::<6, ConeShape>(&g),
+        Kind::Sphere => fit_as::<4, SphereShape>(&g),
+        Kind::Torus => fit_as::<7, TorusShape>(&g),
     }
     // none: the equations singular or no start found (the points too few or spread too little for the kind)
-    .ok_or(Rejected::TooFew)?;
-    Ok(fit)
+    .ok_or(Rejected::TooFew)
+}
+
+/// A region fitted as kind `P`: its starts found, then refined.
+fn fit_as<const K: usize, P: Primitive<K>>(g: &Gather) -> Option<Fit> {
+    let Search { best, starts, dedupe } = P::search(g)?;
+    refine_best::<K, P>(g, starts, dedupe).or(best)
 }
 
 // ── The fit's uncertainty along its curvature (rfc/0003-fit-uncertainty.md) ─────────────────────────────────────────
@@ -1916,7 +1963,7 @@ mod tests {
     use super::*;
 
     /// `shape`'s slopes at `x` against its distances' central differences, at points all round its frame.
-    fn slopes_are_the_distances<const K: usize>(name: &str, shape: &impl Shape<K>, x: [f64; K]) {
+    fn slopes_are_the_distances<const K: usize>(name: &str, shape: &impl Primitive<K>, x: [f64; K]) {
         let h = 1e-5;
         for i in 0..60 {
             let t = i as f64;
