@@ -903,7 +903,7 @@ function showPlanes(owner, info, secs) {
 $('labClear').addEventListener('click', labClear);
 
 // Manual painting (experimental): the mesh opened once in a worker of its own (its tolerances found as the flow finds
-// them), then each facet clicked explored from (the walk chosen: Classic or ExplorerNg), its facets a region of
+// them), then each facet clicked explored from (by the walk of the pipeline chosen on the top bar: Classic or ExplorerNg), its facets a region of
 // their own coloured as it is found; with Debug each walk is recorded and its events listed. Manual again, Clear or a
 // view above ends it
 const manual = { on: false, worker: null, owner: null, regions: [], busy: false, debug: false, geo: null, opened: null, view: 'group', faceGeo: null };
@@ -960,7 +960,7 @@ async function manualStart() {
   if (out.error) { labStatus(`Manual failed: ${out.error}`, 'error'); manualStop(); return; }
   manual.opened = out.info;
   if (manual.opened.facets !== manual.owner.length) { labStatus(`Manual: the preview has ${manual.owner.length} facets, the module ${manual.opened.facets}.`, 'error'); manualStop(); return; }
-  labStatus(`Manual: click a facet to explore from it (${$('labExplorer').selectedOptions[0].text} walk). Opened in ${out.info.seconds.toFixed(2)} s.`);
+  labStatus(`Manual: click a facet to explore from it (${$('flow').selectedOptions[0].text} walk). Opened in ${out.info.seconds.toFixed(2)} s.`);
   manualPanel();
 }
 $('labManual').addEventListener('click', () => { if (manual.on) labClear(); else manualStart(); });
@@ -1019,7 +1019,7 @@ async function manualClick(e) {
   if (!hit || hit.faceIndex == null) return;
   const seed = manual.view === 'face' ? Math.floor(hit.faceIndex / 4) : hit.faceIndex;
   if (manual.owner[seed] !== 0xffffffff) { labStatus(`Manual: facet ${seed} is region ${manual.owner[seed] + 1}'s already.`); return; }
-  const which = +$('labExplorer').value;
+  const which = Number($('flow').value);
   manual.busy = true;
   labStatus(`Manual: exploring from facet ${seed}…`, 'busy');
   let out;
