@@ -1792,22 +1792,6 @@ pub enum Seen {
 }
 
 impl Seen {
-    /// How poorly they fix the surface, from 1 (they barely do) to 0: 1 over the places past the 3 that fix any circle, more
-    /// where they span a short arc.
-    pub fn u(&self) -> f64 {
-        let of = |p: &Places| {
-            let least = [(1.0, 0.6), (5.0, 0.4), (10.0, 0.2)].iter().find(|&&(arc, _)| p.arc < arc).map_or(0.0, |f| f.1);
-            if p.n_eff > 3.0 { (1.0 / (p.n_eff - 3.0)).min(1.0).max(least) } else { 1.0 }
-        };
-        match self {
-            Seen::Nothing => 1.0,
-            Seen::Plane { off: true, .. } => 0.4,
-            Seen::Plane { facets, right, .. } => (if *right { 0.5 } else { 1.0 }) / *facets as f64,
-            Seen::Curve(p) => of(p),
-            Seen::Torus { axis, tube } => of(axis).max(of(tube)),
-        }
-    }
-
     /// The places along its curvature, a torus's where they are fewer; a plane's its facets.
     pub fn places(&self) -> Places {
         match *self {

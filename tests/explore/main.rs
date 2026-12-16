@@ -5,8 +5,8 @@
 mod ng;
 #[cfg(feature = "steps")]
 mod ng_trace;
+mod places;
 mod shapes;
-mod uncertainty;
 
 use untessellator::geom::*;
 use untessellator::measurements::FaceTol;

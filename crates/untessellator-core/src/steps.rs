@@ -207,11 +207,12 @@ pub enum Event {
     /// Exploring with several hypotheses: hypothesis `id` (numbered by birth) of `kind` changed (`change`; `other` the
     /// one dominating it), its bin `bin` facets (a region of its own), `size` facets scouted.
     ExploreHypothesis { id: usize, kind: Kind, change: Change, other: Option<usize>, bin: usize, size: usize },
-    /// Exploring with several hypotheses: hypothesis `id` as it is now (after each change, each measuring of its
-    /// uncertainty, and at each checkpoint while open): its surface, whether it is proven, starved or ended, its bin's facets in the order they joined it,
+    /// Exploring with several hypotheses: hypothesis `id` as it is now (after each change, each measuring of what its
+    /// bin shows of it, and at each checkpoint while open): its surface, whether it is proven, starved or ended, its bin's facets in the order they joined it,
     /// the facets beside its bin its surface does not hold (`misses`), those its following joined (`followed`), and
     /// its bin's size when it was born (`born_with`) and last fitted (`fitted_at`);
-    /// how likely it is now (`certainty`); its uncertainty now (RFC 0003: `uncertainty` from 1 to 0, of `n_eff` effective places of `places`) and its
+    /// how likely it is now (`certainty`); what its bin shows of it now (RFC 0003: `n_eff` effective places of `places` along its curvature, a
+    /// torus's where they are fewer, spanning `arc` degrees; a plane's facets, no arc) and its
     /// last fit's `deviation` (the farthest corner of the facets it was fitted on), the hold limit a facet joining it is
     /// held to (`limit`, model units).
     /// Fine-grained: in a full recording only.
@@ -227,7 +228,7 @@ pub enum Event {
         born_with: usize,
         fitted_at: usize,
         certainty: Certainty,
-        uncertainty: f64,
+        arc: f64,
         n_eff: f64,
         places: usize,
         deviation: f64,
@@ -245,9 +246,9 @@ pub enum Event {
     ExploreTally { id: usize, facet: usize, joined: bool, fresh: usize, misses: usize, followed: usize },
     /// Exploring with several hypotheses: facet `facet`, beside the bin's `from`, joins hypothesis `id`'s bin, and why: its
     /// `cost`, the least of the bin's open neighbours held (its corner off in the hold limit, and how unlike `from` it is,
-    /// 1 less `alike`, x the hypothesis's `uncertainty`), and its test's measures (`held`). Fine-grained: in a full
+    /// 1 less `alike`, x `weight`, by how likely the hypothesis is), and its test's measures (`held`). Fine-grained: in a full
     /// recording only.
-    ExploreAdmitted { id: usize, facet: usize, from: usize, uncertainty: f64, alike: f64, cost: f64, held: Held },
+    ExploreAdmitted { id: usize, facet: usize, from: usize, weight: f64, alike: f64, cost: f64, held: Held },
     /// Exploring with several hypotheses: scouting as it is now (after each facet scouted, each change of a hypothesis and
     /// each kind's births): the facets scouted (`size`, `most` at most), the last of them as it joined (`last`; None: no
     /// facet joined since the last one told), the open neighbours not taken yet (`waiting`), the farthest facet's

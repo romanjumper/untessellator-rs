@@ -5,7 +5,7 @@
 //! picks it). Every decision is recorded (Event::ExploreCheckpoint, Event::ExploreHypothesis),
 //! so its order can be checked.
 
-use super::super::certainty::{Certainty, Evidence, certainty, hold_times};
+use super::super::certainty::{Certainty, Evidence, certainty, hold_times, unlike_weight};
 use super::super::fit_ng::{Seen, fit_region_why, seen_in};
 use super::super::steps::{Change, Held, Missed, Scouted, Sought};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
@@ -40,11 +40,11 @@ const CLEAR_FACETS: usize = 48;
 /// A hypothesis with nothing left beside it within its hold limit is finished, and a fork of it goes on with a limit
 /// this many times as wide, while the round lets it be wider.
 const FORK_WIDER: f64 = 2.0;
-/// A hypothesis's uncertainty is measured again, on its bin and its surface as they are, each time its bin has grown this
+/// What a hypothesis's bin shows of its surface is measured again, on its bin and its surface as they are, each time its bin has grown this
 /// many times since it last was: on few facets with every one, on many ever more rarely, so the measuring stays a
 /// small multiple of the bin.
 const MEASURE_GROWTH: f64 = 1.125;
-/// The widest a hold limit may be, x the diagonal's tolerance (PREFLIGHT_DEV x the diagonal), whatever the uncertainty: past
+/// The widest a hold limit may be, x the diagonal's tolerance (PREFLIGHT_DEV x the diagonal), however likely the surface: past
 /// it an unsure hypothesis takes in the faces beside its own. No fit deviates more either: one is taken only with every
 /// facet within the limit. SHORT_REACH x the kind's tolerance, where that is more, is the limit then.
 const LIMIT_DIAG: f64 = 30.0;
@@ -73,10 +73,10 @@ struct Hypothesis {
     turn_at: usize,
     checked_at: usize,
     born_with: usize,
-    /// How uncertain it is now (RFC 0003): its bin's places on its surface, measured as the bin grows (Walk::measure),
+    /// What its bin shows of its surface now (RFC 0003): its places on it, measured as the bin grows (Walk::measure),
     /// not only by its fits. With its deviation, its hold limit follows from it.
     seen: Seen,
-    /// Its bin's size when its uncertainty was last measured.
+    /// Its bin's size when that was last measured.
     measured_at: usize,
     /// Its last fit's deviation (the farthest corner of the facets it was fitted on).
     dev: f64,
@@ -94,7 +94,7 @@ struct Hypothesis {
     state: State,
 }
 
-/// A fit the walk takes (Walk::try_fit): its surface, whether it is proven, its uncertainty (RFC 0003) and its deviation
+/// A fit the walk takes (Walk::try_fit): its surface, whether it is proven, what its facets show of it (RFC 0003) and its deviation
 /// (the farthest corner of the facets it was fitted on, model units).
 #[derive(Clone, Copy, Debug)]
 struct Fitted {
@@ -111,6 +111,13 @@ struct Shaped {
     surface: Surface,
     seen: Seen,
     off: f64,
+}
+
+impl Fitted {
+    /// How likely it is.
+    fn certainty(&self) -> Certainty {
+        certainty(self.surface.kind(), &Evidence { seen: self.seen, proven: self.proven })
+    }
 }
 
 impl Hypothesis {
@@ -233,7 +240,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         if kind == Kind::Plane { self.plane_tol } else { self.mesh.exact() }
     }
 
-    /// How near two points along a surface of `kind` are one place (its fit's uncertainty): its holds limit when fixed.
+    /// How near two points along a surface of `kind` are one place (fit_ng::seen_in): its holds limit when fixed.
     fn base_limit(&self, kind: Kind) -> f64 {
         SHORT_REACH * self.tol(kind)
     }
@@ -353,7 +360,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             born_with: h.born_with,
             fitted_at: h.fitted_at,
             certainty: h.certainty(),
-            uncertainty: h.seen.u(),
+            arc: h.seen.places().arc,
             n_eff: h.seen.places().n_eff,
             places: h.seen.places().count,
             deviation: h.dev,
@@ -372,7 +379,15 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             let a = along(u, self.mesh, &h.surface, limit, self.face_tol);
             let held =
                 Held { corner: corner_dist(u, self.mesh, &h.surface), limit, tol, edge: a.edge, lean: a.lean_past, centre: a.centre, most: a.most };
-            Event::ExploreAdmitted { id: h.id, facet: u, from: n.from, uncertainty: h.seen.u(), alike: n.alike, cost: self.cost(i, n), held }
+            Event::ExploreAdmitted {
+                id: h.id,
+                facet: u,
+                from: n.from,
+                weight: unlike_weight(h.certainty()),
+                alike: n.alike,
+                cost: self.cost(i, n),
+                held,
+            }
         });
     }
 
@@ -394,7 +409,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// Hypothesis `i`'s uncertainty measured on its bin and its surface as they are, its bin grown MEASURE_GROWTH times
+    /// What hypothesis `i`'s bin shows of it (RFC 0003) measured on its bin and its surface as they are, its bin grown MEASURE_GROWTH times
     /// since it last was: no fit, the surface staying. Its hold limit follows, tighter or as it was. One highly
     /// likely can be no likelier, and is measured no more. Whether it
     /// was measured.
@@ -413,7 +428,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let h = &self.hyps[i];
         let (t0, n) = (self.watch.step_clock(), h.bin.len());
         let (now, cap) = (seen_in(&h.surface, &h.bin, self.mesh, self.base_limit(h.kind()), self.watch), self.hold_limit(i));
-        self.watch.worked("a grown bin's uncertainty measured", n, t0);
+        self.watch.worked("what a grown bin shows of its surface measured", n, t0);
         let h = &mut self.hyps[i];
         (h.seen, h.measured_at, h.cap) = (now, n, cap);
     }
@@ -481,11 +496,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Kind `kind` fitted on `tris` (as fit_on gives them): the surface, whether it is proven (its profile and its
-    /// largest arc seen), its uncertainty (on every facet given) and deviation (on those fitted on), when the facets
+    /// largest arc seen), what the facets show of it (every one given) and deviation (on those fitted on), when the facets
     /// show enough of the kind, it is plausible, it cuts no facet (shaped) and holds every facet (held): within the base reach
     /// (SHORT_REACH x the tolerance), or for a bin fitted again (`again`: its hypothesis's hold limit now) within the
     /// new fit's own hold limit, no wider than that (a bin takes its facets within its hypothesis's limit, past the
-    /// base reach where its uncertainty is high: held to the base reach its refit would never be taken).
+    /// base reach where it is not likely: held to the base reach its refit would never be taken).
     fn try_fit(&self, kind: Kind, tris: &[usize], again: Option<(f64, f64)>) -> Option<Fitted> {
         let t0 = self.watch.step_clock();
         let on = self.fit_on(tris);
@@ -519,7 +534,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         if !enough {
             return Err("too few to tell: the facets show too little of the kind");
         }
-        // its uncertainty on every facet given, not only on those fitted on (a cloud of them past FIT_ON_FACETS)
+        // what is seen of it on every facet given, not only on those fitted on (a cloud of them past FIT_ON_FACETS)
         let begun = self.watch.step_clock();
         let fitted = fit_region_why(kind, on, self.mesh, reach, self.watch);
         let (ok, why) = match &fitted {
@@ -684,10 +699,10 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 break;
             }
         }
-        // one of its kind open and unsure: the new one in its place when surer
+        // one of its kind open and unsure: the new one in its place when likelier
         let old = self.hyps.iter().position(|h| h.open() && h.kind() == kind);
-        let surer = |f: &Fitted| old.and_then(|i| self.hyps.get(i)).is_none_or(|h| f.seen.u() < h.seen.u());
-        match found.filter(|(f, _)| surer(f)) {
+        let likelier = |f: &Fitted| old.and_then(|i| self.hyps.get(i)).is_none_or(|h| f.certainty() > h.certainty());
+        match found.filter(|(f, _)| likelier(f)) {
             Some((fitted, tris)) => {
                 self.born(fitted, tris);
                 if let (Some(i), Some(id)) = (old, self.hyps.last().map(|h| h.id)) {
@@ -826,7 +841,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// Hypothesis `i` grown on its surface as it is, no fit: of the open neighbours of its bin it holds, the one costing
     /// least first (Walk::cost), its own open neighbours then offered as well, until none is left (starved: done growing on
-    /// it) or its bin is REFIT_GROWTH x what it was as its last turn ended. The costs change with the uncertainty as the bin grows: reckoned again each time it is
+    /// it) or its bin is REFIT_GROWTH x what it was as its last turn ended. The costs change with how likely it is as the bin grows: reckoned again each time it is
     /// measured. `held`: told how many candidates are held, true to stop.
     fn grow(&mut self, i: usize, held: &mut dyn FnMut(usize) -> bool) {
         let mut near = self.near_of(i);
@@ -841,7 +856,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 return;
             }
             let Some(next) = near.order.pop().and_then(|n| near.all.get(n.0.2).copied()) else {
-                // its uncertainty on its whole bin, as it is compared
+                // what its whole bin shows of it, as it is compared
                 if h.measured_at != h.bin.len() {
                     self.measure_now(i);
                 }
@@ -862,11 +877,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// What candidate `n` costs hypothesis `i`: how far off its surface it lies, in its hold limit, and how unlike the
-    /// bin's facet beside it it is, the more the less certain the surface (x U): a surface barely fixed is no reason
+    /// bin's facet beside it it is, the more the less likely the surface (unlike_weight): a surface barely fixed is no reason
     /// alone to step onto another faceting first, a certain one is. It orders them only: whether one joins is its hold
     /// test's to say.
     fn cost(&self, i: usize, n: &Near) -> f64 {
-        n.off / self.hold_limit(i) + self.hyps[i].seen.u() * (1.0 - n.alike)
+        n.off / self.hold_limit(i) + unlike_weight(self.hyps[i].certainty()) * (1.0 - n.alike)
     }
 
     fn offer(&self, i: usize, n: Near, near: &mut Candidates) {
@@ -1059,7 +1074,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 }
 
 /// A hypothesis open at the walk's end, as the winner is chosen among them: its kind, whether it is proven (or proves
-/// on its bin), its uncertainty, how far off its bin's facets it lies and how many they are.
+/// on its bin), how likely it is, how far off its bin's facets it lies and how many they are.
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
     kind: Kind,

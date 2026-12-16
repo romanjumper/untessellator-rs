@@ -4,6 +4,7 @@
 
 use super::*;
 use std::collections::{HashMap, HashSet};
+use untessellator::certainty::Certainty;
 use untessellator::painting::{EXPLORER_NG_PHASES, ExplorerNg};
 use untessellator::steps::{Change, Event, Steps, Window};
 use untessellator::watch::Progress;
@@ -588,13 +589,13 @@ fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
             let mut last = None;
             for e in recording(&m, seed) {
                 match e {
-                    Event::ExploreAdmitted { id, facet, uncertainty, alike, cost, held, .. } => {
+                    Event::ExploreAdmitted { id, facet, weight, alike, cost, held, .. } => {
                         let h = held;
                         assert!(h.corner <= h.limit, "{name}, from {seed}: facet {facet} into {id}: corner {} past {}", h.corner, h.limit);
                         assert!(h.edge <= 1.0, "{name}, from {seed}: facet {facet} into {id}: edge {}", h.edge);
                         assert!(h.lean.is_none_or(|l| l <= 0.0 || h.centre <= h.most), "{name}, from {seed}: facet {facet} into {id}: {h:?}");
                         assert!((0.0..=1.0).contains(&alike), "{name}, from {seed}: facet {facet}'s likeness {alike}");
-                        let want = h.corner / h.limit + uncertainty * (1.0 - alike);
+                        let want = h.corner / h.limit + weight * (1.0 - alike);
                         assert!((cost - want).abs() < 1e-9, "{name}, from {seed}: facet {facet} into {id} costs {cost}, not {want}");
                         last = Some((id, facet));
                     }
@@ -611,26 +612,26 @@ fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
     assert!(told > 0, "no join told");
 }
 
-/// A hypothesis's uncertainty falls as its bin grows by following, with no fit between: its surface the same from one
+/// A hypothesis grows likelier as its bin grows by following, with no fit between: its surface the same from one
 /// snapshot to the next, its places more, its hold limit the tighter for it.
 #[test]
-fn a_hypothesis_s_uncertainty_falls_as_it_is_followed_without_a_fit() {
-    let (mut fell, mut tightened) = (0, 0);
+fn a_hypothesis_grows_likelier_as_it_is_followed_without_a_fit() {
+    let (mut rose, mut tightened) = (0, 0);
     for (name, m, seeds) in cases() {
         for seed in seeds {
-            let mut last: HashMap<usize, (untessellator::surface::Surface, usize, f64, f64)> = HashMap::new();
+            let mut last: HashMap<usize, (untessellator::surface::Surface, usize, Certainty, f64)> = HashMap::new();
             for e in recording(&m, seed) {
-                let Event::ExploreBin { id, surface, uncertainty, limit, facets, .. } = e else { continue };
-                let Some((s, n, u, l)) = last.insert(id, (surface, facets.len(), uncertainty, limit)) else { continue };
-                if s == surface && uncertainty < u {
-                    assert!(facets.len() > n, "{name}, from {seed}: hypothesis {id}'s uncertainty fell, its bin no larger");
-                    fell += 1;
+                let Event::ExploreBin { id, surface, certainty, limit, facets, .. } = e else { continue };
+                let Some((s, n, u, l)) = last.insert(id, (surface, facets.len(), certainty, limit)) else { continue };
+                if s == surface && certainty > u {
+                    assert!(facets.len() > n, "{name}, from {seed}: hypothesis {id} likelier, its bin no larger");
+                    rose += 1;
                     tightened += usize::from(limit < l);
                 }
             }
         }
     }
-    assert!(fell > 0 && tightened > 0, "no uncertainty fell without a fit ({fell}), or no limit tightened with it ({tightened})");
+    assert!(rose > 0 && tightened > 0, "none likelier without a fit ({rose}), or no limit tightened with it ({tightened})");
 }
 
 /// A hypothesis's own hold limit never widens (a fork of it goes on with a wider one): its deviation is measured on the facets its limit let in, so a limit
@@ -640,15 +641,15 @@ fn a_hypothesis_s_hold_limit_never_widens() {
     let (mut tightened, mut widened) = (0, Vec::new());
     for (name, m, seeds) in cases() {
         for seed in seeds {
-            // each hypothesis's limit, uncertainty and deviation as its last snapshot gave them
-            let mut last: HashMap<usize, (f64, f64, f64)> = HashMap::new();
+            // each hypothesis's limit, level and deviation as its last snapshot gave them
+            let mut last: HashMap<usize, (f64, Certainty, f64)> = HashMap::new();
             for e in recording(&m, seed) {
-                let Event::ExploreBin { id, surface, uncertainty, deviation, limit, facets, .. } = e else { continue };
-                if let Some((was, u, dev)) = last.insert(id, (limit, uncertainty, deviation)) {
+                let Event::ExploreBin { id, surface, certainty, deviation, limit, facets, .. } = e else { continue };
+                if let Some((was, u, dev)) = last.insert(id, (limit, certainty, deviation)) {
                     tightened += usize::from(limit < was);
                     if limit > was {
                         widened.push(format!(
-                                "{name}, from {seed}: hypothesis {id} ({:?}) on {} facets: {was:.3e} -> {limit:.3e} (x {:.1}; U {u:.2} -> {uncertainty:.2}, deviation {dev:.2e} -> {deviation:.2e})",
+                                "{name}, from {seed}: hypothesis {id} ({:?}) on {} facets: {was:.3e} -> {limit:.3e} (x {:.1}; {u:?} -> {certainty:?}, deviation {dev:.2e} -> {deviation:.2e})",
                                 surface.kind(),
                                 facets.len(),
                                 limit / was
@@ -787,30 +788,30 @@ fn a_seed_fenced_in_by_sharp_bends_is_explored() {
     }
 }
 
-/// The winner is, of the hypotheses open at the end and sure (U at most 0.5), the one whose farthest corner lies least off
+/// The winner is, of the hypotheses open at the end and at least likely, the one whose farthest corner lies least off
 /// its surface (at least the tolerance) for each facet it holds: the forks and those they began from all count.
 #[test]
 fn the_winner_lies_least_off_for_each_facet_it_holds_of_every_generation() {
     let (mut compared, mut older) = (0, 0);
     for (name, m, seeds) in cases() {
         for seed in seeds {
-            // the open ones as last told: the surface, the uncertainty and the bin; and those forked from
-            let mut now: HashMap<usize, (untessellator::surface::Surface, f64, Vec<usize>)> = HashMap::new();
+            // the open ones as last told: the surface, the level and the bin; and those forked from
+            let mut now: HashMap<usize, (untessellator::surface::Surface, Certainty, Vec<usize>)> = HashMap::new();
             let (mut won, mut parents) = (None, HashSet::new());
             for e in recording(&m, seed) {
                 match e {
                     Event::ExploreBin { id, ended: true, .. } => {
                         now.remove(&id);
                     }
-                    Event::ExploreBin { id, surface, uncertainty, facets, .. } => {
-                        now.insert(id, (surface, uncertainty, facets));
+                    Event::ExploreBin { id, surface, certainty, facets, .. } => {
+                        now.insert(id, (surface, certainty, facets));
                     }
                     Event::ExploreHypothesis { change: Change::Forked, other, .. } => parents.extend(other),
                     Event::ExploreHypothesis { id, change: Change::Won, .. } => won = Some(id),
                     _ => {}
                 }
             }
-            let Some(won) = won.filter(|w| now[w].1 <= 0.5) else { continue };
+            let Some(won) = won.filter(|w| now[w].1 >= Certainty::Likely) else { continue };
             let per_facet = |id: usize| {
                 let (s, _, facets) = &now[&id];
                 let corners = facets.iter().flat_map(|&f| (0..3).map(move |k| (f, k)));
@@ -818,7 +819,7 @@ fn the_winner_lies_least_off_for_each_facet_it_holds_of_every_generation() {
             };
             older += usize::from(parents.contains(&won));
             let least = per_facet(won) * (1.0 + 1e-9);
-            for &id in now.keys().filter(|id| now[id].1 <= 0.5) {
+            for &id in now.keys().filter(|id| now[id].1 >= Certainty::Likely) {
                 compared += 1;
                 assert!(least <= per_facet(id) * (1.0 + 2e-9), "{name}, from {seed}: {won} won at {least:.3e}, {id} at {:.3e}", per_facet(id));
             }

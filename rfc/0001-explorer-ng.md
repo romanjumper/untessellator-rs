@@ -317,10 +317,10 @@ explore(seed):
   and none sees another's. Of the open neighbours its surface holds, the one costing least joins first:
 
   ```text
-  cost = corner off / hold limit + U × (1 − likeness to the bin's facet beside it)
+  cost = corner off / hold limit + weight × (1 − likeness to the bin's facet beside it)
   ```
 
-  While the surface is uncertain, a facet unlike its neighbour comes late; once it is certain, the surface alone
+  The weight goes by the hypothesis's level (RFC 0003, 3.6; before, it was U). While the surface is uncertain, a facet unlike its neighbour comes late; once it is certain, the surface alone
   decides. The cost orders only: whether a facet joins is its hold test's to say. Before, a gate (likeness until U fell
   under 0.1) held unlike facets back, and with only shut gates left the one nearest the surface was crossed to, however
   unlike: a sliver a little nearer before a facet well shaped. Refusing a facet costing over 1 as well was measured: it
@@ -486,7 +486,7 @@ what breaks; the suite shows why.
     `SHORT_REACH`), an edge's midpoint off (in what the edge allows, up to 1), or its facing (degrees past what its
     edges allow). `ExploreTally { id, facet, joined, fresh, misses, followed, due }` carries a hypothesis's counters
     between its snapshots as each facet changes them (into its bin, a miss beside it, its following), so the
-    debugger shows the walk's own state at every decision, not the last snapshot's. `ExploreAdmitted { id, facet, from, uncertainty,
+    debugger shows the walk's own state at every decision, not the last snapshot's. `ExploreAdmitted { id, facet, from, weight,
     alike, cost, held }` says why a facet joins a bin: its cost and what it is made of (4.13), and its test's
     measures against their limits (corner, edges, facing, the refit threshold).
   - `ExploreScouted`, in a full recording only: the scouting after each facet it takes, each change of a hypothesis

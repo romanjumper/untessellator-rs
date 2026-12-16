@@ -10,6 +10,9 @@
   the trace tests of `ExploreMissed`'s limit and of refits as facets ask. A first version widened the holds limit
   (SHORT_REACH × (1 + U)) for every holds test and refitted on stretching or U halving: 33 and 26 misreads where the
   walk had 30 and 25 (later births off, on); replaced by section 4's.
+- Since 2026-12-16 there is no U: the level is read from the places and their arc (3.6). Where the rest of this text says
+  U, it tells how it was and what the level's thresholds come from; `Uncertainty` and `uncertainty_of` are `fit_ng::Seen`
+  and `seen_in` now.
 - Depends on: nothing. Its user is the NG walk ([RFC 0001](0001-explorer-ng.md)): the hold
   test's limit (4.2) and when to refit (4.5).
 - Touches: `fit_ng.rs` (`Fit`, a new `Uncertainty` and `uncertainty_of`), `painting/explore_ng.rs`
@@ -185,6 +188,32 @@ U at most 0.1 is highly likely and at most 0.5 likely, for every kind. Measured 
 levels, 6510 with the cylinder's rule on three places, without which a narrow strip and the first of a fillet beside it read
 as one cylinder.
 
+### 3.6 The level without U (2026-12-16)
+
+U was a count rescaled, and the walk decided by the level made of it. So the fitter tells only what the points show
+(`fit_ng::Seen`) and `certainty.rs` makes the level of that at once, with the thresholds U had:
+
+| level | a curve's effective places, on an arc of at least | a plane's facets (one with a right angle: each counts for two) |
+|---|---|---|
+| highly likely | 13, 10 degrees | 10 |
+| likely | 5, 1 degree | 2; however many, with a corner off it past the diagonal's tolerance |
+| else | 3.5's table | possible |
+
+A torus takes the lower level of its two ways. Every output of the 324 public parts was the same.
+
+Two uses of U itself were left. Of two births of a kind the likelier stays, on a tie the first. In following's order (4.3)
+U gave way to a weight by the level (`unlike_weight`). Measured with the NG pipeline on those parts:
+
+| weight: highly likely, likely, below | turns | perimeter / diagonal | area on its surface | parts moved |
+|---|---|---|---|---|
+| U | 5916 | 4544.9 | 99.667% | |
+| U, births by the level | 5904 | 4544.7 | 99.646% | 13 |
+| 0.1, 0.5, 1 (as it is) | 5904 | 4543.0 | 99.649% | 37 |
+| 0.05, 0.25, 1 | 5882 | 4541.5 | 99.601% | 35 |
+| 0, 0.25, 1 | 5878 | 4541.9 | 99.572% | 35 |
+| 0, 0, 1 | 5878 | 4543.7 | 99.591% | 40 |
+| 1, 1, 1 | 5953 | 4545.7 | 99.652% | 42 |
+
 ## 4. How the walk uses it
 
 ### 4.1 The hold limit (the hold test)
@@ -302,11 +331,11 @@ on 1 or 2 facets where a torus on 91 or 123 of 144 was).
 
 ## 5. Observability
 
-- `ExploreBin` (also recorded after each measuring) carries the hypothesis's U, n_eff and places now, its fit's deviation, its hold limit,
+- `ExploreBin` (also recorded after each measuring) carries the hypothesis's level, places, n_eff and their arc now, its fit's deviation, its hold limit,
   and whether a refit is due.
 - `ExploreMissed` carries the limit the facet was held to.
 - `ExploreFit`'s `far` is the fit's deviation in tolerances.
-- The NG window gets a U column. The hypothesis's stats show its places, n_eff, deviation, limit and the
+- The NG window has the level and the effective places as columns. The hypothesis's stats show its places, n_eff, arc, deviation, limit and the
   share of it a joining facet asks a refit at.
 
 ## 6. Alternatives considered

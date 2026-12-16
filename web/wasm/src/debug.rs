@@ -222,7 +222,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         }
         // sub: the kind + 256 proven + 512 starved + 1024 ended + 2048 x how likely it is (Certainty, 0 the least), a: the hypothesis, b, c: its bin
         // (lists), d: its numbers' offset in the lists (eight f64 as Surfaced's, then misses, followed, born_with,
-        // fitted_at, the uncertainty, n_eff, the places, the deviation, the hold limit and the facets gained since
+        // fitted_at, the arc its places span (degrees), n_eff, the places, the deviation, the hold limit and the facets gained since
         // its last refit as f64)
         Event::ExploreBin {
             id,
@@ -236,7 +236,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             born_with,
             fitted_at,
             certainty,
-            uncertainty,
+            arc,
             n_eff,
             places,
             deviation,
@@ -250,7 +250,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 *followed as f64,
                 *born_with as f64,
                 *fitted_at as f64,
-                *uncertainty,
+                *arc,
                 *n_eff,
                 *places as f64,
                 *deviation,
@@ -281,13 +281,13 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             Rec(28, u16::from(*joined), n32(*id), n32(*facet), n32(*fresh), n32(*misses), *followed as f32, 0.0)
         }
         // a: the hypothesis, b: the facet, c: the bin's facet beside it, d: its numbers' offset in the lists (ten f64:
-        // the hypothesis's uncertainty, how alike the two facets are, its cost, the farthest corner off, the hold limit,
+        // the weight of their unlikeness, how alike the two facets are, its cost, the farthest corner off, the hold limit,
         // the kind's tolerance, the farthest edge off in what it allows, the lean past what its edges allow in degrees
         // (NaN: not asked), the centre off, the most an edge allows)
-        Event::ExploreAdmitted { id, facet, from, uncertainty, alike, cost, held } => {
+        Event::ExploreAdmitted { id, facet, from, weight, alike, cost, held } => {
             let p = n32(lists.len());
             let h = held;
-            let numbers = [*uncertainty, *alike, *cost, h.corner, h.limit, h.tol, h.edge, h.lean.unwrap_or(f64::NAN), h.centre, h.most];
+            let numbers = [*weight, *alike, *cost, h.corner, h.limit, h.tol, h.edge, h.lean.unwrap_or(f64::NAN), h.centre, h.most];
             for x in numbers {
                 let bits = x.to_bits();
                 lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);

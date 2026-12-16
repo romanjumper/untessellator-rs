@@ -63,6 +63,16 @@ pub fn hold_times(level: Certainty) -> f64 {
     }
 }
 
+/// How much a facet's unlikeness to its neighbour puts it off in following (Walk::cost), by how likely the surface is: one
+/// its facets barely fix is no reason alone to step onto another faceting, one they fix is.
+pub fn unlike_weight(level: Certainty) -> f64 {
+    match level {
+        Certainty::HighlyLikely => 0.1,
+        Certainty::Likely => 0.5,
+        Certainty::Possible | Certainty::VeryUnlikely => 1.0,
+    }
+}
+
 /// The level the places along one curvature give by themselves; None: too few to fix it, or on too short an arc.
 fn by_places(p: &Places) -> Option<Certainty> {
     if p.n_eff >= MANY_PLACES && p.arc >= LONG_ARC {
