@@ -8,6 +8,7 @@
 #   ci/equivalence.sh HEAD          the working tree against the last commit
 #   ci/equivalence.sh 7a5ec66       ... against any commit
 #   EQUIV_ONLY=00000620,gear ci/equivalence.sh HEAD    only parts whose name contains one of these
+#   EQUIV_FLAGS=--ng ci/equivalence.sh HEAD            the CLI given these flags too (the NG pipeline; --solid)
 #
 # Ends with "Equivalent" when every file matches; exits 1 listing the parts that differ.
 set -euo pipefail
@@ -45,7 +46,7 @@ add() { # <file> <name> <hint name>
     for o in "${only[@]}"; do [[ "$2" == *"$o"* ]] && hit=1; done
     (( hit )) || return 0
   fi
-  printf '%s|%s|%s\n' "$1" "$2" "$(hint "$3")" >> "$list"
+  printf '%s|%s|%s\n' "$1" "$2" "$(hint "$3")${EQUIV_FLAGS:-}" >> "$list"
 }
 for f in testdata/*.stl; do s=$(basename "$f" .stl); add "$f" "t-$s" "$s"; done
 for f in stls_collection/unannotated/*/*.stl stls_collection/unannotated/*/*.ctm; do
@@ -58,7 +59,7 @@ for d in target/gallery/*/; do
 done
 echo "$(wc -l < "$list") parts$([[ -d target/gallery ]] || echo ' (no target/gallery: run ci/check.sh once for the gallery)')"
 
-step "paint each with both builds"
+step "paint each with both builds${EQUIV_FLAGS:+ (with $EQUIV_FLAGS)}"
 run() { # <binary name>
   local dir="$out/$1"
   rm -rf "$dir"

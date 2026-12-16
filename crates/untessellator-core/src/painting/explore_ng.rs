@@ -104,6 +104,15 @@ struct Fitted {
     dev: f64,
 }
 
+/// A surface as the facets it was fitted on give it, whatever limit they are then held to (Walk::shaped): how far off it
+/// their farthest corner lies (`off`, model units).
+#[derive(Clone, Copy, Debug)]
+struct Shaped {
+    surface: Surface,
+    unc: Uncertainty,
+    off: f64,
+}
+
 impl Hypothesis {
     fn kind(&self) -> Kind {
         self.surface.kind()
@@ -206,6 +215,9 @@ struct Walk<'a, 'w, 'b> {
     scout: Scout,
     /// Each kind's births (KINDS' order).
     trials: [Trial; KINDS.len()],
+    /// The surfaces each kind's births found (KINDS' order), or why none, each by how many of the first facets scouted it was
+    /// fitted on: a few for each of PASSES, kept for the wider rounds (Walk::try_birth).
+    births: [Vec<(usize, Result<Shaped, &'static str>)>; KINDS.len()],
     hyps: Vec<Hypothesis>,
     /// The widest any hold limit may be in this round, x the kind's tolerance (ROUND_WIDER).
     round_cap: f64,
@@ -213,8 +225,8 @@ struct Walk<'a, 'w, 'b> {
 
 impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     fn new(seed: usize, mesh: &'a Mesh, owner: &'a [usize], face_tol: FaceTol, plane_tol: f64, watch: &'w Watch<'b>) -> Self {
-        let (scout, trials, hyps) = (Scout::default(), Default::default(), Vec::new());
-        Walk { seed, mesh, owner, face_tol, plane_tol, watch, scout, trials, hyps, round_cap: ROUND_WIDER }
+        let (scout, trials, births, hyps) = (Scout::default(), Default::default(), Default::default(), Vec::new());
+        Walk { seed, mesh, owner, face_tol, plane_tol, watch, scout, trials, births, hyps, round_cap: ROUND_WIDER }
     }
 
     fn tol(&self, kind: Kind) -> f64 {
@@ -470,69 +482,104 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// Kind `kind` fitted on `tris` (as fit_on gives them): the surface, whether it is proven (its profile and its
     /// largest arc seen), its uncertainty (on every facet given) and deviation (on those fitted on), when the facets
-    /// show enough of the kind, it is plausible, it cuts no facet and holds every facet: within the base reach
+    /// show enough of the kind, it is plausible, it cuts no facet (shaped) and holds every facet (held): within the base reach
     /// (SHORT_REACH x the tolerance), or for a bin fitted again (`again`: its hypothesis's hold limit now) within the
     /// new fit's own hold limit, no wider than that (a bin takes its facets within its hypothesis's limit, past the
     /// base reach where its uncertainty is high: held to the base reach its refit would never be taken).
     fn try_fit(&self, kind: Kind, tris: &[usize], again: Option<(f64, f64)>) -> Option<Fitted> {
         let t0 = self.watch.step_clock();
         let on = self.fit_on(tris);
+        self.held(kind, tris, on.len(), self.shaped(kind, tris, &on), again, t0)
+    }
+
+    /// try_fit for a birth, of kind `k` (KINDS' index) on the first `n` facets scouted. A wider round asks for the same
+    /// again, the facets scouted being the same: its surface is found once (Walk::births), only held to the limit anew.
+    fn try_birth(&mut self, k: usize, kind: Kind, n: usize, again: Option<(f64, f64)>) -> Option<Fitted> {
+        let t0 = self.watch.step_clock();
+        let tris = &self.scout.region[..n];
+        let known = self.births.get(k).and_then(|b| b.iter().find(|b| b.0 == n)).map(|b| b.1);
+        // all of them fitted on: no more are scouted than a fit is made on (FIT_ON_FACETS)
+        let shaped = known.unwrap_or_else(|| self.shaped(kind, tris, tris));
+        let fitted = self.held(kind, tris, n, shaped, again, t0);
+        if let (None, Some(births)) = (known, self.births.get_mut(k)) {
+            births.push((n, shaped));
+        }
+        fitted
+    }
+
+    /// The surface of `kind` the facets `tris` give by themselves, fitted on those of them in `on`, whatever limit they
+    /// are then held to; or why none is taken.
+    fn shaped(&self, kind: Kind, tris: &[usize], on: &[usize]) -> Result<Shaped, &'static str> {
+        let t0 = self.watch.step_clock();
         let reach = self.base_limit(kind);
-        let mut far = 0.0;
         // what the facets show of the kind, on all of them: a cloud sampled over them (past FIT_ON_FACETS) is scattered
         // facets sharing no corner, no patch, and shows none of any curved kind's
         let enough = enough_for(kind, tris, Shown::Patch, self.mesh, self.watch);
         self.watch.worked("what the facets show of the kind", tris.len(), t0);
-        let (out, why) = if !enough {
-            (None, "too few to tell: the facets show too little of the kind")
+        if !enough {
+            return Err("too few to tell: the facets show too little of the kind");
+        }
+        // its uncertainty on every facet given, not only on those fitted on (a cloud of them past FIT_ON_FACETS)
+        let begun = self.watch.step_clock();
+        let fitted = fit_region_why(kind, on, self.mesh, reach, self.watch);
+        let (ok, why) = match &fitted {
+            Ok(_) => (true, "fitted"),
+            Err(_) => (false, "too few to tell: the fitter found none"),
+        };
+        self.watch.record_coarse(|| Event::Fitted { kind, on: on.len(), ok, why, took: (self.watch.step_clock() - begun).max(0.0) });
+        let Ok(f) = fitted else { return Err(why) };
+        let checked = self.watch.step_clock();
+        let unc = if on.len() == tris.len() { f.uncertainty } else { uncertainty_of(&f.surface, tris, self.mesh, reach, self.watch) };
+        let shaped = if !super::super::measurements::surface_plausible(&f.surface, self.mesh) {
+            Err("implausible")
+        } else if !uncut(&f.surface, tris, self.mesh, self.watch) {
+            Err("misfit: it cuts through a facet")
         } else {
-            // its uncertainty on every facet given, not only on those fitted on (a cloud of them past FIT_ON_FACETS)
-            let begun = self.watch.step_clock();
-            let fitted = fit_region_why(kind, &on, self.mesh, reach, self.watch);
-            let (ok, said) = match &fitted {
-                Ok(_) => (true, "fitted"),
-                Err(_) => (false, "too few to tell: the fitter found none"),
-            };
-            self.watch.record_coarse(|| Event::Fitted { kind, on: on.len(), ok, why: said, took: (self.watch.step_clock() - begun).max(0.0) });
-            let checked = self.watch.step_clock();
-            let fitted = fitted.map(|f| {
-                let unc = if on.len() == tris.len() { f.uncertainty } else { uncertainty_of(&f.surface, tris, self.mesh, reach, self.watch) };
-                (f, unc)
-            });
-            let judged = match fitted {
-                Err(_) => (None, "too few to tell: the fitter found none"),
-                Ok((f, _)) if !super::super::measurements::surface_plausible(&f.surface, self.mesh) => (None, "implausible"),
-                Ok((f, _)) if !uncut(&f.surface, tris, self.mesh, self.watch) => (None, "misfit: it cuts through a facet"),
-                Ok((f, unc)) => {
-                    let measured = self.watch.watched(&on).map(|&u| corner_dist(u, self.mesh, &f.surface)).fold(0.0, f64::max);
-                    far = measured / self.tol(kind);
-                    // a plane's deviation at least the diagonal's tolerance (PREFLIGHT_DEV x the diagonal): an exact
-                    // plane's facets lie on it to their rounding, a zero deviation no measure of what it may hold (its
-                    // limit, x hold_times, from that bar, not from nothing)
-                    let dev =
-                        if kind == Kind::Plane { measured.max(super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal) } else { measured };
-                    // its proof, looked for once it holds them, makes none likelier than possible
-                    let level = certainty(kind, &Evidence { unc, proven: false });
-                    let reach = again.map_or(self.base_limit(kind), |(limit, wider)| self.hold_limit_of(kind, level, dev, wider).min(limit));
-                    if !self.watch.watched(tris).all(|&u| self.miss(u, &f.surface, reach).is_none()) {
-                        (None, "misfit: off a facet it was fitted on")
-                    } else {
-                        let proven = kind == Kind::Plane || self.proven(&f.surface, tris);
-                        (Some(Fitted { surface: f.surface, proven, unc, dev }), if proven { "held, proven" } else { "held, not proven" })
-                    }
-                }
-            };
-            if ok {
-                self.watch.worked("the fit checked on its facets", tris.len(), checked);
+            let off = self.watch.watched(on).map(|&u| corner_dist(u, self.mesh, &f.surface)).fold(0.0, f64::max);
+            Ok(Shaped { surface: f.surface, unc, off })
+        };
+        self.watch.worked("the fit checked on its facets", tris.len(), checked);
+        shaped
+    }
+
+    /// The surface `shaped` of the facets `tris` (fitted on `on` of them) as the walk takes it, when it holds every one of
+    /// them (try_fit, `again` as there); begun at `t0`.
+    fn held(
+        &self,
+        kind: Kind,
+        tris: &[usize],
+        on: usize,
+        shaped: Result<Shaped, &'static str>,
+        again: Option<(f64, f64)>,
+        t0: f64,
+    ) -> Option<Fitted> {
+        let (out, why) = match shaped {
+            Err(why) => (None, why),
+            Ok(Shaped { surface, unc, off }) => {
+                let checked = self.watch.step_clock();
+                // a plane's deviation at least the diagonal's tolerance (PREFLIGHT_DEV x the diagonal): an exact
+                // plane's facets lie on it to their rounding, a zero deviation no measure of what it may hold (its
+                // limit, x hold_times, from that bar, not from nothing)
+                let dev = if kind == Kind::Plane { off.max(super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal) } else { off };
+                // its proof, looked for once it holds them, makes none likelier than possible
+                let level = certainty(kind, &Evidence { unc, proven: false });
+                let reach = again.map_or(self.base_limit(kind), |(limit, wider)| self.hold_limit_of(kind, level, dev, wider).min(limit));
+                let judged = if !self.watch.watched(tris).all(|&u| self.miss(u, &surface, reach).is_none()) {
+                    (None, "misfit: off a facet it was fitted on")
+                } else {
+                    let proven = kind == Kind::Plane || self.proven(&surface, tris);
+                    (Some(Fitted { surface, proven, unc, dev }), if proven { "held, proven" } else { "held, not proven" })
+                };
+                self.watch.worked("the fit held to its limit on its facets", tris.len(), checked);
+                judged
             }
-            judged
         };
         let size = self.scout.region.len();
         self.watch.record_coarse(|| Event::ExploreFit {
             kind,
             size,
-            on: on.len(),
-            far,
+            on,
+            far: shaped.map_or(0.0, |s| s.off / self.tol(kind)),
             away: 0,
             alive: out.is_some(),
             why,
@@ -628,7 +675,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 break;
             }
             enough = true;
-            found = self.try_fit(kind, &tris, again).map(|f| (f, tris));
+            found = self.try_birth(k, kind, n, again).map(|f| (f, tris));
             if found.is_some() || n <= least {
                 break;
             }
