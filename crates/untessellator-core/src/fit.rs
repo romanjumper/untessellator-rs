@@ -924,9 +924,6 @@ fn lm<const K: usize>(
             for (row, &fi) in jac[span.clone()].iter().zip(&f[span]) {
                 for p in 0..K {
                     let ja = row[p];
-                    if ja == 0.0 {
-                        continue;
-                    }
                     g[p] += ja * fi;
                     for q in p..K {
                         a[p][q] += ja * row[q];
@@ -946,13 +943,11 @@ fn lm<const K: usize>(
         }
         let mut accepted = 0; // 0 no, 1 yes, 2 converged
         while lam < 1e10 {
-            let mut mm = [[0.0; MAX_PARAMS + 1]; MAX_PARAMS];
+            let mut mm = a;
             for p in 0..K {
-                mm[p][..K].copy_from_slice(&a[p]);
                 mm[p][p] += lam * a[p][p].max(1e-12 * dmax);
-                mm[p][K] = -g[p];
             }
-            if let Some(dx) = solve_small(mm, K) {
+            if let Some(dx) = solve_small(mm, g.map(|v| -v)) {
                 let mut xn = x;
                 for p in 0..K {
                     xn[p] += dx[p];
@@ -978,32 +973,30 @@ fn lm<const K: usize>(
     Some((x.to_vec(), cost))
 }
 
-/// Most parameters a surface has (a torus: 7).
-const MAX_PARAMS: usize = 7;
-
-/// geom::solve_n on the stack: `m` is the k x k system with the right-hand side in column k.
+/// geom::solve_n on the stack, for K unknowns: `m` the matrix, `b` the right-hand side.
+#[inline(always)]
 #[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
-fn solve_small(mut m: [[f64; MAX_PARAMS + 1]; MAX_PARAMS], k: usize) -> Option<[f64; MAX_PARAMS]> {
-    for c in 0..k {
-        let p = (c..k).fold(c, |p, r| if m[r][c].abs() > m[p][c].abs() { r } else { p });
+fn solve_small<const K: usize>(mut m: [[f64; K]; K], mut b: [f64; K]) -> Option<[f64; K]> {
+    for c in 0..K {
+        let p = (c..K).fold(c, |p, r| if m[r][c].abs() > m[p][c].abs() { r } else { p });
         if !(m[p][c].abs() > 1e-300) {
             return None;
         }
         m.swap(c, p);
-        for r in (c + 1)..k {
-            let f = m[r][c] / m[c][c];
-            if f == 0.0 {
-                continue;
+        b.swap(c, p);
+        let (top, under) = (m[c], b[c]);
+        for r in (c + 1)..K {
+            let f = m[r][c] / top[c];
+            for j in 0..K {
+                m[r][j] -= f * top[j];
             }
-            for j in c..=k {
-                m[r][j] -= f * m[c][j];
-            }
+            b[r] -= f * under;
         }
     }
-    let mut x = [0.0; MAX_PARAMS];
-    for i in (0..k).rev() {
-        let mut s = m[i][k];
-        for j in (i + 1)..k {
+    let mut x = [0.0; K];
+    for i in (0..K).rev() {
+        let mut s = b[i];
+        for j in (i + 1)..K {
             s -= m[i][j] * x[j];
         }
         x[i] = s / m[i][i];
