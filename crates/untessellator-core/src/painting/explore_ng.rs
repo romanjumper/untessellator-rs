@@ -5,46 +5,47 @@
 //! so its order can be checked.
 
 use super::super::fit_ng::{Uncertainty, fit_region_why, uncertainty_of};
-use super::super::steps::{Change, Gate, Held, Missed, Via};
+use super::super::steps::{Change, Held, Missed, Scouted, Sought};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::*;
 
-/// The facets scouted between two checkpoints (proofs, refits, births, domination, following).
-const CHECK_EVERY: usize = 12;
+/// The scouting's passes: the facets scouted by the end of each, the births tried then. Each twice the last: a kind with
+/// more to fix (a torus) is told on more facets, and the few a small face has are tried first.
+const PASSES: [usize; 4] = [12, 24, 48, 96];
 /// The most facets scouted: past them a kind not born yet is none of the seed's face.
-const SCOUT_MOST: usize = 64;
-/// A kind found this many times to hold none of the facets scouted is not tried again.
-const BIRTH_TRIES: usize = 2;
+const SCOUT_MOST: usize = PASSES[PASSES.len() - 1];
+/// A kind found this many times to hold none of the facets scouted is not tried again: a misfit at every pass.
+const BIRTH_TRIES: usize = PASSES.len();
 /// A birth no surface of its kind holds is tried on this share of its facets next.
 const BIRTH_SHRINK: f64 = 0.7;
 /// Two facets side by side less alike than this (similarity::score) are a soft barrier.
 const ALIKE: f64 = 0.7;
-/// A hypothesis whose fit's uncertainty is below this is trusted: its hold test alone decides its gate, not ALIKE.
-const TRUSTED_U: f64 = 0.1;
-/// A hypothesis whose fit's uncertainty is past this loses to any that may win at or below it: its facets fix the
+/// A hypothesis whose uncertainty is past this loses to any that may win at or below it: its facets fix the
 /// kind's curve too few times over (at 0.5, two places past the least that fix it, evenly spread), however it is
 /// proven.
 const SURE_U: f64 = 0.5;
-/// The most facets a fit is made on directly; past it, on a cloud of points sampled over them.
-const FIT_ON_FACETS: usize = 64;
+/// The most facets a fit is made on directly (all those scouted, for a birth); past it, on a cloud of points sampled over
+/// them.
+const FIT_ON_FACETS: usize = SCOUT_MOST;
 /// An unproven hypothesis is checked again once its bin has grown this many times since it last was.
 const PROVE_GROWTH: f64 = 1.5;
-/// A hypothesis holds a facet joining it within its hold limit (RFC 0003): its fit's deviation (the farthest
-/// corner of the facets it was fitted on, at least the kind's tolerance) x DEV_TRUST^U, U its fit's uncertainty (x 100
-/// fitted on points that barely fix it, x 10 half fixed), at least DEV_FIXED (fixed), and never under SHORT_REACH x
-/// the tolerance.
+/// A hypothesis holds a facet joining it within its hold limit (RFC 0003): its fit's deviation (the farthest corner of
+/// the facets it was fitted on, at least the kind's tolerance) x dev_times(U), U its uncertainty now, and never under
+/// SHORT_REACH x the tolerance. The times: DEV_FIXED at FIXED_U or less, DEV_TRUST at 1, exponential between.
 const DEV_TRUST: f64 = 100.0;
 const DEV_FIXED: f64 = 1.5;
+const FIXED_U: f64 = 0.1;
 /// A facet joining a bin this share of its hold limit off the surface or farther asks its hypothesis to be fitted
 /// again at once; less as its uncertainty nears 1 (min(REFIT_SHARE, 1 − U): at U = 1, every facet).
 const REFIT_SHARE: f64 = 0.5;
-/// At a checkpoint, a hypothesis whose bin, measured on its own surface, would leave this share of its fit's
-/// uncertainty or less is fitted again: its bin has grown into places its fit never saw (a clean surface, no facet far
-/// enough off to ask it), and the refit's lower uncertainty tightens its hold limit.
-const SETTLE_SHARE: f64 = 0.5;
-/// The most a hypothesis's fit may deviate, x the diagonal's tolerance (PREFLIGHT_DEV x the diagonal): no birth past
-/// it, and one fitted again past it ends (Change::Deviated).
-const DEV_DIAG: f64 = 100.0;
+/// A hypothesis's uncertainty is measured again, on its bin and its surface as they are, each time its bin has grown this
+/// many times since it last was: on few facets with every one, on many ever more rarely, so the measuring stays a
+/// small multiple of the bin.
+const MEASURE_GROWTH: f64 = 1.125;
+/// The widest a hold limit may be, x the diagonal's tolerance (PREFLIGHT_DEV x the diagonal), whatever the uncertainty: past
+/// it an unsure hypothesis takes in the faces beside its own. No fit deviates more either: one is taken only with every
+/// facet within the limit. SHORT_REACH x the kind's tolerance, where that is more, is the limit then.
+const LIMIT_DIAG: f64 = 30.0;
 /// An unproven hypothesis follows its surface up to this many times its bin when its proof was last looked for, then
 /// waits for its next check (above PROVE_GROWTH, so it has one).
 const UNPROVEN_REACH: f64 = 3.0;
@@ -53,7 +54,7 @@ const DOMINATED: f64 = 0.9;
 /// Two bins' areas within this share of each other are the same.
 const SAME_AREA: f64 = 1e-9;
 /// The checkpoint's phases, in their order, each recorded as it begins and ends (Event::Phase).
-pub const PHASES: [&str; 4] = ["exploring: proofs and refits", "exploring: births", "exploring: domination", "exploring: following"];
+pub const PHASES: [&str; 4] = ["exploring: proofs and refits", "exploring: births", "exploring: following", "exploring: domination"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -74,12 +75,17 @@ struct Hypothesis {
     fitted_at: usize,
     checked_at: usize,
     born_with: usize,
-    /// Its last fit's uncertainty (RFC 0003) and deviation (the farthest corner of the facets it was fitted on): its
-    /// hold limit follows from them.
+    /// How uncertain it is now (RFC 0003): its bin's places on its surface, measured as the bin grows (Walk::measure),
+    /// not only by its fits. With its deviation, its hold limit follows from it.
     unc: Uncertainty,
+    /// Its bin's size when its uncertainty was last measured.
+    measured_at: usize,
+    /// Its last fit's deviation (the farthest corner of the facets it was fitted on).
     dev: f64,
-    /// The most its hold limit may be: the limit its last fit was taken under (at birth none, infinite). A limit that
-    /// followed the deviation up would feed itself: the facets it lets in, farther off, raise the deviation.
+    /// The farthest corner off its surface of the facets joined since its last fit.
+    far: f64,
+    /// The most its hold limit may be: the least it has been (at birth none, infinite). A limit that followed the
+    /// deviation up would feed itself: the facets it lets in, farther off, raise the deviation.
     cap: f64,
     /// Whether a facet joined it far enough off it to ask it fitted again (REFIT_SHARE).
     due: bool,
@@ -120,15 +126,18 @@ impl Hypothesis {
 /// EXPLORING WITH SEVERAL HYPOTHESES (RFC 0001, 4.13). Scouting grows a region of its own from the seed, with no surface:
 /// the open neighbour nearest the seed first (its centre's distance from the seed's), one less alike than ALIKE the
 /// facet beside it a soft barrier, the nearest of them crossed when nothing else is left; across no edge bending past
-/// BEND_MAX, onto facets no region has. It goes on until every kind is decided (born, or BIRTH_TRIES times a misfit on
-/// the facets scouted), SCOUT_MOST facets at most: on fewer than show enough of it a kind only waits.
+/// BEND_MAX, onto facets no region has. It goes on, the births tried at the end of each of its PASSES,
+/// until every kind is settled (one of it sure, or BIRTH_TRIES times a misfit on the facets scouted), SCOUT_MOST facets
+/// at most: on fewer than show enough of it a kind only waits. No hypothesis grows before.
 ///
 /// Each hypothesis (one open of each kind at most) is born on facets scouted, the most from the seed on that its
 /// surface holds, and grows a region of its own, its bin: by following alone, whatever scouting and the other
-/// hypotheses took. A facet joins within its hold limit (its fit's deviation x DEV_TRUST^U, U the fit's uncertainty);
+/// hypotheses took. A facet joins within its hold limit (its fit's deviation x dev_times(U), U its uncertainty, measured
+/// as its bin grows);
 /// one joining far enough off it (REFIT_SHARE of the limit) has it fitted again at once. So a bin is one piece, the
-/// seed in it. At each checkpoint (CHECK_EVERY facets scouted), in this order: proofs and refits, births, domination
-/// (DOMINATED), then each live hypothesis's following. The walk ends with nothing left to scout for and no bin gaining.
+/// seed in it. At each checkpoint, in this order: proofs and refits, births, and once every kind is settled each live
+/// hypothesis's following, then domination (DOMINATED): bins as born tell only how many facets were scouted then, not
+/// which surface holds more. The walk ends with nothing left to scout for and no bin gaining.
 /// The winner: of those proven or sure, the simplest kind, then the largest bin; fitted once more on it. None: a plane
 /// on fewer facets, as the classic walk's. No cloud returned: a region seeded with it builds its own.
 #[derive(Clone, Copy, Debug, Default)]
@@ -142,9 +151,27 @@ impl Explorer for ExplorerNg {
     }
 }
 
-/// A candidate of following: its farthest corner off the surface (bits), the facet, the bin facet beside it; the
-/// nearest first.
-type Near = std::cmp::Reverse<(u64, usize, usize)>;
+/// A candidate of following: an open neighbour of a bin its surface holds.
+#[derive(Clone, Copy, Debug)]
+struct Near {
+    facet: usize,
+    /// The bin's facet beside it, and how alike the two are (similarity::score, 0 to 1).
+    from: usize,
+    alike: f64,
+    /// Its farthest corner off the surface.
+    off: f64,
+}
+
+/// Candidates by their cost (bits) as it was when they were put there, the least first; then by facet.
+type ByCost = std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize)>>;
+
+/// The candidates of one hypothesis's following.
+#[derive(Default)]
+struct Candidates {
+    all: Vec<Near>,
+    /// Each by its cost: (cost, facet, its place in `all`).
+    order: ByCost,
+}
 
 /// The facets scouted: a region no hypothesis's surface has a say in.
 #[derive(Default)]
@@ -157,6 +184,8 @@ struct Scout {
     frontier: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>>,
     /// The soft barriers: as the frontier's.
     soft: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>>,
+    /// How many soft barriers were crossed.
+    crossed: usize,
 }
 
 /// What scouting still has to find out of a kind.
@@ -213,23 +242,17 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Hypothesis `i`'s hold limit (RFC 0003, model units): its fit's deviation (at least the kind's tolerance) x
-    /// DEV_TRUST^U, at least DEV_FIXED, and at least SHORT_REACH x the tolerance; never wider than before its last fit
-    /// (Hypothesis::cap).
+    /// dev_times(U) (U its bin's now), at least SHORT_REACH x the tolerance and at most LIMIT_DIAG x the diagonal's; never wider than
+    /// it has been (Hypothesis::cap).
     fn hold_limit(&self, i: usize) -> f64 {
         let h = &self.hyps[i];
         self.hold_limit_of(h.kind(), h.unc.u, h.dev).min(h.cap)
     }
 
-    /// Whether a fit's deviation `dev` is past the most any may have (DEV_DIAG x the diagonal's tolerance).
-    fn strayed(&self, dev: f64) -> bool {
-        !(dev <= DEV_DIAG * super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal)
-    }
-
     /// The hold limit of a fit of `kind` with uncertainty `u` and deviation `dev` (hold_limit).
     fn hold_limit_of(&self, kind: Kind, u: f64, dev: f64) -> f64 {
         let tol = self.tol(kind);
-        let times = DEV_TRUST.powf(u.clamp(0.0, 1.0)).max(DEV_FIXED);
-        (times * dev.max(tol)).max(SHORT_REACH * tol)
+        limit_between(dev_times(u) * dev.max(tol), SHORT_REACH * tol, LIMIT_DIAG * super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal)
     }
 
     /// How far off hypothesis `i`'s surface a facet joining it asks it fitted again: min(REFIT_SHARE, 1 − U) of its hold
@@ -254,12 +277,6 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         super::super::similarity::score(self.mesh, f, u) >= ALIKE
     }
 
-    /// Whether hypothesis `i`'s gate from its bin's facet `f` to `u`, a neighbour it holds, is shut: open once it is
-    /// trusted (TRUSTED_U), its hold test enough; else only onto a facet like `f`.
-    fn gate_shut(&self, i: usize, f: usize, u: usize) -> bool {
-        self.hyps[i].unc.u >= TRUSTED_U && !self.alike(f, u)
-    }
-
     /// Whether the neighbour across edge `k` of `g` may join at all: no region's, not degenerate, no sharp bend.
     fn open_edge(&self, g: usize, k: usize) -> bool {
         let m = self.mesh;
@@ -271,6 +288,46 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let (id, kind, bin, size) = (h.id, h.kind(), h.bin.len(), self.scout.region.len());
         self.watch.record_coarse(|| Event::ExploreHypothesis { id, kind, change, other, bin, size });
         self.record_bin(i);
+        self.record_scout(None);
+    }
+
+    /// Scouting as it is now, for a full recording; `last`: the facet just scouted, the region's beside it, and whether
+    /// its step was a soft barrier.
+    fn record_scout(&self, last: Option<(usize, usize, bool)>) {
+        self.watch.record_step(|| {
+            let s = &self.scout;
+            let open = |q: &std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>>| -> HashSet<usize> {
+                self.watch.watched(q).map(|n| n.0.1).filter(|u| !s.inside.contains(u)).collect()
+            };
+            let (waiting, soft) = (open(&s.frontier), open(&s.soft));
+            Event::ExploreScouted {
+                size: s.region.len(),
+                most: SCOUT_MOST,
+                last: last.map(|(facet, from, crossed)| Scouted {
+                    facet,
+                    from,
+                    alike: super::super::similarity::score(self.mesh, from, facet),
+                    crossed,
+                }),
+                waiting: waiting.len(),
+                barriers: soft.difference(&waiting).count(),
+                crossed: s.crossed,
+                reach: self.watch.watched(&s.region).map(|&u| self.seed_distance(u)).fold(0.0, f64::max),
+                tries: BIRTH_TRIES,
+                kinds: KINDS
+                    .iter()
+                    .zip(&self.trials)
+                    .enumerate()
+                    .map(|(k, (&kind, t))| Sought {
+                        kind,
+                        at: t.at,
+                        misfits: t.misfits,
+                        pending: self.pending(k),
+                        by: self.hyps.iter().find(|h| h.open() && h.kind() == kind).map(|h| h.id),
+                    })
+                    .collect(),
+            }
+        });
     }
 
     /// Hypothesis `i` as it is now, for a full recording (its bin's facets copied only when one is made).
@@ -297,16 +354,12 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         });
     }
 
-    /// Why facet `u`, stepped to from `f` (`via`), joins hypothesis `i`'s bin, for a full recording: its gate and its
+    /// Why facet `n` joins hypothesis `i`'s bin, for a full recording: its cost, the least of the candidates', and its
     /// hold test's measures.
-    fn admitted(&self, i: usize, u: usize, f: usize, via: Via) {
+    fn admitted(&self, i: usize, n: &Near) {
         self.watch.record_step(|| {
             let h = &self.hyps[i];
-            let gate = if h.unc.u < TRUSTED_U {
-                Gate::Trusted { id: h.id, uncertainty: h.unc.u }
-            } else {
-                Gate::Alike { score: super::super::similarity::score(self.mesh, f, u), least: ALIKE }
-            };
+            let u = n.facet;
             let (limit, tol) = (self.hold_limit(i), self.tol(h.kind()));
             let a = along(u, self.mesh, &h.surface, limit, self.face_tol);
             let held = Held {
@@ -319,23 +372,50 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 most: a.most,
                 refit_at: self.refit_at(i),
             };
-            Event::ExploreAdmitted { id: h.id, facet: u, from: f, via, seed_distance: self.seed_distance(u), gate, held }
+            Event::ExploreAdmitted { id: h.id, facet: u, from: n.from, uncertainty: h.unc.u, alike: n.alike, cost: self.cost(i, n), held }
         });
     }
 
     /// Facet `u`, `off` the surface, joins hypothesis `i`'s bin (from `f`).
-    fn join(&mut self, i: usize, u: usize, f: usize, off: f64, via: Via) {
-        self.admitted(i, u, f, via);
-        let due = off >= self.refit_at(i);
+    fn join(&mut self, i: usize, n: &Near) {
+        self.admitted(i, n);
+        let (u, off) = (n.facet, n.off);
         let h = &mut self.hyps[i];
         h.inside.insert(u);
         h.bin.push(u);
-        h.due |= due;
+        h.far = h.far.max(off);
         h.gained = true;
         h.fresh += 1;
         h.followed += 1;
+        let measured = self.measure(i);
+        // against the limit as it is with it: one let in earlier, within a wider limit, may be past it now
+        let refit_at = self.refit_at(i);
+        let h = &mut self.hyps[i];
+        h.due |= h.far >= refit_at;
         let (id, fresh, misses, followed, due) = (h.id, h.fresh, h.failed.len(), h.followed, h.due);
         self.watch.record_step(|| Event::ExploreTally { id, facet: u, joined: true, fresh, misses, followed, due });
+        if measured {
+            self.record_bin(i);
+        }
+    }
+
+    /// Hypothesis `i`'s uncertainty measured on its bin and its surface as they are, its bin grown MEASURE_GROWTH times
+    /// since it last was: no fit, the surface staying. Its hold limit follows, tighter or as it was. One at FIXED_U or
+    /// less, its limit at the least its uncertainty gives, is measured no more. Whether it
+    /// was measured.
+    fn measure(&mut self, i: usize) -> bool {
+        let h = &self.hyps[i];
+        let n = h.bin.len();
+        let fixed = h.unc.u <= FIXED_U;
+        if fixed || (n as f64) < MEASURE_GROWTH * h.measured_at as f64 {
+            return false;
+        }
+        let t0 = self.watch.step_clock();
+        let (now, cap) = (uncertainty_of(&h.surface, &h.bin, self.mesh, self.base_limit(h.kind()), self.watch), self.hold_limit(i));
+        self.watch.worked("a grown bin's uncertainty measured", n, t0);
+        let h = &mut self.hyps[i];
+        (h.unc, h.measured_at, h.cap) = (now, n, cap);
+        true
     }
 
     /// Facet `u` joins the region scouted, its open neighbours offered to it.
@@ -362,20 +442,28 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// Whether `kind` (KINDS' index `k`) is still to be decided: not a misfit too many times, and none of it open but one
-    /// starved and unsure (past SURE_U): born on too few facets to tell its surface, it went nowhere.
+    /// Whether kind `k` (KINDS' index) is still to be settled: not a misfit too many times, and no open hypothesis of it
+    /// sure (SURE_U). One born unsure, on too few facets to tell its surface, is tried again on more: a surer one takes
+    /// its place (births).
     fn pending(&self, k: usize) -> bool {
-        let decided = |h: &Hypothesis| h.state == State::Live || (h.state == State::Starved && h.unc.u <= SURE_U);
-        self.trials[k].misfits < BIRTH_TRIES && !self.hyps.iter().any(|h| h.kind() == KINDS[k] && decided(h))
+        self.trials[k].misfits < BIRTH_TRIES && !self.hyps.iter().any(|h| h.open() && h.kind() == KINDS[k] && h.unc.u <= SURE_U)
     }
 
-    /// Scouting: facets taken up to the next checkpoint while a kind is still to be decided. Whether any was.
+    /// Whether scouting has a kind to go on for and facets to take. Asked again after the checkpoint too: its following may
+    /// leave a hypothesis starved and unsure, or end one, its kind to be settled again.
+    fn may_scout(&self) -> bool {
+        self.scout.region.len() < SCOUT_MOST
+            && !(self.scout.frontier.is_empty() && self.scout.soft.is_empty())
+            && (0..KINDS.len()).any(|k| self.pending(k))
+    }
+
+    /// Scouting: facets taken up to the end of the next pass while a kind is still to be settled. Whether any was.
     fn scouting(&mut self) -> bool {
         let before = self.scout.region.len();
-        if !(0..KINDS.len()).any(|k| self.pending(k)) {
+        if !self.may_scout() {
             return false;
         }
-        let until = ((before / CHECK_EVERY + 1) * CHECK_EVERY).min(SCOUT_MOST);
+        let until = PASSES.into_iter().find(|&n| n > before).unwrap_or(SCOUT_MOST);
         let t0 = self.watch.step_clock();
         while self.scout.region.len() < until && !self.watch.ticks(1) {
             // the nearest the seed; with nothing else left, the soft barrier nearest it
@@ -398,6 +486,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             self.scouted(u);
             let size = self.scout.region.len();
             self.watch.record_step(|| Event::ExploreJoined { facet: u, size });
+            self.scout.crossed += usize::from(crossed);
+            self.record_scout(Some((u, f, crossed)));
         }
         let n = self.scout.region.len() - before;
         self.watch.worked("facets scouted, the nearest the seed first", n, t0);
@@ -458,7 +548,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     far = measured / self.tol(kind);
                     // a plane's deviation at least the diagonal's tolerance (PREFLIGHT_DEV x the diagonal): an exact
                     // plane's facets lie on it to their rounding, a zero deviation no measure of what it may hold (its
-                    // limit, x 100^U, from that bar, not from nothing)
+                    // limit, x dev_times(U), from that bar, not from nothing)
                     let dev =
                         if kind == Kind::Plane { measured.max(super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal) } else { measured };
                     let reach = again.map_or(self.base_limit(kind), |limit| self.hold_limit_of(kind, unc.u, dev).min(limit));
@@ -507,6 +597,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         if let Some(trial) = KINDS.iter().position(|&k| k == kind).and_then(|k| self.trials.get_mut(k)) {
             trial.misfits = if change == Change::Dominated { BIRTH_TRIES } else { trial.misfits + 1 };
         }
+        self.record_scout(None);
     }
 
     /// A hypothesis born of `fitted` on `bin`.
@@ -523,7 +614,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             checked_at: n,
             born_with: n,
             unc,
+            measured_at: n,
             dev,
+            far: 0.0,
             cap: f64::INFINITY,
             due: false,
             followed: 0,
@@ -539,7 +632,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// Births: each kind still to be decided tried on the facets scouted: on all of them, then on fewer from the seed
+    /// Births: each kind still to be settled tried on the facets scouted: on all of them, then on fewer from the seed
     /// on (those past an edge of its face let no surface hold them all), down to the fewest that show enough of it, CURVED_SEED at
     /// least (a plane too: a curve's facets are flat by twos, a plane on two of them no rival of it), or to as many as
     /// it was last tried on. With too few for it, it waits for more; holding none of them, a misfit, it is tried again as more are scouted,
@@ -564,7 +657,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     break;
                 }
                 enough = true;
-                found = self.try_fit(kind, &tris, None).filter(|f| !self.strayed(f.dev)).map(|f| (f, tris));
+                found = self.try_fit(kind, &tris, None).map(|f| (f, tris));
                 if found.is_some() || n == least {
                     break;
                 }
@@ -587,6 +680,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 None if enough => self.trials[k].misfits += 1,
                 None => {}
             }
+            self.record_scout(None);
         }
     }
 
@@ -613,6 +707,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let cap = self.hold_limit(i);
         let h = &mut self.hyps[i];
         (h.surface, h.unc, h.dev, h.cap) = (fitted.surface, fitted.unc, fitted.dev, cap);
+        (h.measured_at, h.far) = (h.bin.len(), 0.0);
         h.failed.clear();
         (h.fitted_at, h.fresh, h.refused_at) = (h.bin.len(), 0, usize::MAX);
     }
@@ -628,7 +723,6 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let (kind, bin, was_proven, limit) = (h.kind(), h.bin.clone(), h.proven, self.hold_limit(i));
         self.hyps[i].due = false;
         match self.try_fit(kind, &bin, Some(limit)) {
-            Some(fitted) if self.strayed(fitted.dev) => self.end(i, Change::Deviated, None),
             Some(fitted) if fitted.proven || !was_proven => {
                 let proven = fitted.proven;
                 self.take(i, fitted);
@@ -647,35 +741,20 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             }
             None if !was_proven => self.end(i, Change::Refuted, None),
             _ => {
-                // refused: its gained facets still unseen by its fit
-                self.hyps[i].refused_at = bin.len();
+                // refused: its gained facets still unseen by its fit; asked again by the next facet far enough off
+                let h = &mut self.hyps[i];
+                (h.refused_at, h.far) = (bin.len(), 0.0);
                 self.record(i, Change::RefitRefused, None);
             }
         }
         false
     }
 
-    /// Hypothesis `i`, its bin grown since its last fit: a refit due when the bin's own uncertainty on its surface is
-    /// SETTLE_SHARE of its fit's or less, or when it is starved with facets its fit has not seen (fitted again on them
-    /// it may hold facets beside its bin it failed).
+    /// Hypothesis `i`, starved with facets its fit has not seen: a refit due (fitted again on them it may hold facets
+    /// beside its bin it failed).
     fn settle(&mut self, i: usize) {
-        let h = &self.hyps[i];
-        if !h.open() || h.due || h.fresh == 0 || h.refused_at == h.bin.len() {
-            return;
-        }
-        if h.state == State::Starved {
-            self.hyps[i].due = true;
-            return;
-        }
-        if h.unc.u <= 0.0 {
-            return;
-        }
-        let t0 = self.watch.step_clock();
-        let now = uncertainty_of(&h.surface, &h.bin, self.mesh, self.base_limit(h.kind()), self.watch);
-        self.watch.worked("a grown bin's uncertainty measured", h.bin.len(), t0);
-        if now.u <= SETTLE_SHARE * h.unc.u {
-            self.hyps[i].due = true;
-        }
+        let h = &mut self.hyps[i];
+        h.due |= h.state == State::Starved && h.fresh > 0 && h.refused_at != h.bin.len();
     }
 
     /// Domination: a larger proven hypothesis holding DOMINATED of one's bin by area ends it, unless it is the less sure
@@ -708,13 +787,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// Each live hypothesis followed along its surface, in birth order: the open neighbours of its bin it holds, the
-    /// nearest its surface first (its farthest corner off it), each joining unless its gate is shut (gate_shut), its own
-    /// open neighbours then offered as well. With none but shut gates left, it crosses the nearest: a sure one (SURE_U)
-    /// whatever it holds, another only a facet its surface meets within the base limit, as it would its own face's. A
-    /// refit moves the surface: the candidates gathered again. An unproven one grows to UNPROVEN_REACH x its bin when its
-    /// proof was last looked for, then waits for the next checkpoint's; one with nothing left to follow is starved, until
-    /// a refit.
+    /// Each live hypothesis followed along its surface, in birth order: of the open neighbours of its bin it holds, the
+    /// one costing least first (Walk::cost), its own open neighbours then offered as well. The costs change with the
+    /// uncertainty as the bin grows: reckoned again each time it is measured; a refit moves the surface: the candidates
+    /// gathered again. An unproven one grows to UNPROVEN_REACH x its bin when its proof was last looked for, then waits
+    /// for the next checkpoint's; one with no candidate left is starved, until a refit.
     fn follow(&mut self) {
         let mut charge = self.watch.charge("following's candidates");
         for i in 0..self.hyps.len() {
@@ -723,7 +800,6 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             }
             let (t0, size) = (self.watch.step_clock(), self.hyps[i].bin.len());
             let mut near = self.near_of(i);
-            let mut shut: std::collections::BinaryHeap<Near> = Default::default();
             let mut popped = 0usize;
             loop {
                 let h = &self.hyps[i];
@@ -732,34 +808,27 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     break;
                 }
                 popped += 1;
-                if charge.at(popped, || (near.len() + shut.len()) * std::mem::size_of::<Near>()) {
+                if charge.at(popped, || near.all.len() * (std::mem::size_of::<Near>() + 3 * std::mem::size_of::<usize>())) {
                     break;
                 }
-                let (next, via) = match near.pop() {
-                    Some(n) => (n, Via::Followed),
-                    None => match shut.pop().filter(|n| h.unc.u <= SURE_U || f64::from_bits(n.0.0) <= self.base_limit(h.kind())) {
-                        Some(n) => (n, Via::Crossed),
-                        None => {
-                            self.hyps[i].state = State::Starved;
-                            self.record(i, Change::Starved, None);
-                            break;
-                        }
-                    },
+                let next = near.order.pop().and_then(|n| near.all.get(n.0.2).copied());
+                let Some(next) = next else {
+                    self.hyps[i].state = State::Starved;
+                    self.record(i, Change::Starved, None);
+                    break;
                 };
-                let std::cmp::Reverse((off, u, f)) = next;
-                if h.inside.contains(&u) {
+                if h.inside.contains(&next.facet) {
                     continue;
                 }
-                if via == Via::Followed && self.gate_shut(i, f, u) {
-                    shut.push(next);
-                    continue;
-                }
-                self.join(i, u, f, f64::from_bits(off), via);
+                let measured = h.measured_at;
+                self.join(i, &next);
                 if self.hyps[i].due && self.refit(i) {
                     near = self.near_of(i);
-                    shut.clear();
-                } else {
-                    self.near_of_into(i, u, &mut near);
+                    continue;
+                }
+                self.near_of_into(i, next.facet, &mut near);
+                if self.hyps[i].measured_at != measured {
+                    self.reckon(i, &mut near);
                 }
             }
             self.watch.worked("a hypothesis grown by its surface", self.hyps[i].bin.len() - size, t0);
@@ -769,9 +838,33 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// The open neighbours of hypothesis `i`'s bin its surface holds, keyed by their farthest corner off it.
-    fn near_of(&mut self, i: usize) -> std::collections::BinaryHeap<Near> {
-        let mut near = std::collections::BinaryHeap::new();
+    /// What candidate `n` costs hypothesis `i`: how far off its surface it lies, in its hold limit, and how unlike the
+    /// bin's facet beside it it is, the more the less certain the surface (x U): a surface barely fixed is no reason
+    /// alone to step onto another faceting first, a certain one is. It orders them only: whether one joins is its hold
+    /// test's to say.
+    fn cost(&self, i: usize, n: &Near) -> f64 {
+        n.off / self.hold_limit(i) + self.hyps[i].unc.u * (1.0 - n.alike)
+    }
+
+    fn offer(&self, i: usize, n: Near, near: &mut Candidates) {
+        near.order.push(std::cmp::Reverse((self.cost(i, &n).max(0.0).to_bits(), n.facet, near.all.len())));
+        near.all.push(n);
+    }
+
+    /// The candidates' costs reckoned again for hypothesis `i` as it is now: those joined since dropped, and those its
+    /// limit, tighter, no longer takes.
+    fn reckon(&mut self, i: usize, near: &mut Candidates) {
+        let was = std::mem::take(near);
+        for n in self.watch.watched(was.all) {
+            if !self.hyps[i].inside.contains(&n.facet) && !self.hyps[i].failed.contains(&n.facet) && !self.missed(i, n.facet) {
+                self.offer(i, n, near);
+            }
+        }
+    }
+
+    /// The candidates of hypothesis `i`'s following: the open neighbours of its bin its surface holds.
+    fn near_of(&mut self, i: usize) -> Candidates {
+        let mut near = Candidates::default();
         let t0 = self.watch.step_clock();
         let n = self.hyps[i].bin.len();
         for k in self.watch.indices(n) {
@@ -782,27 +875,35 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         near
     }
 
-    /// Facet `f`'s open neighbours hypothesis `i`'s surface holds, onto `near` by their farthest corner off it; those it
-    /// does not, tested once for each surface it takes (Hypothesis::failed).
-    fn near_of_into(&mut self, i: usize, f: usize, near: &mut std::collections::BinaryHeap<Near>) {
+    /// Facet `f`'s open neighbours hypothesis `i`'s surface holds, onto `near`; those it does not, tested once for each
+    /// surface it takes (Hypothesis::failed).
+    fn near_of_into(&mut self, i: usize, f: usize, near: &mut Candidates) {
         for k in 0..self.mesh.adjacency[f].len() {
             let u = self.mesh.adjacency[f][k].neighbor;
             let h = &self.hyps[i];
             if h.inside.contains(&u) || h.failed.contains(&u) || !self.open_edge(f, k) {
                 continue;
             }
-            match self.miss(u, &h.surface, self.hold_limit(i)) {
-                None => near.push(std::cmp::Reverse((corner_dist(u, self.mesh, &h.surface).to_bits(), u, f))),
-                Some(why) => {
-                    let (id, limit) = (h.id, self.hold_limit_tols(i));
-                    self.watch.record_step(|| Event::ExploreMissed { facet: u, id, why, limit });
-                    self.hyps[i].failed.insert(u);
-                }
+            let off = corner_dist(u, self.mesh, &h.surface);
+            if !self.missed(i, u) {
+                let alike = super::super::similarity::score(self.mesh, f, u).clamp(0.0, 1.0);
+                self.offer(i, Near { facet: u, from: f, alike, off }, near);
             }
         }
     }
 
-    /// The checkpoint: proofs and refits (birth order), births, domination, following. Whether any bin gained.
+    /// Whether hypothesis `i`'s surface does not hold facet `u`, beside its bin, within its hold limit: told why, and
+    /// remembered until it takes another surface (Hypothesis::failed; its limit only tightens).
+    fn missed(&mut self, i: usize, u: usize) -> bool {
+        let Some(why) = self.miss(u, &self.hyps[i].surface, self.hold_limit(i)) else { return false };
+        let (id, limit) = (self.hyps[i].id, self.hold_limit_tols(i));
+        self.watch.record_step(|| Event::ExploreMissed { facet: u, id, why, limit });
+        self.hyps[i].failed.insert(u);
+        true
+    }
+
+    /// The checkpoint: proofs and refits (birth order), births, then, with every kind settled, following and domination.
+    /// Whether any bin gained.
     fn checkpoint(&mut self) -> bool {
         self.watch.record_coarse(|| {
             let held = |u: &usize| self.hyps.iter().any(|h| h.open() && h.inside.contains(u));
@@ -829,11 +930,15 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         phase(self.watch, PHASES[1], true);
         self.births();
         phase(self.watch, PHASES[1], false);
+        // every kind settled first: no hypothesis grows, or is compared, while scouting may still go on for another
+        if self.may_scout() {
+            return false;
+        }
         phase(self.watch, PHASES[2], true);
-        self.dominate();
+        self.follow();
         phase(self.watch, PHASES[2], false);
         phase(self.watch, PHASES[3], true);
-        self.follow();
+        self.dominate();
         phase(self.watch, PHASES[3], false);
         self.hyps.iter().any(|h| h.gained)
     }
@@ -843,6 +948,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let t = self.seed;
         self.watch.record_coarse(|| Event::ExploreBegun { seed: t });
         self.scouted(t);
+        self.record_scout(None);
         let mut charge = self.watch.charge("exploring's hypotheses");
         loop {
             let scouted = self.scouting();
@@ -853,7 +959,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             // a facet in a list, in a set, and the frontiers' steps
             let held = self.scout.region.len() + self.hyps.iter().map(|h| h.bin.len() + h.failed.len()).sum::<usize>();
             let steps = self.scout.frontier.len() + self.scout.soft.len();
-            if charge.set(held * 3 * std::mem::size_of::<usize>() + steps * 4 * std::mem::size_of::<usize>()) || (!scouted && !gained) {
+            if charge.set(held * 3 * std::mem::size_of::<usize>() + steps * 4 * std::mem::size_of::<usize>())
+                || (!scouted && !gained && !self.may_scout())
+            {
                 break;
             }
         }
@@ -943,6 +1051,18 @@ fn may_dominate(by: f64, u: f64) -> bool {
     by <= SURE_U || by <= u
 }
 
+/// How many times its fit's deviation a hypothesis of uncertainty `u` may hold a facet off it: DEV_FIXED at FIXED_U or
+/// less, DEV_TRUST at 1, the same factor for each step of `u` between.
+fn dev_times(u: f64) -> f64 {
+    let up = (u.clamp(FIXED_U, 1.0) - FIXED_U) / (1.0 - FIXED_U);
+    DEV_FIXED * (DEV_TRUST / DEV_FIXED).powf(up)
+}
+
+/// A hold limit kept between `least` and `most`; `least` where the two cross (a tolerance large against the diagonal).
+fn limit_between(limit: f64, least: f64, most: f64) -> f64 {
+    limit.min(most).max(least)
+}
+
 /// Whether a bin of kind and area `by` is larger than `one`, or as large (SAME_AREA) and of a simpler kind.
 fn outranks(by: (Kind, f64), one: (Kind, f64)) -> bool {
     if (by.1 - one.1).abs() <= SAME_AREA * one.1 { (by.0 as u8) < one.0 as u8 } else { by.1 > one.1 }
@@ -950,7 +1070,23 @@ fn outranks(by: (Kind, f64), one: (Kind, f64)) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, Kind, best_candidate, may_dominate, outranks};
+    use super::{Candidate, Kind, best_candidate, dev_times, limit_between, may_dominate, outranks};
+
+    /// The hold limit's times: 1.5 at an uncertainty of 0.1 or less, 100 at 1, x 1.595 for every 0.1 between.
+    #[test]
+    fn the_limit_s_times_grow_by_the_same_factor_with_each_step_of_uncertainty() {
+        for (u, times) in [(0.0, 1.5), (0.1, 1.5), (0.15, 1.894), (0.2, 2.392), (0.5, 9.699), (0.8, 39.33), (1.0, 100.0)] {
+            assert!((dev_times(u) / times - 1.0).abs() < 1e-3, "U {u}: x {} (expected {times})", dev_times(u));
+        }
+    }
+
+    /// The hold limit between its least and its most, the least where the two cross.
+    #[test]
+    fn the_limit_stays_between_its_least_and_its_most() {
+        for (limit, least, most, want) in [(1.0, 2.0, 30.0, 2.0), (9.0, 2.0, 30.0, 9.0), (100.0, 2.0, 30.0, 30.0), (100.0, 50.0, 30.0, 50.0)] {
+            assert_eq!(limit_between(limit, least, most), want, "{limit} between {least} and {most}");
+        }
+    }
 
     /// A sphere and a torus holding the same facets, their areas summed in other orders: the sphere outranks the torus
     /// either way; a larger bin outranks whatever its kind.

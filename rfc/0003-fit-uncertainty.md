@@ -127,8 +127,8 @@ A plane has no curvature to count places along. Its U goes by its facets: one fa
 right-angled corner (a face's rectangle split in two: one facet of a quad already tells its face's edges); on n
 facets that over n. Once a corner lies off it past the diagonal's tolerance (`PREFLIGHT_DEV` × the diagonal), 0.4
 whatever their number: no exact plane (a near-flat curve's facets, or a rough face's). Its U falls fast (under 0.1
-from 6 facets with a right-angled corner, 11 without), so a plane is soon trusted (4.3) and the walk past its bin
-goes by its test, not by likeness. Whole set: 23/170 -> 23/134 misreads (36 walks on a cup's flat bottom read).
+from 6 facets with a right-angled corner, 11 without), so a plane's following soon
+goes by its surface, hardly by likeness (4.3). Whole set: 23/170 -> 23/134 misreads (36 walks on a cup's flat bottom read).
 
 ### 3.3a A short arc
 
@@ -175,7 +175,9 @@ A facet tested against a hypothesis (as it joins, in following, and as the bin i
 to the hypothesis's **hold limit**:
 
 ```
-limit = max(SHORT_REACH × tol, max(DEV_FIXED, DEV_TRUST^U) × max(dev, tol))
+limit = max(SHORT_REACH × tol, times(U) × max(dev, tol))
+times(U) = DEV_FIXED × (DEV_TRUST / DEV_FIXED)^((U − FIXED_U) / (1 − FIXED_U)), DEV_FIXED for U under FIXED_U
+         = 1.5 × e^(4.667 (U − 0.1)): × 1.595 for every 0.1 of U
 ```
 
 `dev` is the hypothesis's deviation: the farthest corner of the facets its fit was made on from its surface. It is
@@ -183,12 +185,15 @@ at least the kind's tolerance, since an exact tessellation's corners lie on the 
 is at least the diagonal's tolerance (`PREFLIGHT_DEV` × the diagonal, the flat face's bar elsewhere): an exact
 plane's facets lie on it to their rounding, and a zero deviation is no measure of what it may hold (the trace's
 `far` keeps the measured one). With
-`DEV_TRUST` = 100 and `DEV_FIXED` = 1.5:
+`DEV_TRUST` = 100, `DEV_FIXED` = 1.5 and `FIXED_U` = 0.1:
 
 | U | limit |
 |---|---|
 | 1 (points barely fix it) | dev × 100 |
-| 0.5 | dev × 10 |
+| 0.8 | dev × 39 |
+| 0.5 | dev × 9.7 |
+| 0.3 | dev × 3.8 |
+| 0.15 | dev × 1.9 |
 | 0.1 or less | dev × 1.5 |
 
 **It never widens.** `dev` is measured on facets the limit let in, so a limit following it up would feed itself: at
@@ -196,17 +201,35 @@ U = 1 a facet let in at 50 × dev raises `dev` at the refit, and the next limit 
 widened 64 times in one refit). A hypothesis's limit is therefore at most the one its last fit was taken under
 (`Hypothesis::cap`), and a refit is taken only if the new surface holds the bin within that limit too.
 
-Never under today's `SHORT_REACH` × tol. Both the corner test and `lies_along`'s `tol` take the limit. The other
+**Between a least and a most.** Never under today's `SHORT_REACH` × tol, never past `LIMIT_DIAG` (30) × the diagonal's
+tolerance, 3e-4 × the diagonal; the least where the two cross (a tolerance large against the diagonal). Without a most,
+an unsure hypothesis (× 100 at U = 1) took in the faces beside its own. Measured: no limit, 300 and 100 give 25 misreads on
+the whole set and 637 of 1152 tori on generated fillets; 30, 10, 5 and 2.5 give 25 and 672. 30 is the loosest that
+gains, leaving rough faceting its room. A refit is taken only with every facet within the limit, so no fit deviates
+past the most either. Both the corner test and `lies_along`'s `tol` take the limit. The other
 holds tests stay at `SHORT_REACH` × tol: the fit's own facets (a fit is taken only if every facet it was fitted on
 holds it), the duplicate test of births and domination. `Missed` keeps its number in the kind's tolerances, and
 `ExploreMissed` adds the limit in the same units.
 
-### 4.2 Refit necessity
+### 4.1b U measured as the bin grows
 
-A refit also comes due at a checkpoint when the bin, measured on the hypothesis's own surface, would leave
-`SETTLE_SHARE` (0.5) of its fit's U or less: on a clean surface no facet joins far enough off to ask a refit, and
-the fit's U (and its hold limit) would otherwise stay those of the facets it was born on however far the bin
-grows. The refit's retest then tests the region again against the tighter limit, orphans included.
+A hypothesis's U is its own, not its last fit's: in following, each time its bin has grown `MEASURE_GROWTH` (1.125)
+times since it last was, it is measured again (`uncertainty_of`, the formula of section 3) on the whole bin and the
+surface as they are. No fit is made and the surface stays. So the hold limit, the order of following (4.3) and
+the refit threshold (4.2) all follow the facets joined at once:
+
+- **Few facets:** measured with every one (to 8). **Many:** ever more rarely, so all the measuring of a bin is a small
+  multiple of it. Once U is at `FIXED_U` or less, nothing would change and
+  it is measured no more until its next fit.
+- **The limit tightens, never widens,** should U rise as places bunch.
+- **Candidates** gathered under a wider limit are tested again as they are taken.
+- **A facet let in earlier** may lie past the refit threshold as it is now: the farthest joined since the last fit is
+  kept and asks the refit then.
+
+Before, U changed only with a refit, so one was forced at a checkpoint whenever the bin's own U was half the fit's or
+less (`SETTLE_SHARE`). That rule is gone: with it or without, the whole-set tests read the same.
+
+### 4.2 Refit necessity
 
 A facet joining a bin `min(REFIT_SHARE, 1 − U)` × the limit or farther off the surface has the hypothesis fitted
 again at once, after the join (in following, before its growth goes on, from its bin's start). `REFIT_SHARE`
@@ -226,13 +249,11 @@ region is tested against a refit). Where the walk would end (no frontier and no 
 open hypothesis with any is fitted again, the region tested against it and the soft barriers it now holds reopened,
 and the walk goes on; at most `END_ROUNDS` (8) such rounds, a bound for refits that keep moving a bin's edge.
 
-### 4.3 Trusted hypotheses and the walk's barrier
+### 4.3 U and the order of following
 
-A hypothesis whose fit's U is below `TRUSTED_U` (0.1) is trusted. From a facet in its bin, the walk's way to a
-neighbour is decided by its test alone: a neighbour it holds (within the hold limit) is no barrier however
-unlike (similarity's ALIKE dropped there), one that fails it is a soft barrier however alike. Soft barriers met
-before a hypothesis became trusted are tested again at each checkpoint and put back on the frontier when they hold
-it. U is kept current by the refits of 4.2, the checkpoint one included.
+U weighs likeness in following's order ([RFC 0001](0001-explorer-ng.md) 4.13): `cost = corner off / hold limit + U ×
+(1 − likeness)`, the least first. It takes the place of trust (a hypothesis under U 0.1 stepping by its test alone, any
+other by likeness), a switch where this is gradual.
 
 ### 4.4 What stays
 
@@ -258,7 +279,7 @@ on 1 or 2 facets where a torus on 91 or 123 of 144 was).
 
 ## 5. Observability
 
-- `ExploreBin` carries U, n_eff and the places of the hypothesis's last fit, its deviation, its hold limit,
+- `ExploreBin` (also recorded after each measuring) carries the hypothesis's U, n_eff and places now, its fit's deviation, its hold limit,
   and whether a refit is due.
 - `ExploreMissed` carries the limit the facet was held to.
 - `ExploreFit`'s `far` is the fit's deviation in tolerances.
@@ -345,15 +366,15 @@ See 6. *Candidate:* only if 7.2 shows the uniform limit is wrong next to or far 
 |---|---|---|---|
 | k | 3 (a circle), 2 (a plane) | places | those that fix the curve whatever it is: from geometry, not tuned |
 | `PLACE_SHARE` | 0.5 | of a step | vertices closer along the coordinate than this × the faceting's step are one place |
-| `SETTLE_SHARE` | 0.5 | of U | at a checkpoint, a bin whose own U on the surface is this share of its fit's or less asks a refit |
-| `TRUSTED_U` | 0.1 | U | below it a hypothesis is trusted: from its bin the walk's barrier is its test, not similarity |
+| `MEASURE_GROWTH` | 1.125 | ratio | a bin grown this many times has its hypothesis's U measured again |
 | `END_ROUNDS` | 8 | rounds | the most end-of-walk rounds of refits for bins grown since their last |
 | `ARC_FLOORS` | 1° 0.6, 5° 0.4, 10° 0.2 | degrees, U | the least U of points along an open arc shorter than each |
-| `DEV_DIAG` | 100 | x the diagonal's tolerance (1e-5 x the diagonal) | the most a fit may deviate: no birth past it; a refit or extension past it ends the hypothesis (`Change::Deviated`). Whole set 21/141 -> 23/170 misreads (tori in joined faces); kept for now (2026-12-15) |
+| `LIMIT_DIAG` | 30 | x the diagonal's tolerance (1e-5 x the diagonal) | the most a hold limit may be, and so a fit's deviation |
 | `PLANE_RIGHT_U` | 0.5 | U | a plane on one facet with a right-angled corner (else 1); on n facets, over n |
 | `RIGHT_COS` | 1e-3 | cosine | a corner is right-angled within it (about 0.06°) |
 | `PLANE_OFF_U` | 0.4 | U | a plane with a corner off it past the diagonal's tolerance |
 | `HALVING` | 1 | checks | U = min(1, HALVING / (n_eff − k)), 1 for n_eff ≤ k |
-| `DEV_TRUST` | 100 | — | the hold limit is the fit's deviation × DEV_TRUST^U |
-| `DEV_FIXED` | 1.5 | — | ... at least this × the deviation |
+| `DEV_TRUST` | 100 | — | the hold limit is the fit's deviation × this at U = 1 |
+| `DEV_FIXED` | 1.5 | — | ... × this at `FIXED_U` or less, exponential between |
+| `FIXED_U` | 0.1 | U | ... the U from which the limit tightens no more |
 | `REFIT_SHARE` | 0.5 | — | a facet joining past min(REFIT_SHARE, 1 − U) × the limit asks a refit |

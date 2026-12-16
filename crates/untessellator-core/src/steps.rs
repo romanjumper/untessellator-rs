@@ -52,28 +52,6 @@ pub enum Missed {
     Facing(f64),
 }
 
-/// How the NG walk took a facet into a hypothesis's bin.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Via {
-    /// Scouting: the open neighbour nearest the seed (none now: a bin grows by following alone).
-    Scouted,
-    /// Following a live hypothesis's surface: the open neighbour of its bin nearest its surface.
-    Followed,
-    /// Following with none but shut gates left: the one nearest its surface crossed.
-    Crossed,
-}
-
-/// What let the NG walk step from a facet to its neighbour (its soft barrier test).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Gate {
-    /// The hypothesis is trusted (its uncertainty under TRUSTED_U): its hold test alone lets the neighbour in.
-    Trusted { id: usize, uncertainty: f64 },
-    /// Trusted hypotheses hold the facet stepped from, none of them the neighbour (none now: no bin is shared).
-    Untrusted,
-    /// The hypothesis is not trusted yet: how alike the two facets are, and the least that passes.
-    Alike { score: f64, least: f64 },
-}
-
 /// A facet's measures against a hypothesis's surface, as its test took them (model units unless said).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Held {
@@ -93,6 +71,26 @@ pub struct Held {
     pub most: f64,
     /// A corner this far off or more asks the hypothesis fitted again at once.
     pub refit_at: f64,
+}
+
+/// A facet as scouting took it: beside the region's `from`, how alike the two are, and whether its step was a soft barrier.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scouted {
+    pub facet: usize,
+    pub from: usize,
+    pub alike: f64,
+    pub crossed: bool,
+}
+
+/// What scouting knows of a kind: the facets scouted when its birth was last tried (`at`, 0: never), how many times it
+/// was found a misfit, whether it is still to be decided (`pending`), and the open hypothesis of it (`by`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sought {
+    pub kind: Kind,
+    pub at: usize,
+    pub misfits: usize,
+    pub pending: bool,
+    pub by: Option<usize>,
 }
 
 /// How a facet came to a region.
@@ -143,7 +141,8 @@ pub enum Change {
     /// Fitted again on its bin and a piece of facets beside it no hypothesis held, the new surface holding both: the
     /// piece joins its bin (none now: a bin grows by following alone).
     Extended,
-    /// Fitted again, its fit's deviation past the most any is let have (a fit that far off is no fit): ended.
+    /// Fitted again, its fit's deviation past the most any is let have: ended (none now: its hold limit's most keeps every
+    /// fit within it).
     Deviated,
 }
 
@@ -202,12 +201,12 @@ pub enum Event {
     /// Exploring with several hypotheses: hypothesis `id` (numbered by birth) of `kind` changed (`change`; `other` the
     /// one dominating it), its bin `bin` facets (a region of its own), `size` facets scouted.
     ExploreHypothesis { id: usize, kind: Kind, change: Change, other: Option<usize>, bin: usize, size: usize },
-    /// Exploring with several hypotheses: hypothesis `id` as it is now (after each change, and at each checkpoint
-    /// while open): its surface, whether it is proven, starved or ended, its bin's facets in the order they joined it,
+    /// Exploring with several hypotheses: hypothesis `id` as it is now (after each change, each measuring of its
+    /// uncertainty, and at each checkpoint while open): its surface, whether it is proven, starved or ended, its bin's facets in the order they joined it,
     /// the facets beside its bin its surface does not hold (`misses`), those its following joined (`followed`), and
     /// its bin's size when it was born (`born_with`) and last fitted (`fitted_at`);
-    /// its last fit's uncertainty (RFC 0003: `uncertainty` from 1 to 0, of `n_eff` effective places of `places`) and
-    /// `deviation` (the farthest corner of the facets it was fitted on), the hold limit a facet joining it is
+    /// its uncertainty now (RFC 0003: `uncertainty` from 1 to 0, of `n_eff` effective places of `places`) and its
+    /// last fit's `deviation` (the farthest corner of the facets it was fitted on), the hold limit a facet joining it is
     /// held to (`limit`, model units), and whether one joined far enough off it to ask it fitted again (`due`).
     /// Fine-grained: in a full recording only.
     ExploreBin {
@@ -239,10 +238,28 @@ pub enum Event {
     /// (`joined`), between its snapshots (ExploreBin): the facets gained since its last refit, its misses, its following, whether a refit
     /// is due. Fine-grained: in a full recording only.
     ExploreTally { id: usize, facet: usize, joined: bool, fresh: usize, misses: usize, followed: usize, due: bool },
-    /// Exploring with several hypotheses: facet `facet`, stepped to from `from`, joins hypothesis `id`'s bin, and why:
-    /// how the walk took it (`via`, `seed_distance` its centre's from the seed's), what let it through the gate
-    /// (`gate`), and its test's measures (`held`). Fine-grained: in a full recording only.
-    ExploreAdmitted { id: usize, facet: usize, from: usize, via: Via, seed_distance: f64, gate: Gate, held: Held },
+    /// Exploring with several hypotheses: facet `facet`, beside the bin's `from`, joins hypothesis `id`'s bin, and why: its
+    /// `cost`, the least of the bin's open neighbours held (its corner off in the hold limit, and how unlike `from` it is,
+    /// 1 less `alike`, x the hypothesis's `uncertainty`), and its test's measures (`held`). Fine-grained: in a full
+    /// recording only.
+    ExploreAdmitted { id: usize, facet: usize, from: usize, uncertainty: f64, alike: f64, cost: f64, held: Held },
+    /// Exploring with several hypotheses: scouting as it is now (after each facet scouted, each change of a hypothesis and
+    /// each kind's births): the facets scouted (`size`, `most` at most), the last of them as it joined (`last`; None: no
+    /// facet joined since the last one told), the open neighbours whose gate is not tried yet (`waiting`), the soft
+    /// barriers beside them (`barriers`), how many were crossed, the farthest facet's distance from the seed (`reach`,
+    /// between centres, model units), and what is known of each kind (`kinds`; one is ruled out at `tries` misfits).
+    /// Fine-grained: in a full recording only.
+    ExploreScouted {
+        size: usize,
+        most: usize,
+        last: Option<Scouted>,
+        waiting: usize,
+        barriers: usize,
+        crossed: usize,
+        reach: f64,
+        tries: usize,
+        kinds: Vec<Sought>,
+    },
     /// A phase of a stage begun or ended (a pass's merges, its seeding, its scoring): finer than the stages, told to
     /// the recorder only.
     Phase { name: &'static str, begun: bool },

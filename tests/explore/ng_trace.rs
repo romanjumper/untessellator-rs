@@ -5,15 +5,18 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 use untessellator::painting::{EXPLORER_NG_PHASES, ExplorerNg};
-use untessellator::steps::{Change, Event, Gate, Steps, Via, Window};
+use untessellator::steps::{Change, Event, Steps, Window};
 use untessellator::watch::Progress;
 
 /// The events of exploring `m` from `seed` with the NG walk, in order.
 /// The walk's decisions from `seed`: its whole recording but the hypotheses' snapshots (Event::ExploreBin, states
-/// rather than decisions; checked by `each_hypothesis_is_snapshot_after_each_change_and_at_each_checkpoint`) and the
-/// facets missing a bin (Event::ExploreMissed, the why of a bin's test).
+/// rather than decisions; checked by `each_hypothesis_is_snapshot_after_each_change_and_at_each_checkpoint`), the
+/// scouting's (Event::ExploreScouted) and the facets missing a bin (Event::ExploreMissed, the why of a bin's test).
 fn trace(m: &Mesh, seed: usize) -> Vec<Event> {
-    recording(m, seed).into_iter().filter(|e| !matches!(e, Event::ExploreBin { .. } | Event::ExploreMissed { .. })).collect()
+    recording(m, seed)
+        .into_iter()
+        .filter(|e| !matches!(e, Event::ExploreBin { .. } | Event::ExploreMissed { .. } | Event::ExploreScouted { .. }))
+        .collect()
 }
 
 fn recording(m: &Mesh, seed: usize) -> Vec<Event> {
@@ -142,13 +145,13 @@ fn each_hypothesis_is_born_first_numbered_in_birth_order_and_nothing_follows_its
 /// The phases each change may be made in (EXPLORER_NG_PHASES' indices); none: outside them.
 fn made_in(c: Change) -> &'static [usize] {
     match c {
-        Change::Proven => &[0, 1, 3],
+        Change::Proven => &[0, 1, 2],
         Change::Born => &[1],
         // by a larger one, or by a surer one of its kind born
-        Change::Dominated => &[1, 2],
-        Change::Starved => &[3],
+        Change::Dominated => &[1, 3],
+        Change::Starved => &[2],
         // as a facet asks (RFC 0003): as it joins, or in proofs and refits
-        Change::Refitted | Change::RefitRefused | Change::Refuted | Change::Deviated => &[0, 3],
+        Change::Refitted | Change::RefitRefused | Change::Refuted | Change::Deviated => &[0, 2],
         // a starved one is refitted at a checkpoint only
         Change::Fed => &[0],
         Change::Won | Change::Pruned | Change::Extended => &[],
@@ -156,7 +159,7 @@ fn made_in(c: Change) -> &'static [usize] {
 }
 
 #[test]
-fn a_checkpoint_proves_and_refits_then_spawns_then_dominates_then_follows() {
+fn a_checkpoint_proves_and_refits_then_spawns_then_once_settled_follows_then_dominates() {
     for (name, events) in traces() {
         let mut checkpoints = 0;
         // the phases begun since the last checkpoint, and the one open
@@ -164,7 +167,7 @@ fn a_checkpoint_proves_and_refits_then_spawns_then_dominates_then_follows() {
         for e in &events {
             match *e {
                 Event::ExploreCheckpoint { .. } => {
-                    assert!(seen.is_empty() || seen == [0, 1, 2, 3], "{name}: checkpoint {checkpoints}'s phases {seen:?}");
+                    assert!(seen.is_empty() || seen == [0, 1] || seen == [0, 1, 2, 3], "{name}: checkpoint {checkpoints}'s phases {seen:?}");
                     assert_eq!(open, None, "{name}: a checkpoint inside a phase");
                     (seen, checkpoints) = (Vec::new(), checkpoints + 1);
                 }
@@ -409,7 +412,7 @@ fn joined_order(events: &[Event]) -> Vec<usize> {
 }
 
 #[test]
-fn scouting_takes_alike_facets_first_and_following_crosses_to_unlike_ones() {
+fn scouting_and_following_take_alike_facets_before_unlike_ones() {
     // every step 0 here: only likeness holds the ring (numbered first) back, as soft barriers
     use untessellator::similarity::score;
     let (m, ring, inner) = ringed_rectangle();
@@ -432,14 +435,20 @@ fn scouting_takes_alike_facets_first_and_following_crosses_to_unlike_ones() {
         if let Some(k) = order.iter().position(|u| in_ring.contains(u)) {
             assert_eq!(k + 1, inner.len(), "from {seed}: an unlike facet scouted before the alike ones");
         }
-        // followed: the gate open by likeness only until the hypothesis is trusted (its fit's uncertainty under 0.1,
-        // RFC 0003 4.3), an unlike facet before that crossed to
+        // followed, every facet on the plane: no unlike one before every alike one is in the bin
+        let mut bin: HashSet<usize> = HashSet::new();
         for e in &events {
-            if let Event::ExploreAdmitted { facet, from, via: Via::Followed, gate: Gate::Alike { score, least }, .. } = e {
-                assert!(score >= least, "from {seed}: facet {facet} followed from {from}, unlike it");
+            match e {
+                Event::ExploreBin { id: 0, facets, .. } => bin.extend(facets),
+                Event::ExploreAdmitted { id: 0, facet, .. } => {
+                    let left = inner.iter().filter(|f| !bin.contains(f)).count();
+                    assert!(left == 0 || !in_ring.contains(facet), "from {seed}: unlike facet {facet} joined, {left} alike ones left");
+                    bin.insert(*facet);
+                }
+                _ => {}
             }
         }
-        // the barrier is soft: one plane holding all
+        // one plane holding all
         let Some(Event::ExploreEnded { kind, facets, .. }) = events.last() else { panic!("from {seed}: no end") };
         assert_eq!((*kind, *facets), (Kind::Plane, m.count), "from {seed}");
     }
@@ -533,18 +542,20 @@ fn the_tallies_carry_each_bin_and_its_counters_between_its_snapshots() {
 /// allow or its centre within the most they allow; a refit asked exactly when the corner is at the threshold or past.
 #[test]
 fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
-    let (mut told, mut followed) = (0, 0);
+    let mut told = 0;
     for (name, m, seeds) in cases() {
         for seed in seeds {
             let mut last = None;
             for e in recording(&m, seed) {
                 match e {
-                    Event::ExploreAdmitted { id, facet, via, held, .. } => {
+                    Event::ExploreAdmitted { id, facet, uncertainty, alike, cost, held, .. } => {
                         let h = held;
                         assert!(h.corner <= h.limit, "{name}, from {seed}: facet {facet} into {id}: corner {} past {}", h.corner, h.limit);
                         assert!(h.edge <= 1.0, "{name}, from {seed}: facet {facet} into {id}: edge {}", h.edge);
                         assert!(h.lean.is_none_or(|l| l <= 0.0 || h.centre <= h.most), "{name}, from {seed}: facet {facet} into {id}: {h:?}");
-                        followed += usize::from(via == Via::Followed);
+                        assert!((0.0..=1.0).contains(&alike), "{name}, from {seed}: facet {facet}'s likeness {alike}");
+                        let want = h.corner / h.limit + uncertainty * (1.0 - alike);
+                        assert!((cost - want).abs() < 1e-9, "{name}, from {seed}: facet {facet} into {id} costs {cost}, not {want}");
                         last = Some((id, facet, h.corner >= h.refit_at));
                     }
                     Event::ExploreTally { id, facet, joined: true, .. } => {
@@ -557,7 +568,29 @@ fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
             }
         }
     }
-    assert!(told > 0 && followed > 0, "no join told ({told}), or none by following ({followed})");
+    assert!(told > 0, "no join told");
+}
+
+/// A hypothesis's uncertainty falls as its bin grows by following, with no fit between: its surface the same from one
+/// snapshot to the next, its places more, its hold limit the tighter for it.
+#[test]
+fn a_hypothesis_s_uncertainty_falls_as_it_is_followed_without_a_fit() {
+    let (mut fell, mut tightened) = (0, 0);
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            let mut last: HashMap<usize, (untessellator::surface::Surface, usize, f64, f64)> = HashMap::new();
+            for e in recording(&m, seed) {
+                let Event::ExploreBin { id, surface, uncertainty, limit, facets, .. } = e else { continue };
+                let Some((s, n, u, l)) = last.insert(id, (surface, facets.len(), uncertainty, limit)) else { continue };
+                if s == surface && uncertainty < u {
+                    assert!(facets.len() > n, "{name}, from {seed}: hypothesis {id}'s uncertainty fell, its bin no larger");
+                    fell += 1;
+                    tightened += usize::from(limit < l);
+                }
+            }
+        }
+    }
+    assert!(fell > 0 && tightened > 0, "no uncertainty fell without a fit ({fell}), or no limit tightened with it ({tightened})");
 }
 
 /// A hypothesis's hold limit never widens: its deviation is measured on the facets its limit let in, so a limit
@@ -587,4 +620,99 @@ fn a_hypothesis_s_hold_limit_never_widens() {
     }
     assert!(widened.is_empty(), "{} widened: {widened:#?}", widened.len());
     assert!(tightened > 0, "no limit ever tightened");
+}
+
+/// The scouting is told as it goes: its size and last facet with each facet scouted, its barriers crossed counted, and a
+/// kind decided by the hypothesis open of it.
+#[test]
+fn the_scouting_is_told_with_each_facet_and_each_kind() {
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            let (mut size, mut crossings, mut ended) = (1, 0, HashSet::new());
+            let (mut joined, mut told) = (None, 0);
+            for e in recording(&m, seed) {
+                match e {
+                    Event::ExploreJoined { facet, size: n } => (joined, size) = (Some(facet), n),
+                    Event::ExploreHypothesis { id, change: Change::Dominated | Change::Refuted | Change::Deviated, .. } => {
+                        ended.insert(id);
+                    }
+                    Event::ExploreScouted { size: n, most, last, crossed, reach, tries, kinds, .. } => {
+                        told += 1;
+                        assert_eq!(n, size, "{name}, from {seed}");
+                        assert!(n <= most && reach.is_finite() && kinds.len() == 5, "{name}, from {seed}");
+                        assert_eq!(last.map(|l| l.facet), joined.take(), "{name}, from {seed}: the last facet scouted");
+                        crossings += usize::from(last.is_some_and(|l| l.crossed));
+                        assert_eq!(crossed, crossings, "{name}, from {seed}: barriers crossed");
+                        for k in kinds {
+                            assert!(k.by.is_none_or(|id| !ended.contains(&id)), "{name}, from {seed}: {k:?} by one ended");
+                            assert!(k.pending || k.by.is_some() || k.misfits >= tries, "{name}, from {seed}: {k:?} decided by nothing");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert!(told > 0 && joined.is_none(), "{name}, from {seed}: {told} told");
+        }
+    }
+}
+
+/// No walk ends with a kind still to be decided while scouting may go on for it: facets open beside the region, and fewer
+/// scouted than the most. From every seed.
+#[test]
+fn the_scouting_goes_on_until_every_kind_is_decided() {
+    let mut early = Vec::new();
+    for (name, m, _) in cases() {
+        for seed in 0..m.count {
+            let last = recording(&m, seed).into_iter().rev().find_map(|e| match e {
+                Event::ExploreScouted { size, most, waiting, barriers, kinds, .. } => Some((size, most, waiting + barriers, kinds)),
+                _ => None,
+            });
+            let Some((size, most, beside, kinds)) = last else { panic!("{name}, from {seed}: no scouting told") };
+            let left: Vec<_> = kinds.iter().filter(|k| k.pending).map(|k| (k.kind, k.at, k.misfits, k.by)).collect();
+            if !left.is_empty() && size < most && beside > 0 {
+                early.push(format!("{name}, from {seed}: ended at {size} scouted, {beside} beside, undecided {left:?}"));
+            }
+        }
+    }
+    assert!(early.is_empty(), "{} walks ended early: {early:#?}", early.len());
+}
+
+/// No bin grows while a kind is still to be settled and scouting may go on for it: the scouting first, then following.
+#[test]
+fn no_hypothesis_is_followed_before_every_kind_is_settled() {
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            let mut open = None;
+            for e in recording(&m, seed) {
+                match e {
+                    Event::ExploreScouted { size, most, waiting, barriers, kinds, .. } => {
+                        open = (size < most && waiting + barriers > 0).then(|| kinds.into_iter().find(|k| k.pending)).flatten();
+                    }
+                    Event::Phase { name: p, begun: true } if p == EXPLORER_NG_PHASES[2] => {
+                        assert!(open.is_none(), "{name}, from {seed}: followed with {open:?} unsettled");
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// No hold limit past 30 x the diagonal's tolerance, or 2.5 x the kind's where that is more, and no fit deviating past it.
+#[test]
+fn no_hold_limit_or_deviation_is_past_the_most() {
+    for (name, m, seeds) in cases() {
+        let most = (30.0 * 1e-5 * m.diagonal).max(2.5 * m.exact()) * (1.0 + 1e-9);
+        for seed in seeds {
+            for e in recording(&m, seed) {
+                match e {
+                    Event::ExploreBin { id, limit, deviation, .. } => {
+                        assert!(limit <= most && deviation <= most, "{name}, from {seed}: {id}'s limit {limit}, deviation {deviation} past {most}");
+                    }
+                    Event::ExploreHypothesis { change, .. } => assert_ne!(change, Change::Deviated, "{name}, from {seed}"),
+                    _ => {}
+                }
+            }
+        }
+    }
 }

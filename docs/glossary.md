@@ -7,13 +7,15 @@ thing, in talk, comments and code. The classic walk and the painting keep their 
 
 | Term | Meaning | In the code |
 |---|---|---|
-| scouting | searching without a surface: the open neighbour nearest the seed joins next, until every kind is decided | `scouting`, `Scout` |
+| scouting | searching without a surface: the open neighbour nearest the seed joins next, in passes, until every kind is settled | `scouting`, `Scout` |
 | region scouted | the facets scouting took, in join order; no hypothesis's surface has a say in it, and every birth is on facets of it | `Scout::region` |
-| following | searching along a surface: the open neighbour of a hypothesis's bin nearest its surface joins next | `follow`, `Via::Followed` |
-| gate | whether a step from a facet to its neighbour is open. Scouting: the two are alike. Following: the two are alike, or the hypothesis is trusted (its hold test, asked anyway, is then enough) | `alike`, `gate_shut`, `steps::Gate` |
-| soft barrier | a step whose gate is shut: it waits while any open one is left | `Scout::soft`, `shut` in `follow` |
-| crossing | the nearest soft barrier taken all the same, with no open step left. Scouting: always. Following: by a sure hypothesis, or onto a facet held within the base limit | `Via::Crossed` |
-| decided | said of a kind: one of it is being followed, or is sure; or it was a misfit `BIRTH_TRIES` times on the facets scouted | `pending` (not yet decided) |
+| following | searching along a surface: of the open neighbours of a hypothesis's bin it holds, the one costing least joins next | `follow` |
+| cost | what orders following's candidates: how far off the surface a facet lies, in the hold limit, + U × (1 − its likeness to the bin's facet beside it). It orders only; the hold test says whether one joins | `cost` |
+| gate | scouting's only: whether a step from a facet to its neighbour is open, the two alike (`ALIKE`) | `alike` |
+| soft barrier | a step of scouting whose gate is shut: it waits while any open one is left | `Scout::soft` |
+| crossing | scouting the soft barrier nearest the seed all the same, with no open step left | `scouting` |
+| settled | said of a kind: one of it is sure, or it was a misfit `BIRTH_TRIES` times on the facets scouted. No hypothesis grows before every kind is, or scouting can go no further | `pending` (not yet settled) |
+| pass | a stretch of scouting, up to 12, 24, 48, then 96 facets, the births tried at its end | `PASSES` |
 
 Scouting and each hypothesis's following go on apart: neither sees what the other took.
 
@@ -25,7 +27,7 @@ The surface holds the facet, never the other way round.
 |---|---|---|
 | hold test | whether a surface holds a facet within a limit: its corners, its edges' midpoints, how it faces | `miss` (why not), `holds` (at the base limit) |
 | base limit | `SHORT_REACH` x the kind's tolerance, the same for every hypothesis of a kind | `base_limit` |
-| hold limit | a hypothesis's own limit, from its fit's deviation, the wider the less certain the fit; never under the base limit, and never widened by a refit | `hold_limit` |
+| hold limit | a hypothesis's own limit, from its fit's deviation, the wider the less certain the hypothesis is now; never under the base limit, never past `LIMIT_DIAG` (30) × the diagonal's tolerance (3e-4 × the diagonal), and never widened | `hold_limit` |
 
 ## Hypotheses
 
@@ -53,7 +55,7 @@ Not used: "fit holds". Say hold test for one facet, fit check for a whole fit.
 | Term | Meaning | In the code |
 |---|---|---|
 | deviation | the farthest corner, off the surface, of the facets a fit was made on | `Hypothesis::dev` |
-| uncertainty, U | how well a fit's points fix its surface: 1 barely, 0 beyond doubt | `fit_ng::Uncertainty` |
-| trusted | U under `TRUSTED_U` (0.1): its hold test alone decides its gate | `gate_shut` |
+| uncertainty, U | how well a bin's points fix the hypothesis's surface: 1 barely, 0 beyond doubt | `fit_ng::Uncertainty`, `Hypothesis::unc` |
+| measuring | U taken again on the bin as following grows it, the surface staying: no fit | `measure`, `MEASURE_GROWTH` |
 | sure | U at `SURE_U` (0.5) or less: it may win unproven | `best_candidate` |
 | proven | the kind's shape shows in its facets (the profile circle, the largest arc): apart from U | `proven` |

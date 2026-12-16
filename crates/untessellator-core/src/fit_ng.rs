@@ -637,17 +637,12 @@ fn fit_torus(g: &Gather) -> Option<Fit> {
     let mut best: Option<Probe> = None;
     let mut minima: Vec<Probe> = Vec::new();
     for sgn in [1.0, -1.0] {
-        let lo = match hint {
-            Some(h) => (0.02 * ext).max(0.5 * h),
-            None => 0.02 * ext,
+        // round the curvature's tube radius; one no region of this extent could show (most of the facets flat, beside a
+        // narrow tube) says nothing of it: every radius scanned, as without one
+        let (lo, hi) = match hint.map(|h| ((0.02 * ext).max(0.5 * h), (4.0 * ext).min(2.0 * h))) {
+            Some((lo, hi)) if hi > lo => (lo, hi),
+            _ => (0.02 * ext, 2.0 * ext),
         };
-        let hi = match hint {
-            Some(h) => (4.0 * ext).min(2.0 * h),
-            None => 2.0 * ext,
-        };
-        if !(hi > lo) {
-            continue;
-        }
         let steps = 48;
         // the scan by flatness alone, each probe in full only where kept (its least, its local minima)
         let mut scan: Vec<(f64, f64)> = Vec::with_capacity(steps + 1);

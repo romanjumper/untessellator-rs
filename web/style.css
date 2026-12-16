@@ -146,4 +146,8 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .sp-row.ended { opacity: 0.5; }
 .sp-state { font-weight: 600; }
 .sp-stats { overflow: auto; padding: 6px 8px; border-top: 1px solid var(--line); line-height: 1.45; flex: 1; }
+.sp-scout { padding: 4px 8px; border-bottom: 1px solid var(--line); line-height: 1.45; flex: none; max-height: 26vh; overflow: auto; }
+.sp-scout summary { cursor: pointer; }
+.sp-kinds { display: grid; grid-template-columns: auto auto auto auto 1fr; gap: 0 10px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.sp-kinds > span:nth-child(-n + 5) { color: var(--muted); }
 .sp-hist { margin-top: 4px; font: 11px/1.4 ui-monospace, monospace; }

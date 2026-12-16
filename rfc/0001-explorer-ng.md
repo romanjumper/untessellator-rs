@@ -289,27 +289,46 @@ walk ended once no bin gained: some kinds never had facets enough to be told. So
 explore(seed):
     scout = [seed]; hyps = []
     loop:
-        while a kind is not decided: scout up to the next CHECK_EVERY facets (SCOUT_MOST at most)
+        if a kind is not settled: scout to the end of the next pass (PASSES: 12, 24, 48, 96 facets)
         checkpoint:
             prove, settle and refit each hypothesis, on its own bin
-            births: each kind not decided, on the facets scouted
-            domination
+            births: each kind not settled, on the facets scouted
+            if a kind is not settled and scouting may go on: back to scouting
             follow each live hypothesis until nothing is left to follow
+            domination
         if nothing was scouted and no bin gained: break
     return winner()
 ```
 
 - **Scouting** takes the open neighbour nearest the seed; one unlike the facet beside it (`ALIKE`) is a soft barrier,
   crossed when nothing else is left. No surface has a say in it.
-- **A kind is decided** when one of it is being followed or is sure (`SURE_U`), or when it was a misfit `BIRTH_TRIES`
-  times. On too few facets to tell it only waits. One starved and unsure decides nothing: born on too few facets, it
-  went nowhere, and a surer birth on more takes its place.
+- **A kind is settled** when one of it is sure (`SURE_U`), or when it was a misfit `BIRTH_TRIES` times, once each pass. On
+  too few facets to tell it only waits. One open but unsure settles nothing: born on too few facets, it gives its
+  place to a surer birth on more.
+- **A birth is fitted on every facet scouted it is tried on** (`FIT_ON_FACETS` is the last pass's size), not on a cloud of
+  32 of them: the last pass would show the fitter fewer facets than the one before.
+- **Every kind settles before any grows.** Before, each round of 12 facets ended with every hypothesis followed as far as
+  it went: the first one born grew over the whole face while the others still waited for facets, and a kind twice a
+  misfit was ruled out at 24 facets, too few for a torus.
+- **Domination comes after following.** Bins as born tell only how many facets were scouted at the time: a sphere born
+  on 12 facets was ended by a torus born on 24 that held them. Measured on the whole set, misreads (joined faces
+  from every seed) and CPU: growing at each round 69 (56), 24 s; settled first, compared as born 71 (56) 21-24 s;
+  settled first, compared once grown 28 (16) 33 s with 2 tries, 27 (16) 43 s with 3, 25 (16) 52 s with 4 (as it is).
 - **Births**: a kind is tried on all the facets scouted, then on fewer from the seed on (`BIRTH_SHRINK`), since those past
   an edge let no surface hold them all. At least `CURVED_SEED` facets, for a plane too: every two facets of a curve's
   faceting are flat.
 - **Following** is a hypothesis's only growth. Its bin is its region: one piece, the seed in it; bins may share facets,
-  and none sees another's. Its gate: likeness until it is trusted, then its hold test alone. With only shut gates left it
-  crosses the nearest if it is sure, or if the facet is held within the base limit.
+  and none sees another's. Of the open neighbours its surface holds, the one costing least joins first:
+
+  ```text
+  cost = corner off / hold limit + U × (1 − likeness to the bin's facet beside it)
+  ```
+
+  While the surface is uncertain, a facet unlike its neighbour comes late; once it is certain, the surface alone
+  decides. The cost orders only: whether a facet joins is its hold test's to say. Before, a gate (likeness until U fell
+  under 0.1) held unlike facets back, and with only shut gates left the one nearest the surface was crossed to, however
+  unlike: a sliver a little nearer before a facet well shaped. Refusing a facet costing over 1 as well was measured: it
+  turned away true ones of irregular facetings (71 misread against 69).
 - **Domination** is by whole bins. Two bins of the same facets are as large as each other (`SAME_AREA`), the simpler kind
   staying.
 - **No slot limit**: at most one open hypothesis of each kind.
@@ -400,10 +419,12 @@ what breaks; the suite shows why.
     `SHORT_REACH`), an edge's midpoint off (in what the edge allows, up to 1), or its facing (degrees past what its
     edges allow). `ExploreTally { id, facet, joined, fresh, misses, followed, due }` carries a hypothesis's counters
     between its snapshots as each facet changes them (into its bin, a miss beside it, its following), so the
-    debugger shows the walk's own state at every decision, not the last snapshot's. `ExploreAdmitted { id, facet, from, via, seed_distance,
-    gate, held }` says why a facet joins a bin: how the walk took it (scouting, following, a barrier crossed),
-    what let it past the soft barrier (a trusted hypothesis's test, or likeness against `ALIKE`), and its test's
+    debugger shows the walk's own state at every decision, not the last snapshot's. `ExploreAdmitted { id, facet, from, uncertainty,
+    alike, cost, held }` says why a facet joins a bin: its cost and what it is made of (4.13), and its test's
     measures against their limits (corner, edges, facing, the refit threshold).
+  - `ExploreScouted`, in a full recording only: the scouting after each facet it takes, each change of a hypothesis
+    and each kind's births: the neighbours waiting, the soft barriers and those crossed, how far it reached, and each
+    kind as it knows it (last tried at, misfits, decided by which hypothesis). The NG window shows it.
 - `ci/equivalence.sh` compares the output files, not the events.
 - `web/debugger.js`: the bins in one colour each, shared facets hatched; the winner and why.
 
