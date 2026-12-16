@@ -511,12 +511,21 @@ export async function start(ctx) {
   }
 
   // ── the panel ───────────────────────────────────────────────────────────────
+  // the playing buttons' icons, in the button's colour (no character has a triangle with one bar at its tip)
+  const icon = (d) => `<svg viewBox="0 0 12 12" aria-hidden="true" style="width:0.75em;height:0.75em;fill:currentColor;stroke:none;vertical-align:-0.05em"><path d="${d}"/></svg>`;
+  const ICONS = {
+    first: icon('M0 1h2v10H0zM7 1v10L2 6zM12 1v10L7 6z'),
+    back: icon('M1 1h2v10H1zM11 1v10L3.5 6z'),
+    play: icon('M2 0.5v11l9-5.5z'),
+    pause: icon('M2 1h3v10H2zM7 1h3v10H7z'),
+    step: icon('M9 1h2v10H9zM1 1v10l7.5-5z'),
+  };
   labPanel('Debugger', `${ctx.back ? `<button id="dbgBackTo">${ctx.back.label}</button>` : ''}
     <div class="dbg-ctl">
-      <button id="dbgFirst" title="The start">⏮</button>
-      <button id="dbgBack" title="One decision back">◀</button>
-      <button id="dbgPlay" title="Play / pause">▶</button>
-      <button id="dbgStep" title="One decision on">▶|</button>
+      <button id="dbgFirst" title="The start" aria-label="The start">${ICONS.first}</button>
+      <button id="dbgBack" title="One decision back" aria-label="One decision back">${ICONS.back}</button>
+      <button id="dbgPlay" title="Play / pause" aria-label="Play / pause">${ICONS.play}</button>
+      <button id="dbgStep" title="One decision on" aria-label="One decision on">${ICONS.step}</button>
       <select id="dbgSpeed" title="Decisions a second while playing">
         <option value="2">2/s</option><option value="10">10/s</option><option value="50" selected>50/s</option><option value="300">300/s</option><option value="3000">3000/s</option><option value="1e9">as fast as it goes</option>
       </select>
@@ -614,10 +623,10 @@ export async function start(ctx) {
       at = 0; st = fresh(); goTo(here);
     }
   }
-  function pause() { if (playing) cancelAnimationFrame(playing.raf); playing = null; mine.textContent = '▶'; }
+  function pause() { if (playing) cancelAnimationFrame(playing.raf); playing = null; mine.innerHTML = ICONS.play; }
   function play() {
     if (playing) { pause(); return; }
-    mine.textContent = '⏸';
+    mine.innerHTML = ICONS.pause;
     playing = { last: performance.now(), owed: 0 };
     const f = filters();
     const tick = async (now) => {
