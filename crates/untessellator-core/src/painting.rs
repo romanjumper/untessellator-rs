@@ -478,6 +478,15 @@ const TRIAL_REACH: usize = 96;
 /// # Errors
 /// Error::Cancelled once `watch` says so.
 pub fn calibrate(mesh: &mut Mesh, point: bool, settings: &mut Settings, watch: &Watch) -> Result<usize, Error> {
+    // its fits refined to the end: the votes are close, and one widening leads to the next
+    mesh.fits.exact = true;
+    let widened = play(mesh, point, settings, watch);
+    mesh.fits.exact = false;
+    widened
+}
+
+/// The tolerance game's rounds ([`calibrate`]).
+fn play(mesh: &mut Mesh, point: bool, settings: &mut Settings, watch: &Watch) -> Result<usize, Error> {
     if !point && settings.face_floor.is_none() {
         return Ok(0);
     }

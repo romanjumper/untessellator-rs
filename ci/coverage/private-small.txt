@@ -1,6 +1,6 @@
-private set (small): 489 parts in 19 s (1 not annotated: their STEP is a mesh or has no faces): 38638 faces found whole of 39682 (97.4%), 355 parts painted face for face, mean clean 98.7%, typed 99.1%, 0 errors
+private set (small): 489 parts in 22 s (1 not annotated: their STEP is a mesh or has no faces): 38638 faces found whole of 39682 (97.4%), 354 parts painted face for face, mean clean 98.7%, typed 99.0%, 0 errors
 
-to review (134):
+to review (135):
   00001003_005     clean  50.5%  whole  39/48  groups  92  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00001004_006     clean  50.6%  whole  45/54  groups  87  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000215_002     clean  59.6%  whole  36/42  groups  54  doubtful 0.000%  wrong 0.000%  no surface 0.000%
@@ -8,6 +8,7 @@ to review (134):
   00000648_000     clean  70.9%  whole 751/863 groups 770  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00001126_000     clean  74.3%  whole  21/34  groups  21  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000418_000     clean  74.9%  whole  12/13  groups  12  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00000183_000     clean  77.2%  whole  16/17  groups  17  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000673_006     clean  78.3%  whole 244/246 groups 244  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000142_005     clean  79.8%  whole  19/19  groups  21  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000049_000     clean  82.7%  whole  63/68  groups  65  doubtful 0.000%  wrong 0.000%  no surface 0.000%

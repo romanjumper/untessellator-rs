@@ -37,6 +37,8 @@ impl Fit {
 /// A region's facets (centroids, normals, areas) and its distinct vertices (area-weighted), and the watch its fits'
 /// loops are counted to (watch.rs).
 pub struct Gather<'w> {
+    /// The share of the cost a step must gain for its refinement to go on (LEAST_GAIN, EXACT_GAIN).
+    least_gain: f64,
     pub watch: &'w Watch<'w>,
     pub n: usize,
     pub p: Vec<V3>,
@@ -93,10 +95,12 @@ pub fn gather<'w>(tris: &[usize], mesh: &Mesh, watch: &'w Watch<'w>) -> Gather<'
     } else {
         None
     };
+    let least_gain = if mesh.fits.exact { EXACT_GAIN } else { LEAST_GAIN };
     let pmean = if vp.is_empty() { wmean(watch, &p, &w, wsum) } else { wmean(watch, &vp, &vw, vwsum) };
     // stopped: the arrays may be short of n; the region is left empty, which nothing fits
     if watch.stopped() {
         return Gather {
+            least_gain,
             watch,
             n: 0,
             p: Vec::new(),
@@ -112,11 +116,12 @@ pub fn gather<'w>(tris: &[usize], mesh: &Mesh, watch: &'w Watch<'w>) -> Gather<'
             cylinder: Default::default(),
         };
     }
-    Gather { watch, n, p, nn, w, wsum, vp, vw, vwsum, pmean, kmajor, cone: Default::default(), cylinder: Default::default() }
+    Gather { least_gain, watch, n, p, nn, w, wsum, vp, vw, vwsum, pmean, kmajor, cone: Default::default(), cylinder: Default::default() }
 }
 
 /// The positional sample: the region's vertices.
 struct Pos<'a> {
+    least_gain: f64,
     watch: &'a Watch<'a>,
     p: &'a [V3],
     w: &'a [f64],
@@ -129,7 +134,11 @@ impl<'a> Pos<'a> {
 }
 fn positional<'a>(g: &'a Gather) -> Pos<'a> {
     let watch = g.watch;
-    if !g.vp.is_empty() { Pos { watch, p: &g.vp, w: &g.vw, wsum: g.vwsum } } else { Pos { watch, p: &g.p, w: &g.w, wsum: g.wsum } }
+    if !g.vp.is_empty() {
+        Pos { least_gain: g.least_gain, watch, p: &g.vp, w: &g.vw, wsum: g.vwsum }
+    } else {
+        Pos { least_gain: g.least_gain, watch, p: &g.p, w: &g.w, wsum: g.wsum }
+    }
 }
 
 fn fit_plane(g: &Gather) -> Fit {
@@ -852,6 +861,9 @@ fn fit_sphere(g: &Gather) -> Option<Fit> {
 /// of, and creep towards a residual that is refused all the same; on a true surface each step gains far more than this
 /// until the residual is the mesh's rounding.
 const LEAST_GAIN: f64 = 1e-4;
+/// LEAST_GAIN for a fit refined to the end (Cache::exact). The tolerance game asks whether a region holds more at a wider
+/// tolerance: a fit stopped short holds less at the narrow one, and the game widens for the fit's error, not the mesh's.
+const EXACT_GAIN: f64 = 1e-14;
 
 /// Levenberg-Marquardt for K parameters on `m` residuals `resid(x, out)`, `slopes(x, rows)` giving each one's derivatives by
 /// them, in one pass over the points where differences would take one for each parameter. Each sum runs over the
@@ -865,6 +877,7 @@ fn lm<const K: usize>(
     resid: &impl Fn(&[f64; K], &mut [f64]),
     slopes: &impl Fn(&[f64; K], &mut [[f64; K]]),
     max_iter: usize,
+    least_gain: f64,
 ) -> Option<([f64; K], f64)> {
     let mut x = *x0;
     let mut f = vec![0.0; m];
@@ -933,7 +946,7 @@ fn lm<const K: usize>(
                     std::mem::swap(&mut f, &mut fnew);
                     cost = cn;
                     lam = (lam * 0.3).max(1e-12);
-                    accepted = if gain > LEAST_GAIN * cost { 1 } else { 2 };
+                    accepted = if gain > least_gain * cost { 1 } else { 2 };
                     break;
                 }
             }
@@ -1049,7 +1062,7 @@ fn robust_fit<const K: usize>(pos: &Pos, sample: &Sample, x0: [f64; K], shape: &
                 }
             }
         };
-        let Some((xn, _)) = lm(watch, &x, n, &resid, &slopes, 100) else {
+        let Some((xn, _)) = lm(watch, &x, n, &resid, &slopes, 100, pos.least_gain) else {
             break;
         };
         x = xn;
@@ -1688,6 +1701,9 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Resul
 /// region as it grows and is fitted again), and a fit depends on nothing else.
 #[derive(Default)]
 pub struct Cache {
+    /// Whether fits are refined to the end (EXACT_GAIN), not only until a step gains little (LEAST_GAIN): while the
+    /// tolerance game plays.
+    pub exact: bool,
     /// by kind (its rank), then facets
     fits: [Mutex<HashMap<Vec<usize>, Result<Fit, Rejected>>>; 5],
     /// The bytes its entries hold: each key's facets and the entry (see watch.rs, the ledger).
