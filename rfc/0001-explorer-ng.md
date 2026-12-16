@@ -292,14 +292,12 @@ walk ended once no bin gained: some kinds never had facets enough to be told. So
 ```text
 explore(seed):
     scout = [seed]; hyps = []
-    loop:
-        if a kind is not settled: scout to the end of the next pass (PASSES: 12, 24, 48, 96 facets)
-        checkpoint:
-            prove, settle and refit each hypothesis, on its own bin
-            births: each kind not settled, on the facets scouted
-            if a kind is not settled and scouting may go on: back to scouting
-            follow the live hypotheses by turns, a fit a turn, each until its line of forks is done
-        if nothing was scouted and no bin gained: break
+    for cap in 10, 100, ... x the tolerance, up to LIMIT_DIAG:              # the rounds
+        for kind in plane, sphere, cylinder, cone, torus:                   # the cheapest to fit first
+            settle kind: births on the facets scouted by each of PASSES (12, 24, 48, 96), scouting as far as that asks
+            follow its hypothesis, and fork it with a wider limit, up to cap
+            if there is a clear winner: return winner()
+        if there is a clear winner against surfaces farther off than cap: break
     return winner()
 ```
 
@@ -310,13 +308,8 @@ explore(seed):
   place to a surer birth on more.
 - **A birth is fitted on every facet scouted it is tried on** (`FIT_ON_FACETS` is the last pass's size), not on a cloud of
   32 of them: the last pass would show the fitter fewer facets than the one before.
-- **Every kind settles before any grows.** Before, each round of 12 facets ended with every hypothesis followed as far as
-  it went: the first one born grew over the whole face while the others still waited for facets, and a kind twice a
-  misfit was ruled out at 24 facets, too few for a torus.
-- **Domination comes after following.** Bins as born tell only how many facets were scouted at the time: a sphere born
-  on 12 facets was ended by a torus born on 24 that held them. Measured on the whole set, misreads (joined faces
-  from every seed) and CPU: growing at each round 69 (56), 24 s; settled first, compared as born 71 (56) 21-24 s;
-  settled first, compared once grown 28 (16) 33 s with 2 tries, 27 (16) 43 s with 3, 25 (16) 52 s with 4 (as it is).
+- **A kind settles before it grows** (2026-12-15: every kind before any). Growing at each pass of scouting left a kind born
+  on too few facets, or ruled out on them.
 - **Births**: a kind is tried on all the facets scouted, then on fewer from the seed on (`BIRTH_SHRINK`), since those past
   an edge let no surface hold them all. At least `CURVED_SEED` facets, for a plane too: every two facets of a curve's
   faceting are flat.
@@ -342,13 +335,12 @@ explore(seed):
   | distance × (1 + k (1 − likeness)), k = 1, 4, 10, 50, 200 | 120, 30, 14, 12, 12 | 253, 607, 638, 629, 608 |
   | distance × k^(1 − likeness), k = 20, 100, 1000 | 8, 8, 8 | 667, 666, 667 |
 
-- **Turns.** The live hypotheses are followed by turns, each up to a fit. One is fitted again in place each time its bin
+- **Refits.** One followed is fitted again in place each time its bin
   doubles (`REFIT_GROWTH`). Before, a facet past a share of the limit asked for a fit at once: every one at U = 1, and
   at a low U any no better than the fit's own worst, so a rough face was fitted again at almost every facet.
 - **Forks.** With nothing left within its hold limit a hypothesis is finished, and a fork goes on from it: the same bin, a
-  surface fitted on all of it, the limit twice as wide (`FORK_WIDER`), `FORKS` (5) times at most and never past
-  `LIMIT_DIAG`. All stay open for the winner's comparison. (Before 2026-12-16 one stood for its line: the largest bin whose
-  farthest corner stayed within 2 × the first's.)
+  surface fitted on all of it, the limit twice as wide (`FORK_WIDER`), never past the round's. All stay open for the winner's
+  comparison.
   Measured on two profiles with every corner moved, 108 walks, the share of the face held and (leaked):
 
   | corners moved by (× tolerance) | no forks | the largest stands | within 2 × | within 4 × |
@@ -358,8 +350,26 @@ explore(seed):
   | 4 | 42% (0) | 52% (4.2%) | 51% (0.5%) | 52% (0.5%) |
   | 8 | 10% (0) | 16% (1.3%) | 16% (0) | 16% (0.5%) |
 
-- **The first done** with U under `DONE_U` (0.1) and more than `DONE_SHARE` (half) of the mesh's facets ends the others, but
-  those of a simpler kind: a torus takes a sphere's shape, and may be done before it.
+- **Rounds** (2026-12-16). Fitting was 93% of the NG pipeline's CPU, a torus or a cone four fifths of that, and two thirds
+  of it on fits refused. So the kinds have their turns the cheapest first (a fit took 0.13 ms for a plane or a sphere,
+  0.9 a cylinder, 3.4 a cone, 4.8 a torus), with no hold limit past the round's, and the walk ends at a clear winner.
+  Those tried later and as near lose a tie to the simpler kind anyway. The next round widens the cap (`ROUND_WIDER`, 10):
+  the hypotheses go on from their bins, and the kinds with none are tried again, their births held to their fits' own
+  hold limits. Before, a birth was held to 2.5 x the tolerance whatever came after, so a rough face had none.
+- **A clear winner** is proven and sure (`SURE_U`), holds each of the first `CLEAR_FACETS` (48) facets scouted, and by *off per
+  facet* a rival as near as any still to come may lie would have to hold more than as many. Holding fewer facets says little:
+  a cylinder holds a patch of a torus. Measured with the NG pipeline on 39 parts and the generated shapes:
+
+  | | CPU | parts ≥ 99.5% on their surface | turns | fillets read as tori | rough faces' kind right, corners moved by 4, 8 × tolerance |
+  |---|---|---|---|---|---|
+  | every kind, by turns | 91 s | 29 | 1156 | 665 | 57, 23 of 108 |
+  | rounds, clear at 12 facets | 63 s | 29 | 1360 | | |
+  | rounds, clear at 24 | 66 s | 29 | 1205 | 665 | |
+  | rounds, clear at 48 | 67 s | 29 | 1200 | 665 | 56, 24 |
+  | and births in the wider rounds (as it is) | 75 s | 28 | 1192 | 734 | 101, 96 |
+
+  (All with the solver stopping at a gain under 1e-4 of its cost, `LEAST_GAIN`; at 1e-14, as before, the first takes
+  179 s, with 30 parts.)
 - **The winner** (2026-12-16): of those proven or sure (4.10), the least *off per facet*: the farthest corner of the bin off the
   surface, at least the kind's tolerance, ÷ the facets in the bin. So of two, one `k` times farther off wins only with more
   than `k` times the facets. It replaces "the simplest kind, then the largest", domination (4.8) and the choice in a line

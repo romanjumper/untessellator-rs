@@ -145,36 +145,36 @@ fn each_hypothesis_is_born_first_numbered_in_birth_order_and_nothing_follows_its
 fn made_in(c: Change) -> &'static [usize] {
     match c {
         Change::Proven => &[0, 1, 2],
-        Change::Born => &[1],
-        // by a surer one of its kind born
-        Change::Dominated => &[1],
-        Change::Starved | Change::Overtaken | Change::Forked => &[2],
-        // as a facet asks (RFC 0003): as it joins, or in proofs and refits
-        Change::Refitted | Change::RefitRefused | Change::Refuted | Change::Deviated => &[0, 2],
-        // a starved one is refitted at a checkpoint only
-        Change::Fed => &[0],
-        Change::Won | Change::Pruned | Change::Extended | Change::Outgrown => &[],
+        // the surer one of a kind ends the other as it is born
+        Change::Born | Change::Dominated => &[0],
+        Change::Starved | Change::Forked => &[1],
+        Change::Refitted | Change::RefitRefused => &[1],
+        Change::Won => &[],
+        // made by no NG walk
+        Change::Fed | Change::Refuted | Change::Deviated | Change::Pruned | Change::Extended | Change::Overtaken | Change::Outgrown => &[],
     }
 }
 
 #[test]
-fn a_checkpoint_proves_and_refits_then_spawns_then_once_settled_follows() {
+fn a_turn_has_its_births_then_follows_then_looks_for_a_clear_winner() {
     for (name, events) in traces() {
-        let mut checkpoints = 0;
         // the phases begun since the last checkpoint, and the one open
-        let (mut seen, mut open): (Vec<usize>, Option<usize>) = (Vec::new(), None);
+        let (mut seen, mut open, mut turns): (Vec<usize>, Option<usize>, usize) = (Vec::new(), None, 0);
+        // any births, followed once, compared (twice at a round's end)
+        let whole = |seen: &[usize]| {
+            seen.iter().position(|&k| k == 1).is_some_and(|f| seen[..f].iter().all(|&k| k == 0) && matches!(seen[f + 1..], [2] | [2, 2]))
+        };
         for e in &events {
             match *e {
                 Event::ExploreCheckpoint { .. } => {
-                    assert!(seen.is_empty() || seen == [0, 1] || seen == [0, 1, 2], "{name}: checkpoint {checkpoints}'s phases {seen:?}");
+                    assert!(turns == 0 || whole(&seen), "{name}: turn {turns}'s phases {seen:?}");
                     assert_eq!(open, None, "{name}: a checkpoint inside a phase");
-                    (seen, checkpoints) = (Vec::new(), checkpoints + 1);
+                    (seen, turns) = (Vec::new(), turns + 1);
                 }
                 Event::Phase { name: p, begun } => {
                     let k = EXPLORER_NG_PHASES.iter().position(|&q| q == p).unwrap_or_else(|| panic!("{name}: phase {p}"));
                     if begun {
                         assert_eq!(open, None, "{name}: {p} begun inside another");
-                        assert_eq!(k, seen.len(), "{name}: {p} begun after {seen:?}");
                         seen.push(k);
                         open = Some(k);
                     } else {
@@ -184,40 +184,76 @@ fn a_checkpoint_proves_and_refits_then_spawns_then_once_settled_follows() {
                 }
                 Event::ExploreHypothesis { change, id, .. } => {
                     let may = made_in(change);
-                    let right = if may.is_empty() { open.is_none() } else { open.is_some_and(|k| may.contains(&k)) };
+                    // the winner told, or an unproven one's proof as the open ones are compared at the end: outside them
+                    let right = if may.is_empty() { change == Change::Won && open.is_none() } else { open.is_none_or(|k| may.contains(&k)) };
                     assert!(right, "{name}: hypothesis {id} {change:?} in phase {open:?}");
                 }
-                Event::ExploreJoined { .. } => {
-                    assert!(open.is_none(), "{name}: a facet scouted in phase {open:?}");
-                }
+                Event::ExploreJoined { .. } => assert!(open.is_none(), "{name}: a facet scouted in phase {open:?}"),
                 _ => {}
             }
         }
-        assert!(seen.is_empty() || seen == [0, 1, 2], "{name}: the last checkpoint's phases {seen:?}");
-        assert!(checkpoints > 0, "{name}: no checkpoint");
+        assert!(turns > 0 && whole(&seen), "{name}: the last of {turns} turns' phases {seen:?}");
     }
 }
 
+/// Each walk's kinds have their turns the cheapest first, and one that ends before the last kind's has a clear winner: proven
+/// and sure, the first 48 facets scouted all in its bin.
 #[test]
-fn births_happen_only_at_checkpoints_and_the_live_count_matches_them() {
+fn the_costlier_kinds_are_tried_only_without_a_clear_winner() {
+    let (mut early, mut wider) = (0, 0);
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            let (mut turns, mut scouted, mut ranks) = (0, vec![seed], Vec::new());
+            let (mut now, mut proven, mut won) = (HashMap::new(), HashSet::new(), None);
+            for e in recording(&m, seed) {
+                match e {
+                    Event::ExploreCheckpoint { .. } => turns += 1,
+                    Event::ExploreJoined { facet, .. } => scouted.push(facet),
+                    Event::ExploreBin { id, uncertainty, facets, .. } => _ = now.insert(id, (uncertainty, facets)),
+                    Event::ExploreHypothesis { id, change, kind, .. } => match change {
+                        Change::Born if turns <= 5 => {
+                            let rank = [Kind::Plane, Kind::Sphere, Kind::Cylinder, Kind::Cone, Kind::Torus].iter().position(|&k| k == kind);
+                            assert_eq!(rank, Some(turns - 1), "{name}, from {seed}: a {kind:?} born in turn {turns}");
+                            ranks.push(rank);
+                        }
+                        Change::Proven => _ = proven.insert(id),
+                        Change::Forked => wider += usize::from(turns > 5),
+                        Change::Won => won = Some(id),
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            if turns % 5 != 0 {
+                early += 1;
+                let won = won.unwrap_or_else(|| panic!("{name}, from {seed}: ended in turn {turns} with no winner"));
+                let (u, bin) = &now[&won];
+                assert!(*u <= 0.5 && bin.len() >= 48, "{name}, from {seed}: ended in turn {turns}, U {u} on {}", bin.len());
+                assert!(scouted.iter().take(48).all(|f| bin.contains(f)), "{name}, from {seed}: a facet scouted first not held");
+            }
+        }
+    }
+    assert!(early > 0 && wider > 0, "{early} walks with a clear winner early, {wider} forks in a wider round");
+}
+
+#[test]
+fn births_happen_only_in_their_phase_and_the_live_count_matches_them() {
     for (name, events) in traces() {
-        let (mut open, mut forks, mut in_checkpoint) = (0usize, 0, false);
+        let (mut open, mut forks, mut in_births) = (0usize, 0, false);
         for e in &events {
             match *e {
                 Event::ExploreCheckpoint { live, .. } => {
                     assert_eq!(live, open, "{name}: the checkpoint counts {live} open, the events {open}");
                     assert!(open <= 5 + forks, "{name}: {open} open, more than one of a kind and its {forks} forks");
-                    in_checkpoint = true;
                 }
+                Event::Phase { name: p, begun } if p == EXPLORER_NG_PHASES[0] => in_births = begun,
                 Event::ExploreHypothesis { change: Change::Born, .. } => {
-                    assert!(in_checkpoint, "{name}: a birth outside a checkpoint");
+                    assert!(in_births, "{name}: a birth outside its phase");
                     open += 1;
                 }
                 // beside the one it is forked from
                 Event::ExploreHypothesis { change: Change::Forked, .. } => (open, forks) = (open + 1, forks + 1),
                 Event::ExploreHypothesis { change, .. } if ends(change) => open -= 1,
-                // scouting on: no birth until the next checkpoint
-                Event::ExploreJoined { .. } => in_checkpoint = false,
                 _ => {}
             }
         }
@@ -666,56 +702,44 @@ fn the_scouting_is_told_with_each_facet_and_each_kind() {
     }
 }
 
-/// No walk ends with a kind still to be decided while scouting may go on for it: facets open beside the region, and fewer
-/// scouted than the most. From every seed.
+/// No hypothesis is followed while its own kind is still to be settled and scouting may go on for it.
 #[test]
-fn the_scouting_goes_on_until_every_kind_is_decided() {
-    let mut early = Vec::new();
-    for (name, m, _) in cases() {
-        for seed in 0..m.count {
-            let last = recording(&m, seed).into_iter().rev().find_map(|e| match e {
-                Event::ExploreScouted { size, most, waiting, kinds, .. } => Some((size, most, waiting, kinds)),
-                _ => None,
-            });
-            let Some((size, most, beside, kinds)) = last else { panic!("{name}, from {seed}: no scouting told") };
-            let left: Vec<_> = kinds.iter().filter(|k| k.pending).map(|k| (k.kind, k.at, k.misfits, k.by)).collect();
-            if !left.is_empty() && size < most && beside > 0 {
-                early.push(format!("{name}, from {seed}: ended at {size} scouted, {beside} beside, undecided {left:?}"));
-            }
-        }
-    }
-    assert!(early.is_empty(), "{} walks ended early: {early:#?}", early.len());
-}
-
-/// No bin grows while a kind is still to be settled and scouting may go on for it: the scouting first, then following.
-#[test]
-fn no_hypothesis_is_followed_before_every_kind_is_settled() {
+fn no_hypothesis_is_followed_before_its_kind_is_settled() {
+    let mut followed = 0;
     for (name, m, seeds) in cases() {
         for seed in seeds {
-            let mut open = None;
+            let (mut open, mut following): (Vec<Kind>, bool) = (Vec::new(), false);
             for e in recording(&m, seed) {
                 match e {
-                    Event::ExploreScouted { size, most, waiting, kinds, .. } => {
-                        open = (size < most && waiting > 0).then(|| kinds.into_iter().find(|k| k.pending)).flatten();
+                    Event::ExploreScouted { size, most, waiting, kinds, .. } if !following => {
+                        let may = size < most && waiting > 0;
+                        open = kinds.into_iter().filter(|k| may && k.pending).map(|k| k.kind).collect();
                     }
-                    Event::Phase { name: p, begun: true } if p == EXPLORER_NG_PHASES[2] => {
-                        assert!(open.is_none(), "{name}, from {seed}: followed with {open:?} unsettled");
+                    Event::Phase { name: p, begun } if p == EXPLORER_NG_PHASES[1] => following = begun,
+                    Event::ExploreHypothesis { id, kind, .. } if following => {
+                        followed += 1;
+                        assert!(!open.contains(&kind), "{name}, from {seed}: {id}, a {kind:?}, followed with its kind unsettled");
                     }
                     _ => {}
                 }
             }
         }
     }
+    assert!(followed > 0, "none followed");
 }
 
-/// No hold limit past 30 x the diagonal's tolerance, or 2.5 x the kind's where that is more, and no fit deviating past it.
+/// No hold limit past 30 x the diagonal's tolerance, or 2.5 x the kind's where that is more, nor past its round's: 10 x the
+/// tolerance in the first (each round five turns), ten times wider in each after; and no fit deviating past it.
 #[test]
 fn no_hold_limit_or_deviation_is_past_the_most() {
     for (name, m, seeds) in cases() {
-        let most = (30.0 * 1e-5 * m.diagonal).max(2.5 * m.exact()) * (1.0 + 1e-9);
         for seed in seeds {
+            let mut turns: i32 = 0;
             for e in recording(&m, seed) {
+                let round = 10f64.powi((turns.max(1) - 1) / 5 + 1) * m.exact();
+                let most = (30.0 * 1e-5 * m.diagonal).min(round).max(2.5 * m.exact()) * (1.0 + 1e-9);
                 match e {
+                    Event::ExploreCheckpoint { .. } => turns += 1,
                     Event::ExploreBin { id, limit, deviation, .. } => {
                         assert!(limit <= most && deviation <= most, "{name}, from {seed}: {id}'s limit {limit}, deviation {deviation} past {most}");
                     }
@@ -727,91 +751,20 @@ fn no_hold_limit_or_deviation_is_past_the_most() {
     }
 }
 
-/// The live hypotheses are followed by turns: one fitted again while followed, the next facet followed is another's, if
-/// another is live. Returns how many turns changed hands at a fit.
-fn turns_changed(name: &str, events: &[Event]) -> usize {
-    let (mut live, mut following, mut fitted, mut changed) = (HashSet::new(), false, None, 0);
-    for e in events {
-        match *e {
-            Event::Phase { name: p, begun } => (following, fitted) = (begun && p == EXPLORER_NG_PHASES[2], None),
-            Event::ExploreHypothesis { id, change, .. } => {
-                match change {
-                    Change::Born | Change::Fed => _ = live.insert(id),
-                    Change::Starved => _ = live.remove(&id),
-                    c if ends(c) => _ = live.remove(&id),
-                    _ => {}
-                }
-                if following && matches!(change, Change::Refitted | Change::RefitRefused) {
-                    fitted = Some(id);
-                }
-            }
-            Event::ExploreAdmitted { id, .. } if following => {
-                if let Some(last) = fitted.take() {
-                    // the others may each be waiting for their proof: then it is its own turn again
-                    changed += usize::from(id != last);
-                    assert!(live.contains(&id), "{name}: {id} followed, not live");
-                }
-            }
-            _ => {}
-        }
-    }
-    changed
-}
-
-#[test]
-fn the_hypotheses_are_followed_by_turns_changing_at_a_fit() {
-    let changed: usize = traces().iter().map(|(name, events)| turns_changed(name, events)).sum();
-    assert!(changed > 0, "no turn changed at a fit");
-}
-
-/// One ends overtaken only by one done following, sure and holding most of the facets, and never a simpler kind.
-#[test]
-fn only_one_done_sure_and_holding_most_overtakes() {
-    let mut overtaken = 0;
-    for (name, m, seeds) in cases() {
-        for seed in seeds {
-            // each one's kind, uncertainty, bin, and whether it is starved
-            let mut now: HashMap<usize, (Kind, f64, Vec<usize>, bool)> = HashMap::new();
-            for e in recording(&m, seed) {
-                match e {
-                    Event::ExploreBin { id, surface, uncertainty, facets, starved, ended: false, .. } => {
-                        now.insert(id, (surface.kind(), uncertainty, facets, starved));
-                    }
-                    Event::ExploreTally { id, facet, joined: true, .. } => {
-                        if let Some(h) = now.get_mut(&id) {
-                            h.2.push(facet);
-                        }
-                    }
-                    Event::ExploreHypothesis { id, change: Change::Overtaken, other, .. } => {
-                        overtaken += 1;
-                        let (by, one) = (&now[&other.expect("named")], &now[&id]);
-                        assert!(by.3 && by.1 < 0.1, "{name}, from {seed}: {id} overtaken by one at U {}, starved {}", by.1, by.3);
-                        assert!((one.0 as u8) > by.0 as u8, "{name}, from {seed}: a simpler {:?} ended by a {:?}", one.0, by.0);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    assert!(overtaken > 0, "none overtaken");
-}
-
-/// A fork begins on the bin of one finished, with a hold limit twice as wide at most, five in a line at most.
+/// A fork begins on the bin of one finished, with a hold limit twice as wide at most.
 #[test]
 fn a_fork_goes_on_from_one_finished_with_a_limit_twice_as_wide_at_most() {
     let mut forks = 0;
     for (name, m, seeds) in cases() {
         for seed in seeds {
-            // each one's limit, bin and whether it is starved, as last told; how many forks it comes from; those just forked
+            // each one's limit, bin and whether it is starved, as last told; those just forked
             let mut now: HashMap<usize, (f64, usize, bool)> = HashMap::new();
-            let (mut depth, mut from): (HashMap<usize, usize>, HashMap<usize, usize>) = Default::default();
+            let mut from: HashMap<usize, usize> = HashMap::new();
             for e in recording(&m, seed) {
                 match e {
                     Event::ExploreHypothesis { id, change: Change::Forked, other, .. } => {
                         let of = other.expect("a fork names the one it is of");
                         assert!(now[&of].2, "{name}, from {seed}: {id} forked from {of}, not finished");
-                        depth.insert(id, depth.get(&of).copied().unwrap_or(0) + 1);
-                        assert!(depth[&id] <= 5, "{name}, from {seed}: {id} the {}th fork", depth[&id]);
                         from.insert(id, of);
                         forks += 1;
                     }

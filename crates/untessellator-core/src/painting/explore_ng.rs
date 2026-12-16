@@ -29,8 +29,6 @@ const SURE_U: f64 = 0.5;
 /// The most facets a fit is made on directly (all those scouted, for a birth); past it, on a cloud of points sampled over
 /// them.
 const FIT_ON_FACETS: usize = SCOUT_MOST;
-/// An unproven hypothesis is checked again once its bin has grown this many times since it last was.
-const PROVE_GROWTH: f64 = 1.5;
 /// A hypothesis holds a facet joining it within its hold limit (RFC 0003): its fit's deviation (the farthest corner of
 /// the facets it was fitted on, at least the kind's tolerance) x dev_times(U), U its uncertainty now, and never under
 /// SHORT_REACH x the tolerance. The times: DEV_FIXED at FIXED_U or less, DEV_TRUST at 1, exponential between.
@@ -40,10 +38,17 @@ const FIXED_U: f64 = 0.1;
 /// A hypothesis is fitted again each time its bin has grown this many times: a surface its few facets barely fix would
 /// take in the faces beside its own before its next fit.
 const REFIT_GROWTH: f64 = 2.0;
+/// The kinds in the order the walk tries them, the cheapest to fit first (a torus's fit costs some forty times a plane's):
+/// once one is the clear winner the costlier ones are not tried.
+const CHEAPEST: [Kind; KINDS.len()] = [Kind::Plane, Kind::Sphere, Kind::Cylinder, Kind::Cone, Kind::Torus];
+/// The widest a hold limit may be in the first round, x the kind's tolerance, and how many times wider in each round after.
+const ROUND_WIDER: f64 = 10.0;
+/// The clear winner holds this many facets scouted first, every one of them: fewer may be a patch of another kind's
+/// face, which a simpler kind holds as well.
+const CLEAR_FACETS: usize = 48;
 /// A hypothesis with nothing left beside it within its hold limit is finished, and a fork of it goes on with a limit
-/// this many times as wide, FORKS times in a row at most.
+/// this many times as wide, while the round lets it be wider.
 const FORK_WIDER: f64 = 2.0;
-const FORKS: usize = 5;
 /// A hypothesis's uncertainty is measured again, on its bin and its surface as they are, each time its bin has grown this
 /// many times since it last was: on few facets with every one, on many ever more rarely, so the measuring stays a
 /// small multiple of the bin.
@@ -52,12 +57,9 @@ const MEASURE_GROWTH: f64 = 1.125;
 /// it an unsure hypothesis takes in the faces beside its own. No fit deviates more either: one is taken only with every
 /// facet within the limit. SHORT_REACH x the kind's tolerance, where that is more, is the limit then.
 const LIMIT_DIAG: f64 = 30.0;
-/// A hypothesis done following first is kept alone, the others ended, when its uncertainty is under DONE_U and it holds
-/// more than DONE_SHARE of the mesh's facets.
-const DONE_U: f64 = 0.1;
-const DONE_SHARE: f64 = 0.5;
-/// The checkpoint's phases, in their order, each recorded as it begins and ends (Event::Phase).
-pub const PHASES: [&str; 3] = ["exploring: proofs and refits", "exploring: births", "exploring: following"];
+/// The phases of a kind's turn, in their order, each recorded as it begins and ends (Event::Phase); its births one for each
+/// pass of scouting it needs.
+pub const PHASES: [&str; 3] = ["exploring: births", "exploring: following", "exploring: the clear winner"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -96,8 +98,6 @@ struct Hypothesis {
     followed: usize,
     /// The facets beside its bin its surface does not hold.
     failed: HashSet<usize>,
-    /// Whether its bin gained a facet since the last checkpoint.
-    gained: bool,
     /// Facets its bin gained since its last refit.
     fresh: usize,
     state: State,
@@ -125,22 +125,25 @@ impl Hypothesis {
 
 /// EXPLORING WITH SEVERAL HYPOTHESES (RFC 0001, 4.13). Scouting grows a region of its own from the seed, with no surface:
 /// the open neighbour nearest the seed first, its centre's distance from the seed's the longer the less alike it is the
-/// facet beside it (scout_cost); across no edge bending past
-/// BEND_MAX, onto facets no region has. It goes on, the births tried at the end of each of its PASSES,
-/// until every kind is settled (one of it sure, or BIRTH_TRIES times a misfit on the facets scouted), SCOUT_MOST facets
-/// at most: on fewer than show enough of it a kind only waits. No hypothesis grows before.
+/// facet beside it (scout_cost); across no edge bending past BEND_MAX, onto facets no region has; SCOUT_MOST at most.
 ///
-/// Each hypothesis (one open of each kind at most) is born on facets scouted, the most from the seed on that its
-/// surface holds, and grows a region of its own, its bin: by following alone, whatever scouting and the other
-/// hypotheses took. A facet joins within its hold limit (its fit's deviation x dev_times(U), U its uncertainty, measured
-/// as its bin grows);
-/// each time its bin doubles (REFIT_GROWTH) it is fitted again. With nothing left beside it within the limit it is
-/// finished, and a fork of it goes on with a wider one (FORK_WIDER, FORKS times at most): for a rough face, whose
-/// facets lie farther off than its first few told. Both stay open, to be compared at the end. A bin is one piece, the seed in it. At each checkpoint, in this order: proofs and refits, births, and once every kind is settled each live
-/// hypothesis's following. The walk ends with nothing left to scout for and no bin gaining.
+/// The kinds have their turns in rounds, the cheapest to fit first (CHEAPEST). In its turn a kind is settled: tried on the
+/// facets scouted, more of them at each of its PASSES, until one of it is sure or it was a misfit BIRTH_TRIES times (on
+/// fewer than show enough of it, it only waits). The hypothesis born, on the most facets from the seed on that its
+/// surface holds, then grows a region of its own, its bin: by following alone, whatever scouting and the other
+/// hypotheses took. A facet joins within its hold limit (its fit's deviation x dev_times(U), U its uncertainty, measured as
+/// its bin grows); each time its bin doubles (REFIT_GROWTH) it is fitted again. With nothing left beside it within the
+/// limit it is finished, and a fork of it goes on with a wider one (FORK_WIDER). Both stay open, to be compared. A bin is
+/// one piece, the seed in it.
+///
+/// No limit is wider than the round's: ROUND_WIDER x the tolerance, then as many times wider in each round, up to
+/// LIMIT_DIAG. After each turn the best so far may be the clear winner (Walk::clear), and the walk ends: the costlier kinds and
+/// the wider rounds only for a seed no simple surface near its facets explains. In a wider round each hypothesis goes on
+/// from where it was, and the kinds with none are tried again, held to the wider limit.
+///
 /// The winner: of those proven or sure, forks and forked alike, the least far off its facets for each it holds
-/// (Candidate::per_facet); fitted once more on them. None: a plane
-/// on fewer facets, as the classic walk's. No cloud returned: a region seeded with it builds its own.
+/// (Candidate::per_facet); fitted once more on them. None: a plane on fewer facets, as the classic walk's. No cloud
+/// returned: a region seeded with it builds its own.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ExplorerNg;
 
@@ -206,11 +209,14 @@ struct Walk<'a, 'w, 'b> {
     /// Each kind's births (KINDS' order).
     trials: [Trial; KINDS.len()],
     hyps: Vec<Hypothesis>,
+    /// The widest any hold limit may be in this round, x the kind's tolerance (ROUND_WIDER).
+    round_cap: f64,
 }
 
 impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     fn new(seed: usize, mesh: &'a Mesh, owner: &'a [usize], face_tol: FaceTol, plane_tol: f64, watch: &'w Watch<'b>) -> Self {
-        Walk { seed, mesh, owner, face_tol, plane_tol, watch, scout: Scout::default(), trials: Default::default(), hyps: Vec::new() }
+        let (scout, trials, hyps) = (Scout::default(), Default::default(), Vec::new());
+        Walk { seed, mesh, owner, face_tol, plane_tol, watch, scout, trials, hyps, round_cap: ROUND_WIDER }
     }
 
     fn tol(&self, kind: Kind) -> f64 {
@@ -247,9 +253,15 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         limit_between(wider * limit_between(dev_times(u) * dev.max(self.tol(kind)), least, most), least, most)
     }
 
-    /// The widest any hold limit of `kind` may be (LIMIT_DIAG).
+    /// The widest any hold limit may be in any round (LIMIT_DIAG, model units).
+    fn widest(&self) -> f64 {
+        LIMIT_DIAG * super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal
+    }
+
+    /// The widest any hold limit of `kind` may be in this round.
     fn most_limit(&self, kind: Kind) -> f64 {
-        (LIMIT_DIAG * super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal).max(SHORT_REACH * self.tol(kind))
+        let tol = self.tol(kind);
+        self.widest().min(self.round_cap * tol).max(SHORT_REACH * tol)
     }
 
     /// Hypothesis `i`'s hold limit in tolerances of its kind, as the trace gives it.
@@ -360,7 +372,6 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let h = &mut self.hyps[i];
         h.inside.insert(u);
         h.bin.push(u);
-        h.gained = true;
         h.fresh += 1;
         h.followed += 1;
         let measured = self.measure(i);
@@ -427,19 +438,12 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.trials[k].misfits < BIRTH_TRIES && !self.hyps.iter().any(|h| h.open() && h.kind() == KINDS[k] && h.unc.u <= SURE_U)
     }
 
-    /// Whether scouting has a kind to go on for and facets to take. Asked again after the checkpoint too: its following may
-    /// leave a hypothesis starved and unsure, or end one, its kind to be settled again.
-    fn may_scout(&self) -> bool {
-        self.scout.region.len() < SCOUT_MOST && !self.scout.frontier.is_empty() && (0..KINDS.len()).any(|k| self.pending(k))
-    }
-
-    /// Scouting: facets taken up to the end of the next pass while a kind is still to be settled. Whether any was.
-    fn scouting(&mut self) -> bool {
+    /// Scouting: facets taken until `until` are scouted, or none is left.
+    fn scouting(&mut self, until: usize) {
         let before = self.scout.region.len();
-        if !self.may_scout() {
-            return false;
+        if before >= until {
+            return;
         }
-        let until = PASSES.into_iter().find(|&n| n > before).unwrap_or(SCOUT_MOST);
         let t0 = self.watch.step_clock();
         while self.scout.region.len() < until && !self.watch.ticks(1) {
             let Some(std::cmp::Reverse((_, u, f, bend))) = self.scout.frontier.pop() else { break };
@@ -454,7 +458,6 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
         let n = self.scout.region.len() - before;
         self.watch.worked("facets scouted, the nearest the seed and the most alike first", n, t0);
-        n > 0
     }
 
     /// The facets a fit on `tris` is made on: themselves up to FIT_ON_FACETS, else a cloud sampled over them.
@@ -554,7 +557,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         // another of its kind may be born on more facets scouted, unless a better surface took its facets
         let kind = self.hyps[i].kind();
         if let Some(trial) = KINDS.iter().position(|&k| k == kind).and_then(|k| self.trials.get_mut(k)) {
-            trial.misfits = if matches!(change, Change::Dominated | Change::Overtaken) { BIRTH_TRIES } else { trial.misfits + 1 };
+            trial.misfits = if change == Change::Dominated { BIRTH_TRIES } else { trial.misfits + 1 };
         }
         self.record_scout(None);
     }
@@ -580,7 +583,6 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             wider: 1.0,
             followed: 0,
             failed: HashSet::new(),
-            gained: true,
             fresh: 0,
             state: State::Live,
         });
@@ -590,62 +592,72 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// Births: each kind still to be settled tried on the facets scouted: on all of them, then on fewer from the seed
-    /// on (those past an edge of its face let no surface hold them all), down to the fewest that show enough of it, CURVED_SEED at
-    /// least (a plane too: a curve's facets are flat by twos, a plane on two of them no rival of it), or to as many as
-    /// it was last tried on. With too few for it, it waits for more; holding none of them, a misfit, it is tried again as more are scouted,
-    /// BIRTH_TRIES times in all.
-    fn births(&mut self) {
-        let size = self.scout.region.len();
-        for (k, &kind) in KINDS.iter().enumerate() {
-            if self.watch.stopped() {
+    /// Kind `k` (KINDS' index) settled: tried (birth) on the facets scouted by each pass, the fewest first, scouting as far as
+    /// that asks, until one of it is sure, or it is a misfit BIRTH_TRIES times, or no facet is left to scout.
+    fn settle(&mut self, k: usize) {
+        for pass in PASSES {
+            if !self.pending(k) {
                 return;
             }
-            if !self.pending(k) || self.trials[k].at >= size {
-                continue;
+            self.scouting(pass);
+            let size = self.scout.region.len().min(pass);
+            if self.watch.stopped() || self.trials[k].at >= size {
+                return;
             }
-            let before = std::mem::replace(&mut self.trials[k].at, size);
-            let least = CURVED_SEED;
-            let mut n = size;
-            let mut enough = false;
-            let mut found = None;
-            while n >= least.min(size) && n > 0 && !self.watch.ticks(1) {
-                let tris = self.scout.region[..n].to_vec();
-                if !enough_for(kind, &tris, Shown::Patch, self.mesh, self.watch) {
-                    break;
-                }
-                enough = true;
-                found = self.try_fit(kind, &tris, None).map(|f| (f, tris));
-                if found.is_some() || n <= least {
-                    break;
-                }
-                n = ((n as f64 * BIRTH_SHRINK) as usize).max(least);
-                if n <= before {
-                    break;
-                }
-            }
-            // one of its kind open, starved and unsure: the new one in its place when surer
-            let old = self.hyps.iter().position(|h| h.open() && h.kind() == kind);
-            let surer = |f: &Fitted| old.and_then(|i| self.hyps.get(i)).is_none_or(|h| f.unc.u < h.unc.u);
-            match found.filter(|(f, _)| surer(f)) {
-                Some((fitted, tris)) => {
-                    self.born(fitted, tris);
-                    if let (Some(i), Some(id)) = (old, self.hyps.last().map(|h| h.id)) {
-                        self.end(i, Change::Dominated, Some(id));
-                        self.trials[k].misfits = 0;
-                    }
-                }
-                None if enough => self.trials[k].misfits += 1,
-                None => {}
-            }
+            phase(self.watch, PHASES[0], true);
+            self.birth(k, size);
             self.record_scout(None);
+            phase(self.watch, PHASES[0], false);
         }
     }
 
-    /// Each unproven hypothesis whose bin grew PROVE_GROWTH times since last checked, checked again on its bin.
+    /// Kind `k` tried on the first `size` facets scouted: on all of them, then on fewer from the seed on (those past an
+    /// edge of its face let no surface hold them all), down to the fewest that show enough of it, CURVED_SEED at least
+    /// (a plane too: a curve's facets are flat by twos, a plane on two of them no rival of it), or to as many as it was
+    /// last tried on. With too few for it, it waits for more; holding none of them, it is a misfit once more. In the
+    /// first round it is held to the base reach, in a wider one to its fit's own hold limit: a rough face's facets lie
+    /// past the base reach however few they are.
+    fn birth(&mut self, k: usize, size: usize) {
+        let Some(&kind) = KINDS.get(k) else { return };
+        let before = std::mem::replace(&mut self.trials[k].at, size);
+        let again = (self.round_cap > ROUND_WIDER).then(|| (self.most_limit(kind), 1.0));
+        let least = CURVED_SEED;
+        let (mut n, mut enough, mut found) = (size, false, None);
+        while n >= least.min(size) && n > 0 && !self.watch.ticks(1) {
+            let tris = self.scout.region[..n].to_vec();
+            if !enough_for(kind, &tris, Shown::Patch, self.mesh, self.watch) {
+                break;
+            }
+            enough = true;
+            found = self.try_fit(kind, &tris, again).map(|f| (f, tris));
+            if found.is_some() || n <= least {
+                break;
+            }
+            n = ((n as f64 * BIRTH_SHRINK) as usize).max(least);
+            if n <= before {
+                break;
+            }
+        }
+        // one of its kind open and unsure: the new one in its place when surer
+        let old = self.hyps.iter().position(|h| h.open() && h.kind() == kind);
+        let surer = |f: &Fitted| old.and_then(|i| self.hyps.get(i)).is_none_or(|h| f.unc.u < h.unc.u);
+        match found.filter(|(f, _)| surer(f)) {
+            Some((fitted, tris)) => {
+                self.born(fitted, tris);
+                if let (Some(i), Some(id)) = (old, self.hyps.last().map(|h| h.id)) {
+                    self.end(i, Change::Dominated, Some(id));
+                    self.trials[k].misfits = 0;
+                }
+            }
+            None if enough => self.trials[k].misfits += 1,
+            None => {}
+        }
+    }
+
+    /// An unproven hypothesis whose bin changed since it was last checked, checked again on its bin.
     fn prove(&mut self, i: usize) {
         let h = &self.hyps[i];
-        if h.proven || !h.open() || (h.bin.len() as f64) < PROVE_GROWTH * h.checked_at.max(1) as f64 {
+        if h.proven || !h.open() || h.checked_at == h.bin.len() {
             return;
         }
         let t0 = self.watch.step_clock();
@@ -716,7 +728,6 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             wider,
             followed: h.followed,
             failed: HashSet::new(),
-            gained: true,
             fresh: if fitted.is_some() { 0 } else { h.fresh },
             state: State::Live,
         };
@@ -741,58 +752,30 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         Candidate { kind: h.kind(), proven, u: h.unc.u, off: self.off(i), facets: h.bin.len() }
     }
 
-    /// The live hypotheses followed along their surfaces by turns, in birth order, each turn up to a fit (the costly part):
-    /// grown on its surface as it is (grow), then fitted again in place; or, nothing left within its hold limit, finished,
-    /// a fork of it going on with a wider one (fork). After FORKS of them, or with the limit at its widest, its
-    /// line is done. Once one done is sure and holds most (finished) the others end, the work they had left not done; but
-    /// its own line and the simpler kinds stay, the live ones going on, to be compared: a torus takes a sphere's shape,
-    /// and may be done before it.
-    fn follow(&mut self) {
+    /// The hypothesis of `kind` followed along its surface: grown on it as it is (grow), then fitted again in place, until
+    /// nothing is left within its hold limit; then a fork of it goes on with a wider one, while the round lets it be wider.
+    /// One finished in the round before goes on as a fork too.
+    fn follow(&mut self, kind: Kind) {
+        let Some(mut i) = self.hyps.iter().rposition(|h| h.open() && h.kind() == kind) else { return };
         let mut charge = self.watch.charge("following's bins");
-        // each one's line: itself, then its forks
-        let mut turns: Vec<Vec<usize>> = (0..self.hyps.len()).filter(|&i| self.hyps[i].state == State::Live).map(|i| vec![i]).collect();
-        while !turns.is_empty() && !self.watch.ticks(1) {
-            let mut k = 0;
-            while k < turns.len() {
-                let Some(&i) = turns[k].last() else { return };
-                let (t0, size) = (self.watch.step_clock(), self.hyps[i].bin.len());
-                let bins: usize = self.hyps.iter().map(|h| h.bin.len() + h.failed.len()).sum();
-                self.grow(i, &mut |n| charge.set((2 * bins + n) * (std::mem::size_of::<Near>() + 3 * std::mem::size_of::<usize>())));
-                self.watch.worked("a hypothesis grown by its surface", self.hyps[i].bin.len() - size, t0);
-                if self.watch.stopped() {
+        while !self.watch.ticks(1) {
+            if self.hyps[i].state != State::Live {
+                if !(self.hold_limit(i) < self.most_limit(kind)) {
                     return;
                 }
-                let live = self.hyps[i].state == State::Live;
-                if live {
-                    self.refit(i);
-                } else if turns[k].len() <= FORKS && self.hold_limit(i) < self.most_limit(self.hyps[i].kind()) {
-                    let next = self.fork(i);
-                    turns[k].push(next);
-                } else {
-                    turns.remove(k);
-                    if self.finished(i) {
-                        self.overtake(i, &mut turns);
-                        k = 0;
-                    }
-                    continue;
-                }
-                if self.watch.stopped() {
-                    return;
-                }
-                k += 1;
+                i = self.fork(i);
+            }
+            let (t0, size) = (self.watch.step_clock(), self.hyps[i].bin.len());
+            let bins: usize = self.hyps.iter().map(|h| h.bin.len() + h.failed.len()).sum();
+            self.grow(i, &mut |n| charge.set((2 * bins + n) * (std::mem::size_of::<Near>() + 3 * std::mem::size_of::<usize>())));
+            self.watch.worked("a hypothesis grown by its surface", self.hyps[i].bin.len() - size, t0);
+            if self.watch.stopped() {
+                return;
+            }
+            if self.hyps[i].state == State::Live {
+                self.refit(i);
             }
         }
-    }
-
-    /// Hypothesis `i` finished first: the others ended, but its own line and those of a simpler kind; `turns` left with the live.
-    fn overtake(&mut self, i: usize, turns: &mut Vec<Vec<usize>>) {
-        let kind = self.hyps[i].kind() as u8;
-        for o in 0..self.hyps.len() {
-            if o != i && self.hyps[o].open() && self.hyps[o].kind() as u8 > kind {
-                self.end(o, Change::Overtaken, Some(i));
-            }
-        }
-        turns.retain(|line| line.last().is_some_and(|&l| self.hyps[l].state == State::Live));
     }
 
     /// Hypothesis `i` grown on its surface as it is, no fit: of the open neighbours of its bin it holds, the one costing
@@ -830,19 +813,6 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 self.reckon(i, &mut near);
             }
         }
-    }
-
-    /// Whether hypothesis `i`, done following, is the answer with the others not done: nothing left beside its bin it
-    /// holds, more than DONE_SHARE of the mesh's facets in it, its uncertainty under DONE_U.
-    fn finished(&self, i: usize) -> bool {
-        if self.hyps[i].state != State::Starved {
-            return false;
-        }
-        let total = self.mesh.count;
-        if (self.hyps[i].bin.len() as f64) <= DONE_SHARE * total as f64 {
-            return false;
-        }
-        self.hyps[i].unc.u < DONE_U
     }
 
     /// What candidate `n` costs hypothesis `i`: how far off its surface it lies, in its hold limit, and how unlike the
@@ -909,40 +879,86 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         true
     }
 
-    /// The checkpoint: proofs and refits (birth order), births, then, with every kind settled, following.
-    /// Whether any bin gained.
-    fn checkpoint(&mut self) -> bool {
+    /// The hypotheses open as they are compared, each with its index, the unproven looked at again.
+    fn candidates(&mut self) -> Vec<(usize, Candidate)> {
+        let mut cands = Vec::new();
+        for i in 0..self.hyps.len() {
+            self.prove(i);
+            if self.hyps[i].open() {
+                cands.push((i, self.candidate(i, self.hyps[i].proven)));
+            }
+        }
+        cands
+    }
+
+    /// Whether the best hypothesis so far is the clear winner, no other lying nearer its facets than `least` (model units):
+    /// proven and sure, every one of the first CLEAR_FACETS facets scouted in its bin, and one so near needing
+    /// more than as many to beat it (Candidate::per_facet).
+    fn clear(&mut self, least: f64) -> bool {
+        self.scouting(CLEAR_FACETS);
+        phase(self.watch, PHASES[2], true);
+        let cands = self.candidates();
+        let ranked: Vec<Candidate> = cands.iter().map(|c| c.1).collect();
+        let best = best_candidate(&ranked).and_then(|k| cands.get(k));
+        let clear = best.is_some_and(|(i, c)| {
+            c.is_clear(least) && self.scout.region.iter().take(CLEAR_FACETS).all(|u| self.hyps.get(*i).is_some_and(|h| h.inside.contains(u)))
+        });
+        phase(self.watch, PHASES[2], false);
+        clear
+    }
+
+    /// `kind`'s turn in a round: settled on the facets scouted, then followed. `again`: a round after the first, where a
+    /// kind with none open is tried afresh.
+    fn turn(&mut self, kind: Kind, again: bool) {
         self.watch.record_coarse(|| {
             let held = |u: &usize| self.hyps.iter().any(|h| h.open() && h.inside.contains(u));
             let orphans = self.scout.region.iter().filter(|u| !held(u)).count();
             Event::ExploreCheckpoint { size: self.scout.region.len(), live: self.open_count(), orphans }
         });
-        // each open hypothesis as it is since the last checkpoint
+        // each open hypothesis as it is since the last one
         for i in 0..self.hyps.len() {
-            self.hyps[i].gained = false;
             if self.hyps[i].open() {
                 self.record_bin(i);
             }
         }
-        phase(self.watch, PHASES[0], true);
-        for i in 0..self.hyps.len() {
-            if self.watch.stopped() {
-                return false;
-            }
-            self.prove(i);
+        let Some(k) = KINDS.iter().position(|&x| x == kind) else { return };
+        if again && !self.hyps.iter().any(|h| h.open() && h.kind() == kind) {
+            self.trials[k] = Trial::default();
         }
-        phase(self.watch, PHASES[0], false);
+        self.settle(k);
+        if self.watch.stopped() {
+            return;
+        }
         phase(self.watch, PHASES[1], true);
-        self.births();
+        self.follow(kind);
         phase(self.watch, PHASES[1], false);
-        // every kind settled first: no hypothesis grows while scouting may still go on for another
-        if self.may_scout() {
-            return false;
+    }
+
+    /// The rounds: in each every kind has its turn, the cheapest first, with no hold limit past the round's (ROUND_WIDER x the
+    /// tolerance in the first, as many times wider in each after, up to the widest); until there is a clear winner. A
+    /// kind still to come may lie as near as the round before allowed (the tolerance in the first), but those of the
+    /// next round farther off than this one's.
+    fn rounds(&mut self) {
+        let tol = self.mesh.exact();
+        let mut charge = self.watch.charge("exploring's hypotheses");
+        let (mut least, mut again) = (tol, false);
+        while !self.watch.ticks(1) {
+            for kind in CHEAPEST {
+                self.turn(kind, again);
+                // a facet in a list, in a set, and the frontiers' steps
+                let held = self.scout.region.len() + self.hyps.iter().map(|h| h.bin.len() + h.failed.len()).sum::<usize>();
+                let steps = self.scout.frontier.len();
+                let over = charge.set(held * 3 * std::mem::size_of::<usize>() + steps * 4 * std::mem::size_of::<usize>());
+                if over || self.watch.stopped() || self.clear(least) {
+                    return;
+                }
+            }
+            least = self.round_cap * tol;
+            if !(least < self.widest()) || self.clear(least) {
+                return;
+            }
+            (self.round_cap, again) = (ROUND_WIDER * self.round_cap, true);
         }
-        phase(self.watch, PHASES[2], true);
-        self.follow();
-        phase(self.watch, PHASES[2], false);
-        self.hyps.iter().any(|h| h.gained)
     }
 
     /// The walk, then the winner.
@@ -951,23 +967,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.watch.record_coarse(|| Event::ExploreBegun { seed: t });
         self.scouted(t);
         self.record_scout(None);
-        let mut charge = self.watch.charge("exploring's hypotheses");
-        loop {
-            let scouted = self.scouting();
-            if self.watch.stopped() {
-                break;
-            }
-            let gained = self.checkpoint();
-            // a facet in a list, in a set, and the frontiers' steps
-            let held = self.scout.region.len() + self.hyps.iter().map(|h| h.bin.len() + h.failed.len()).sum::<usize>();
-            let steps = self.scout.frontier.len();
-            if charge.set(held * 3 * std::mem::size_of::<usize>() + steps * 4 * std::mem::size_of::<usize>())
-                || (!scouted && !gained && !self.may_scout())
-            {
-                break;
-            }
-        }
-        drop(charge);
+        self.rounds();
         let (surface, facets) = if self.watch.stopped() { (self.own_plane(), vec![t]) } else { self.winner() };
         let grown = self.scout.region.len();
         self.watch.record_coarse(|| Event::ExploreEnded { seed: t, kind: surface.kind(), facets: facets.len(), grown });
@@ -982,11 +982,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// The winner (see [`ExplorerNg`]): its surface, fitted once more on its bin, and its bin, sorted.
     fn winner(&mut self) -> (Surface, Vec<usize>) {
         let t0 = self.watch.step_clock();
-        let mut cands: Vec<(usize, Candidate)> = Vec::new();
-        for (i, h) in self.hyps.iter().enumerate().filter(|(_, h)| h.open()) {
-            let proven = h.proven || self.proven(&h.surface, &h.bin);
-            cands.push((i, self.candidate(i, proven)));
-        }
+        let cands = self.candidates();
         let ranked: Vec<Candidate> = cands.iter().map(|c| c.1).collect();
         self.watch.worked("the hypotheses open at the end compared", ranked.len(), t0);
         if let Some(&(i, _)) = best_candidate(&ranked).and_then(|k| cands.get(k)) {
@@ -1030,6 +1026,11 @@ impl Candidate {
     /// holds more facets by a larger factor than it lies farther off.
     fn per_facet(&self) -> f64 {
         self.off / self.facets.max(1) as f64
+    }
+
+    /// Whether it is proven and sure, and another `least` off its facets, or farther, beats it only on CLEAR_FACETS or more.
+    fn is_clear(&self, least: f64) -> bool {
+        self.proven && self.u <= SURE_U && least / self.per_facet() >= CLEAR_FACETS as f64
     }
 }
 

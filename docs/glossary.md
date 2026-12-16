@@ -12,7 +12,10 @@ thing, in talk, comments and code. The classic walk and the painting keep their 
 | following | searching along a surface: of the open neighbours of a hypothesis's bin it holds, the one costing least joins next | `follow` |
 | cost | what orders following's candidates: how far off the surface a facet lies, in the hold limit, + U × (1 − its likeness to the bin's facet beside it). It orders only; the hold test says whether one joins | `cost` |
 | scouting's cost | what orders scouting, the least first: a facet's distance from the seed × 100^(1 − its likeness to the facet beside it); no facet is shut out by it | `scout_cost`, `UNLIKE_FARTHER` |
-| settled | said of a kind: one of it is sure, or it was a misfit `BIRTH_TRIES` times on the facets scouted. No hypothesis grows before every kind is, or scouting can go no further | `pending` (not yet settled) |
+| settled | said of a kind: one of it is sure, or it was a misfit `BIRTH_TRIES` times on the facets scouted. A kind's hypothesis grows once it is settled | `settle`, `pending` |
+| round | every kind's turn, the cheapest to fit first, with no hold limit past the round's cap: 10 × the tolerance, then ten times wider each round | `rounds`, `ROUND_WIDER` |
+| turn | a kind settled, then its hypothesis followed | `turn` |
+| clear winner | the best so far, proven and sure, holding the first 48 facets scouted, that no surface still to come is likely to beat: the walk ends | `clear`, `CLEAR_FACETS` |
 | pass | a stretch of scouting, up to 12, 24, 48, then 96 facets, the births tried at its end | `PASSES` |
 
 Scouting and each hypothesis's following go on apart: neither sees what the other took.
@@ -25,7 +28,7 @@ The surface holds the facet, never the other way round.
 |---|---|---|
 | hold test | whether a surface holds a facet within a limit: its corners, its edges' midpoints, how it faces | `miss` (why not), `holds` (at the base limit) |
 | base limit | `SHORT_REACH` x the kind's tolerance, the same for every hypothesis of a kind | `base_limit` |
-| hold limit | a hypothesis's own limit, from its fit's deviation, the wider the less certain the hypothesis is now; never under the base limit, never past `LIMIT_DIAG` (30) × the diagonal's tolerance (3e-4 × the diagonal); it never widens but at a fork | `hold_limit` |
+| hold limit | a hypothesis's own limit, from its fit's deviation, the wider the less certain the hypothesis is now; never under the base limit, never past the round's cap, nor `LIMIT_DIAG` (30) × the diagonal's tolerance (3e-4 × the diagonal); it never widens but at a fork | `hold_limit` |
 
 ## Hypotheses
 
@@ -34,10 +37,9 @@ The surface holds the facet, never the other way round.
 | hypothesis | a candidate surface of one kind, with its bin | `Hypothesis` |
 | bin | the region a hypothesis grew for itself: one piece, the seed in it, each facet held by its surface; bins may share facets | `Hypothesis::bin` |
 | finished | a hypothesis with nothing left beside its bin within its hold limit | `State::Starved` |
-| fork | a hypothesis going on from a finished one: its bin, a surface fitted on all of it, a hold limit twice as wide; five in a line at most | `fork`, `FORKS` |
+| fork | a hypothesis going on from a finished one: its bin, a surface fitted on all of it, a hold limit twice as wide, up to the round's cap | `fork`, `FORK_WIDER` |
 | line | a hypothesis and its forks, each from the one before; all stay open, to be compared at the end | `follow` |
 | off per facet | what hypotheses are compared by: how far the farthest corner of its bin lies off its surface (at least the tolerance) ÷ the facets in its bin; of those proven or sure the least wins, so one farther off wins only if it holds more facets by a larger factor; equal, the simpler kind | `Candidate::per_facet` |
-| overtaken | ended by another that finished first with U under 0.1 and more than half the mesh's facets; a simpler kind never is | `overtake`, `finished` |
 
 ## Fitting
 

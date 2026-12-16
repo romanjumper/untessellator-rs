@@ -871,6 +871,11 @@ pub(crate) fn levenberg_marquardt(
     solved.filter(|_| !watch.stopped())
 }
 
+/// A step gaining no more than this share of the cost is the last. Most fits asked for are of a kind their facets are not
+/// of, and creep towards a residual that is refused all the same; on a true surface each step gains far more than this
+/// until the residual is the mesh's rounding.
+const LEAST_GAIN: f64 = 1e-4;
+
 /// levenberg_marquardt for K parameters. Each sum runs over the residuals in order, as it would with K a variable:
 /// the result does not depend on how the loops are compiled.
 #[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
@@ -964,7 +969,7 @@ fn lm<const K: usize>(
                     std::mem::swap(&mut f, &mut fnew);
                     cost = cn;
                     lam = (lam * 0.3).max(1e-12);
-                    accepted = if gain > 1e-14 * cost { 1 } else { 2 };
+                    accepted = if gain > LEAST_GAIN * cost { 1 } else { 2 };
                     break;
                 }
             }

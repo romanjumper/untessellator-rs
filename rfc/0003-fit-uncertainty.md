@@ -382,4 +382,5 @@ See 6. *Candidate:* only if 7.2 shows the uniform limit is wrong next to or far 
 | `DEV_FIXED` | 1.5 | — | ... × this at `FIXED_U` or less, exponential between |
 | `FIXED_U` | 0.1 | U | ... the U from which the limit tightens no more |
 | `REFIT_GROWTH` | 2 | — | a hypothesis is fitted again each time its bin has grown this many times |
-| `FORK_WIDER`, `FORKS` | 2, 5 | — | a fork's hold limit against its finished parent's; the most in a line |
+| `FORK_WIDER` | 2 | — | a fork's hold limit against its finished parent's |
+| `ROUND_WIDER` | 10 | — | the widest hold limit in the first round, × the tolerance, and each later round's against the one before (RFC 0001, 4.13) |
