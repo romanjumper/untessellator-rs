@@ -8,6 +8,7 @@ use common::testdata;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use untessellator::measurements::FaceTol;
 use untessellator::watch::{Error, Progress, Stage, Watch};
 use untessellator::{brep, mesh::Mesh, painting, reconstruct, reconstruct_watched, step, stl};
 
@@ -100,6 +101,50 @@ fn progress_never_goes_backwards() {
         for s in [Stage::Painting, Stage::Grouping, Stage::Building] {
             let last = told.iter().rfind(|x| x.0 == s);
             assert!(last.is_some_and(|&(_, done, total)| done == total), "{name}: {s:?} not told done: {last:?}");
+        }
+    }
+}
+
+/// The NG loop (painting::surfaces_ng): stopped at any ask it is cancelled, soon; its progress only goes forward, to done.
+#[test]
+fn the_ng_loop_stops_when_told_and_its_progress_goes_forward() {
+    for name in PARTS {
+        let m = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap();
+        let (asks, told) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let count = || {
+            asks.fetch_add(1, Ordering::Relaxed);
+            false
+        };
+        let tell = |p: Progress| {
+            if let Progress::Done { done, total, .. } = p {
+                told.lock().unwrap().push((done, total));
+            }
+        };
+        let regions = painting::surfaces_ng(&m, FaceTol::Chord, &Watch::new(&count, &tell)).unwrap();
+        // every facet in one region
+        let mut held: Vec<usize> = regions.iter().flat_map(|v| v.support.iter().copied()).collect();
+        held.sort_unstable();
+        assert_eq!(held, (0..m.count).filter(|&t| !m.degenerate[t]).collect::<Vec<_>>(), "{name}");
+        let told = told.into_inner().unwrap();
+        assert!(told.windows(2).all(|w| w[0].0 < w[1].0), "{name}: {told:?}");
+        assert!(told.last().is_some_and(|&(done, total)| done == total && total == held.len()), "{name}: {:?}", told.last());
+        let total = asks.load(Ordering::Relaxed);
+        assert!(total > 30, "{name}: only {total} asks");
+        for k in 0..24 {
+            let n = 1 + k * (total - 1) / 23;
+            let asked = AtomicUsize::new(0);
+            let when: Mutex<Option<Instant>> = Mutex::new(None);
+            let stop = || {
+                let yes = asked.fetch_add(1, Ordering::Relaxed) + 1 >= n;
+                if yes {
+                    when.lock().unwrap().get_or_insert_with(Instant::now);
+                }
+                yes
+            };
+            let got = painting::surfaces_ng(&m, FaceTol::Chord, &Watch::new(&stop, &|_| {}));
+            assert_eq!(got.err(), Some(Error::Cancelled), "{name}: stopped at ask {n} of {total}");
+            let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
+            assert!(after <= STOPS_WITHIN, "{name}: stopped at ask {n} of {total}: returned {after:?} after");
         }
     }
 }

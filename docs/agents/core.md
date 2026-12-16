@@ -21,6 +21,8 @@ A workspace (see README, Crates); keep each to its part:
   The CLI and the web page call it. Each step is told to the watch as it begins and ends (`watch.begin(..)`:
   `Progress::Begun`; `done(|| ..)`: `Progress::Step`), timed only by a clock the caller gives (`Watch::with_clock`): the core reads none. A new stage
   of the flow gets a step of its own.
+- `pipeline::Flow` picks how the regions are read: `Classic` (the default, the gate's) or `Ng` (experimental, the CLI's `--ng`):
+  `painting::surfaces_ng` (`painting/loop_ng.rs`), one NG walk from each facet no region has, no game, planes or passes.
 - The painter is `painting.rs` in the core, the only one: it reads surfaces straight from the facets (a patch
   round each facet no region holds yet, each kind fitted and grown, each region with a tolerance of its own up to 2.5x the
   mesh's, then the passes: filled, neighbours merged, facets claimed), and `painting::painted`

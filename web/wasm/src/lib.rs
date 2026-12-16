@@ -25,7 +25,7 @@
 //!
 //! Exported by name, with plain numbers only, so no glue is needed: the page asks for an input buffer
 //! (`input(len)`: where to write the file's bytes in the module's memory), writes the file there, calls
-//! `paint(tol, face)`, then reads each output by its pointer and length (`glb_ptr`/`glb_len`, `report_ptr`/
+//! `paint(tol, face, flow)`, then reads each output by its pointer and length (`glb_ptr`/`glb_len`, `report_ptr`/
 //! `report_len`, `info_ptr`/`info_len`). Every buffer stays where it is until the next call that changes it.
 #![deny(unsafe_code)]
 
@@ -34,7 +34,7 @@ pub mod debug;
 pub mod manual;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use untessellator_core::pipeline::{self, Options, Untessellated};
+use untessellator_core::pipeline::{self, Flow, Options, Untessellated};
 use untessellator_core::watch::{Progress, Watch};
 use untessellator_core::{bends, mesh::Mesh, painting, plane_detection};
 use untessellator_export::{ctm, report, stl};
@@ -89,15 +89,22 @@ pub extern "C" fn input(len: usize) -> usize {
     st.input.as_mut_ptr() as usize
 }
 
+/// What the page asks of the flow: the tolerances, each where given, and the flow by its number (1: the NG flow).
+fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options {
+    let flow = if flow == 1 { Flow::Ng } else { Flow::Classic };
+    Options { tol, settings: painting::Settings { face_tol: face, ..painting::Settings::default() }, solid: false, flow }
+}
+
 /// Paints the input: `tol` the point tolerance (mm; 0 or less: read from the mesh's bends, then the tolerance game),
 /// `face` the face tolerance (mm; 0 or less: each chord's own sag, at least the floor read from the bends). 0 when
-/// painted (glb, report and info set), 1 on an error (info: {"error": ...}).
+/// painted (glb, report and info set), 1 on an error (info: {"error": ...}). `flow`: 1 the NG flow, else the classic
+/// (pipeline::Flow).
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
-pub extern "C" fn paint(tol: f64, face: f64) -> u32 {
+pub extern "C" fn paint(tol: f64, face: f64, flow: u32) -> u32 {
     let given = |x: f64| (x.is_finite() && x > 0.0).then_some(x);
     let data = std::mem::take(&mut state().input);
-    let out = run(&data, given(tol), given(face), Some(&page_clock), &page_tell);
+    let out = run(&data, &asked(given(tol), given(face), flow), Some(&page_clock), &page_tell);
     let mut st = state();
     match out {
         Ok((glb, report, info, clouds)) => {
@@ -318,22 +325,20 @@ fn page_clock() -> f64 {
 /// The file's bytes painted under `watch` (its recorder, its clock; the debug build), nothing kept but the facets'
 /// count: what the recorder recorded is the output.
 #[cfg_attr(not(feature = "steps"), allow(dead_code, reason = "the debug build's (the steps feature)"))]
-fn run_with_watch(data: &[u8], tol: Option<f64>, face: Option<f64>, watch: &Watch) -> Result<usize, String> {
+fn run_with_watch(data: &[u8], options: &Options, watch: &Watch) -> Result<usize, String> {
     let positions = if ctm::is_ctm(data) { ctm::parse(data)? } else { stl::parse(data)? };
     if positions.is_empty() {
         return Err("no facets in the file".into());
     }
     let mesh = Mesh::new_watched(positions, watch).map_err(|e| e.to_string())?;
     let count = mesh.count;
-    let options = Options { tol, settings: painting::Settings { face_tol: face, ..painting::Settings::default() }, solid: false };
-    pipeline::untessellate(mesh, &options, watch).map_err(|e| e.to_string())?;
+    pipeline::untessellate(mesh, options, watch).map_err(|e| e.to_string())?;
     Ok(count)
 }
 
 pub fn run(
     data: &[u8],
-    tol: Option<f64>,
-    face: Option<f64>,
+    options: &Options,
     clock: Option<&(dyn Fn() -> f64 + Sync)>,
     tell: &(dyn Fn(&str) + Sync),
 ) -> Result<(Vec<u8>, String, String, Vec<u8>), String> {
@@ -371,9 +376,8 @@ pub fn run(
         None => watch,
     };
     let mesh = Mesh::new_watched(positions, &watch).map_err(|e| e.to_string())?;
-    let options = Options { tol, settings: painting::Settings { face_tol: face, ..painting::Settings::default() }, solid: false };
     let Untessellated { mesh, settings, bends, no_chords, painted, deviation: dev, regions, .. } =
-        pipeline::untessellate(mesh, &options, &watch).map_err(|e| e.to_string())?;
+        pipeline::untessellate(mesh, options, &watch).map_err(|e| e.to_string())?;
     let from_bends = bends.is_some() && !no_chords;
     // no clock here: the page times the painting
     // the borders against the surfaces (brep::conflicts): in the report, for the summary
@@ -387,7 +391,7 @@ pub fn run(
         num(Some(mesh.diagonal)),
         num(Some(mesh.exact())),
         num(Some(mesh.on_rel)),
-        tol.is_some(),
+        options.tol.is_some(),
         num(settings.face_tol),
         num(settings.face_floor),
         from_bends,
@@ -435,7 +439,7 @@ mod tests {
         let clock = || ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as f64;
         let events = std::sync::Mutex::new(Vec::new());
         let tell = |e: &str| events.lock().unwrap().push(e.to_string());
-        let (glb, report, info, clouds) = super::run(data, None, None, Some(&clock), &tell).expect("painted");
+        let (glb, report, info, clouds) = super::run(data, &super::asked(None, None, 0), Some(&clock), &tell).expect("painted");
         // the regions' clouds: 20 bytes a point, some points, each at most 64 to a region
         assert!(!clouds.is_empty() && clouds.len().is_multiple_of(20));
         assert_eq!(&glb[..4], b"glTF");
@@ -460,7 +464,7 @@ mod tests {
 
     #[test]
     fn a_broken_file_is_an_error() {
-        assert!(super::run(b"solid nothing", None, None, None, &|_| {}).is_err());
+        assert!(super::run(b"solid nothing", &super::asked(None, None, 1), None, &|_| {}).is_err());
     }
 
     #[test]

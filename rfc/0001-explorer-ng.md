@@ -360,6 +360,10 @@ explore(seed):
   staying.
 - **No slot limit**: at most one open hypothesis of each kind.
 
+- **The flow** (2026-12-16): `painting::surfaces_ng`, the NG pipeline's loop, walks from each facet no region has, the most
+  curved first; what wins is a region as it stands. A region's tolerance is capped at `SHORT_REACH` × the mesh's, as the
+  classic flow's, so facets a walk held by a wider limit count as off their surface.
+
 Known limit: from a seed beside a tangent edge, the facets nearest the seed lie on both faces, and fewer of them show too
 little of either. Trying births on one side of each edge by the seed was measured and dropped: more walks misread (90
 against 70), at two thirds more CPU time.

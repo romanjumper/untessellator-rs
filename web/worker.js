@@ -16,7 +16,7 @@ async function moduleOf(given) {
 
 // the painting on an instance of `module`: { glb, report, info, secs } or { error }; `told` is given each event the
 // module tells as it runs (env.tell: a step begun or ended, a note, how far the painting is)
-async function paintWith(module, bytes, tol, face, told = () => {}) {
+async function paintWith(module, bytes, tol, face, flow, told = () => {}) {
   let w = null;
   const env = {
     // the page's clock for the steps' times (seconds): the core reads none of its own
@@ -27,7 +27,7 @@ async function paintWith(module, bytes, tol, face, told = () => {}) {
   const at = w.input(bytes.length);
   new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
   const t0 = performance.now();
-  const failed = w.paint(tol, face);
+  const failed = w.paint(tol, face, flow ?? 0);
   const secs = (performance.now() - t0) / 1000;
   // the memory may have grown during the painting: read through its buffer as it is now
   const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
@@ -79,7 +79,7 @@ async function stepsWith(bytes, a) {
   const at = w.input(bytes.length);
   new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
   const t0 = performance.now();
-  const failed = w.steps(a.tol ?? 0, a.face ?? 0, a.from ?? 0, a.to ?? 0, a.sample ?? 256, a.most ?? 5e6);
+  const failed = w.steps(a.tol ?? 0, a.face ?? 0, a.flow ?? 0, a.from ?? 0, a.to ?? 0, a.sample ?? 256, a.most ?? 5e6);
   const secs = (performance.now() - t0) / 1000;
   const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
   const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
@@ -143,14 +143,14 @@ async function labWith(kind, module, bytes, a) {
 
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
   self.onmessage = async (e) => {
-    const { bytes, tol, face, module, kind } = e.data;
+    const { bytes, tol, face, flow, module, kind } = e.data;
     try {
       if (kind) {
         const [out, moved] = await labWith(kind, await moduleOf(module), bytes, e.data);
         self.postMessage(out, moved);
         return;
       }
-      const out = await paintWith(await moduleOf(module), bytes, tol, face, (event) => self.postMessage({ event }));
+      const out = await paintWith(await moduleOf(module), bytes, tol, face, flow, (event) => self.postMessage({ event }));
       self.postMessage(out, [out.glb, out.clouds].filter(Boolean));
     } catch (err) {
       // a trap (the module stopped) or a load failure

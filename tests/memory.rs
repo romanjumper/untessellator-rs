@@ -7,6 +7,7 @@ mod common;
 use common::testdata;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use untessellator::measurements::FaceTol;
 use untessellator::watch::{Error, Watch, default_quota};
 use untessellator::{mesh::Mesh, painting, painting::Painted, stl};
 
@@ -59,29 +60,29 @@ fn mesh(name: &str) -> Mesh {
     Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap()
 }
 
-/// The painting under `watch`.
-fn paint(mesh: &Mesh, watch: &Watch) -> Result<Painted, Error> {
-    let regions = painting::surfaces(mesh, watch)?;
+/// The painting under `watch`, its regions read by the NG loop (`ng`) or the classic flow.
+fn paint(ng: bool, mesh: &Mesh, watch: &Watch) -> Result<Painted, Error> {
+    let regions = if ng { painting::surfaces_ng(mesh, FaceTol::Chord, watch)? } else { painting::surfaces(mesh, watch)? };
     painting::painted(mesh, &regions, watch)
 }
 
 #[test]
 fn below_its_peak_it_stops_over_the_quota() {
     let _alone = alone();
-    for name in PARTS {
+    for (name, ng) in PARTS.into_iter().flat_map(|n| [(n, false), (n, true)]) {
         let m = mesh(name);
         let free = Watch::none();
-        let plain = paint(&m, &free).unwrap();
+        let plain = paint(ng, &m, &free).unwrap();
         let peak = free.peak();
         assert!(peak > 0 && peak < default_quota(m.count), "{name}: peak {peak} of {}", default_quota(m.count));
         // at its peak: as with no quota
         let at = Watch::none().with_quota(peak);
-        let same = paint(&mesh(name), &at).unwrap();
+        let same = paint(ng, &mesh(name), &at).unwrap();
         assert_eq!(same.owner, plain.owner, "{name}");
         // below it, anywhere from a few bytes to most of it: OverQuota, holding more than the quota
         for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
             let quota = (peak as f64 * share) as usize;
-            match paint(&mesh(name), &Watch::none().with_quota(quota)) {
+            match paint(ng, &mesh(name), &Watch::none().with_quota(quota)) {
                 Err(Error::OverQuota { used, quota: q, .. }) => {
                     assert!(used > q && q == quota, "{name}: {used} held, quota {q}");
                 }
@@ -95,18 +96,18 @@ fn below_its_peak_it_stops_over_the_quota() {
 fn the_ledger_follows_the_heap() {
     // the heap counted is this test's alone: the others wait (alone)
     let _alone = alone();
-    for name in ["ball-seat", "countersunk-plate"] {
+    for (name, ng) in [("ball-seat", false), ("countersunk-plate", false), ("ball-seat", true), ("countersunk-plate", true)] {
         let start = NOW.load(Relaxed);
         let m = mesh(name);
         // the peak from here: the mesh as built, not what building it took (that is the caller's, before the watch)
         PEAK.store(NOW.load(Relaxed), Relaxed);
         let watch = Watch::none();
-        paint(&m, &watch).unwrap();
+        paint(ng, &m, &watch).unwrap();
         // the heap at the painting's peak, the mesh it was given included
         let real = PEAK.load(Relaxed) - start;
         let ledger = watch.peak();
         let ratio = real as f64 / ledger as f64;
-        println!("{name}: heap {real} bytes, ledger {ledger}: {ratio:.2}");
-        assert!((0.5..=2.0).contains(&ratio), "{name}: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+        println!("{name} (ng {ng}): heap {real} bytes, ledger {ledger}: {ratio:.2}");
+        assert!((0.5..=2.0).contains(&ratio), "{name} (ng {ng}): the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
     }
 }

@@ -1,7 +1,7 @@
 //! Exploring with several hypotheses at once ([`ExplorerNg`], an [`Explorer`]; rfc/0001-explorer-ng.md): facets scouted
 //! round a seed, a candidate surface of each kind born on them, each grown along its own surface over a region of its
-//! own, the best of them the answer. Not in the painting's flow yet (no [`Exploring`] picks it): called alone, by the
-//! tests, while the RFC is worked on. Every decision is recorded (Event::ExploreCheckpoint, Event::ExploreHypothesis),
+//! own, the best of them the answer. The NG loop's walk ([`surfaces_ng`]); not the classic flow's (no [`Exploring`]
+//! picks it). Every decision is recorded (Event::ExploreCheckpoint, Event::ExploreHypothesis),
 //! so its order can be checked.
 
 use super::super::fit_ng::{Uncertainty, fit_region_why, uncertainty_of};

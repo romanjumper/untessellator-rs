@@ -12,7 +12,7 @@
 //! - the info (JSON): the codes' names, the kinds', the reasons', the strings the events name by index (stages'
 //!   numbers and names, verdicts), how many events there were and whether the window was cut short.
 
-use super::{esc, page_clock, run_with_watch, state};
+use super::{asked, esc, page_clock, run_with_watch, state};
 use untessellator_core::steps::{CloudChange, Event, Given, Missed, Refused, Steps, Window};
 use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::{Progress, Watch};
@@ -355,18 +355,18 @@ pub(crate) fn kept(st: &mut super::State, recorded: &untessellator_core::steps::
 }
 
 /// Paints the input recording its decisions: the fine ones numbered `from` to `to` (sequence numbers, as f64: the
-/// page's numbers), the clock read every `sample` events, at most `most` events kept; `tol` and `face` as `paint`'s.
+/// page's numbers), the clock read every `sample` events, at most `most` events kept; `tol`, `face` and `flow` as `paint`'s.
 /// 0 when recorded (steps, step_lists, step_times and info set), 1 on an error (info: {"error": ...}).
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
-pub extern "C" fn steps(tol: f64, face: f64, from: f64, to: f64, sample: f64, most: f64) -> u32 {
+pub extern "C" fn steps(tol: f64, face: f64, flow: u32, from: f64, to: f64, sample: f64, most: f64) -> u32 {
     let given = |x: f64| (x.is_finite() && x > 0.0).then_some(x);
     let count = |x: f64, or: u64| if x.is_finite() && x >= 0.0 { x as u64 } else { or };
     let data = std::mem::take(&mut state().input);
     let recorder = Steps::new(Window { from: count(from, 0), to: count(to, u64::MAX) }, count(sample, 256), count(most, 5_000_000) as usize);
     let (never, told) = (|| false, |_: Progress<'_>| {});
     let watch = Watch::new(&never, &told).with_clock(&page_clock).with_steps(&recorder);
-    let out = run_with_watch(&data, given(tol), given(face), &watch);
+    let out = run_with_watch(&data, &asked(given(tol), given(face), flow), &watch);
     drop(watch);
     let recorded = recorder.into_recorded();
     let mut st = state();
@@ -394,7 +394,7 @@ mod tests {
     fn records_the_sample_brackets_decisions() {
         let data = std::fs::read("../../testdata/SampleBracket.stl").expect("the sample");
         state().input = data;
-        assert_eq!(steps(0.0, 0.0, 0.0, f64::INFINITY, 256.0, 1e9), 0);
+        assert_eq!(steps(0.0, 0.0, 0, 0.0, f64::INFINITY, 256.0, 1e9), 0);
         let st = state();
         assert!(st.steps.len() >= 40 && st.steps.len().is_multiple_of(40));
         let info = String::from_utf8_lossy(&st.info).to_string();

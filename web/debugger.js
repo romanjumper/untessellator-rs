@@ -23,11 +23,11 @@ export async function start(ctx) {
   // steps::Change, in order
   const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'finished', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended', 'deviated', 'overtaken', 'forked', 'outgrown'];
   const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
-  const tol = num('tol'), face = num('face');
+  const tol = num('tol'), face = num('face'), flow = Number($('flow').value);
 
   // ── the index: coarse events and the clock ──────────────────────────────────
   labStatus(`Debugger: recording ${S.file.name}'s index…`, 'busy');
-  const index = await labRun('steps', { tol, face, from: 0, to: 0, sample: 64 });
+  const index = await labRun('steps', { tol, face, flow, from: 0, to: 0, sample: 64 });
   if (index.error) { labStatus(`Debugger failed: ${index.error}`, 'error'); return; }
   const info = index.info;
   const count = info.count;
@@ -92,7 +92,7 @@ export async function start(ctx) {
   async function load(to) {
     labStatus(`Debugger: recording the decisions up to ${to.toLocaleString()} of ${count.toLocaleString()}…`, 'busy');
     let out;
-    try { out = await labRun('steps', { tol, face, from: 0, to, sample: 1e12 }); } catch (err) { out = { error: err.message ?? String(err) }; }
+    try { out = await labRun('steps', { tol, face, flow, from: 0, to, sample: 1e12 }); } catch (err) { out = { error: err.message ?? String(err) }; }
     if (out.error) { labStatus(`Debugger failed: ${out.error}`, 'error'); return false; }
     rec = { ev: decode(out.steps).filter((e) => e.seq < to), lists: new Uint32Array(out.lists), strings: out.info.strings, loaded: Math.min(to, count), truncated: out.info.truncated };
     keys.length = 0;

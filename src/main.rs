@@ -17,7 +17,7 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--ng] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol,
@@ -53,6 +53,9 @@ Options:
                     (default: each edge by its own sag as a chord of the surface, 1.5x, past the region's tolerance;
                     never under a region's own tolerance); a chord of a curved surface sags
                     off it at its midpoints. A region with a facet past it is taken apart and repainted
+  --ng              the NG pipeline (experimental): no tolerance game, no planes first, no passes; a walk following
+                    several surfaces at once from each facet not painted yet, the most curved first. Not with
+                    --passes, --tol-rounds or --no-planes, which it has no use for
   -q, --quiet       no progress or summary on stderr
 ";
 
@@ -69,8 +72,14 @@ fn main() -> ExitCode {
     let mut tol: Option<f64> = None;
     let mut memory: Option<usize> = None;
     let mut settings = painting::Settings::default();
+    let mut flow = pipeline::Flow::Classic;
+    // the last option given that only the classic pipeline has
+    let mut classic_only: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
+        if matches!(args[i].as_str(), "--passes" | "--tol-rounds" | "--no-planes") {
+            classic_only = Some(args[i].clone());
+        }
         match args[i].as_str() {
             "-h" | "--help" => {
                 print!("{USAGE}");
@@ -106,6 +115,7 @@ fn main() -> ExitCode {
             }
             "--solid" => solid = true,
             "--no-planes" => settings.planes = false,
+            "--ng" => flow = pipeline::Flow::Ng,
             "--passes" => {
                 i += 1;
                 match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
@@ -151,6 +161,10 @@ fn main() -> ExitCode {
         }
         i += 1;
     }
+    if let (pipeline::Flow::Ng, Some(option)) = (flow, &classic_only) {
+        eprint!("{option} does nothing with --ng: give one or the other\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
     let Some(input) = input else {
         eprint!("{USAGE}");
         return ExitCode::from(2);
@@ -165,7 +179,8 @@ fn main() -> ExitCode {
             std::process::exit(i32::from(CANCELLED));
         }
     });
-    let result = run(&input, out_dir.as_deref(), tol, memory, solid, &settings, quiet);
+    let options = pipeline::Options { tol, settings, solid, flow };
+    let result = run(&input, out_dir.as_deref(), memory, &options, quiet);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) if SIGNALS.load(Ordering::SeqCst) > 0 => {
@@ -200,15 +215,7 @@ fn say_bends(b: &untessellator::bends::Bends) {
     eprintln!("bends: chord sag p95 from {} degrees on {:.3e}", untessellator::bends::CURVE_BEND, b.curve_chord_p95);
 }
 
-fn run(
-    input: &Path,
-    out_dir: Option<&Path>,
-    tol: Option<f64>,
-    memory: Option<usize>,
-    solid: bool,
-    settings: &painting::Settings,
-    quiet: bool,
-) -> Result<(), Error> {
+fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pipeline::Options, quiet: bool) -> Result<(), Error> {
     let started = Instant::now();
     let positions = stl::load(input)?;
     if positions.is_empty() {
@@ -259,8 +266,8 @@ fn run(
     })?;
     // THE FLOW, step by step (pipeline.rs): the tolerances, the tolerance game, the solid check, the regions, the
     // painting, the measurement; each step told to `progress` above as it ends
-    let options = pipeline::Options { tol, settings: *settings, solid };
-    let done = pipeline::untessellate(mesh, &options, &watch).map_err(|e| match e {
+    let solid = options.solid;
+    let done = pipeline::untessellate(mesh, options, &watch).map_err(|e| match e {
         // a solid asked of a mesh that is none (step 3), said of the file
         Error::Refused(why) if why.starts_with("no solid: ") => Error::Refused(format!("{}: {why}", input.display())),
         e => e,

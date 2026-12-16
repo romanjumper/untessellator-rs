@@ -33,6 +33,7 @@
     <label title="How far a vertex may lie from its surface (mm). Empty: read from the mesh's bends, then widened by the tolerance game, as the command line does"><span>Point</span><input type="number" id="tol" min="0" step="any" placeholder="auto"></label>
     <label title="How far a facet's edge midpoints may lie from its surface (mm). Empty: each chord's own sag, at least the floor read from the bends"><span>Face</span><input type="number" id="face" min="0" step="any" placeholder="auto"></label>
     <span class="unit">mm</span>
+    <select id="flow" title="The pipeline Paint runs. Classic: the tolerance game, plane detection, then the passes. NG (experimental, RFC 0001): no game, no planes first, no passes; the NG walk from each facet not painted yet, the most curved first" aria-label="Pipeline"><option value="0">Classic</option><option value="1">NG</option></select>
     <button id="paint" disabled title="Paint the mesh: find its surfaces"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 3l3 3-9 9-3-3z"/><path d="M9 12c-3 0-5 2-5 5 0 1-1 2-2 2 2 2 7 2 9-1 1-2 0-4-2-6z"/></svg><span>Paint</span></button>
     <button id="cancel" disabled title="Stop the painting"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg><span>Cancel</span></button>
   </div>

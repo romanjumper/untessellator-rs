@@ -24,8 +24,10 @@ use std::collections::{HashMap, HashSet};
 mod explore_classic;
 pub use explore_classic::Classic;
 mod explore_ng;
+mod loop_ng;
 mod proof_ng;
 pub use explore_ng::{ExplorerNg, PHASES as EXPLORER_NG_PHASES};
+pub use loop_ng::surfaces_ng;
 
 /// A painted region: its surface, the facets it holds (sorted), the tolerance (model units) it holds them within, and
 /// whether it is kept as it was taken (a plane the plane detection found: no pass fits it again).
@@ -198,6 +200,23 @@ fn seed_curvature(t: usize, mesh: &Mesh) -> f64 {
     best
 }
 
+/// The facets to seed regions from (none degenerate), in order: the most curved first (seed_curvature), then the largest.
+///
+/// # Errors
+/// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota.
+fn seeds_curved_first(mesh: &Mesh, watch: &Watch) -> Result<Vec<usize>, Error> {
+    let t0 = watch.step_clock();
+    let mut order: Vec<usize> = watch.indices(mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
+    let bent: Vec<f64> = watch.indices(mesh.count).map(|t| seed_curvature(t, mesh)).collect();
+    let mut charged = watch.charge("the seeds' curvature");
+    // past the quota the watch has stopped: its check says why
+    charged.set(bent.len() * std::mem::size_of::<f64>());
+    watch.check()?;
+    order.sort_by(|&a, &b| bent[b].total_cmp(&bent[a]).then(mesh.areas[b].total_cmp(&mesh.areas[a])).then(a.cmp(&b)));
+    watch.worked("the seeds ordered, the most curved facet first", order.len(), t0);
+    Ok(order)
+}
+
 /// [`surfaces`] with at most `work_per_facet` x the mesh's facets fitted in all (each fit counts its facets); past it,
 /// each facet left takes its own plane, no fit tried, so a mesh that no surface holds still ends soon. Returns the
 /// regions and the work done, per facet. Every surface fitted is recorded in `trace`. Read as `settings` says.
@@ -207,21 +226,10 @@ fn seed_curvature(t: usize, mesh: &Mesh) -> f64 {
 pub fn surfaces_within(mesh: &Mesh, watch: &Watch, work_per_facet: f64, settings: &Settings) -> Result<(Vec<Region>, f64), Error> {
     let (passes, face_tol) = (settings.passes, settings.face_tol());
     watch.hold(Holder::Mesh, mesh.bytes())?;
-    let t0 = watch.step_clock();
     let budget = work_per_facet * mesh.count as f64;
-    let mut order: Vec<usize> = watch.indices(mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
-    // the most curved facet first (seed_curvature), then the largest
-    let bent: Vec<f64> = watch.indices(mesh.count).map(|t| seed_curvature(t, mesh)).collect();
-    let mut charged = watch.charge("the seeds' curvature");
-    // past the quota the watch has stopped: its check says why
-    charged.set(bent.len() * std::mem::size_of::<f64>());
-    watch.check()?;
-    order.sort_by(|&a, &b| bent[b].total_cmp(&bent[a]).then(mesh.areas[b].total_cmp(&mesh.areas[a])).then(a.cmp(&b)));
+    let order = seeds_curved_first(mesh, watch)?;
     let mut taken = Taken { mesh, held: vec![false; mesh.count], regions: Vec::new(), seeds: Vec::new(), regions_held: 0, work: 0, plane_tol: None };
-    watch.worked("the seeds ordered, the most curved facet first", order.len(), t0);
     // 4.1 The planes among the facets (PD)
-    drop(bent);
-    drop(charged);
     take_planes(&mut taken, settings, watch)?;
     watch.check()?;
     // 4.2 The game: the planes fill first; then each facet no region has seeds a region by exploring (pass 1); then

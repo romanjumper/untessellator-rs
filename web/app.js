@@ -304,12 +304,12 @@ function newWorker() {
   return new Worker(URL.createObjectURL(new Blob([ONE.worker], { type: 'text/javascript' })));
 }
 // the painting on the page's own thread, when no worker can start (the page is still while it runs)
-async function paintHere(module, bytes, tol, face) {
+async function paintHere(module, bytes, tol, face, flow) {
   if (!self.untessellatorPaint) {
     if (!ONE) throw new Error('no worker could start');
     (0, eval)(ONE.worker);
   }
-  return self.untessellatorPaint(module, bytes, tol, face, told);
+  return self.untessellatorPaint(module, bytes, tol, face, flow, told);
 }
 // ── what the painting is doing, as the module tells it (env.tell) ───────────
 const live = { name: '', running: [], started: 0, file: '' };
@@ -368,7 +368,7 @@ $('paint').addEventListener('click', async () => {
   // debug mode (the experimental bar shown): the debugger paints instead
   if ($('labDebug').checked && !$('lab').hidden && !ONE) { debug(); return; }
   const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
-  const tol = num('tol'), face = num('face');
+  const tol = num('tol'), face = num('face'), flow = Number($('flow').value);
   stopWorker();
   $('paint').disabled = true;
   status(`Painting ${S.file.name}…`, 'busy');
@@ -381,7 +381,7 @@ $('paint').addEventListener('click', async () => {
     $('paint').disabled = true;
     status(`Painting ${S.file.name} on the page's thread (no worker could start; the page is still until it ends)…`, 'busy');
     await new Promise((r) => setTimeout(r, 50));
-    try { await finish(await paintHere(module, S.bytes.slice(), tol, face)); } catch (err) { liveEnd(true); status(`Painting failed: ${err.message ?? err}`, 'error'); }
+    try { await finish(await paintHere(module, S.bytes.slice(), tol, face, flow)); } catch (err) { liveEnd(true); status(`Painting failed: ${err.message ?? err}`, 'error'); }
     $('paint').disabled = false;
   };
   let worker;
@@ -402,7 +402,7 @@ $('paint').addEventListener('click', async () => {
   // a worker that fails before it answers (refused on a page opened from disk): the page's own thread instead
   worker.onerror = (e) => { if (S.worker !== worker) return; if (!answered) { e.preventDefault?.(); onThread(); return; } clearInterval(tick); stopWorker(); liveEnd(true); status(`Painting failed: ${e.message}`, 'error'); };
   // a copy: the bytes stay here for the next painting
-  worker.postMessage({ bytes: S.bytes.slice(), tol, face, module });
+  worker.postMessage({ bytes: S.bytes.slice(), tol, face, flow, module });
 });
 
 // ── the painting shown ──────────────────────────────────────────────────────

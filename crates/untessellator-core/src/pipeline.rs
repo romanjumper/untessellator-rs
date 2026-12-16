@@ -11,6 +11,9 @@
 //! 5. The painting: each facet given to one group (painting::painted).
 //! 6. The measurement: each group's deviation from its surface (measurements::measure).
 //!
+//! The NG flow ([`Flow::Ng`]) keeps the steps and their numbers but plays no tolerance game (2) and reads its regions (4)
+//! by the NG loop alone (painting::surfaces_ng): no planes found first, no passes.
+//!
 //! [`Progress::Step`]: super::watch::Progress::Step
 
 use super::bends::{self, Bends};
@@ -19,6 +22,17 @@ use super::mesh::Mesh;
 use super::painting::{self, Region, Settings};
 use super::painting::{Painted, type_counts};
 use super::watch::{Error, Watch};
+
+/// Which flow reads the regions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Flow {
+    /// The tolerance game, plane detection, then the game's passes (painting::surfaces_set).
+    #[default]
+    Classic,
+    /// The NG walk from each facet no region has, the most curved first (painting::surfaces_ng). Experimental. Of the
+    /// settings only the face tolerance counts.
+    Ng,
+}
 
 /// What the caller asks of the flow.
 #[derive(Clone, Copy, Debug, Default)]
@@ -29,6 +43,8 @@ pub struct Options {
     pub settings: Settings,
     /// A solid is asked for: the mesh must be one (step 3).
     pub solid: bool,
+    /// The flow that reads the regions.
+    pub flow: Flow,
 }
 
 /// What the flow made.
@@ -94,8 +110,10 @@ pub fn untessellate(mut mesh: Mesh, options: &Options, watch: &Watch) -> Result<
     // 2. The tolerance game: both tolerances widened while that lets trial regions hold more (none when the point
     //    tolerance was given)
     let step = watch.begin("2", "tolerance game");
-    let widened = if options.tol.is_none() { Some(painting::calibrate(&mut mesh, true, &mut settings, watch)?) } else { None };
+    let widened =
+        if options.tol.is_none() && options.flow == Flow::Classic { Some(painting::calibrate(&mut mesh, true, &mut settings, watch)?) } else { None };
     step.done(|| match widened {
+        None if options.flow == Flow::Ng => format!("not played (the NG flow): {}", tolerances(&mesh, &settings)),
         None => format!("not played (the point tolerance given): {}", tolerances(&mesh, &settings)),
         Some(n) => format!("widened {n} times: {}", tolerances(&mesh, &settings)),
     });
@@ -114,7 +132,10 @@ pub fn untessellate(mut mesh: Mesh, options: &Options, watch: &Watch) -> Result<
 
     // 4. The regions: each a surface and the facets it holds (the painter's stages, 4.1 .., in painting.rs)
     let step = watch.begin("4", "regions");
-    let regions = painting::surfaces_set(&mesh, watch, &settings)?;
+    let regions = match options.flow {
+        Flow::Classic => painting::surfaces_set(&mesh, watch, &settings)?,
+        Flow::Ng => painting::surfaces_ng(&mesh, settings.face_tol(), watch)?,
+    };
     step.done(|| format!("{} regions", regions.len()));
 
     // 5. The painting: each facet given to one group, the regions' surfaces as they hold them
@@ -193,6 +214,25 @@ mod tests {
         // the painter's stages inside step 4, numbered on
         assert!(steps.iter().any(|(n, _)| n.starts_with("4.")));
         assert!(steps.iter().all(|(_, s)| s.is_some_and(|s| s >= 1.0)));
+    }
+
+    #[test]
+    fn the_ng_flow_paints_by_the_same_steps_with_no_game_and_no_planes_first() {
+        let said = Mutex::new(Vec::new());
+        let progress = |p: super::super::watch::Progress<'_>| {
+            if let super::super::watch::Progress::Step(s) = p {
+                said.lock().unwrap().push((s.number.to_string(), s.said.to_string()));
+            }
+        };
+        let never = || false;
+        let watch = Watch::new(&never, &progress);
+        let done = untessellate(cube(), &Options { flow: Flow::Ng, ..Options::default() }, &watch).unwrap();
+        assert_eq!(type_counts(&done.painted.groups), [6, 0, 0, 0, 0, 0]);
+        assert_eq!(done.painted.unpainted, 0);
+        let said = said.into_inner().unwrap();
+        let top: Vec<&str> = said.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(top, ["1", "2", "3", "4.1", "4.2", "4", "5", "6"]);
+        assert!(said[1].1.starts_with("not played (the NG flow)"), "{}", said[1].1);
     }
 
     #[test]

@@ -49,7 +49,7 @@ This writes two files to `out/` (the web page, `web/`, shows a part painted):
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`) and memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle). |
 
 Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`,
-`-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
+`--ng`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
 first Ctrl-C stops the painting, a second ends the program).
 
 `--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
@@ -67,6 +67,9 @@ facets it was read on, up to 2.5 times this one, and its group is judged against
 see [Solid output](#solid-output). It checks the mesh first (`brep::check`) and refuses one that is no solid before
 painting it, writing nothing.
 
+`--ng` paints by the NG pipeline instead (experimental; on the web page, the list beside Paint): see
+[The NG pipeline](#the-ng-pipeline). `--passes`, `--tol-rounds` and `--no-planes` are refused with it.
+
 ## The painting
 
 The painter, in `crates/untessellator-core/src/`:
@@ -75,8 +78,8 @@ The painter, in `crates/untessellator-core/src/`:
 2. **The seeding** (`painting.rs`). From the largest facet down, each facet no region holds yet seeds a patch round
    it, explored along the curve its facets show. Exploring is behind a trait (`painting::Explorer`), picked by
    `Settings::explorer`, so a walk can be swapped or called alone; the classic walk is `painting/explore_classic.rs`
-   (`painting::Classic`); `painting::ExplorerNg` (`painting/explore_ng.rs`, RFC 0001) is in the
-   works and not in the flow. Each kind is fitted to it and grown as it doubles, and the simplest kind that still holds all of it at the last size any did becomes
+   (`painting::Classic`); `painting::ExplorerNg` (`painting/explore_ng.rs`, RFC 0001) is the
+   NG pipeline's, below. Each kind is fitted to it and grown as it doubles, and the simplest kind that still holds all of it at the last size any did becomes
    a region, its tolerance a little past the farthest corner of that patch, up to 2.5 times the mesh's.
 3. **The passes.** The regions fill until none can go on; then each region overfills, its neighbours no larger than it
    are merged whole where one fit holds both (the simplest kind that does, unless a more complex one is 1.2 times
@@ -85,6 +88,14 @@ The painter, in `crates/untessellator-core/src/`:
 
 `painting::painted` then makes each region's connected pieces groups (`Group`, `Painted`); nothing is
 joined or smoothed after the regions.
+
+### The NG pipeline
+
+`pipeline::Flow::Ng`, experimental: the same steps, but no tolerance game, and the regions read by one loop
+(`painting::surfaces_ng`, `painting/loop_ng.rs`). The facets are taken in the classic seeding order, the most curved
+first; from each no region has yet the NG walk explores, and what it wins is a region as it stands. No plane
+detection, no passes: nothing is merged, claimed or fitted again after a walk, and no border is settled. The solid and the
+measurement are the classic flow's.
 
 No freeform surface is fitted. Progress,
 stopping and the memory quota go through the watch.
