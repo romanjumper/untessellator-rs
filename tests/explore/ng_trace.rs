@@ -156,20 +156,24 @@ fn made_in(c: Change) -> &'static [usize] {
 }
 
 #[test]
-fn a_turn_has_its_births_then_follows_then_looks_for_a_clear_winner() {
+fn a_round_has_every_births_then_follows_each_then_looks_for_a_clear_winner() {
     for (name, events) in traces() {
-        // the phases begun since the last checkpoint, and the one open
-        let (mut seen, mut open, mut turns): (Vec<usize>, Option<usize>, usize) = (Vec::new(), None, 0);
-        // any births, followed once, compared (twice at a round's end)
+        // the phases begun since the round's first checkpoint (one for each kind), and the one open
+        let (mut seen, mut open, mut kinds): (Vec<usize>, Option<usize>, usize) = (Vec::new(), None, 0);
+        // any births, each kind followed once, compared once (the last round of all: not)
         let whole = |seen: &[usize]| {
-            seen.iter().position(|&k| k == 1).is_some_and(|f| seen[..f].iter().all(|&k| k == 0) && matches!(seen[f + 1..], [2] | [2, 2]))
+            let births = seen.iter().take_while(|&&k| k == 0).count();
+            matches!(seen[births..], [1, 1, 1, 1, 1] | [1, 1, 1, 1, 1, 2])
         };
         for e in &events {
             match *e {
                 Event::ExploreCheckpoint { .. } => {
-                    assert!(turns == 0 || whole(&seen), "{name}: turn {turns}'s phases {seen:?}");
                     assert_eq!(open, None, "{name}: a checkpoint inside a phase");
-                    (seen, turns) = (Vec::new(), turns + 1);
+                    if kinds % 5 == 0 {
+                        assert!(kinds == 0 || whole(&seen), "{name}: a round's phases {seen:?}");
+                        seen.clear();
+                    }
+                    kinds += 1;
                 }
                 Event::Phase { name: p, begun } => {
                     let k = EXPLORER_NG_PHASES.iter().position(|&q| q == p).unwrap_or_else(|| panic!("{name}: phase {p}"));
@@ -192,48 +196,46 @@ fn a_turn_has_its_births_then_follows_then_looks_for_a_clear_winner() {
                 _ => {}
             }
         }
-        assert!(turns > 0 && whole(&seen), "{name}: the last of {turns} turns' phases {seen:?}");
+        assert!(kinds > 0 && kinds % 5 == 0 && whole(&seen), "{name}: the last round's phases {seen:?}");
     }
 }
 
-/// Each walk's kinds have their turns the cheapest first, and one that ends before the last kind's has a clear winner: proven
-/// and sure, the first 48 facets scouted all in its bin.
+/// Scouting is done before any surface is tried, every kind is tried before any hypothesis grows, and the walk ends only
+/// after a whole round, whatever the first of them holds: no kind wins for the others not having been tried.
 #[test]
-fn the_costlier_kinds_are_tried_only_without_a_clear_winner() {
-    let (mut early, mut wider) = (0, 0);
+fn every_kind_is_tried_and_grown_before_one_wins() {
+    let (mut wider, mut planes) = (0, 0);
     for (name, m, seeds) in cases() {
         for seed in seeds {
-            let (mut turns, mut scouted, mut ranks) = (0, vec![seed], Vec::new());
-            let (mut now, mut proven, mut won) = (HashMap::new(), HashSet::new(), None);
+            let (mut turns, mut followed, mut tried, mut winner) = (0, 0, HashSet::new(), None);
             for e in recording(&m, seed) {
                 match e {
-                    Event::ExploreCheckpoint { .. } => turns += 1,
-                    Event::ExploreJoined { facet, .. } => scouted.push(facet),
-                    Event::ExploreBin { id, uncertainty, facets, .. } => _ = now.insert(id, (uncertainty, facets)),
-                    Event::ExploreHypothesis { id, change, kind, .. } => match change {
-                        Change::Born if turns <= 5 => {
-                            let rank = [Kind::Plane, Kind::Sphere, Kind::Cylinder, Kind::Cone, Kind::Torus].iter().position(|&k| k == kind);
-                            assert_eq!(rank, Some(turns - 1), "{name}, from {seed}: a {kind:?} born in turn {turns}");
-                            ranks.push(rank);
-                        }
-                        Change::Proven => _ = proven.insert(id),
+                    Event::ExploreCheckpoint { .. } => {
+                        assert_eq!(followed % 5, 0, "{name}, from {seed}: births of a round before the last one's following is done");
+                        turns += 1;
+                    }
+                    Event::ExploreJoined { .. } => assert_eq!(turns, 0, "{name}, from {seed}: a facet scouted after a surface was tried"),
+                    Event::ExploreFit { kind, .. } if turns <= 5 && followed == 0 => _ = tried.insert(kind),
+                    Event::Phase { name: "exploring: following", begun: true, .. } => {
+                        assert_eq!(turns % 5, 0, "{name}, from {seed}: one grown with kinds not tried yet");
+                        followed += 1;
+                    }
+                    Event::ExploreHypothesis { change, kind, .. } => match change {
                         Change::Forked => wider += usize::from(turns > 5),
-                        Change::Won => won = Some(id),
+                        Change::Won => winner = Some(kind),
                         _ => {}
                     },
                     _ => {}
                 }
             }
-            if turns % 5 != 0 {
-                early += 1;
-                let won = won.unwrap_or_else(|| panic!("{name}, from {seed}: ended in turn {turns} with no winner"));
-                let (u, bin) = &now[&won];
-                assert!(*u <= 0.5 && bin.len() >= 48, "{name}, from {seed}: ended in turn {turns}, U {u} on {}", bin.len());
-                assert!(scouted.iter().take(48).all(|f| bin.contains(f)), "{name}, from {seed}: a facet scouted first not held");
+            assert_eq!((turns % 5, followed), (0, turns), "{name}, from {seed}: ended within a round");
+            if winner == Some(Kind::Plane) && m.count >= 96 {
+                planes += 1;
+                assert!(tried.len() > 1, "{name}, from {seed}: a plane won, only {tried:?} tried");
             }
         }
     }
-    assert!(early > 0 && wider > 0, "{early} walks with a clear winner early, {wider} forks in a wider round");
+    assert!(planes > 0 && wider > 0, "{planes} planes won, {wider} forks in a wider round");
 }
 
 #[test]
@@ -356,16 +358,6 @@ fn each_bin_is_one_piece_holding_the_seed_apart_from_scouting() {
         }
     }
     assert!(past > 0 && shared > 0, "no bin past the facets scouted ({past}), or none sharing facets ({shared})");
-}
-
-/// Scouting goes on past a hypothesis born while another kind is still to be decided.
-#[test]
-fn scouting_goes_on_past_the_first_birth() {
-    let goes_on = |events: &[Event]| {
-        let born = events.iter().position(|e| matches!(e, Event::ExploreHypothesis { change: Change::Born, .. }));
-        born.is_some_and(|k| events[k..].iter().any(|e| matches!(e, Event::ExploreJoined { .. })))
-    };
-    assert!(traces().iter().any(|(_, e)| goes_on(e)), "no walk scouted past its first birth");
 }
 
 /// The changes the cases above make, so the order tests see them.

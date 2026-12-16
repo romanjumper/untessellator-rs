@@ -135,13 +135,13 @@ export async function start(ctx) {
     const kinds = Array.from({ length: e.sub }, (_, k) => ({ kind: K[k], at: q(7 + 4 * k), misfits: q(8 + 4 * k), pending: !!q(9 + 4 * k), by: Number.isNaN(q(10 + 4 * k)) ? null : q(10 + 4 * k) }));
     return { size: e.a, waiting: e.b, most: q(0), tries: q(1), reach: q(2), last, kinds };
   }
-  // why the scouting goes on or not
+  // whether the scouting goes on (it is all done before any surface is tried), then the kinds unsettled
+  const scoutingOn = (s) => s.size < s.most && s.waiting > 0;
   function scoutingWords(s) {
+    if (scoutingOn(s)) return 'goes on, no surface tried yet';
     const left = s.kinds.filter((k) => k.pending).length;
-    if (!left) return 'done: every kind settled';
-    if (s.size >= s.most) return `stopped at the most it takes, ${left} kind${left > 1 ? 's' : ''} unsettled`;
-    if (!s.waiting && !s.barriers) return `stopped: no open neighbour left, ${left} kind${left > 1 ? 's' : ''} unsettled`;
-    return `goes on: ${left} kind${left > 1 ? 's' : ''} still to be settled`;
+    const end = s.size >= s.most ? 'done' : 'done: no open neighbour left';
+    return left ? `${end}, ${left} kind${left > 1 ? 's' : ''} unsettled` : `${end}, every kind settled`;
   }
   const cloudOf = (r) => { if (!st.clouds.has(r)) st.clouds.set(r, new Set()); return st.clouds.get(r); };
   function apply(e) {
@@ -1306,7 +1306,7 @@ export async function start(ctx) {
     function scoutRow() {
       const s = st.scout?.now;
       if (!s) return '';
-      const on = s.size < s.most && (s.waiting || s.barriers) && s.kinds.some((k) => k.pending);
+      const on = scoutingOn(s);
       return `<div class="sp-row${picked === SCOUT ? ' on' : ''}" data-id="${SCOUT}" title="The region scouted (no surface to follow): click to see it alone">${swatchOf(COL.explore)}<span>scouting</span><span class="sp-state">${on ? 'live' : 'done'}</span><span></span><span>${s.size}</span><span>–</span><span>–</span><span>–</span><span>–</span><span>–</span><span></span></div>`;
     }
     function scoutStats(c) {

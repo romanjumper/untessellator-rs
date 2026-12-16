@@ -7,16 +7,15 @@ thing, in talk, comments and code. The classic walk and the painting keep their 
 
 | Term | Meaning | In the code |
 |---|---|---|
-| scouting | searching without a surface: the open neighbour of the least cost (near the seed, alike the facet beside it) joins next, in passes, until every kind is settled | `scouting`, `Scout` |
+| scouting | searching without a surface: the open neighbour of the least cost (near the seed, alike the facet beside it) joins next, up to 96 of them. It comes first: no surface is tried before it is done | `scouting`, `Scout` |
 | region scouted | the facets scouting took, in join order; no hypothesis's surface has a say in it, and every birth is on facets of it | `Scout::region` |
 | following | searching along a surface: of the open neighbours of a hypothesis's bin it holds, the one costing least joins next | `follow` |
 | cost | what orders following's candidates: how far off the surface a facet lies, in the hold limit, + U × (1 − its likeness to the bin's facet beside it). It orders only; the hold test says whether one joins | `cost` |
 | scouting's cost | what orders scouting, the least first: a facet's distance from the seed × 100^(1 − its likeness to the facet beside it); no facet is shut out by it | `scout_cost`, `UNLIKE_FARTHER` |
-| settled | said of a kind: one of it is likely, or it was a misfit `BIRTH_TRIES` times on the facets scouted. A kind's hypothesis grows once it is settled | `settle`, `pending` |
-| round | every kind's turn, the cheapest to fit first, with no hold limit past the round's cap: 10 × the tolerance, then ten times wider each round | `rounds`, `ROUND_WIDER` |
-| turn | a kind settled, then its hypothesis followed | `turn` |
-| clear winner | the best so far, proven and likely, holding the first 48 facets scouted, that no surface still to come is likely to beat: the walk ends | `clear`, `CLEAR_FACETS` |
-| pass | a stretch of scouting, up to 12, 24, 48, then 96 facets, the births tried at its end | `PASSES` |
+| settled | said of a kind: one of it is likely, or it was a misfit `BIRTH_TRIES` times on the facets scouted. No hypothesis grows before every kind is settled | `settle`, `pending` |
+| round | every kind settled, then every kind's hypothesis followed, the cheapest to fit first, with no hold limit past the round's cap: 10 × the tolerance, then ten times wider each round | `rounds`, `ROUND_WIDER` |
+| clear winner | the best once every kind had its turn in a round, proven and likely, holding the first 48 facets scouted, that no surface of a wider round is likely to beat: the walk ends | `clear`, `CLEAR_FACETS` |
+| pass | the first 12, 24, 48, then 96 facets scouted, a kind's births tried on each in turn until it is settled | `PASSES` |
 
 Scouting and each hypothesis's following go on apart: neither sees what the other took.
 

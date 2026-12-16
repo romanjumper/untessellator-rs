@@ -11,7 +11,7 @@ use super::super::steps::{Change, Held, Missed, Scouted, Sought};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::*;
 
-/// The scouting's passes: the facets scouted by the end of each, the births tried then. Each twice the last: a kind with
+/// The passes of the facets scouted: how many of the first of them births are tried on, pass by pass. Each twice the last: a kind with
 /// more to fix (a torus) is told on more facets, and the few a small face has are tried first.
 const PASSES: [usize; 4] = [12, 24, 48, 96];
 /// The most facets scouted: past them a kind not born yet is none of the seed's face.
@@ -29,8 +29,8 @@ const FIT_ON_FACETS: usize = SCOUT_MOST;
 /// A hypothesis is fitted again each time its bin has grown this many times: a surface its few facets barely fix would
 /// take in the faces beside its own before its next fit.
 const REFIT_GROWTH: f64 = 2.0;
-/// The kinds in the order the walk tries them, the cheapest to fit first (a torus's fit costs some forty times a plane's):
-/// once one is the clear winner the costlier ones are not tried.
+/// The kinds in the order the walk tries and grows them, the cheapest to fit first (a torus's fit costs some forty times a
+/// plane's). Each has its turn whatever the others hold: the order decides no winner.
 const CHEAPEST: [Kind; KINDS.len()] = [Kind::Plane, Kind::Sphere, Kind::Cylinder, Kind::Cone, Kind::Torus];
 /// The widest a hold limit may be in the first round, x the kind's tolerance, and how many times wider in each round after.
 const ROUND_WIDER: f64 = 10.0;
@@ -48,8 +48,8 @@ const MEASURE_GROWTH: f64 = 1.125;
 /// it an unsure hypothesis takes in the faces beside its own. No fit deviates more either: one is taken only with every
 /// facet within the limit. SHORT_REACH x the kind's tolerance, where that is more, is the limit then.
 const LIMIT_DIAG: f64 = 30.0;
-/// The phases of a kind's turn, in their order, each recorded as it begins and ends (Event::Phase); its births one for each
-/// pass of scouting it needs.
+/// The phases of a round, in their order, each recorded as it begins and ends (Event::Phase): the births one for each pass
+/// each kind needs, the following one for each kind.
 pub const PHASES: [&str; 3] = ["exploring: births", "exploring: following", "exploring: the clear winner"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,19 +123,20 @@ impl Hypothesis {
 /// the open neighbour nearest the seed first, its centre's distance from the seed's the longer the less alike it is the
 /// facet beside it (scout_cost); across no edge bending past BEND_MAX, onto facets no region has; SCOUT_MOST at most.
 ///
-/// The kinds have their turns in rounds, the cheapest to fit first (CHEAPEST). In its turn a kind is settled: tried on the
-/// facets scouted, more of them at each of its PASSES, until one of it is likely or it was a misfit BIRTH_TRIES times (on
-/// fewer than show enough of it, it only waits). The hypothesis born, on the most facets from the seed on that its
-/// surface holds, then grows a region of its own, its bin: by following alone, whatever scouting and the other
-/// hypotheses took. A facet joins within its hold limit (its fit's deviation x hold_times, by how likely it is as
-/// its bin grows); each time its bin doubles (REFIT_GROWTH) it is fitted again. With nothing left beside it within the
-/// limit it is finished, and a fork of it goes on with a wider one (FORK_WIDER). Both stay open, to be compared. A bin is
-/// one piece, the seed in it.
+/// Scouting comes first, all of it, before any surface is tried. Then rounds: in each every kind is settled, the cheapest to
+/// fit first (CHEAPEST), and only then is any grown. A kind is settled by trying it on the facets scouted, more of them at
+/// each of PASSES, until one of it is likely or it was a misfit BIRTH_TRIES times (on fewer than show enough of it, it only
+/// waits). The hypothesis born, on the most facets from the seed on that its surface holds, then grows a region of its
+/// own, its bin: by following alone, whatever scouting and the other hypotheses took. A facet joins within its hold
+/// limit (its fit's deviation x hold_times, by how likely it is as its bin grows); each time its bin doubles
+/// (REFIT_GROWTH) it is fitted again. With nothing left beside it within the limit it is finished, and a fork of it goes
+/// on with a wider one (FORK_WIDER). Both stay open, to be compared. A bin is one piece, the seed in it.
 ///
 /// No limit is wider than the round's: ROUND_WIDER x the tolerance, then as many times wider in each round, up to
-/// LIMIT_DIAG. After each turn the best so far may be the clear winner (Walk::clear), and the walk ends: the costlier kinds and
-/// the wider rounds only for a seed no simple surface near its facets explains. In a wider round each hypothesis goes on
-/// from where it was, and the kinds with none are tried again, held to the wider limit.
+/// LIMIT_DIAG. Once every kind had its turn in a round the best may be the clear winner (Walk::clear), and the walk ends: the
+/// wider rounds are only for a seed no surface near its facets explains. Never sooner: a kind not tried, or not grown, may
+/// hold the same facets as near, or more. In a wider round each hypothesis goes on from where it was, and the kinds with
+/// none are tried again, held to the wider limit.
 ///
 /// The winner: of the likely ones (Certainty, by a rule of each kind's own), else of those possible, forks and forked alike,
 /// the least far off its facets for each it holds
@@ -591,14 +592,13 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// Kind `k` (KINDS' index) settled: tried (birth) on the facets scouted by each pass, the fewest first, scouting as far as
-    /// that asks, until one of it is likely, or it is a misfit BIRTH_TRIES times, or no facet is left to scout.
+    /// Kind `k` (KINDS' index) settled: tried (birth) on the first facets scouted, more of them at each pass, until one of it is
+    /// likely, or it is a misfit BIRTH_TRIES times, or it was tried on all of them.
     fn settle(&mut self, k: usize) {
         for pass in PASSES {
             if !self.pending(k) {
                 return;
             }
-            self.scouting(pass);
             let size = self.scout.region.len().min(pass);
             if self.watch.stopped() || self.trials[k].at >= size {
                 return;
@@ -890,11 +890,10 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         cands
     }
 
-    /// Whether the best hypothesis so far is the clear winner, no other lying nearer its facets than `least` (model units):
-    /// proven and likely, every one of the first CLEAR_FACETS facets scouted in its bin, and one so near needing
-    /// more than as many to beat it (Candidate::per_facet).
+    /// Whether the best hypothesis, every kind having had its turn, is the clear winner, those of the next round lying at
+    /// least `least` off their facets (model units): proven and likely, every one of the first CLEAR_FACETS facets scouted
+    /// in its bin, and one so far off needing more than as many times the facets to beat it (Candidate::per_facet).
     fn clear(&mut self, least: f64) -> bool {
-        self.scouting(CLEAR_FACETS);
         phase(self.watch, PHASES[2], true);
         let cands = self.candidates();
         let ranked: Vec<Candidate> = cands.iter().map(|c| c.1).collect();
@@ -906,9 +905,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         clear
     }
 
-    /// `kind`'s turn in a round: settled on the facets scouted, then followed. `again`: a round after the first, where a
-    /// kind with none open is tried afresh.
-    fn turn(&mut self, kind: Kind, again: bool) {
+    /// `kind` settled in a round, on the facets scouted. `again`: a round after the first, where a kind with none open is
+    /// tried afresh.
+    fn births(&mut self, kind: Kind, again: bool) {
         self.watch.record_coarse(|| {
             let held = |u: &usize| self.hyps.iter().any(|h| h.open() && h.inside.contains(u));
             let orphans = self.scout.region.iter().filter(|u| !held(u)).count();
@@ -925,34 +924,37 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             self.trials[k] = Trial::default();
         }
         self.settle(k);
-        if self.watch.stopped() {
-            return;
-        }
-        phase(self.watch, PHASES[1], true);
-        self.follow(kind);
-        phase(self.watch, PHASES[1], false);
     }
 
-    /// The rounds: in each every kind has its turn, the cheapest first, with no hold limit past the round's (ROUND_WIDER x the
-    /// tolerance in the first, as many times wider in each after, up to the widest); until there is a clear winner. A
-    /// kind still to come may lie as near as the round before allowed (the tolerance in the first), but those of the
-    /// next round farther off than this one's.
+    /// The memory the hypotheses and scouting hold, in bytes: a facet in a list, in a set, and the frontiers' steps.
+    fn held_bytes(&self) -> usize {
+        let held = self.scout.region.len() + self.hyps.iter().map(|h| h.bin.len() + h.failed.len()).sum::<usize>();
+        held * 3 * std::mem::size_of::<usize>() + self.scout.frontier.len() * 4 * std::mem::size_of::<usize>()
+    }
+
+    /// The rounds: in each every kind is settled, then every one followed, the cheapest first, with no hold limit past the
+    /// round's (ROUND_WIDER x the tolerance in the first, as many times wider in each after, up to the widest); until there
+    /// is a clear winner, those of the next round lying farther off than this one's limit.
     fn rounds(&mut self) {
         let tol = self.mesh.exact();
         let mut charge = self.watch.charge("exploring's hypotheses");
-        let (mut least, mut again) = (tol, false);
+        let mut again = false;
         while !self.watch.ticks(1) {
             for kind in CHEAPEST {
-                self.turn(kind, again);
-                // a facet in a list, in a set, and the frontiers' steps
-                let held = self.scout.region.len() + self.hyps.iter().map(|h| h.bin.len() + h.failed.len()).sum::<usize>();
-                let steps = self.scout.frontier.len();
-                let over = charge.set(held * 3 * std::mem::size_of::<usize>() + steps * 4 * std::mem::size_of::<usize>());
-                if over || self.watch.stopped() || self.clear(least) {
+                self.births(kind, again);
+                if charge.set(self.held_bytes()) || self.watch.stopped() {
                     return;
                 }
             }
-            least = self.round_cap * tol;
+            for kind in CHEAPEST {
+                phase(self.watch, PHASES[1], true);
+                self.follow(kind);
+                phase(self.watch, PHASES[1], false);
+                if charge.set(self.held_bytes()) || self.watch.stopped() {
+                    return;
+                }
+            }
+            let least = self.round_cap * tol;
             if !(least < self.widest()) || self.clear(least) {
                 return;
             }
@@ -966,6 +968,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.watch.record_coarse(|| Event::ExploreBegun { seed: t });
         self.scouted(t);
         self.record_scout(None);
+        self.scouting(SCOUT_MOST);
         self.rounds();
         let (surface, facets) = if self.watch.stopped() { (self.own_plane(), vec![t]) } else { self.winner() };
         let grown = self.scout.region.len();

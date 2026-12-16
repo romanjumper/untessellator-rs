@@ -291,12 +291,12 @@ walk ended once no bin gained: some kinds never had facets enough to be told. So
 
 ```text
 explore(seed):
-    scout = [seed]; hyps = []
+    scout up to 96 facets from the seed; hyps = []                         # first, before any surface is tried
     for cap in 10, 100, ... x the tolerance, up to LIMIT_DIAG:              # the rounds
         for kind in plane, sphere, cylinder, cone, torus:                   # the cheapest to fit first
-            settle kind: births on the facets scouted by each of PASSES (12, 24, 48, 96), scouting as far as that asks
+            settle kind: births on the first 12, 24, 48, 96 (PASSES) of the facets scouted
+        for kind in the same order:
             follow its hypothesis, and fork it with a wider limit, up to cap
-            if there is a clear winner: return winner()
         if there is a clear winner against surfaces farther off than cap: break
     return winner()
 ```
@@ -308,7 +308,7 @@ explore(seed):
   place to a surer birth on more.
 - **A birth is fitted on every facet scouted it is tried on** (`FIT_ON_FACETS` is the last pass's size), not on a cloud of
   32 of them: the last pass would show the fitter fewer facets than the one before.
-- **A kind settles before it grows** (2026-12-15: every kind before any). Growing at each pass of scouting left a kind born
+- **Every kind settles before any grows.** Growing at each pass of scouting left a kind born
   on too few facets, or ruled out on them.
 - **Births**: a kind is tried on all the facets scouted, then on fewer from the seed on (`BIRTH_SHRINK`), since those past
   an edge let no surface hold them all. At least `CURVED_SEED` facets, for a plane too: every two facets of a curve's
@@ -352,8 +352,7 @@ explore(seed):
 
 - **Rounds** (2026-12-16). Fitting was 93% of the NG pipeline's CPU, a torus or a cone four fifths of that, and two thirds
   of it on fits refused. So the kinds have their turns the cheapest first (a fit took 0.13 ms for a plane or a sphere,
-  0.9 a cylinder, 3.4 a cone, 4.8 a torus), with no hold limit past the round's, and the walk ends at a clear winner.
-  Those tried later and as near lose a tie to the simpler kind anyway. The next round widens the cap (`ROUND_WIDER`, 10):
+  0.9 a cylinder, 3.4 a cone, 4.8 a torus), with no hold limit past the round's, and the walk ends at the first round with a clear winner. The next round widens the cap (`ROUND_WIDER`, 10):
   the hypotheses go on from their bins, and the kinds with none are tried again, their births held to their fits' own
   hold limits. Before, a birth was held to 2.5 x the tolerance whatever came after, so a rough face had none.
 - **A clear winner** is proven and likely, holds each of the first `CLEAR_FACETS` (48) facets scouted, and by *off per
@@ -370,6 +369,18 @@ explore(seed):
 
   (All with the solver stopping at a gain under 1e-4 of its cost, `LEAST_GAIN`; at 1e-14, as before, the first takes
   179 s, with 30 parts.)
+- **Every kind has its turn before one is clear** (2026-12-16). The table above is of a walk that ended at a clear winner
+  after any kind's turn, on a guess of what the kinds not tried might hold. The guess was wrong in both ways: a sphere
+  tried before the cylinder took patches a cylinder held as near (8 of 12 such ends), and a cylinder, on a wide limit,
+  facets a torus or a cone held nearer (21). Measured, with the levels of RFC 0003, 3.5:
+
+  | a clear winner may end the walk | CPU | parts ≥ 99.5% | mean | turns | groups | misreads | tori |
+  |---|---|---|---|---|---|---|---|
+  | after any kind's turn, the others not tried | 66 s | 32 | 99.0% | 1211 | 6512 | 8 | 737 |
+  | every kind tried, after any is grown | 79 s | 31 | 99.0% | 1450 | 6807 | 142 | 746 |
+  | every kind tried and grown (as it is) | 89 s | 32 | 99.4% | 1175 | 6505 | 8 | 737 |
+
+  Trying alone is worse than neither: one just born, not grown, was the clear winner and kept the few facets it had.
 - **The winner** (2026-12-16): of the likely ones, or with none of those possible (a level by each kind's own rule: RFC 0003, 3.5), the least *off per facet*: the farthest corner of the bin off the
   surface, at least the kind's tolerance, ÷ the facets in the bin. So of two, one `k` times farther off wins only with more
   than `k` times the facets. It replaces "the simplest kind, then the largest", domination (4.8) and the choice in a line
