@@ -847,47 +847,25 @@ fn fit_sphere(g: &Gather) -> Option<Fit> {
 
 // ── refinement ───────────────────────────────────────────────────────────────
 
-/// Levenberg-Marquardt on residuals `resid(x, out)` with a forward-difference Jacobian: lm, made for each count of
-/// parameters (1 to MAX_PARAMS) so its loops over them are fixed-length (unrolled, vectorized); None for more.
-/// Its loops over the residuals are counted to `watch` (watch.rs): stopped, it returns None.
-pub(crate) fn levenberg_marquardt(
-    watch: &Watch,
-    x0: &[f64],
-    m: usize,
-    resid: &dyn Fn(&[f64], &mut [f64]),
-    steps: &[f64],
-    max_iter: usize,
-) -> Option<(Vec<f64>, f64)> {
-    let solved = match x0.len() {
-        1 => lm::<1>(watch, x0, m, resid, steps, max_iter),
-        2 => lm::<2>(watch, x0, m, resid, steps, max_iter),
-        3 => lm::<3>(watch, x0, m, resid, steps, max_iter),
-        4 => lm::<4>(watch, x0, m, resid, steps, max_iter),
-        5 => lm::<5>(watch, x0, m, resid, steps, max_iter),
-        6 => lm::<6>(watch, x0, m, resid, steps, max_iter),
-        7 => lm::<7>(watch, x0, m, resid, steps, max_iter),
-        _ => None,
-    };
-    solved.filter(|_| !watch.stopped())
-}
-
 /// A step gaining no more than this share of the cost is the last. Most fits asked for are of a kind their facets are not
 /// of, and creep towards a residual that is refused all the same; on a true surface each step gains far more than this
 /// until the residual is the mesh's rounding.
 const LEAST_GAIN: f64 = 1e-4;
 
-/// levenberg_marquardt for K parameters. Each sum runs over the residuals in order, as it would with K a variable:
-/// the result does not depend on how the loops are compiled.
+/// Levenberg-Marquardt for K parameters on `m` residuals `resid(x, out)`, `slopes(x, rows)` giving each one's derivatives by
+/// them, in one pass over the points where differences would take one for each parameter. Each sum runs over the
+/// residuals in order, as it would with K a variable: the result does not depend on how the loops are compiled. They
+/// are counted to `watch` (watch.rs): stopped, it returns None.
 #[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
 fn lm<const K: usize>(
     watch: &Watch,
-    x0: &[f64],
+    x0: &[f64; K],
     m: usize,
-    resid: &dyn Fn(&[f64], &mut [f64]),
-    steps: &[f64],
+    resid: &impl Fn(&[f64; K], &mut [f64]),
+    slopes: &impl Fn(&[f64; K], &mut [[f64; K]]),
     max_iter: usize,
-) -> Option<(Vec<f64>, f64)> {
-    let (Ok(mut x), Ok(steps)) = (<[f64; K]>::try_from(x0), <[f64; K]>::try_from(steps.get(..K)?)) else { return None };
+) -> Option<([f64; K], f64)> {
+    let mut x = *x0;
     let mut f = vec![0.0; m];
     resid(&x, &mut f);
     // in order, a span at a time (each a plain loop: no check per residual)
@@ -906,31 +884,18 @@ fn lm<const K: usize>(
     }
     // the Jacobian, a row of K derivatives per residual
     let mut jac = vec![[0.0; K]; m];
-    let mut fp = vec![0.0; m];
     let mut fnew = vec![0.0; m];
     let mut lam = 1e-3;
     let mut it = 0;
     while it < max_iter && cost > 0.0 && !watch.stopped() {
         it += 1;
-        for j in 0..K {
-            let mut xp = x;
-            xp[j] += steps[j];
-            resid(&xp, &mut fp);
-            for span in watch.spans(m) {
-                for ((row, &a), &b) in jac[span.clone()].iter_mut().zip(&fp[span.clone()]).zip(&f[span]) {
-                    row[j] = (a - b) / steps[j];
-                }
-            }
-        }
+        slopes(&x, &mut jac);
         let mut a = [[0.0; K]; K];
         let mut g = [0.0; K];
         for span in watch.spans(m) {
             for (row, &fi) in jac[span.clone()].iter().zip(&f[span]) {
                 for p in 0..K {
                     let ja = row[p];
-                    if ja == 0.0 {
-                        continue;
-                    }
                     g[p] += ja * fi;
                     for q in p..K {
                         a[p][q] += ja * row[q];
@@ -950,13 +915,11 @@ fn lm<const K: usize>(
         }
         let mut accepted = 0; // 0 no, 1 yes, 2 converged
         while lam < 1e10 {
-            let mut mm = [[0.0; MAX_PARAMS + 1]; MAX_PARAMS];
+            let mut mm = a;
             for p in 0..K {
-                mm[p][..K].copy_from_slice(&a[p]);
                 mm[p][p] += lam * a[p][p].max(1e-12 * dmax);
-                mm[p][K] = -g[p];
             }
-            if let Some(dx) = solve_small(mm, K) {
+            if let Some(dx) = solve_small(mm, g.map(|v| -v)) {
                 let mut xn = x;
                 for p in 0..K {
                     xn[p] += dx[p];
@@ -979,35 +942,33 @@ fn lm<const K: usize>(
             break;
         }
     }
-    Some((x.to_vec(), cost))
+    (!watch.stopped()).then_some((x, cost))
 }
 
-/// Most parameters a surface has (a torus: 7).
-const MAX_PARAMS: usize = 7;
-
-/// geom::solve_n on the stack: `m` is the k x k system with the right-hand side in column k.
+/// geom::solve_n on the stack, for K unknowns: `m` the matrix, `b` the right-hand side.
+#[inline(always)]
 #[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
-fn solve_small(mut m: [[f64; MAX_PARAMS + 1]; MAX_PARAMS], k: usize) -> Option<[f64; MAX_PARAMS]> {
-    for c in 0..k {
-        let p = (c..k).fold(c, |p, r| if m[r][c].abs() > m[p][c].abs() { r } else { p });
+fn solve_small<const K: usize>(mut m: [[f64; K]; K], mut b: [f64; K]) -> Option<[f64; K]> {
+    for c in 0..K {
+        let p = (c..K).fold(c, |p, r| if m[r][c].abs() > m[p][c].abs() { r } else { p });
         if !(m[p][c].abs() > 1e-300) {
             return None;
         }
         m.swap(c, p);
-        for r in (c + 1)..k {
-            let f = m[r][c] / m[c][c];
-            if f == 0.0 {
-                continue;
+        b.swap(c, p);
+        let (top, under) = (m[c], b[c]);
+        for r in (c + 1)..K {
+            let f = m[r][c] / top[c];
+            for j in 0..K {
+                m[r][j] -= f * top[j];
             }
-            for j in c..=k {
-                m[r][j] -= f * m[c][j];
-            }
+            b[r] -= f * under;
         }
     }
-    let mut x = [0.0; MAX_PARAMS];
-    for i in (0..k).rev() {
-        let mut s = m[i][k];
-        for j in (i + 1)..k {
+    let mut x = [0.0; K];
+    for i in (0..K).rev() {
+        let mut s = b[i];
+        for j in (i + 1)..K {
             s -= m[i][j] * x[j];
         }
         x[i] = s / m[i][i];
@@ -1039,18 +1000,19 @@ fn extent_of(pos: &Pos) -> (V3, f64) {
 /// A residual this small (x the extent) is the surface itself: refinement stops looking.
 const EXACT_REL: f64 = 1e-6;
 
-struct Robust {
-    x: Vec<f64>,
+struct Robust<const K: usize> {
+    x: [f64; K],
     rms: f64,
     d: Vec<f64>,
     d0: Vec<f64>,
 }
 
 /// Iteratively re-weighted (Cauchy) LM: points far off the fit in units of the robust scale count less.
-fn robust_fit(pos: &Pos, sample: &Sample, x0: Vec<f64>, steps: &[f64], dist: &dyn Fn(&[f64], &mut [f64])) -> Option<Robust> {
+fn robust_fit<const K: usize>(pos: &Pos, sample: &Sample, x0: [f64; K], shape: &impl Shape<K>) -> Option<Robust<K>> {
     let n = pos.n();
     let watch = pos.watch;
-    let (wn, ext) = (&sample.wn, sample.ext);
+    let (wn, ext, soa) = (&sample.wn, sample.ext, &sample.soa);
+    let dist = |x: &[f64; K], out: &mut [f64]| each(watch, soa, out, shape.off(x));
     let mut d = vec![0.0; n];
     let floor = 1e-12 * ext;
     let scale_of = |d: &[f64]| mad_of(watch, d).max(floor);
@@ -1068,7 +1030,7 @@ fn robust_fit(pos: &Pos, sample: &Sample, x0: Vec<f64>, steps: &[f64], dist: &dy
         if watch.stopped() {
             return None;
         }
-        let resid = |xx: &[f64], o: &mut [f64]| {
+        let resid = |xx: &[f64; K], o: &mut [f64]| {
             dist(xx, o);
             for span in watch.spans(n) {
                 for (v, &w) in o[span.clone()].iter_mut().zip(&sw[span]) {
@@ -1076,7 +1038,17 @@ fn robust_fit(pos: &Pos, sample: &Sample, x0: Vec<f64>, steps: &[f64], dist: &dy
                 }
             }
         };
-        let Some((xn, _)) = levenberg_marquardt(watch, &x, n, &resid, steps, 100) else {
+        let slopes = |xx: &[f64; K], rows: &mut [[f64; K]]| {
+            each(watch, soa, rows, shape.slopes(xx));
+            for span in watch.spans(n) {
+                for (row, &w) in rows[span.clone()].iter_mut().zip(&sw[span]) {
+                    for v in row {
+                        *v *= w;
+                    }
+                }
+            }
+        };
+        let Some((xn, _)) = lm(watch, &x, n, &resid, &slopes, 100) else {
             break;
         };
         x = xn;
@@ -1128,7 +1100,7 @@ impl Soa {
 
 /// `out[i] = f(point i)`, over the points in order, in spans of the watch's (each span's loop vectorized).
 #[inline(always)]
-fn each(watch: &Watch, soa: &Soa, out: &mut [f64], f: impl Fn(V3) -> f64) {
+fn each<T>(watch: &Watch, soa: &Soa, out: &mut [T], f: impl Fn(V3) -> T) {
     let n = out.len().min(soa.x.len()).min(soa.y.len()).min(soa.z.len());
     for span in watch.spans(n) {
         let (xs, ys, zs) = (&soa.x[span.clone()], &soa.y[span.clone()], &soa.z[span.clone()]);
@@ -1138,125 +1110,246 @@ fn each(watch: &Watch, soa: &Soa, out: &mut [f64], f: impl Fn(V3) -> f64) {
     }
 }
 
-/// Refine `start` of its kind; the robust result and the fit it gives (None when that is not a valid surface).
-fn refine(pos: &Pos, sample: &Sample, start: &Surface) -> Option<(Robust, Option<Fit>)> {
-    let (c, ext, soa) = (sample.c, sample.ext, &sample.soa);
-    let watch = pos.watch;
-    match *start {
-        Surface::Plane { origin: o0, normal } => {
-            let n0 = normalize(normal);
-            let (t1, t2) = tangent_frame(n0);
-            let unpack = |x: &[f64]| (normalize(add(n0, add(scale(t1, x[0]), scale(t2, x[1])))), add(o0, scale(n0, x[2] * ext)));
-            let dist = |x: &[f64], out: &mut [f64]| {
-                let (n, o) = unpack(x);
-                each(watch, soa, out, |q| dot(sub(q, o), n));
-            };
-            let t = robust_fit(pos, sample, vec![0.0; 3], &[1e-7; 3], &dist)?;
-            let (n, o) = unpack(&t.x);
+/// A kind's surfaces round a start, as K parameters (lengths over the extent, so all are of one size): how far off one a
+/// point lies, and that distance's derivatives by the parameters.
+trait Shape<const K: usize> {
+    fn off(&self, x: &[f64; K]) -> impl Fn(V3) -> f64;
+    fn slopes(&self, x: &[f64; K]) -> impl Fn(V3) -> [f64; K];
+}
+
+/// The start's frame: a point on its axis (a plane's: on it), its axis and two directions across it, and the extent.
+struct Frame {
+    c0: V3,
+    ax0: V3,
+    t1: V3,
+    t2: V3,
+    ext: f64,
+}
+
+impl Frame {
+    fn new(c0: V3, axis: V3, ext: f64) -> Frame {
+        let ax0 = normalize(axis);
+        let (t1, t2) = tangent_frame(ax0);
+        Frame { c0, ax0, t1, t2, ext }
+    }
+
+    /// The point moved across the axis and along it.
+    fn point(&self, u: f64, v: f64, w: f64) -> V3 {
+        add(self.c0, scale(add(add(scale(self.t1, u), scale(self.t2, v)), scale(self.ax0, w)), self.ext))
+    }
+
+    /// The axis tilted.
+    fn axis(&self, u: f64, v: f64) -> V3 {
+        normalize(add(self.ax0, add(scale(self.t1, u), scale(self.t2, v))))
+    }
+
+    /// The tilted axis and its derivatives by the two tilts, across it.
+    fn tilted(&self, u: f64, v: f64) -> (V3, V3, V3) {
+        let long = add(self.ax0, add(scale(self.t1, u), scale(self.t2, v)));
+        let (a, over) = (normalize(long), 1.0 / norm(long));
+        let across = |t: V3| scale(sub(t, scale(a, dot(a, t))), over);
+        (a, across(self.t1), across(self.t2))
+    }
+}
+
+/// `d` from a point of axis `a`: how high along it, how far from it, and the direction it is off it (0 on the axis).
+#[inline(always)]
+fn round_axis(d: V3, a: V3) -> (f64, f64, V3) {
+    let z = dot(d, a);
+    let rho = (dot(d, d) - z * z).max(0.0).sqrt();
+    let over = if rho > 0.0 { 1.0 / rho } else { 0.0 };
+    (z, rho, scale(sub(d, scale(a, z)), over))
+}
+
+/// The tilts (2), the offset along the normal.
+struct PlaneShape(Frame);
+
+impl Shape<3> for PlaneShape {
+    fn off(&self, x: &[f64; 3]) -> impl Fn(V3) -> f64 {
+        let (n, o) = (self.0.axis(x[0], x[1]), self.0.point(0.0, 0.0, x[2]));
+        move |q| dot(sub(q, o), n)
+    }
+
+    fn slopes(&self, x: &[f64; 3]) -> impl Fn(V3) -> [f64; 3] {
+        let (n, n1, n2) = self.0.tilted(x[0], x[1]);
+        let (o, along) = (self.0.point(0.0, 0.0, x[2]), -self.0.ext * dot(self.0.ax0, n));
+        move |q| {
+            let d = sub(q, o);
+            [dot(d, n1), dot(d, n2), along]
+        }
+    }
+}
+
+/// The axis moved across (2) and tilted (2), the radius.
+struct CylinderShape(Frame);
+
+impl Shape<5> for CylinderShape {
+    fn off(&self, x: &[f64; 5]) -> impl Fn(V3) -> f64 {
+        let (p, a, r) = (self.0.point(x[0], x[1], 0.0), self.0.axis(x[2], x[3]), x[4] * self.0.ext);
+        move |q| {
+            let d = sub(q, p);
+            let z = dot(d, a);
+            (dot(d, d) - z * z).max(0.0).sqrt() - r
+        }
+    }
+
+    fn slopes(&self, x: &[f64; 5]) -> impl Fn(V3) -> [f64; 5] {
+        let (p, (a, a1, a2)) = (self.0.point(x[0], x[1], 0.0), self.0.tilted(x[2], x[3]));
+        let (m1, m2, ext) = (scale(self.0.t1, self.0.ext), scale(self.0.t2, self.0.ext), self.0.ext);
+        move |q| {
+            let (z, _, u) = round_axis(sub(q, p), a);
+            [-dot(u, m1), -dot(u, m2), -z * dot(u, a1), -z * dot(u, a2), -ext]
+        }
+    }
+}
+
+/// The axis moved across (2) and tilted (2), the radius level with the frame's point, the half angle. Not the apex: of a
+/// cone nearly a cylinder it lies far off, and moves far for a small change.
+struct ConeShape(Frame);
+
+impl Shape<6> for ConeShape {
+    fn off(&self, x: &[f64; 6]) -> impl Fn(V3) -> f64 {
+        let (p, a, r0) = (self.0.point(x[0], x[1], 0.0), self.0.axis(x[2], x[3]), x[4] * self.0.ext);
+        let (ca, ta) = (x[5].cos(), x[5].tan());
+        move |q| {
+            let d = sub(q, p);
+            let z = dot(d, a);
+            let rho = (dot(d, d) - z * z).max(0.0).sqrt();
+            (rho - r0 - z * ta) * ca
+        }
+    }
+
+    fn slopes(&self, x: &[f64; 6]) -> impl Fn(V3) -> [f64; 6] {
+        let (p, (a, a1, a2), r0) = (self.0.point(x[0], x[1], 0.0), self.0.tilted(x[2], x[3]), x[4] * self.0.ext);
+        let (m1, m2, ext) = (scale(self.0.t1, self.0.ext), scale(self.0.t2, self.0.ext), self.0.ext);
+        let (sa, ca) = x[5].sin_cos();
+        // the height a move across takes off, the axis tilted from the frame's
+        let (z1, z2) = (dot(a, m1), dot(a, m2));
+        move |q| {
+            let (z, rho, u) = round_axis(sub(q, p), a);
+            let tilt = -(z * ca + rho * sa);
+            [sa * z1 - ca * dot(u, m1), sa * z2 - ca * dot(u, m2), tilt * dot(u, a1), tilt * dot(u, a2), -ca * ext, (r0 - rho) * sa - z * ca]
+        }
+    }
+}
+
+/// The centre moved (3), the radius.
+struct SphereShape(Frame);
+
+impl Shape<4> for SphereShape {
+    fn off(&self, x: &[f64; 4]) -> impl Fn(V3) -> f64 {
+        let (c, r) = (self.0.point(x[0], x[1], x[2]), x[3] * self.0.ext);
+        move |q| norm(sub(q, c)) - r
+    }
+
+    fn slopes(&self, x: &[f64; 4]) -> impl Fn(V3) -> [f64; 4] {
+        let (c, ext) = (self.0.point(x[0], x[1], x[2]), self.0.ext);
+        let (t1, t2, t3) = (self.0.t1, self.0.t2, self.0.ax0);
+        move |q| {
+            let d = sub(q, c);
+            let l = norm(d);
+            let over = if l > 0.0 { -ext / l } else { 0.0 };
+            [over * dot(d, t1), over * dot(d, t2), over * dot(d, t3), -ext]
+        }
+    }
+}
+
+/// The centre moved (3), the axis tilted (2), the ring's radius, the tube's.
+struct TorusShape(Frame);
+
+impl Shape<7> for TorusShape {
+    fn off(&self, x: &[f64; 7]) -> impl Fn(V3) -> f64 {
+        let (c, a, ext) = (self.0.point(x[0], x[1], x[2]), self.0.axis(x[3], x[4]), self.0.ext);
+        let (ring, tube) = (x[5] * ext, x[6] * ext);
+        move |q| {
+            let d = sub(q, c);
+            let z = dot(d, a);
+            let rho = (dot(d, d) - z * z).max(0.0).sqrt();
+            ((rho - ring).powi(2) + z * z).sqrt() - tube
+        }
+    }
+
+    fn slopes(&self, x: &[f64; 7]) -> impl Fn(V3) -> [f64; 7] {
+        let (c, (a, a1, a2), ext) = (self.0.point(x[0], x[1], x[2]), self.0.tilted(x[3], x[4]), self.0.ext);
+        let (t1, t2, t3, ring) = (self.0.t1, self.0.t2, self.0.ax0, x[5] * ext);
+        move |q| {
+            let (z, rho, u) = round_axis(sub(q, c), a);
+            let h = ((rho - ring).powi(2) + z * z).sqrt();
+            let over = if h > 0.0 { 1.0 / h } else { 0.0 };
+            // the direction from the tube's middle circle to the point: so much out from the axis, so much along it
+            let (out, up) = ((rho - ring) * over, z * over);
+            let w = scale(add(scale(u, out), scale(a, up)), -ext);
+            // out x (-z) + up x rho: the two a tilt turns into each other
+            let tilt = up * rho - out * z;
+            [dot(w, t1), dot(w, t2), dot(w, t3), tilt * dot(u, a1), tilt * dot(u, a2), -ext * out, -ext]
+        }
+    }
+}
+
+/// A start refined: the vertices' residuals off it and off the surface found, and that surface's fit (None when it is
+/// not a valid one).
+struct Refined {
+    d0: Vec<f64>,
+    d: Vec<f64>,
+    fit: Option<Fit>,
+}
+
+/// Refine `start` of its kind.
+fn refine(pos: &Pos, sample: &Sample, start: &Surface) -> Option<Refined> {
+    let (c, ext) = (sample.c, sample.ext);
+    // the point of the start's axis level with the vertices' centre
+    let level = |p: V3, axis: V3| add(p, scale(axis, dot(sub(c, p), axis)));
+    Some(match *start {
+        Surface::Plane { origin, normal } => {
+            let shape = PlaneShape(Frame::new(origin, normal, ext));
+            let t = robust_fit(pos, sample, [0.0; 3], &shape)?;
+            let (n, o) = (shape.0.axis(t.x[0], t.x[1]), shape.0.point(0.0, 0.0, t.x[2]));
             let fit = (finite3(n) && t.rms.is_finite()).then(|| {
                 let h = dot(sub(c, o), n);
                 Fit::new(Surface::Plane { origin: sub(c, scale(n, h)), normal: n }, t.rms)
             });
-            Some((t, fit))
+            Refined { d0: t.d0, d: t.d, fit }
         }
         Surface::Cylinder { axis, point, radius } => {
-            let ax0 = normalize(axis);
-            let (t1, t2) = tangent_frame(ax0);
-            let zc = dot(sub(c, point), ax0);
-            let c0 = add(point, scale(ax0, zc));
-            let unpack = |x: &[f64]| {
-                (add(c0, scale(add(scale(t1, x[0]), scale(t2, x[1])), ext)), normalize(add(ax0, add(scale(t1, x[2]), scale(t2, x[3])))), x[4] * ext)
-            };
-            let dist = |x: &[f64], out: &mut [f64]| {
-                let (p, a, r) = unpack(x);
-                each(watch, soa, out, |q| {
-                    let d = sub(q, p);
-                    let z = dot(d, a);
-                    (dot(d, d) - z * z).max(0.0).sqrt() - r
-                });
-            };
-            let t = robust_fit(pos, sample, vec![0.0, 0.0, 0.0, 0.0, radius / ext], &[1e-7; 5], &dist)?;
-            let (p, a, r) = unpack(&t.x);
+            let shape = CylinderShape(Frame::new(level(point, normalize(axis)), axis, ext));
+            let t = robust_fit(pos, sample, [0.0, 0.0, 0.0, 0.0, radius / ext], &shape)?;
+            let (p, a, r) = (shape.0.point(t.x[0], t.x[1], 0.0), shape.0.axis(t.x[2], t.x[3]), t.x[4] * ext);
             let fit = (r > 0.0 && finite3(p) && t.rms.is_finite()).then(|| Fit::new(Surface::Cylinder { axis: a, point: p, radius: r }, t.rms));
-            Some((t, fit))
+            Refined { d0: t.d0, d: t.d, fit }
         }
         Surface::Cone { axis, apex, half_angle } => {
             let ax0 = normalize(axis);
-            let (t1, t2) = tangent_frame(ax0);
-            let zc = dot(sub(c, apex), ax0);
-            let c0 = add(apex, scale(ax0, zc));
-            let unpack = |x: &[f64]| {
-                (
-                    add(c0, scale(add(scale(t1, x[0]), scale(t2, x[1])), ext)),
-                    normalize(add(ax0, add(scale(t1, x[2]), scale(t2, x[3])))),
-                    x[4] * ext,
-                    x[5],
-                )
-            };
-            let dist = |x: &[f64], out: &mut [f64]| {
-                let (rf, a, r0, ang) = unpack(x);
-                let (ca, ta) = (ang.cos(), ang.tan());
-                each(watch, soa, out, |q| {
-                    let d = sub(q, rf);
-                    let z = dot(d, a);
-                    let rho = (dot(d, d) - z * z).max(0.0).sqrt();
-                    (rho - r0 - z * ta) * ca
-                });
-            };
-            let x0 = vec![0.0, 0.0, 0.0, 0.0, zc * half_angle.tan() / ext, half_angle];
-            let t = robust_fit(pos, sample, x0, &[1e-7; 6], &dist)?;
-            let (rf, mut a, r0, mut ang) = unpack(&t.x);
+            let shape = ConeShape(Frame::new(level(apex, ax0), axis, ext));
+            let r0 = dot(sub(c, apex), ax0) * half_angle.tan() / ext;
+            let t = robust_fit(pos, sample, [0.0, 0.0, 0.0, 0.0, r0, half_angle], &shape)?;
+            let (p, mut a, mut ang) = (shape.0.point(t.x[0], t.x[1], 0.0), shape.0.axis(t.x[2], t.x[3]), t.x[5]);
             if ang < 0.0 {
                 ang = -ang;
                 a = neg(a);
             }
-            if !(ang > 1e-4) || !(ang < MAX_HALF) || !t.rms.is_finite() {
-                return Some((t, None));
-            }
-            let back = r0 / ang.tan();
-            let apex = sub(rf, scale(a, back));
-            let fit = finite3(apex).then(|| Fit::new(Surface::Cone { axis: a, apex, half_angle: ang }, t.rms));
-            Some((t, fit))
+            let valid = ang > 1e-4 && ang < MAX_HALF && t.rms.is_finite();
+            let apex = sub(p, scale(a, t.x[4] * ext / ang.tan()));
+            let fit = (valid && finite3(apex)).then(|| Fit::new(Surface::Cone { axis: a, apex, half_angle: ang }, t.rms));
+            Refined { d0: t.d0, d: t.d, fit }
         }
-        Surface::Sphere { center: c0, radius } => {
-            let unpack = |x: &[f64]| (add(c0, scale([x[0], x[1], x[2]], ext)), x[3] * ext);
-            let dist = |x: &[f64], out: &mut [f64]| {
-                let (cc, r) = unpack(x);
-                each(watch, soa, out, |q| norm(sub(q, cc)) - r);
-            };
-            let t = robust_fit(pos, sample, vec![0.0, 0.0, 0.0, radius / ext], &[1e-7; 4], &dist)?;
-            let (cc, r) = unpack(&t.x);
+        Surface::Sphere { center, radius } => {
+            // any frame: x, y and z
+            let shape = SphereShape(Frame { c0: center, ax0: [0.0, 0.0, 1.0], t1: [1.0, 0.0, 0.0], t2: [0.0, 1.0, 0.0], ext });
+            let t = robust_fit(pos, sample, [0.0, 0.0, 0.0, radius / ext], &shape)?;
+            let (cc, r) = (shape.0.point(t.x[0], t.x[1], t.x[2]), t.x[3] * ext);
             let fit = (r > 0.0 && finite3(cc) && t.rms.is_finite()).then(|| Fit::new(Surface::Sphere { center: cc, radius: r }, t.rms));
-            Some((t, fit))
+            Refined { d0: t.d0, d: t.d, fit }
         }
-        Surface::Torus { axis, center: c0, major, minor } => {
-            let ax0 = normalize(axis);
-            let (t1, t2) = tangent_frame(ax0);
-            let unpack = |x: &[f64]| {
-                (
-                    add(c0, scale(add(add(scale(t1, x[0]), scale(t2, x[1])), scale(ax0, x[2])), ext)),
-                    normalize(add(ax0, add(scale(t1, x[3]), scale(t2, x[4])))),
-                    x[5] * ext,
-                    x[6] * ext,
-                )
-            };
-            let dist = |x: &[f64], out: &mut [f64]| {
-                let (cc, a, big_r, r) = unpack(x);
-                each(watch, soa, out, |q| {
-                    let d = sub(q, cc);
-                    let z = dot(d, a);
-                    let rho = (dot(d, d) - z * z).max(0.0).sqrt();
-                    ((rho - big_r).powi(2) + z * z).sqrt() - r
-                });
-            };
-            let x0 = vec![0.0, 0.0, 0.0, 0.0, 0.0, major / ext, minor / ext];
-            let t = robust_fit(pos, sample, x0, &[1e-7; 7], &dist)?;
-            let (cc, a, big_r, r) = unpack(&t.x);
+        Surface::Torus { axis, center, major, minor } => {
+            let shape = TorusShape(Frame::new(center, axis, ext));
+            let t = robust_fit(pos, sample, [0.0, 0.0, 0.0, 0.0, 0.0, major / ext, minor / ext], &shape)?;
+            let (cc, a) = (shape.0.point(t.x[0], t.x[1], t.x[2]), shape.0.axis(t.x[3], t.x[4]));
+            let (big_r, r) = (t.x[5] * ext, t.x[6] * ext);
             let fit = (big_r > 0.0 && r > 0.0 && finite3(cc) && t.rms.is_finite())
                 .then(|| Fit::new(Surface::Torus { axis: a, center: cc, major: big_r, minor: r }, t.rms));
-            Some((t, fit))
+            Refined { d0: t.d0, d: t.d, fit }
         }
-    }
+    })
 }
 
 /// Starts for a plane: the normals of a few spread facets, besides the least-squares plane.
@@ -1352,10 +1445,9 @@ fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, dedupe: bool) -> Option<
             }
             axes.push(a);
         }
-        let Some((r, fit)) = refine(pos, &sample, &s.surface) else {
+        let Some(Refined { d0, d, fit }) = refine(pos, &sample, &s.surface) else {
             continue;
         };
-        let Robust { d, d0, .. } = r;
         if !s.start_only {
             cands.push((s, d0, Some(e)));
         }
@@ -1817,4 +1909,39 @@ fn places_of(mut v: Vec<(f64, f64)>, angular: bool, reach: f64, k: f64, watch: &
         }
     }
     Uncertainty { u, n_eff, places: n }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `shape`'s slopes at `x` against its distances' central differences, at points all round its frame.
+    fn slopes_are_the_distances<const K: usize>(name: &str, shape: &impl Shape<K>, x: [f64; K]) {
+        let h = 1e-5;
+        for i in 0..60 {
+            let t = i as f64;
+            let q = [3.1 * (1.7 * t).sin() + 0.2, 2.6 * (2.3 * t + 0.4).sin() - 0.3, 2.9 * (0.9 * t + 1.1).sin() + 0.1];
+            let row = shape.slopes(&x)(q);
+            for j in 0..K {
+                let at = |s: f64| {
+                    let mut y = x;
+                    y[j] += s;
+                    shape.off(&y)(q)
+                };
+                let slope = (at(h) - at(-h)) / (2.0 * h);
+                assert!((row[j] - slope).abs() < 1e-6, "{name}, by parameter {j} at {q:?}: {} against {slope}", row[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn each_shapes_slopes_are_its_distances_derivatives() {
+        let frame = || Frame::new([0.3, -0.2, 0.5], [0.4, 0.5, 0.8], 1.9);
+        slopes_are_the_distances("plane", &PlaneShape(frame()), [0.11, -0.07, 0.2]);
+        slopes_are_the_distances("cylinder", &CylinderShape(frame()), [0.1, 0.2, -0.12, 0.09, 0.7]);
+        slopes_are_the_distances("cone", &ConeShape(frame()), [0.1, 0.2, -0.12, 0.09, 0.7, 0.45]);
+        slopes_are_the_distances("cone narrowing", &ConeShape(frame()), [-0.1, 0.2, 0.12, 0.09, 0.4, -0.6]);
+        slopes_are_the_distances("sphere", &SphereShape(frame()), [0.1, -0.2, 0.3, 0.8]);
+        slopes_are_the_distances("torus", &TorusShape(frame()), [0.1, -0.2, 0.3, 0.08, -0.11, 0.9, 0.3]);
+    }
 }
