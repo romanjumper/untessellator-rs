@@ -293,25 +293,25 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             }
             Rec(29, 0, n32(*id), n32(*facet), n32(*from), p, 0.0, 0.0)
         }
-        // a: the facets scouted, b: the neighbours waiting, c: the soft barriers, d: its numbers' offset in the lists (f64:
-        // the barriers crossed, the most scouted, the misfits that rule a kind out, the reach; the last facet scouted (NaN:
-        // none), the one beside it, how alike they are, 1 when its barrier was crossed; then each kind's four: the
+        // a: the facets scouted, b: the neighbours waiting, d: its numbers' offset in the lists (f64: the most scouted,
+        // the misfits that rule a kind out, the reach; the last facet scouted (NaN:
+        // none), the one beside it, how alike they are, what it cost; then each kind's four: the
         // facets scouted when last tried, its misfits, 1 while still to be decided, its open hypothesis (NaN: none)), sub: the
         // kinds told, in KINDS' order
-        Event::ExploreScouted { size, most, last, waiting, barriers, crossed, reach, tries, kinds } => {
+        Event::ExploreScouted { size, most, last, waiting, reach, tries, kinds } => {
             let p = n32(lists.len());
-            let l = last.map_or([f64::NAN; 4], |l| [l.facet as f64, l.from as f64, l.alike, f64::from(u8::from(l.crossed))]);
+            let l = last.map_or([f64::NAN; 4], |l| [l.facet as f64, l.from as f64, l.alike, l.cost]);
             let mut told = [[0.0, 0.0, 0.0, f64::NAN]; KINDS.len()];
             for s in kinds {
                 told[usize::from(kind(s.kind))] =
                     [s.at as f64, s.misfits as f64, f64::from(u8::from(s.pending)), s.by.map_or(f64::NAN, |id| id as f64)];
             }
-            let head = [*crossed as f64, *most as f64, *tries as f64, *reach];
+            let head = [*most as f64, *tries as f64, *reach];
             for x in head.into_iter().chain(l).chain(told.into_iter().flatten()) {
                 let bits = x.to_bits();
                 lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
             }
-            Rec(31, KINDS.len() as u16, n32(*size), n32(*waiting), n32(*barriers), p, 0.0, 0.0)
+            Rec(31, KINDS.len() as u16, n32(*size), n32(*waiting), 0, p, 0.0, 0.0)
         }
     }
 }

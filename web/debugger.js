@@ -130,9 +130,9 @@ export async function start(ctx) {
   // a scouting's snapshot (web/wasm/src/debug.rs, ExploreScouted)
   function scoutedOf(e) {
     const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = (i) => dv.getFloat64(4 * (e.d + 2 * i), true);
-    const last = Number.isNaN(q(4)) ? null : { facet: q(4), from: q(5), alike: q(6), crossed: !!q(7) };
-    const kinds = Array.from({ length: e.sub }, (_, k) => ({ kind: K[k], at: q(8 + 4 * k), misfits: q(9 + 4 * k), pending: !!q(10 + 4 * k), by: Number.isNaN(q(11 + 4 * k)) ? null : q(11 + 4 * k) }));
-    return { size: e.a, waiting: e.b, barriers: e.c, crossed: q(0), most: q(1), tries: q(2), reach: q(3), last, kinds };
+    const last = Number.isNaN(q(3)) ? null : { facet: q(3), from: q(4), alike: q(5), cost: q(6) };
+    const kinds = Array.from({ length: e.sub }, (_, k) => ({ kind: K[k], at: q(7 + 4 * k), misfits: q(8 + 4 * k), pending: !!q(9 + 4 * k), by: Number.isNaN(q(10 + 4 * k)) ? null : q(10 + 4 * k) }));
+    return { size: e.a, waiting: e.b, most: q(0), tries: q(1), reach: q(2), last, kinds };
   }
   // why the scouting goes on or not
   function scoutingWords(s) {
@@ -519,7 +519,7 @@ export async function start(ctx) {
       case C.explore_tally: return `Hypothesis ${e.a}: ${e.sub & 1 ? `facet ${e.b} into its bin, ` : ''}${e.c} facets gained since its last refit, ${e.d} misses, joined by following ${e.x}.`;
       case C.explore_missed: return `Facet ${e.b} not in hypothesis ${e.a}'s bin: ${missWords(e.sub, e.x)}; its hold limit ${e.y.toFixed(2)} × tolerance.`;
       case C.explore_bin: return `Hypothesis ${e.a} now: a ${K[e.sub & 0xff]} on ${e.c} facets${e.sub & 256 ? ', proven' : ''}${e.sub & 512 ? ', finished' : ''}${e.sub & 1024 ? ', ended' : ''}.`;
-      case C.explore_scouted: { const q = scoutedOf(e); return `Scouting now: ${q.size} facets, ${q.waiting} neighbours waiting, ${q.barriers} soft barriers, ${q.crossed} crossed; ${scoutingWords(q)}.`; }
+      case C.explore_scouted: { const q = scoutedOf(e); return `Scouting now: ${q.size} facets, ${q.waiting} neighbours waiting; ${scoutingWords(q)}.`; }
       case C.fitted: return `${fitWords(e, s)} (on ${e.a} facets; ${ms(e.y)}).`;
       case C.surfaced: return `Region ${e.a}: on a ${K[e.sub]} now, within ${numbersAt(e.b)[8].toPrecision(3)}.`;
       case C.tried: return `${e.sub ? '✓' : '✗'} ${s[e.c]}${e.a !== NONE ? `: region ${e.a}` : ''}${e.b !== NONE ? ` with region ${e.b}` : ''} (${Math.round(e.x)} ${s[e.c] === 'overfill' ? 'facets claimed' : 'facets'}): ${s[e.d]}; ${ms(e.y)}.`;
@@ -1296,9 +1296,9 @@ export async function start(ctx) {
         return `<span>${k.kind}</span><span>${state}</span><span>${k.at || '–'}</span><span>${k.misfits} of ${s.tries}</span><span>${fits.length ? fits.join('<br>') : k.at ? 'none: the facets show too little of it' : '–'}</span>`;
       }).join('');
       box.querySelector('summary').innerHTML = `<b>Scouting</b> (unguided) · ${s.size} of at most ${s.most} facets · ${scoutingWords(s)}`;
-      box.querySelector('div').innerHTML = `neighbours waiting ${s.waiting}, soft barriers ${s.barriers} (unlike the facet beside them), crossed ${s.crossed}<br>
+      box.querySelector('div').innerHTML = `neighbours waiting ${s.waiting}, the cheapest next: nearest the seed, one unlike the facet beside it counted as farther<br>
         farthest from the seed ${mm(s.reach)}; steps refused: ${shut.length ? shut.join(', ') : 'none'}<br>
-        ${l ? `last facet: ${link(l.seq, `facet ${l.facet}`)} beside ${l.from}, likeness ${l.alike.toFixed(3)}${l.crossed ? ', a soft barrier crossed' : ''}` : 'only the seed yet'}
+        ${l ? `last facet: ${link(l.seq, `facet ${l.facet}`)} beside ${l.from}, likeness ${l.alike.toFixed(3)}, cost ${mm(l.cost)}` : 'only the seed yet'}
         <div class="sp-kinds" title="Tried at: the facets scouted when a birth of the kind was last tried; misfits: how many times no surface of the kind held them, ruled out at the last (or when a better surface took its facets). Fits: the last of each pass, on how many facets and how far the farthest corner lay; the others of the pass on hovering"><span>kind</span><span>state</span><span>tried at</span><span>misfits</span><span>fits for a birth, by pass</span>${rows}</div>`;
     }
     // the scouting's row, above the hypotheses': picked as they are

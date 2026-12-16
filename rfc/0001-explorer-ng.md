@@ -329,6 +329,16 @@ explore(seed):
   under 0.1) held unlike facets back, and with only shut gates left the one nearest the surface was crossed to, however
   unlike: a sliver a little nearer before a facet well shaped. Refusing a facet costing over 1 as well was measured: it
   turned away true ones of irregular facetings (71 misread against 69).
+- **Scouting's order** (2026-12-16) is one cost, with no soft barrier: the distance from the seed × `UNLIKE_FARTHER` (100) to
+  the power 1 − likeness. Where this text speaks of soft barriers (4.3 on) it tells the rule before. Measured, the
+  misreads on the whole ng set and the tori won on 1152 generated fillets:
+
+  | scouting's order | misreads | tori |
+  |---|---|---|
+  | likeness under 0.7 a soft barrier | 25 | 667 |
+  | distance × (1 + k (1 − likeness)), k = 1, 4, 10, 50, 200 | 120, 30, 14, 12, 12 | 253, 607, 638, 629, 608 |
+  | distance × k^(1 − likeness), k = 20, 100, 1000 | 8, 8, 8 | 667, 666, 667 |
+
 - **Turns.** The live hypotheses are followed by turns, each up to a fit. One is fitted again in place each time its bin
   doubles (`REFIT_GROWTH`). Before, a facet past a share of the limit asked for a fit at once: every one at U = 1, and
   at a low U any no better than the fit's own worst, so a rough face was fitted again at almost every facet.

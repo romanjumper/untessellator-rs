@@ -415,11 +415,11 @@ fn joined_order(events: &[Event]) -> Vec<usize> {
 
 #[test]
 fn scouting_and_following_take_alike_facets_before_unlike_ones() {
-    // every step 0 here: only likeness holds the ring (numbered first) back, as soft barriers
+    // only likeness holds the ring (numbered first) back
     use untessellator::similarity::score;
     let (m, ring, inner) = ringed_rectangle();
     assert_eq!(m.count, ring.len() + inner.len());
-    // the mesh as meant: the inner facets alike, the ring's unlike them (the walk's ALIKE is 0.7)
+    // the mesh as meant: the inner facets alike, the ring's unlike them (0.7 between them)
     let in_ring: HashSet<usize> = ring.iter().copied().collect();
     let (mut within, mut across) = (f64::INFINITY, 0f64);
     for &f in &inner {
@@ -429,13 +429,23 @@ fn scouting_and_following_take_alike_facets_before_unlike_ones() {
         }
     }
     assert!(within >= 0.7 && across < 0.7, "alike within {within}, across {across}");
+    let mut waited = 0;
     for seed in [inner[0], inner[inner.len() / 2], inner[inner.len() - 1]] {
         let events = recording(&m, seed);
-        // scouted: no unlike facet before every alike one was
+        // scouted: no unlike facet while an alike one as near the seed or nearer is open beside the region
         let order = joined_order(&events);
         assert!(!order.is_empty(), "from {seed}: nothing scouted");
-        if let Some(k) = order.iter().position(|u| in_ring.contains(u)) {
-            assert_eq!(k + 1, inner.len(), "from {seed}: an unlike facet scouted before the alike ones");
+        let far = |u: usize| (0..3).map(|k| (m.centroids[u][k] - m.centroids[seed][k]).powi(2)).sum::<f64>().sqrt();
+        let mut region = HashSet::from([seed]);
+        for &u in &order {
+            let open: HashSet<usize> =
+                region.iter().flat_map(|&f| m.adjacency[f].iter().map(|e| e.neighbor)).filter(|v| !region.contains(v)).collect();
+            for &v in open.iter().filter(|&&v| !in_ring.contains(&v)) {
+                assert!(!in_ring.contains(&u) || far(v) > far(u), "from {seed}: unlike facet {u} scouted before {v}, alike and no farther");
+            }
+            // an alike one taken though an unlike one nearer is open
+            waited += usize::from(!in_ring.contains(&u) && open.iter().any(|v| in_ring.contains(v) && far(*v) < far(u)));
+            region.insert(u);
         }
         // followed, every facet on the plane: no unlike one before every alike one is in the bin
         let mut bin: HashSet<usize> = HashSet::new();
@@ -454,6 +464,7 @@ fn scouting_and_following_take_alike_facets_before_unlike_ones() {
         let Some(Event::ExploreEnded { kind, facets, .. }) = events.last() else { panic!("from {seed}: no end") };
         assert_eq!((*kind, *facets), (Kind::Plane, m.count), "from {seed}");
     }
+    assert!(waited > 0, "no unlike facet ever waited for an alike one farther off");
 }
 
 #[test]
@@ -624,13 +635,12 @@ fn a_hypothesis_s_hold_limit_never_widens() {
     assert!(tightened > 0, "no limit ever tightened");
 }
 
-/// The scouting is told as it goes: its size and last facet with each facet scouted, its barriers crossed counted, and a
-/// kind decided by the hypothesis open of it.
+/// The scouting is told as it goes: its size and last facet with each facet scouted, and a kind decided by the hypothesis open of it.
 #[test]
 fn the_scouting_is_told_with_each_facet_and_each_kind() {
     for (name, m, seeds) in cases() {
         for seed in seeds {
-            let (mut size, mut crossings, mut ended) = (1, 0, HashSet::new());
+            let (mut size, mut ended) = (1, HashSet::new());
             let (mut joined, mut told) = (None, 0);
             for e in recording(&m, seed) {
                 match e {
@@ -638,13 +648,12 @@ fn the_scouting_is_told_with_each_facet_and_each_kind() {
                     Event::ExploreHypothesis { id, change: Change::Dominated | Change::Refuted | Change::Deviated | Change::Overtaken, .. } => {
                         ended.insert(id);
                     }
-                    Event::ExploreScouted { size: n, most, last, crossed, reach, tries, kinds, .. } => {
+                    Event::ExploreScouted { size: n, most, last, reach, tries, kinds, .. } => {
                         told += 1;
                         assert_eq!(n, size, "{name}, from {seed}");
                         assert!(n <= most && reach.is_finite() && kinds.len() == 5, "{name}, from {seed}");
                         assert_eq!(last.map(|l| l.facet), joined.take(), "{name}, from {seed}: the last facet scouted");
-                        crossings += usize::from(last.is_some_and(|l| l.crossed));
-                        assert_eq!(crossed, crossings, "{name}, from {seed}: barriers crossed");
+                        assert!(last.is_none_or(|l| l.cost.is_finite() && l.cost >= 0.0), "{name}, from {seed}: {last:?}");
                         for k in kinds {
                             assert!(k.by.is_none_or(|id| !ended.contains(&id)), "{name}, from {seed}: {k:?} by one ended");
                             assert!(k.pending || k.by.is_some() || k.misfits >= tries, "{name}, from {seed}: {k:?} decided by nothing");
@@ -666,7 +675,7 @@ fn the_scouting_goes_on_until_every_kind_is_decided() {
     for (name, m, _) in cases() {
         for seed in 0..m.count {
             let last = recording(&m, seed).into_iter().rev().find_map(|e| match e {
-                Event::ExploreScouted { size, most, waiting, barriers, kinds, .. } => Some((size, most, waiting + barriers, kinds)),
+                Event::ExploreScouted { size, most, waiting, kinds, .. } => Some((size, most, waiting, kinds)),
                 _ => None,
             });
             let Some((size, most, beside, kinds)) = last else { panic!("{name}, from {seed}: no scouting told") };
@@ -687,8 +696,8 @@ fn no_hypothesis_is_followed_before_every_kind_is_settled() {
             let mut open = None;
             for e in recording(&m, seed) {
                 match e {
-                    Event::ExploreScouted { size, most, waiting, barriers, kinds, .. } => {
-                        open = (size < most && waiting + barriers > 0).then(|| kinds.into_iter().find(|k| k.pending)).flatten();
+                    Event::ExploreScouted { size, most, waiting, kinds, .. } => {
+                        open = (size < most && waiting > 0).then(|| kinds.into_iter().find(|k| k.pending)).flatten();
                     }
                     Event::Phase { name: p, begun: true } if p == EXPLORER_NG_PHASES[2] => {
                         assert!(open.is_none(), "{name}, from {seed}: followed with {open:?} unsettled");

@@ -7,13 +7,11 @@ thing, in talk, comments and code. The classic walk and the painting keep their 
 
 | Term | Meaning | In the code |
 |---|---|---|
-| scouting | searching without a surface: the open neighbour nearest the seed joins next, in passes, until every kind is settled | `scouting`, `Scout` |
+| scouting | searching without a surface: the open neighbour of the least cost (near the seed, alike the facet beside it) joins next, in passes, until every kind is settled | `scouting`, `Scout` |
 | region scouted | the facets scouting took, in join order; no hypothesis's surface has a say in it, and every birth is on facets of it | `Scout::region` |
 | following | searching along a surface: of the open neighbours of a hypothesis's bin it holds, the one costing least joins next | `follow` |
 | cost | what orders following's candidates: how far off the surface a facet lies, in the hold limit, + U × (1 − its likeness to the bin's facet beside it). It orders only; the hold test says whether one joins | `cost` |
-| gate | scouting's only: whether a step from a facet to its neighbour is open, the two alike (`ALIKE`) | `alike` |
-| soft barrier | a step of scouting whose gate is shut: it waits while any open one is left | `Scout::soft` |
-| crossing | scouting the soft barrier nearest the seed all the same, with no open step left | `scouting` |
+| scouting's cost | what orders scouting, the least first: a facet's distance from the seed × 100^(1 − its likeness to the facet beside it); no facet is shut out by it | `scout_cost`, `UNLIKE_FARTHER` |
 | settled | said of a kind: one of it is sure, or it was a misfit `BIRTH_TRIES` times on the facets scouted. No hypothesis grows before every kind is, or scouting can go no further | `pending` (not yet settled) |
 | pass | a stretch of scouting, up to 12, 24, 48, then 96 facets, the births tried at its end | `PASSES` |
 

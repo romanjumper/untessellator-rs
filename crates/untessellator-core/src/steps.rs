@@ -71,13 +71,14 @@ pub struct Held {
     pub most: f64,
 }
 
-/// A facet as scouting took it: beside the region's `from`, how alike the two are, and whether its step was a soft barrier.
+/// A facet as scouting took it: beside the region's `from`, how alike the two are, and what it cost
+/// (the least first: its distance from the seed, the longer the less alike the two).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scouted {
     pub facet: usize,
     pub from: usize,
     pub alike: f64,
-    pub crossed: bool,
+    pub cost: f64,
 }
 
 /// What scouting knows of a kind: the facets scouted when its birth was last tried (`at`, 0: never), how many times it
@@ -247,21 +248,10 @@ pub enum Event {
     ExploreAdmitted { id: usize, facet: usize, from: usize, uncertainty: f64, alike: f64, cost: f64, held: Held },
     /// Exploring with several hypotheses: scouting as it is now (after each facet scouted, each change of a hypothesis and
     /// each kind's births): the facets scouted (`size`, `most` at most), the last of them as it joined (`last`; None: no
-    /// facet joined since the last one told), the open neighbours whose gate is not tried yet (`waiting`), the soft
-    /// barriers beside them (`barriers`), how many were crossed, the farthest facet's distance from the seed (`reach`,
-    /// between centres, model units), and what is known of each kind (`kinds`; one is ruled out at `tries` misfits).
+    /// facet joined since the last one told), the open neighbours not taken yet (`waiting`), the farthest facet's
+    /// distance from the seed (`reach`, between centres, model units), and what is known of each kind (`kinds`; one is ruled out at `tries` misfits).
     /// Fine-grained: in a full recording only.
-    ExploreScouted {
-        size: usize,
-        most: usize,
-        last: Option<Scouted>,
-        waiting: usize,
-        barriers: usize,
-        crossed: usize,
-        reach: f64,
-        tries: usize,
-        kinds: Vec<Sought>,
-    },
+    ExploreScouted { size: usize, most: usize, last: Option<Scouted>, waiting: usize, reach: f64, tries: usize, kinds: Vec<Sought> },
     /// A phase of a stage begun or ended (a pass's merges, its seeding, its scoring): finer than the stages, told to
     /// the recorder only.
     Phase { name: &'static str, begun: bool },

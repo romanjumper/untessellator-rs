@@ -18,8 +18,9 @@ const SCOUT_MOST: usize = PASSES[PASSES.len() - 1];
 const BIRTH_TRIES: usize = PASSES.len();
 /// A birth no surface of its kind holds is tried on this share of its facets next.
 const BIRTH_SHRINK: f64 = 0.7;
-/// Two facets side by side less alike than this (similarity::score) are a soft barrier.
-const ALIKE: f64 = 0.7;
+/// Scouting takes a facet wholly unlike the one beside it (similarity::score 0) as if it lay this many times as far from the
+/// seed, one half alike the square root of it: a little unlike (noise, uneven rows) hardly waits, another face's does.
+const UNLIKE_FARTHER: f64 = 100.0;
 /// A hypothesis whose uncertainty is past this loses to any that may win at or below it: its facets fix the
 /// kind's curve too few times over (at 0.5, two places past the least that fix it, evenly spread), however it is
 /// proven.
@@ -129,8 +130,8 @@ impl Hypothesis {
 }
 
 /// EXPLORING WITH SEVERAL HYPOTHESES (RFC 0001, 4.13). Scouting grows a region of its own from the seed, with no surface:
-/// the open neighbour nearest the seed first (its centre's distance from the seed's), one less alike than ALIKE the
-/// facet beside it a soft barrier, the nearest of them crossed when nothing else is left; across no edge bending past
+/// the open neighbour nearest the seed first, its centre's distance from the seed's the longer the less alike it is the
+/// facet beside it (scout_cost); across no edge bending past
 /// BEND_MAX, onto facets no region has. It goes on, the births tried at the end of each of its PASSES,
 /// until every kind is settled (one of it sure, or BIRTH_TRIES times a misfit on the facets scouted), SCOUT_MOST facets
 /// at most: on fewer than show enough of it a kind only waits. No hypothesis grows before.
@@ -186,13 +187,9 @@ struct Scout {
     /// In join order, the seed first.
     region: Vec<usize>,
     inside: HashSet<usize>,
-    /// The open neighbours: the distance from the seed (bits), the facet, the region's facet beside it, the bend
+    /// The open neighbours: the cost (scout_cost, bits), the facet, the region's facet beside it, the bend
     /// between them (bits).
     frontier: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>>,
-    /// The soft barriers: as the frontier's.
-    soft: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>>,
-    /// How many soft barriers were crossed.
-    crossed: usize,
 }
 
 /// What scouting still has to find out of a kind.
@@ -278,9 +275,10 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         norm(sub(m.centroids[u], m.centroids[self.seed]))
     }
 
-    /// Whether facets `f` and `u`, side by side, are alike (ALIKE).
-    fn alike(&self, f: usize, u: usize) -> bool {
-        super::super::similarity::score(self.mesh, f, u) >= ALIKE
+    /// Scouting's cost of facet `u` from `f` beside it, the least taken first: its distance from the seed, the longer the less
+    /// alike the two are (UNLIKE_FARTHER).
+    fn scout_cost(&self, f: usize, u: usize) -> f64 {
+        self.seed_distance(u) * UNLIKE_FARTHER.powf(1.0 - super::super::similarity::score(self.mesh, f, u))
     }
 
     /// Whether the neighbour across edge `k` of `g` may join at all: no region's, not degenerate, no sharp bend.
@@ -297,27 +295,21 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.record_scout(None);
     }
 
-    /// Scouting as it is now, for a full recording; `last`: the facet just scouted, the region's beside it, and whether
-    /// its step was a soft barrier.
-    fn record_scout(&self, last: Option<(usize, usize, bool)>) {
+    /// Scouting as it is now, for a full recording; `last`: the facet just scouted and the region's beside it.
+    fn record_scout(&self, last: Option<(usize, usize)>) {
         self.watch.record_step(|| {
             let s = &self.scout;
-            let open = |q: &std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>>| -> HashSet<usize> {
-                self.watch.watched(q).map(|n| n.0.1).filter(|u| !s.inside.contains(u)).collect()
-            };
-            let (waiting, soft) = (open(&s.frontier), open(&s.soft));
+            let waiting: HashSet<usize> = self.watch.watched(&s.frontier).map(|n| n.0.1).filter(|u| !s.inside.contains(u)).collect();
             Event::ExploreScouted {
                 size: s.region.len(),
                 most: SCOUT_MOST,
-                last: last.map(|(facet, from, crossed)| Scouted {
+                last: last.map(|(facet, from)| Scouted {
                     facet,
                     from,
                     alike: super::super::similarity::score(self.mesh, from, facet),
-                    crossed,
+                    cost: self.scout_cost(from, facet),
                 }),
                 waiting: waiting.len(),
-                barriers: soft.difference(&waiting).count(),
-                crossed: s.crossed,
                 reach: self.watch.watched(&s.region).map(|&u| self.seed_distance(u)).fold(0.0, f64::max),
                 tries: BIRTH_TRIES,
                 kinds: KINDS
@@ -436,7 +428,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 self.watch.record_step(|| Event::ExploreRefused { facet: v, from: u, why });
                 continue;
             }
-            self.scout.frontier.push(std::cmp::Reverse((self.seed_distance(v).to_bits(), v, u, e.angle.to_bits())));
+            self.scout.frontier.push(std::cmp::Reverse((self.scout_cost(u, v).to_bits(), v, u, e.angle.to_bits())));
         }
     }
 
@@ -450,9 +442,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// Whether scouting has a kind to go on for and facets to take. Asked again after the checkpoint too: its following may
     /// leave a hypothesis starved and unsure, or end one, its kind to be settled again.
     fn may_scout(&self) -> bool {
-        self.scout.region.len() < SCOUT_MOST
-            && !(self.scout.frontier.is_empty() && self.scout.soft.is_empty())
-            && (0..KINDS.len()).any(|k| self.pending(k))
+        self.scout.region.len() < SCOUT_MOST && !self.scout.frontier.is_empty() && (0..KINDS.len()).any(|k| self.pending(k))
     }
 
     /// Scouting: facets taken up to the end of the next pass while a kind is still to be settled. Whether any was.
@@ -464,31 +454,18 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let until = PASSES.into_iter().find(|&n| n > before).unwrap_or(SCOUT_MOST);
         let t0 = self.watch.step_clock();
         while self.scout.region.len() < until && !self.watch.ticks(1) {
-            // the nearest the seed; with nothing else left, the soft barrier nearest it
-            let (next, crossed) = match self.scout.frontier.pop() {
-                Some(n) => (n, false),
-                None => match self.scout.soft.pop() {
-                    Some(n) => (n, true),
-                    None => break,
-                },
-            };
-            let std::cmp::Reverse((_, u, f, bend)) = next;
+            let Some(std::cmp::Reverse((_, u, f, bend))) = self.scout.frontier.pop() else { break };
             if self.scout.inside.contains(&u) {
-                continue;
-            }
-            if !crossed && !self.alike(f, u) {
-                self.scout.soft.push(next);
                 continue;
             }
             self.watch.record_step(|| Event::ExploreReached { facet: u, from: f, bend: f64::from_bits(bend).max(0.0) });
             self.scouted(u);
             let size = self.scout.region.len();
             self.watch.record_step(|| Event::ExploreJoined { facet: u, size });
-            self.scout.crossed += usize::from(crossed);
-            self.record_scout(Some((u, f, crossed)));
+            self.record_scout(Some((u, f)));
         }
         let n = self.scout.region.len() - before;
-        self.watch.worked("facets scouted, the nearest the seed first", n, t0);
+        self.watch.worked("facets scouted, the nearest the seed and the most alike first", n, t0);
         n > 0
     }
 
@@ -1043,7 +1020,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             let gained = self.checkpoint();
             // a facet in a list, in a set, and the frontiers' steps
             let held = self.scout.region.len() + self.hyps.iter().map(|h| h.bin.len() + h.failed.len()).sum::<usize>();
-            let steps = self.scout.frontier.len() + self.scout.soft.len();
+            let steps = self.scout.frontier.len();
             if charge.set(held * 3 * std::mem::size_of::<usize>() + steps * 4 * std::mem::size_of::<usize>())
                 || (!scouted && !gained && !self.may_scout())
             {
