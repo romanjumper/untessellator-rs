@@ -851,21 +851,19 @@ fn fit_sphere(g: &Gather) -> Option<Fit> {
 const LEAST_GAIN: f64 = 1e-4;
 
 /// Levenberg-Marquardt for K parameters on `m` residuals `resid(x, out)`, `slopes(x, rows)` giving each one's derivatives by
-/// them, in one pass over the points where differences would take one for each parameter. Each sum runs over the
+/// them, in one pass over the points where differences would take one for each parameter; `f` the residuals at `x0`. Each sum runs over the
 /// residuals in order, as it would with K a variable: the result does not depend on how the loops are compiled. They
 /// are counted to `watch` (watch.rs): stopped, it returns None.
 #[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
 fn lm<const K: usize>(
     watch: &Watch,
     x0: &[f64; K],
-    m: usize,
+    mut f: Vec<f64>,
     resid: &impl Fn(&[f64; K], &mut [f64]),
     slopes: &impl Fn(&[f64; K], &mut [[f64; K]]),
     max_iter: usize,
 ) -> Option<([f64; K], f64)> {
-    let mut x = *x0;
-    let mut f = vec![0.0; m];
-    resid(&x, &mut f);
+    let (mut x, m) = (*x0, f.len());
     // in order, a span at a time (each a plain loop: no check per residual)
     let sum_sq = |v: &[f64]| {
         let mut s = 0.0;
@@ -1046,7 +1044,12 @@ fn robust_fit<const K: usize>(pos: &Pos, sample: &Sample, x0: [f64; K], shape: &
                 }
             }
         };
-        let Some((xn, _)) = lm(watch, &x, n, &resid, &slopes, 100) else {
+        // the residuals at x: its distances, known, weighted
+        let f = watch.map_indices(n, |i| d[i] * sw[i]);
+        if watch.stopped() {
+            return None;
+        }
+        let Some((xn, _)) = lm(watch, &x, f, &resid, &slopes, 100) else {
             break;
         };
         x = xn;
@@ -1493,6 +1496,7 @@ fn refine_best<const K: usize, P: Primitive<K>>(g: &Gather, starts: Vec<Fit>, de
     // each candidate, its vertices' residuals and its facets' normals' misfit (None: still to measure)
     let mut cands: Vec<(Fit, Vec<f64>, Option<Vec<f64>>)> = Vec::new();
     let mut axes: Vec<V3> = Vec::new();
+    let mut refined: Vec<Surface> = Vec::new();
     for (_, _, s, e) in ordered {
         if dedupe && let Some(dir) = s.surface.direction() {
             let a = normalize(dir);
@@ -1501,6 +1505,11 @@ fn refine_best<const K: usize, P: Primitive<K>>(g: &Gather, starts: Vec<Fit>, de
             }
             axes.push(a);
         }
+        // the same surface again (a torus's search gives its best among the candidates too): the same refined
+        if refined.contains(&s.surface) {
+            continue;
+        }
+        refined.push(s.surface);
         let Some(Refined { d0, d, fit }) = refine::<K, P>(pos, &sample, &s.surface) else {
             continue;
         };
