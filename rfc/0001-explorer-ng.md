@@ -303,7 +303,7 @@ explore(seed):
 
 - **Scouting** takes the open neighbour nearest the seed; one unlike the facet beside it (`ALIKE`) is a soft barrier,
   crossed when nothing else is left. No surface has a say in it.
-- **A kind is settled** when one of it is sure (`SURE_U`), or when it was a misfit `BIRTH_TRIES` times, once each pass. On
+- **A kind is settled** when one of it is likely (RFC 0003, 3.5), or when it was a misfit `BIRTH_TRIES` times, once each pass. On
   too few facets to tell it only waits. One open but unsure settles nothing: born on too few facets, it gives its
   place to a surer birth on more.
 - **A birth is fitted on every facet scouted it is tried on** (`FIT_ON_FACETS` is the last pass's size), not on a cloud of
@@ -356,7 +356,7 @@ explore(seed):
   Those tried later and as near lose a tie to the simpler kind anyway. The next round widens the cap (`ROUND_WIDER`, 10):
   the hypotheses go on from their bins, and the kinds with none are tried again, their births held to their fits' own
   hold limits. Before, a birth was held to 2.5 x the tolerance whatever came after, so a rough face had none.
-- **A clear winner** is proven and sure (`SURE_U`), holds each of the first `CLEAR_FACETS` (48) facets scouted, and by *off per
+- **A clear winner** is proven and likely, holds each of the first `CLEAR_FACETS` (48) facets scouted, and by *off per
   facet* a rival as near as any still to come may lie would have to hold more than as many. Holding fewer facets says little:
   a cylinder holds a patch of a torus. Measured with the NG pipeline on 39 parts and the generated shapes:
 
@@ -370,7 +370,7 @@ explore(seed):
 
   (All with the solver stopping at a gain under 1e-4 of its cost, `LEAST_GAIN`; at 1e-14, as before, the first takes
   179 s, with 30 parts.)
-- **The winner** (2026-12-16): of those proven or sure (4.10), the least *off per facet*: the farthest corner of the bin off the
+- **The winner** (2026-12-16): of the likely ones, or with none of those possible (a level by each kind's own rule: RFC 0003, 3.5), the least *off per facet*: the farthest corner of the bin off the
   surface, at least the kind's tolerance, ÷ the facets in the bin. So of two, one `k` times farther off wins only with more
   than `k` times the facets. It replaces "the simplest kind, then the largest", domination (4.8) and the choice in a line
   of forks, all of which dropped a nearer surface before it was compared. Measured by the NG pipeline on 39 parts:

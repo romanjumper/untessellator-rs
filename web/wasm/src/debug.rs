@@ -220,7 +220,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         Event::ExploreHypothesis { id, kind: k, change, other, bin, size } => {
             Rec(25, kind(*k) | ((*change as u16) << 8), n32(*id), n32(*bin), n32(*size), other.map_or(NONE, n32), 0.0, 0.0)
         }
-        // sub: the kind + 256 proven + 512 starved + 1024 ended, a: the hypothesis, b, c: its bin
+        // sub: the kind + 256 proven + 512 starved + 1024 ended + 2048 x how likely it is (Certainty, 0 the least), a: the hypothesis, b, c: its bin
         // (lists), d: its numbers' offset in the lists (eight f64 as Surfaced's, then misses, followed, born_with,
         // fitted_at, the uncertainty, n_eff, the places, the deviation, the hold limit and the facets gained since
         // its last refit as f64)
@@ -235,6 +235,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             followed,
             born_with,
             fitted_at,
+            certainty,
             uncertainty,
             n_eff,
             places,
@@ -260,7 +261,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 let bits = x.to_bits();
                 lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
             }
-            let sub = kind(surface.kind()) | (u16::from(*proven) << 8) | (u16::from(*starved) << 9) | (u16::from(*ended) << 10);
+            let sub = kind(surface.kind()) | (u16::from(*proven) << 8) | (u16::from(*starved) << 9) | (u16::from(*ended) << 10) | ((*certainty as u16) << 11);
             Rec(26, sub, n32(*id), at, n, p, 0.0, 0.0)
         }
         // sub: why (0 a corner off, x in tolerances of the kind; 1 an edge's midpoint off, x in what the edge allows;

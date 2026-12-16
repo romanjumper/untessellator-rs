@@ -20,6 +20,7 @@
     allow(dead_code, reason = "only the steps feature records; without it the types stay, the recording is compiled out")
 )]
 
+use super::certainty::Certainty;
 use super::surface::{Kind, Surface};
 use std::sync::{Mutex, PoisonError};
 
@@ -210,7 +211,7 @@ pub enum Event {
     /// uncertainty, and at each checkpoint while open): its surface, whether it is proven, starved or ended, its bin's facets in the order they joined it,
     /// the facets beside its bin its surface does not hold (`misses`), those its following joined (`followed`), and
     /// its bin's size when it was born (`born_with`) and last fitted (`fitted_at`);
-    /// its uncertainty now (RFC 0003: `uncertainty` from 1 to 0, of `n_eff` effective places of `places`) and its
+    /// how likely it is now (`certainty`); its uncertainty now (RFC 0003: `uncertainty` from 1 to 0, of `n_eff` effective places of `places`) and its
     /// last fit's `deviation` (the farthest corner of the facets it was fitted on), the hold limit a facet joining it is
     /// held to (`limit`, model units).
     /// Fine-grained: in a full recording only.
@@ -225,6 +226,7 @@ pub enum Event {
         followed: usize,
         born_with: usize,
         fitted_at: usize,
+        certainty: Certainty,
         uncertainty: f64,
         n_eff: f64,
         places: usize,

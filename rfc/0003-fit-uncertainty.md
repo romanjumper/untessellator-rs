@@ -167,6 +167,24 @@ whichever start found it.
 O(n log n), where the fit itself refines several starts with up to 100 LM steps each. Every loop is counted to the
 watch, nothing panics, and it builds for WebAssembly.
 
+### 3.5 Levels, a rule for each kind (2026-12-16)
+
+U says how many places fix the curve, the same for every kind; what few places mean is each kind's own. One limit on U for
+all (0.5, unless proven) refused the hypothesis least off per facet in 733 of 6830 walks, most of them a cylinder on two or
+three rows of facets, left to planes. So `certainty.rs` turns the evidence into a level, by a function for each kind, and the
+walk decides by the level: who wins (likely ones, else possible ones, never a very unlikely one), whether the kind is
+settled, whether the winner is clear, and the hold limit (4.1).
+
+| on too few places (U over 0.5) | level |
+|---|---|
+| plane, cone | possible |
+| cylinder | possible; on three places unevenly spaced and not proven, very unlikely: any three rulings lie on one |
+| sphere, torus | possible if proven, else very unlikely |
+
+U at most 0.1 is highly likely and at most 0.5 likely, for every kind. Measured on the 39 parts: 6833 groups before, 6256 with the
+levels, 6510 with the cylinder's rule on three places, without which a narrow strip and the first of a fillet beside it read
+as one cylinder.
+
 ## 4. How the walk uses it
 
 ### 4.1 The hold limit (the hold test)
@@ -175,32 +193,33 @@ A facet tested against a hypothesis (as it joins, in following, and as the bin i
 to the hypothesis's **hold limit**:
 
 ```
-limit = max(SHORT_REACH × tol, times(U) × max(dev, tol))
-times(U) = DEV_FIXED × (DEV_TRUST / DEV_FIXED)^((U − FIXED_U) / (1 − FIXED_U)), DEV_FIXED for U under FIXED_U
-         = 1.5 × e^(4.667 (U − 0.1)): × 1.595 for every 0.1 of U
+limit = max(SHORT_REACH × tol, hold_times(level) × max(dev, tol))
+hold_times = 1.5 for a likely or highly likely one, 30 for one possible or very unlikely (3.5)
 ```
 
 `dev` is the hypothesis's deviation: the farthest corner of the facets its fit was made on from its surface. It is
 at least the kind's tolerance, since an exact tessellation's corners lie on the surface to its rounding. A plane's
 is at least the diagonal's tolerance (`PREFLIGHT_DEV` × the diagonal, the flat face's bar elsewhere): an exact
 plane's facets lie on it to their rounding, and a zero deviation is no measure of what it may hold (the trace's
-`far` keeps the measured one). With
-`DEV_TRUST` = 100, `DEV_FIXED` = 1.5 and `FIXED_U` = 0.1:
+`far` keeps the measured one).
 
-| U | limit |
-|---|---|
-| 1 (points barely fix it) | dev × 100 |
-| 0.8 | dev × 39 |
-| 0.5 | dev × 9.7 |
-| 0.3 | dev × 3.8 |
-| 0.15 | dev × 1.9 |
-| 0.1 or less | dev × 1.5 |
+*Before 2026-12-16 the times followed U: 1.5 × e^(4.667 (U − 0.1)), from 1.5 at U = 0.1 to 9.7 at 0.5 and 100 at 1.* By level,
+measured with the NG pipeline on 39 parts (likely, possible):
+
+| | parts ≥ 99.5% on their surface | mean | fillets read as tori, of 1152 |
+|---|---|---|---|
+| by U | 29 | 98.6% | 734 |
+| 10, 100 | 27 | 98.3% | 738 |
+| 4, 30 and 4, 100 | 28 | 98.5% | 737 |
+| 2.5, 30 | 32 | 98.5% | |
+| **1.5, 30** | 32 | 99.1% | 737 |
+| 1.5, 10 | 32 | 99.0% | 685 |
 
 **It never widens.** `dev` is measured on facets the limit let in, so a limit following it up would feed itself: at
 U = 1 a facet let in at 50 × dev raises `dev` at the refit, and the next limit is 100 × that (an exact torus's limit
 widened 64 times in one refit). A hypothesis's limit is therefore at most the one its last fit was taken under
 (`Hypothesis::cap`), and a refit is taken only if the new surface holds the bin within that limit too. A fork
-([RFC 0001](0001-explorer-ng.md) 4.13) is the one exception: twice its finished parent's, five times at most.
+([RFC 0001](0001-explorer-ng.md) 4.13) is the one exception: twice its finished parent's, up to the round's.
 
 **Between a least and a most.** Never under today's `SHORT_REACH` × tol, never past `LIMIT_DIAG` (30) × the diagonal's
 tolerance, 3e-4 × the diagonal; the least where the two cross (a tolerance large against the diagonal). Without a most,
@@ -220,7 +239,7 @@ surface as they are. No fit is made and the surface stays. So the hold limit, th
 the refit threshold (4.2) all follow the facets joined at once:
 
 - **Few facets:** measured with every one (to 8). **Many:** ever more rarely, so all the measuring of a bin is a small
-  multiple of it. Once U is at `FIXED_U` or less, nothing would change and
+  multiple of it. Once it is highly likely, nothing would change and
   it is measured no more until its next fit.
 - **The limit tightens, never widens,** should U rise as places bunch.
 - **Candidates** gathered under a wider limit are tested again as they are taken.
@@ -378,9 +397,6 @@ See 6. *Candidate:* only if 7.2 shows the uniform limit is wrong next to or far 
 | `RIGHT_COS` | 1e-3 | cosine | a corner is right-angled within it (about 0.06°) |
 | `PLANE_OFF_U` | 0.4 | U | a plane with a corner off it past the diagonal's tolerance |
 | `HALVING` | 1 | checks | U = min(1, HALVING / (n_eff − k)), 1 for n_eff ≤ k |
-| `DEV_TRUST` | 100 | — | the hold limit is the fit's deviation × this at U = 1 |
-| `DEV_FIXED` | 1.5 | — | ... × this at `FIXED_U` or less, exponential between |
-| `FIXED_U` | 0.1 | U | ... the U from which the limit tightens no more |
 | `REFIT_GROWTH` | 2 | — | a hypothesis is fitted again each time its bin has grown this many times |
 | `FORK_WIDER` | 2 | — | a fork's hold limit against its finished parent's |
 | `ROUND_WIDER` | 10 | — | the widest hold limit in the first round, × the tolerance, and each later round's against the one before (RFC 0001, 4.13) |

@@ -24,6 +24,7 @@
 
 pub mod bends;
 pub mod brep;
+pub mod certainty;
 pub mod cloud;
 pub mod fit;
 pub mod fit_ng;

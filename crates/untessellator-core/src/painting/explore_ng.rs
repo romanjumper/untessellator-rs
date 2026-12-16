@@ -5,6 +5,7 @@
 //! picks it). Every decision is recorded (Event::ExploreCheckpoint, Event::ExploreHypothesis),
 //! so its order can be checked.
 
+use super::super::certainty::{Certainty, Evidence, certainty, hold_times};
 use super::super::fit_ng::{Uncertainty, fit_region_why, uncertainty_of};
 use super::super::steps::{Change, Held, Missed, Scouted, Sought};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
@@ -22,19 +23,9 @@ const BIRTH_SHRINK: f64 = 0.7;
 /// Scouting takes a facet wholly unlike the one beside it (similarity::score 0) as if it lay this many times as far from the
 /// seed, one half alike the square root of it: a little unlike (noise, uneven rows) hardly waits, another face's does.
 const UNLIKE_FARTHER: f64 = 100.0;
-/// A hypothesis whose uncertainty is past this loses to any that may win at or below it: its facets fix the
-/// kind's curve too few times over (at 0.5, two places past the least that fix it, evenly spread), however it is
-/// proven.
-const SURE_U: f64 = 0.5;
 /// The most facets a fit is made on directly (all those scouted, for a birth); past it, on a cloud of points sampled over
 /// them.
 const FIT_ON_FACETS: usize = SCOUT_MOST;
-/// A hypothesis holds a facet joining it within its hold limit (RFC 0003): its fit's deviation (the farthest corner of
-/// the facets it was fitted on, at least the kind's tolerance) x dev_times(U), U its uncertainty now, and never under
-/// SHORT_REACH x the tolerance. The times: DEV_FIXED at FIXED_U or less, DEV_TRUST at 1, exponential between.
-const DEV_TRUST: f64 = 100.0;
-const DEV_FIXED: f64 = 1.5;
-const FIXED_U: f64 = 0.1;
 /// A hypothesis is fitted again each time its bin has grown this many times: a surface its few facets barely fix would
 /// take in the faces beside its own before its next fit.
 const REFIT_GROWTH: f64 = 2.0;
@@ -118,6 +109,11 @@ impl Hypothesis {
         self.surface.kind()
     }
 
+    /// How likely it is now.
+    fn certainty(&self) -> Certainty {
+        certainty(self.kind(), &Evidence { unc: self.unc, proven: self.proven })
+    }
+
     fn open(&self) -> bool {
         self.state != State::Ended
     }
@@ -128,10 +124,10 @@ impl Hypothesis {
 /// facet beside it (scout_cost); across no edge bending past BEND_MAX, onto facets no region has; SCOUT_MOST at most.
 ///
 /// The kinds have their turns in rounds, the cheapest to fit first (CHEAPEST). In its turn a kind is settled: tried on the
-/// facets scouted, more of them at each of its PASSES, until one of it is sure or it was a misfit BIRTH_TRIES times (on
+/// facets scouted, more of them at each of its PASSES, until one of it is likely or it was a misfit BIRTH_TRIES times (on
 /// fewer than show enough of it, it only waits). The hypothesis born, on the most facets from the seed on that its
 /// surface holds, then grows a region of its own, its bin: by following alone, whatever scouting and the other
-/// hypotheses took. A facet joins within its hold limit (its fit's deviation x dev_times(U), U its uncertainty, measured as
+/// hypotheses took. A facet joins within its hold limit (its fit's deviation x hold_times, by how likely it is as
 /// its bin grows); each time its bin doubles (REFIT_GROWTH) it is fitted again. With nothing left beside it within the
 /// limit it is finished, and a fork of it goes on with a wider one (FORK_WIDER). Both stay open, to be compared. A bin is
 /// one piece, the seed in it.
@@ -141,7 +137,8 @@ impl Hypothesis {
 /// the wider rounds only for a seed no simple surface near its facets explains. In a wider round each hypothesis goes on
 /// from where it was, and the kinds with none are tried again, held to the wider limit.
 ///
-/// The winner: of those proven or sure, forks and forked alike, the least far off its facets for each it holds
+/// The winner: of the likely ones (Certainty, by a rule of each kind's own), else of those possible, forks and forked alike,
+/// the least far off its facets for each it holds
 /// (Candidate::per_facet); fitted once more on them. None: a plane on fewer facets, as the classic walk's. No cloud
 /// returned: a region seeded with it builds its own.
 #[derive(Clone, Copy, Debug, Default)]
@@ -240,17 +237,17 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Hypothesis `i`'s hold limit (RFC 0003, model units): its fit's deviation (at least the kind's tolerance) x
-    /// dev_times(U) (U its bin's now), at least SHORT_REACH x the tolerance and at most LIMIT_DIAG x the diagonal's; never wider than
-    /// it has been (Hypothesis::cap).
+    /// hold_times (how likely it is now), at least SHORT_REACH x the tolerance and at most the round's; never wider than it has
+    /// been (Hypothesis::cap).
     fn hold_limit(&self, i: usize) -> f64 {
         let h = &self.hyps[i];
-        self.hold_limit_of(h.kind(), h.unc.u, h.dev, h.wider).min(h.cap)
+        self.hold_limit_of(h.kind(), h.certainty(), h.dev, h.wider).min(h.cap)
     }
 
-    /// The hold limit of a fit of `kind` with uncertainty `u` and deviation `dev` (hold_limit).
-    fn hold_limit_of(&self, kind: Kind, u: f64, dev: f64, wider: f64) -> f64 {
+    /// The hold limit of a fit of `kind` so likely (`level`) and with deviation `dev` (hold_limit).
+    fn hold_limit_of(&self, kind: Kind, level: Certainty, dev: f64, wider: f64) -> f64 {
         let (least, most) = (SHORT_REACH * self.tol(kind), self.most_limit(kind));
-        limit_between(wider * limit_between(dev_times(u) * dev.max(self.tol(kind)), least, most), least, most)
+        limit_between(wider * limit_between(hold_times(level) * dev.max(self.tol(kind)), least, most), least, most)
     }
 
     /// The widest any hold limit may be in any round (LIMIT_DIAG, model units).
@@ -342,6 +339,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             followed: h.followed,
             born_with: h.born_with,
             fitted_at: h.fitted_at,
+            certainty: h.certainty(),
             uncertainty: h.unc.u,
             n_eff: h.unc.n_eff,
             places: h.unc.places,
@@ -384,13 +382,13 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Hypothesis `i`'s uncertainty measured on its bin and its surface as they are, its bin grown MEASURE_GROWTH times
-    /// since it last was: no fit, the surface staying. Its hold limit follows, tighter or as it was. One at FIXED_U or
-    /// less, its limit at the least its uncertainty gives, is measured no more. Whether it
+    /// since it last was: no fit, the surface staying. Its hold limit follows, tighter or as it was. One highly
+    /// likely can be no likelier, and is measured no more. Whether it
     /// was measured.
     fn measure(&mut self, i: usize) -> bool {
         let h = &self.hyps[i];
         let n = h.bin.len();
-        let fixed = h.unc.u <= FIXED_U;
+        let fixed = h.certainty() == Certainty::HighlyLikely;
         if fixed || (n as f64) < MEASURE_GROWTH * h.measured_at as f64 {
             return false;
         }
@@ -432,10 +430,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Whether kind `k` (KINDS' index) is still to be settled: not a misfit too many times, and no open hypothesis of it
-    /// sure (SURE_U). One born unsure, on too few facets to tell its surface, is tried again on more: a surer one takes
-    /// its place (births).
+    /// likely. One born on too few facets to tell its surface is tried again on more: a surer one takes its place (birth).
     fn pending(&self, k: usize) -> bool {
-        self.trials[k].misfits < BIRTH_TRIES && !self.hyps.iter().any(|h| h.open() && h.kind() == KINDS[k] && h.unc.u <= SURE_U)
+        self.trials[k].misfits < BIRTH_TRIES && !self.hyps.iter().any(|h| h.open() && h.kind() == KINDS[k] && h.certainty() >= Certainty::Likely)
     }
 
     /// Scouting: facets taken until `until` are scouted, or none is left.
@@ -510,10 +507,12 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                     far = measured / self.tol(kind);
                     // a plane's deviation at least the diagonal's tolerance (PREFLIGHT_DEV x the diagonal): an exact
                     // plane's facets lie on it to their rounding, a zero deviation no measure of what it may hold (its
-                    // limit, x dev_times(U), from that bar, not from nothing)
+                    // limit, x hold_times, from that bar, not from nothing)
                     let dev =
                         if kind == Kind::Plane { measured.max(super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal) } else { measured };
-                    let reach = again.map_or(self.base_limit(kind), |(limit, wider)| self.hold_limit_of(kind, unc.u, dev, wider).min(limit));
+                    // its proof, looked for once it holds them, makes none likelier than possible
+                    let level = certainty(kind, &Evidence { unc, proven: false });
+                    let reach = again.map_or(self.base_limit(kind), |(limit, wider)| self.hold_limit_of(kind, level, dev, wider).min(limit));
                     if !self.watch.watched(tris).all(|&u| self.miss(u, &f.surface, reach).is_none()) {
                         (None, "misfit: off a facet it was fitted on")
                     } else {
@@ -593,7 +592,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Kind `k` (KINDS' index) settled: tried (birth) on the facets scouted by each pass, the fewest first, scouting as far as
-    /// that asks, until one of it is sure, or it is a misfit BIRTH_TRIES times, or no facet is left to scout.
+    /// that asks, until one of it is likely, or it is a misfit BIRTH_TRIES times, or no facet is left to scout.
     fn settle(&mut self, k: usize) {
         for pass in PASSES {
             if !self.pending(k) {
@@ -747,9 +746,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Hypothesis `i` as it is compared with others.
-    fn candidate(&self, i: usize, proven: bool) -> Candidate {
+    fn candidate(&self, i: usize) -> Candidate {
         let h = &self.hyps[i];
-        Candidate { kind: h.kind(), proven, u: h.unc.u, off: self.off(i), facets: h.bin.len() }
+        Candidate { kind: h.kind(), proven: h.proven, certainty: h.certainty(), off: self.off(i), facets: h.bin.len() }
     }
 
     /// The hypothesis of `kind` followed along its surface: grown on it as it is (grow), then fitted again in place, until
@@ -885,14 +884,14 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         for i in 0..self.hyps.len() {
             self.prove(i);
             if self.hyps[i].open() {
-                cands.push((i, self.candidate(i, self.hyps[i].proven)));
+                cands.push((i, self.candidate(i)));
             }
         }
         cands
     }
 
     /// Whether the best hypothesis so far is the clear winner, no other lying nearer its facets than `least` (model units):
-    /// proven and sure, every one of the first CLEAR_FACETS facets scouted in its bin, and one so near needing
+    /// proven and likely, every one of the first CLEAR_FACETS facets scouted in its bin, and one so near needing
     /// more than as many to beat it (Candidate::per_facet).
     fn clear(&mut self, least: f64) -> bool {
         self.scouting(CLEAR_FACETS);
@@ -1015,7 +1014,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 struct Candidate {
     kind: Kind,
     proven: bool,
-    u: f64,
+    certainty: Certainty,
     /// Its farthest corner off its surface, at least its kind's tolerance (Walk::off).
     off: f64,
     facets: usize,
@@ -1028,28 +1027,19 @@ impl Candidate {
         self.off / self.facets.max(1) as f64
     }
 
-    /// Whether it is proven and sure, and another `least` off its facets, or farther, beats it only on CLEAR_FACETS or more.
+    /// Whether it is proven and likely, and another `least` off its facets, or farther, beats it only on CLEAR_FACETS or more.
     fn is_clear(&self, least: f64) -> bool {
-        self.proven && self.u <= SURE_U && least / self.per_facet() >= CLEAR_FACETS as f64
+        self.proven && self.certainty >= Certainty::Likely && least / self.per_facet() >= CLEAR_FACETS as f64
     }
 }
 
-/// The winner among `cands`: those proven, or whose fit's uncertainty is SURE_U or less (their facets fix the curve
-/// twice over past the least that fix it, a proof of its own); of them, those past SURE_U only when none is at or below
-/// it; then the least far off for each facet held (per_facet), then the simplest kind, then the first.
+/// The winner among `cands`: of the likely ones, or where there is none of those possible, the least far off for each facet
+/// held (per_facet), then the simplest kind, then the first. None: all very unlikely.
 fn best_candidate(cands: &[Candidate]) -> Option<usize> {
-    let may = |c: &Candidate| c.proven || c.u <= SURE_U;
-    let sure = cands.iter().any(|c| may(c) && c.u <= SURE_U);
-    let fit = |c: &Candidate| may(c) && (!sure || c.u <= SURE_U);
+    let best = cands.iter().map(|c| c.certainty.min(Certainty::Likely)).max()?;
+    let fit = |c: &Candidate| best > Certainty::VeryUnlikely && c.certainty >= best;
     let nearer = |a: &Candidate, b: &Candidate| a.per_facet().total_cmp(&b.per_facet()).then((a.kind as u8).cmp(&(b.kind as u8)));
     cands.iter().enumerate().filter(|(_, c)| fit(c)).min_by(|(_, a), (_, b)| nearer(a, b)).map(|(i, _)| i)
-}
-
-/// How many times its fit's deviation a hypothesis of uncertainty `u` may hold a facet off it: DEV_FIXED at FIXED_U or
-/// less, DEV_TRUST at 1, the same factor for each step of `u` between.
-fn dev_times(u: f64) -> f64 {
-    let up = (u.clamp(FIXED_U, 1.0) - FIXED_U) / (1.0 - FIXED_U);
-    DEV_FIXED * (DEV_TRUST / DEV_FIXED).powf(up)
 }
 
 /// A hold limit kept between `least` and `most`; `least` where the two cross (a tolerance large against the diagonal).
@@ -1059,15 +1049,7 @@ fn limit_between(limit: f64, least: f64, most: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, Kind, best_candidate, dev_times, limit_between};
-
-    /// The hold limit's times: 1.5 at an uncertainty of 0.1 or less, 100 at 1, x 1.595 for every 0.1 between.
-    #[test]
-    fn the_limit_s_times_grow_by_the_same_factor_with_each_step_of_uncertainty() {
-        for (u, times) in [(0.0, 1.5), (0.1, 1.5), (0.15, 1.894), (0.2, 2.392), (0.5, 9.699), (0.8, 39.33), (1.0, 100.0)] {
-            assert!((dev_times(u) / times - 1.0).abs() < 1e-3, "U {u}: x {} (expected {times})", dev_times(u));
-        }
-    }
+    use super::{Candidate, Certainty, Certainty::*, Kind, best_candidate, limit_between};
 
     /// The hold limit between its least and its most, the least where the two cross.
     #[test]
@@ -1078,74 +1060,47 @@ mod tests {
     }
 
     /// A candidate `off` (tolerances) its farthest corner on `facets` facets.
-    fn c(kind: Kind, proven: bool, u: f64, off: f64, facets: usize) -> Candidate {
-        Candidate { kind, proven, u, off, facets }
+    fn c(kind: Kind, certainty: Certainty, off: f64, facets: usize) -> Candidate {
+        Candidate { kind, proven: true, certainty, off, facets }
     }
 
     /// One farther off its facets wins only where it holds more of them by a larger factor, whatever the kinds and
     /// the order; as near for each facet, the simpler kind.
     #[test]
     fn the_least_far_off_for_each_facet_wins() {
-        let a = c(Kind::Cylinder, true, 0.1, 0.01, 50);
+        let a = c(Kind::Cylinder, Likely, 0.01, 50);
         for (facets, b_wins) in [(105, true), (101, true), (100, false), (99, false), (50, false), (20, false)] {
-            let b = c(Kind::Torus, true, 0.1, 0.02, facets);
+            let b = c(Kind::Torus, Likely, 0.02, facets);
             assert_eq!(best_candidate(&[a, b]), Some(usize::from(b_wins)), "{facets} facets twice as far off");
             assert_eq!(best_candidate(&[b, a]), Some(usize::from(!b_wins)), "{facets} facets twice as far off, first");
         }
         // a plane on a strip, as near its few facets as a cone its many: the cone, no longer the simpler kind
-        assert_eq!(best_candidate(&[c(Kind::Plane, true, 0.1, 1.0, 5), c(Kind::Cone, true, 0.1, 1.0, 48)]), Some(1));
+        assert_eq!(best_candidate(&[c(Kind::Plane, Likely, 1.0, 5), c(Kind::Cone, Likely, 1.0, 48)]), Some(1));
         // both on the same facets, as near: the simpler
-        assert_eq!(best_candidate(&[c(Kind::Torus, true, 0.1, 1.0, 48), c(Kind::Sphere, true, 0.1, 1.0, 48)]), Some(1));
+        assert_eq!(best_candidate(&[c(Kind::Torus, Likely, 1.0, 48), c(Kind::Sphere, Likely, 1.0, 48)]), Some(1));
     }
 
-    /// A cylinder and a cone fitted closely on many places, unproven, against a sphere proven on a bin it fits loosely
-    /// with its uncertainty still 1: the cylinder wins (a sphere that sure of nothing never wins; of the two that fit,
-    /// the simpler kind).
+    /// A likely one wins over any only possible, however many facets that one holds; as likely and highly likely, by their
+    /// facets.
     #[test]
-    fn a_proven_sphere_sure_of_nothing_loses_to_a_cylinder_fitted_on_many_places() {
-        let cands = [c(Kind::Cylinder, false, 0.10, 1.0, 24), c(Kind::Cone, false, 0.11, 1.0, 22), c(Kind::Sphere, true, 1.0, 1.0, 38)];
-        assert_eq!(best_candidate(&cands), Some(0));
+    fn a_likely_one_beats_any_only_possible() {
+        assert_eq!(best_candidate(&[c(Kind::Sphere, Possible, 1.0, 100), c(Kind::Cylinder, Likely, 1.0, 10)]), Some(1));
+        assert_eq!(best_candidate(&[c(Kind::Plane, HighlyLikely, 1.0, 10), c(Kind::Torus, Likely, 1.0, 20)]), Some(1));
     }
 
-    /// All three proven: a cylinder sure of its curve (U 0.07) on fewer facets, against a sphere and a torus on more,
-    /// both sure of nothing (U 1): the cylinder wins.
+    /// With none likely the best of those possible wins; one very unlikely never does, alone or not.
     #[test]
-    fn a_proven_cylinder_sure_of_its_curve_beats_a_larger_sphere_and_torus_sure_of_nothing() {
-        let cands = [c(Kind::Cylinder, true, 0.07, 1.0, 36), c(Kind::Sphere, true, 1.0, 1.0, 48), c(Kind::Torus, true, 1.0, 1.0, 47)];
-        assert_eq!(best_candidate(&cands), Some(0));
-    }
-
-    /// Past SURE_U a hypothesis loses to any that may win at it or below, whatever its kind or area; alone, proven, it
-    /// still wins (a narrow strip or a torus's tube shows its curve few times over and is no worse for it).
-    #[test]
-    fn past_half_uncertainty_loses_to_any_surer() {
-        assert_eq!(best_candidate(&[c(Kind::Plane, true, 0.6, 1.0, 100), c(Kind::Torus, true, 0.3, 1.0, 10)]), Some(1));
-        assert_eq!(best_candidate(&[c(Kind::Plane, true, 0.51, 1.0, 100), c(Kind::Cylinder, true, 0.5, 1.0, 10)]), Some(1));
-        assert_eq!(best_candidate(&[c(Kind::Plane, true, 0.6, 1.0, 100)]), Some(0));
-        // unproven and past SURE_U too: no rival, the proven one wins
-        assert_eq!(best_candidate(&[c(Kind::Sphere, true, 0.9, 1.0, 100), c(Kind::Plane, false, 0.6, 1.0, 10)]), Some(0));
-    }
-
-    /// Unproven, a hypothesis wins only at SURE_U or less: its uncertainty its proof.
-    #[test]
-    fn unproven_wins_only_at_half_uncertainty_or_less() {
-        assert_eq!(best_candidate(&[c(Kind::Cylinder, false, 0.6, 1.0, 50)]), None);
-        assert_eq!(best_candidate(&[c(Kind::Cylinder, false, 0.5, 1.0, 50)]), Some(0));
-        assert_eq!(best_candidate(&[c(Kind::Cylinder, false, 0.1, 1.0, 50)]), Some(0));
-    }
-
-    /// A cylinder born late, unproven on 18 facets but fitted on enough places (U 0.2), against a sphere proven on 38
-    /// with its uncertainty still 1: the cylinder wins.
-    #[test]
-    fn an_unproven_cylinder_at_low_uncertainty_beats_a_proven_sphere_sure_of_nothing() {
-        let cands = [c(Kind::Cylinder, false, 0.2, 1.0, 18), c(Kind::Sphere, true, 1.0, 1.0, 38)];
-        assert_eq!(best_candidate(&cands), Some(0));
+    fn with_none_likely_a_possible_one_wins_and_a_very_unlikely_one_never() {
+        assert_eq!(best_candidate(&[c(Kind::Cylinder, Possible, 2.0, 600)]), Some(0));
+        assert_eq!(best_candidate(&[c(Kind::Torus, VeryUnlikely, 1.0, 900), c(Kind::Cylinder, Possible, 2.0, 600)]), Some(1));
+        assert_eq!(best_candidate(&[c(Kind::Torus, VeryUnlikely, 1.0, 900)]), None);
+        assert_eq!(best_candidate(&[]), None);
     }
 
     /// As near their facets, the one holding the most wins, though simpler kinds hold fewer.
     #[test]
     fn as_near_the_most_facets_win_whatever_the_kind() {
-        let cands = [c(Kind::Cone, true, 0.2, 1.0, 90), c(Kind::Cylinder, true, 0.2, 1.0, 40), c(Kind::Cylinder, true, 0.05, 1.0, 60)];
+        let cands = [c(Kind::Cone, Likely, 1.0, 90), c(Kind::Cylinder, Likely, 1.0, 40), c(Kind::Cylinder, Likely, 1.0, 60)];
         assert_eq!(best_candidate(&cands), Some(0));
     }
 }
