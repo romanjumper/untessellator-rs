@@ -220,7 +220,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         Event::ExploreHypothesis { id, kind: k, change, other, bin, size } => {
             Rec(25, kind(*k) | ((*change as u16) << 8), n32(*id), n32(*bin), n32(*size), other.map_or(NONE, n32), 0.0, 0.0)
         }
-        // sub: the kind + 256 proven + 512 starved + 1024 ended + 2048 a refit due, a: the hypothesis, b, c: its bin
+        // sub: the kind + 256 proven + 512 starved + 1024 ended, a: the hypothesis, b, c: its bin
         // (lists), d: its numbers' offset in the lists (eight f64 as Surfaced's, then misses, followed, born_with,
         // fitted_at, the uncertainty, n_eff, the places, the deviation, the hold limit and the facets gained since
         // its last refit as f64)
@@ -240,7 +240,6 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             places,
             deviation,
             limit,
-            due,
             fresh,
         } => {
             let (at, n) = list(facets);
@@ -261,8 +260,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 let bits = x.to_bits();
                 lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
             }
-            let sub =
-                kind(surface.kind()) | (u16::from(*proven) << 8) | (u16::from(*starved) << 9) | (u16::from(*ended) << 10) | (u16::from(*due) << 11);
+            let sub = kind(surface.kind()) | (u16::from(*proven) << 8) | (u16::from(*starved) << 9) | (u16::from(*ended) << 10);
             Rec(26, sub, n32(*id), at, n, p, 0.0, 0.0)
         }
         // sub: why (0 a corner off, x in tolerances of the kind; 1 an edge's midpoint off, x in what the edge allows;
@@ -276,19 +274,19 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             };
             Rec(27, sub, n32(*id), n32(*facet), 0, 0, x as f32, *limit as f32)
         }
-        // sub: 1 joined its bin + 2 a refit due, a: the hypothesis, b: the facet, c: the facets gained since its last
+        // sub: 1 joined its bin, a: the hypothesis, b: the facet, c: the facets gained since its last
         // refit, d: its misses, x: its following
-        Event::ExploreTally { id, facet, joined, fresh, misses, followed, due } => {
-            Rec(28, u16::from(*joined) | (u16::from(*due) << 1), n32(*id), n32(*facet), n32(*fresh), n32(*misses), *followed as f32, 0.0)
+        Event::ExploreTally { id, facet, joined, fresh, misses, followed } => {
+            Rec(28, u16::from(*joined), n32(*id), n32(*facet), n32(*fresh), n32(*misses), *followed as f32, 0.0)
         }
-        // a: the hypothesis, b: the facet, c: the bin's facet beside it, d: its numbers' offset in the lists (eleven f64:
+        // a: the hypothesis, b: the facet, c: the bin's facet beside it, d: its numbers' offset in the lists (ten f64:
         // the hypothesis's uncertainty, how alike the two facets are, its cost, the farthest corner off, the hold limit,
         // the kind's tolerance, the farthest edge off in what it allows, the lean past what its edges allow in degrees
-        // (NaN: not asked), the centre off, the most an edge allows, the refit threshold)
+        // (NaN: not asked), the centre off, the most an edge allows)
         Event::ExploreAdmitted { id, facet, from, uncertainty, alike, cost, held } => {
             let p = n32(lists.len());
             let h = held;
-            let numbers = [*uncertainty, *alike, *cost, h.corner, h.limit, h.tol, h.edge, h.lean.unwrap_or(f64::NAN), h.centre, h.most, h.refit_at];
+            let numbers = [*uncertainty, *alike, *cost, h.corner, h.limit, h.tol, h.edge, h.lean.unwrap_or(f64::NAN), h.centre, h.most];
             for x in numbers {
                 let bits = x.to_bits();
                 lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);

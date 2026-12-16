@@ -82,7 +82,7 @@ fn kinds_of(events: &[Event]) -> HashMap<usize, Kind> {
 }
 
 fn ends(c: Change) -> bool {
-    matches!(c, Change::Dominated | Change::Refuted | Change::Pruned | Change::Deviated)
+    matches!(c, Change::Dominated | Change::Refuted | Change::Pruned | Change::Deviated | Change::Overtaken | Change::Outgrown)
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn each_hypothesis_is_born_first_numbered_in_birth_order_and_nothing_follows_its
         let mut proven: HashMap<usize, usize> = HashMap::new();
         let kinds = kinds_of(&events);
         for (id, change, other, _, _) in changes(&events) {
-            if change == Change::Born {
+            if matches!(change, Change::Born | Change::Forked) {
                 assert_eq!(id, born, "{name}: born out of order");
                 born += 1;
                 continue;
@@ -149,7 +149,7 @@ fn made_in(c: Change) -> &'static [usize] {
         Change::Born => &[1],
         // by a larger one, or by a surer one of its kind born
         Change::Dominated => &[1, 3],
-        Change::Starved => &[2],
+        Change::Starved | Change::Overtaken | Change::Forked | Change::Outgrown => &[2],
         // as a facet asks (RFC 0003): as it joins, or in proofs and refits
         Change::Refitted | Change::RefitRefused | Change::Refuted | Change::Deviated => &[0, 2],
         // a starved one is refitted at a checkpoint only
@@ -214,6 +214,8 @@ fn births_happen_only_at_checkpoints_and_the_live_count_matches_them() {
                     assert!(in_checkpoint, "{name}: a birth outside a checkpoint");
                     open += 1;
                 }
+                // beside the one it is forked from, until one of the line stands for them
+                Event::ExploreHypothesis { change: Change::Forked, .. } => open += 1,
                 Event::ExploreHypothesis { change, .. } if ends(change) => open -= 1,
                 // scouting on: no birth until the next checkpoint
                 Event::ExploreJoined { .. } => in_checkpoint = false,
@@ -337,7 +339,7 @@ fn the_cases_exercise_births_proofs_refits_starving_domination_and_wins() {
     let mut seen: Vec<Change> = traces().iter().flat_map(|(_, e)| changes(e)).map(|c| c.1).collect();
     seen.sort_by_key(|c| *c as u8);
     seen.dedup();
-    for c in [Change::Born, Change::Proven, Change::Refitted, Change::Starved, Change::Fed, Change::Dominated, Change::Won] {
+    for c in [Change::Born, Change::Proven, Change::Refitted, Change::Starved, Change::Forked, Change::Outgrown, Change::Dominated, Change::Won] {
         assert!(seen.contains(&c), "no {c:?} in {seen:?}");
     }
 }
@@ -505,29 +507,29 @@ fn the_tallies_carry_each_bin_and_its_counters_between_its_snapshots() {
     for (name, m, seeds) in cases() {
         for seed in seeds {
             // per hypothesis: the bin as the last snapshot and the tallies since make it, and the counters
-            let mut held: HashMap<usize, (Vec<usize>, usize, usize, usize, bool)> = HashMap::new();
+            let mut held: HashMap<usize, (Vec<usize>, usize, usize, usize)> = HashMap::new();
             let mut rebuilt: HashSet<usize> = HashSet::new();
             for e in recording(&m, seed) {
                 match e {
-                    Event::ExploreTally { id, facet, joined, fresh, misses, followed, due } => {
+                    Event::ExploreTally { id, facet, joined, fresh, misses, followed } => {
                         if let Some(h) = held.get_mut(&id) {
                             if joined {
                                 h.0.push(facet);
                             }
-                            (h.1, h.2, h.3, h.4) = (fresh, misses, followed, due);
+                            (h.1, h.2, h.3) = (fresh, misses, followed);
                         }
                     }
                     Event::ExploreHypothesis { id, .. } => {
                         rebuilt.insert(id);
                     }
-                    Event::ExploreBin { id, facets, fresh, misses, followed, due, .. } => {
+                    Event::ExploreBin { id, facets, fresh, misses, followed, .. } => {
                         if let Some(h) = held.get(&id).filter(|_| !rebuilt.contains(&id)) {
                             assert_eq!(h.0, facets, "{name}, from {seed}: hypothesis {id}'s bin");
-                            assert_eq!((h.1, h.2, h.3, h.4), (fresh, misses, followed, due), "{name}, from {seed}: hypothesis {id}'s counters");
+                            assert_eq!((h.1, h.2, h.3), (fresh, misses, followed), "{name}, from {seed}: hypothesis {id}'s counters");
                             checked += 1;
                         }
                         rebuilt.remove(&id);
-                        held.insert(id, (facets, fresh, misses, followed, due));
+                        held.insert(id, (facets, fresh, misses, followed));
                     }
                     _ => {}
                 }
@@ -539,7 +541,7 @@ fn the_tallies_carry_each_bin_and_its_counters_between_its_snapshots() {
 
 /// Every facet the walk takes into a bin is told why just before (ExploreAdmitted), and the measures it gives pass
 /// the test: its farthest corner within the limit, its edges within what they allow, its facing within what its edges
-/// allow or its centre within the most they allow; a refit asked exactly when the corner is at the threshold or past.
+/// allow or its centre within the most they allow.
 #[test]
 fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
     let mut told = 0;
@@ -556,10 +558,10 @@ fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
                         assert!((0.0..=1.0).contains(&alike), "{name}, from {seed}: facet {facet}'s likeness {alike}");
                         let want = h.corner / h.limit + uncertainty * (1.0 - alike);
                         assert!((cost - want).abs() < 1e-9, "{name}, from {seed}: facet {facet} into {id} costs {cost}, not {want}");
-                        last = Some((id, facet, h.corner >= h.refit_at));
+                        last = Some((id, facet));
                     }
                     Event::ExploreTally { id, facet, joined: true, .. } => {
-                        let (lid, lf, _) = last.take().unwrap_or_else(|| panic!("{name}, from {seed}: facet {facet} into {id} untold"));
+                        let (lid, lf) = last.take().unwrap_or_else(|| panic!("{name}, from {seed}: facet {facet} into {id} untold"));
                         assert_eq!((lid, lf), (id, facet), "{name}, from {seed}: told of another join");
                         told += 1;
                     }
@@ -593,7 +595,7 @@ fn a_hypothesis_s_uncertainty_falls_as_it_is_followed_without_a_fit() {
     assert!(fell > 0 && tightened > 0, "no uncertainty fell without a fit ({fell}), or no limit tightened with it ({tightened})");
 }
 
-/// A hypothesis's hold limit never widens: its deviation is measured on the facets its limit let in, so a limit
+/// A hypothesis's own hold limit never widens (a fork of it goes on with a wider one): its deviation is measured on the facets its limit let in, so a limit
 /// following it up lets in facets farther off, and those raise it again.
 #[test]
 fn a_hypothesis_s_hold_limit_never_widens() {
@@ -633,7 +635,7 @@ fn the_scouting_is_told_with_each_facet_and_each_kind() {
             for e in recording(&m, seed) {
                 match e {
                     Event::ExploreJoined { facet, size: n } => (joined, size) = (Some(facet), n),
-                    Event::ExploreHypothesis { id, change: Change::Dominated | Change::Refuted | Change::Deviated, .. } => {
+                    Event::ExploreHypothesis { id, change: Change::Dominated | Change::Refuted | Change::Deviated | Change::Overtaken, .. } => {
                         ended.insert(id);
                     }
                     Event::ExploreScouted { size: n, most, last, crossed, reach, tries, kinds, .. } => {
@@ -714,5 +716,121 @@ fn no_hold_limit_or_deviation_is_past_the_most() {
                 }
             }
         }
+    }
+}
+
+/// The live hypotheses are followed by turns: one fitted again while followed, the next facet followed is another's, if
+/// another is live. Returns how many turns changed hands at a fit.
+fn turns_changed(name: &str, events: &[Event]) -> usize {
+    let (mut live, mut following, mut fitted, mut changed) = (HashSet::new(), false, None, 0);
+    for e in events {
+        match *e {
+            Event::Phase { name: p, begun } => (following, fitted) = (begun && p == EXPLORER_NG_PHASES[2], None),
+            Event::ExploreHypothesis { id, change, .. } => {
+                match change {
+                    Change::Born | Change::Fed => _ = live.insert(id),
+                    Change::Starved => _ = live.remove(&id),
+                    c if ends(c) => _ = live.remove(&id),
+                    _ => {}
+                }
+                if following && matches!(change, Change::Refitted | Change::RefitRefused) {
+                    fitted = Some(id);
+                }
+            }
+            Event::ExploreAdmitted { id, .. } if following => {
+                if let Some(last) = fitted.take() {
+                    // the others may each be waiting for their proof: then it is its own turn again
+                    changed += usize::from(id != last);
+                    assert!(live.contains(&id), "{name}: {id} followed, not live");
+                }
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+#[test]
+fn the_hypotheses_are_followed_by_turns_changing_at_a_fit() {
+    let changed: usize = traces().iter().map(|(name, events)| turns_changed(name, events)).sum();
+    assert!(changed > 0, "no turn changed at a fit");
+}
+
+/// One ends overtaken only by one done following, sure and holding most of the facets, and never a simpler kind.
+#[test]
+fn only_one_done_sure_and_holding_most_overtakes() {
+    let mut overtaken = 0;
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            // each one's kind, uncertainty, bin, and whether it is starved
+            let mut now: HashMap<usize, (Kind, f64, Vec<usize>, bool)> = HashMap::new();
+            for e in recording(&m, seed) {
+                match e {
+                    Event::ExploreBin { id, surface, uncertainty, facets, starved, ended: false, .. } => {
+                        now.insert(id, (surface.kind(), uncertainty, facets, starved));
+                    }
+                    Event::ExploreTally { id, facet, joined: true, .. } => {
+                        if let Some(h) = now.get_mut(&id) {
+                            h.2.push(facet);
+                        }
+                    }
+                    Event::ExploreHypothesis { id, change: Change::Overtaken, other, .. } => {
+                        overtaken += 1;
+                        let (by, one) = (&now[&other.expect("named")], &now[&id]);
+                        assert!(by.3 && by.1 < 0.1, "{name}, from {seed}: {id} overtaken by one at U {}, starved {}", by.1, by.3);
+                        assert!((one.0 as u8) > by.0 as u8, "{name}, from {seed}: a simpler {:?} ended by a {:?}", one.0, by.0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(overtaken > 0, "none overtaken");
+}
+
+/// A fork begins on the bin of one finished, with a hold limit twice as wide at most, five in a line at most, and one of
+/// the line alone stands once following is over.
+#[test]
+fn a_fork_goes_on_from_one_finished_with_a_limit_twice_as_wide_at_most() {
+    let mut forks = 0;
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            // each one's limit, bin and whether it is starved, as last told; how many forks it comes from; those just forked
+            let mut now: HashMap<usize, (f64, usize, bool)> = HashMap::new();
+            let (mut depth, mut from): (HashMap<usize, usize>, HashMap<usize, usize>) = Default::default();
+            for e in recording(&m, seed) {
+                match e {
+                    Event::ExploreHypothesis { id, change: Change::Forked, other, .. } => {
+                        let of = other.expect("a fork names the one it is of");
+                        assert!(now[&of].2, "{name}, from {seed}: {id} forked from {of}, not finished");
+                        depth.insert(id, depth.get(&of).copied().unwrap_or(0) + 1);
+                        assert!(depth[&id] <= 5, "{name}, from {seed}: {id} the {}th fork", depth[&id]);
+                        from.insert(id, of);
+                        forks += 1;
+                    }
+                    Event::ExploreBin { id, limit, facets, starved, .. } => {
+                        if let Some(of) = from.remove(&id) {
+                            let (was, n, _) = now[&of];
+                            assert_eq!(facets.len(), n, "{name}, from {seed}: {id}'s bin, forked from {of}'s");
+                            assert!(limit <= 2.0 * was * (1.0 + 1e-9), "{name}, from {seed}: {id}'s limit {limit}, forked from {was}");
+                        }
+                        now.insert(id, (limit, facets.len(), starved));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(forks > 0, "none forked");
+}
+
+/// A seed sharp bends fence in, fewer facets round it than any birth takes: a walk all the same, on those facets.
+#[test]
+fn a_seed_fenced_in_by_sharp_bends_is_explored() {
+    let strip = shapes::plane(1.0, 1.0, 1, 1);
+    let m = strip.clone().and(&strip.map(|[x, y, _]| [0.0, y, x])).mesh();
+    for seed in 0..m.count {
+        let got = ExplorerNg.explore(seed, &m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &Watch::none());
+        assert!(got.facets.contains(&seed) && got.facets.len() <= 2, "from {seed}: {:?}", got.facets);
     }
 }

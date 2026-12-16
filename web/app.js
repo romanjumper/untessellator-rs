@@ -907,7 +907,7 @@ $('labClear').addEventListener('click', labClear);
 // their own coloured as it is found; with Debug each walk is recorded and its events listed. Manual again, Clear or a
 // view above ends it
 const manual = { on: false, worker: null, owner: null, regions: [], busy: false, debug: false, geo: null, opened: null, view: 'group', faceGeo: null };
-const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'starved', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended'];
+const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'starved', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended', 'deviated', 'overtaken', 'forked', 'outgrown'];
 function manualStop() {
   manual.worker?.terminate();
   // the split geometry (Face distance) and the plain one: either may be off the mesh now

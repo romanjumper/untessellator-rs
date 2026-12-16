@@ -199,7 +199,8 @@ plane's facets lie on it to their rounding, and a zero deviation is no measure o
 **It never widens.** `dev` is measured on facets the limit let in, so a limit following it up would feed itself: at
 U = 1 a facet let in at 50 × dev raises `dev` at the refit, and the next limit is 100 × that (an exact torus's limit
 widened 64 times in one refit). A hypothesis's limit is therefore at most the one its last fit was taken under
-(`Hypothesis::cap`), and a refit is taken only if the new surface holds the bin within that limit too.
+(`Hypothesis::cap`), and a refit is taken only if the new surface holds the bin within that limit too. A fork
+([RFC 0001](0001-explorer-ng.md) 4.13) is the one exception: twice its finished parent's, five times at most.
 
 **Between a least and a most.** Never under today's `SHORT_REACH` × tol, never past `LIMIT_DIAG` (30) × the diagonal's
 tolerance, 3e-4 × the diagonal; the least where the two cross (a tolerance large against the diagonal). Without a most,
@@ -230,6 +231,9 @@ Before, U changed only with a refit, so one was forced at a checkpoint whenever 
 less (`SETTLE_SHARE`). That rule is gone: with it or without, the whole-set tests read the same.
 
 ### 4.2 Refit necessity
+
+*Replaced (2026-12-16): a hypothesis is fitted again each time its bin doubles (`REFIT_GROWTH`), and at each fork
+([RFC 0001](0001-explorer-ng.md) 4.13). What follows is the rule as it was.*
 
 A facet joining a bin `min(REFIT_SHARE, 1 − U)` × the limit or farther off the surface has the hypothesis fitted
 again at once, after the join (in following, before its growth goes on, from its bin's start). `REFIT_SHARE`
@@ -377,4 +381,6 @@ See 6. *Candidate:* only if 7.2 shows the uniform limit is wrong next to or far 
 | `DEV_TRUST` | 100 | — | the hold limit is the fit's deviation × this at U = 1 |
 | `DEV_FIXED` | 1.5 | — | ... × this at `FIXED_U` or less, exponential between |
 | `FIXED_U` | 0.1 | U | ... the U from which the limit tightens no more |
-| `REFIT_SHARE` | 0.5 | — | a facet joining past min(REFIT_SHARE, 1 − U) × the limit asks a refit |
+| `REFIT_GROWTH` | 2 | — | a hypothesis is fitted again each time its bin has grown this many times |
+| `FORK_WIDER`, `FORKS` | 2, 5 | — | a fork's hold limit against its finished parent's; the most in a line |
+| `LEAP` | 2 | — | a fork stands for its line only with its farthest corner within this × the first's |

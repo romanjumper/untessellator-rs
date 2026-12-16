@@ -294,7 +294,7 @@ explore(seed):
             prove, settle and refit each hypothesis, on its own bin
             births: each kind not settled, on the facets scouted
             if a kind is not settled and scouting may go on: back to scouting
-            follow each live hypothesis until nothing is left to follow
+            follow the live hypotheses by turns, a fit a turn, each until its line of forks is done
             domination
         if nothing was scouted and no bin gained: break
     return winner()
@@ -329,6 +329,23 @@ explore(seed):
   under 0.1) held unlike facets back, and with only shut gates left the one nearest the surface was crossed to, however
   unlike: a sliver a little nearer before a facet well shaped. Refusing a facet costing over 1 as well was measured: it
   turned away true ones of irregular facetings (71 misread against 69).
+- **Turns.** The live hypotheses are followed by turns, each up to a fit. One is fitted again in place each time its bin
+  doubles (`REFIT_GROWTH`). Before, a facet past a share of the limit asked for a fit at once: every one at U = 1, and
+  at a low U any no better than the fit's own worst, so a rough face was fitted again at almost every facet.
+- **Forks.** With nothing left within its hold limit a hypothesis is finished, and a fork goes on from it: the same bin, a
+  surface fitted on all of it, the limit twice as wide (`FORK_WIDER`), `FORKS` (5) times at most and never past
+  `LIMIT_DIAG`. The largest bin whose farthest corner stays within `LEAP` (2) × the first's stands for the line.
+  Measured on two profiles with every corner moved, 108 walks, the share of the face held and (leaked):
+
+  | corners moved by (× tolerance) | no forks | the largest stands | within 2 × | within 4 × |
+  |---|---|---|---|---|
+  | 1 | 99% (0) | 100% (0) | 100% (0) | 100% (0) |
+  | 2 | 81% (0) | 90% (2.3%) | 87% (0) | 88% (0.5%) |
+  | 4 | 42% (0) | 52% (4.2%) | 51% (0.5%) | 52% (0.5%) |
+  | 8 | 10% (0) | 16% (1.3%) | 16% (0) | 16% (0.5%) |
+
+- **The first done** with U under `DONE_U` (0.1) and more than `DONE_SHARE` (half) of the mesh's facets ends the others, but
+  those of a simpler kind: a torus takes a sphere's shape, and may be done before it.
 - **Domination** is by whole bins. Two bins of the same facets are as large as each other (`SAME_AREA`), the simpler kind
   staying.
 - **No slot limit**: at most one open hypothesis of each kind.

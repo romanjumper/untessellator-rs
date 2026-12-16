@@ -69,8 +69,6 @@ pub struct Held {
     pub centre: f64,
     /// The most any of its edges allows.
     pub most: f64,
-    /// A corner this far off or more asks the hypothesis fitted again at once.
-    pub refit_at: f64,
 }
 
 /// A facet as scouting took it: beside the region's `from`, how alike the two are, and whether its step was a soft barrier.
@@ -126,9 +124,9 @@ pub enum Change {
     Refitted,
     /// Fitted again, the new surface not taken (off a facet of its bin, or no longer proven): kept as it was.
     RefitRefused,
-    /// No facet beside its bin left to follow: at its border.
+    /// Finished: no facet left beside its bin its surface holds within its hold limit.
     Starved,
-    /// Fitted again after it starved: followed again.
+    /// Fitted again after it starved: followed again (none now: a fork goes on from it).
     Fed,
     /// A larger proven one (`other`) holds most of its bin, or a surer one of its kind took its place: ended.
     Dominated,
@@ -144,6 +142,12 @@ pub enum Change {
     /// Fitted again, its fit's deviation past the most any is let have: ended (none now: its hold limit's most keeps every
     /// fit within it).
     Deviated,
+    /// Another (`other`) was done following first, sure and holding most of the facets: ended, not followed on.
+    Overtaken,
+    /// Forked from another (`other`), finished: on its bin, its surface fitted on all of it, its hold limit wider.
+    Forked,
+    /// Another of its line (`other`: the one it was forked from, or a fork) stands for it: ended.
+    Outgrown,
 }
 
 /// One decision of the painting. Facets and regions by their numbers in the whole mesh and in the game's fill.
@@ -207,7 +211,7 @@ pub enum Event {
     /// its bin's size when it was born (`born_with`) and last fitted (`fitted_at`);
     /// its uncertainty now (RFC 0003: `uncertainty` from 1 to 0, of `n_eff` effective places of `places`) and its
     /// last fit's `deviation` (the farthest corner of the facets it was fitted on), the hold limit a facet joining it is
-    /// held to (`limit`, model units), and whether one joined far enough off it to ask it fitted again (`due`).
+    /// held to (`limit`, model units).
     /// Fine-grained: in a full recording only.
     ExploreBin {
         id: usize,
@@ -225,7 +229,6 @@ pub enum Event {
         places: usize,
         deviation: f64,
         limit: f64,
-        due: bool,
         /// Facets its bin gained since its last refit.
         fresh: usize,
     },
@@ -235,9 +238,8 @@ pub enum Event {
     /// (RFC 0003).
     ExploreMissed { facet: usize, id: usize, why: Missed, limit: f64 },
     /// Exploring with several hypotheses: hypothesis `id`'s counters as facet `facet` joined its bin
-    /// (`joined`), between its snapshots (ExploreBin): the facets gained since its last refit, its misses, its following, whether a refit
-    /// is due. Fine-grained: in a full recording only.
-    ExploreTally { id: usize, facet: usize, joined: bool, fresh: usize, misses: usize, followed: usize, due: bool },
+    /// (`joined`), between its snapshots (ExploreBin): the facets gained since its last refit, its misses, its following. Fine-grained: in a full recording only.
+    ExploreTally { id: usize, facet: usize, joined: bool, fresh: usize, misses: usize, followed: usize },
     /// Exploring with several hypotheses: facet `facet`, beside the bin's `from`, joins hypothesis `id`'s bin, and why: its
     /// `cost`, the least of the bin's open neighbours held (its corner off in the hold limit, and how unlike `from` it is,
     /// 1 less `alike`, x the hypothesis's `uncertainty`), and its test's measures (`held`). Fine-grained: in a full

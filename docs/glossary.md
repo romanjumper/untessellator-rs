@@ -27,7 +27,7 @@ The surface holds the facet, never the other way round.
 |---|---|---|
 | hold test | whether a surface holds a facet within a limit: its corners, its edges' midpoints, how it faces | `miss` (why not), `holds` (at the base limit) |
 | base limit | `SHORT_REACH` x the kind's tolerance, the same for every hypothesis of a kind | `base_limit` |
-| hold limit | a hypothesis's own limit, from its fit's deviation, the wider the less certain the hypothesis is now; never under the base limit, never past `LIMIT_DIAG` (30) × the diagonal's tolerance (3e-4 × the diagonal), and never widened | `hold_limit` |
+| hold limit | a hypothesis's own limit, from its fit's deviation, the wider the less certain the hypothesis is now; never under the base limit, never past `LIMIT_DIAG` (30) × the diagonal's tolerance (3e-4 × the diagonal); it never widens but at a fork | `hold_limit` |
 
 ## Hypotheses
 
@@ -35,7 +35,10 @@ The surface holds the facet, never the other way round.
 |---|---|---|
 | hypothesis | a candidate surface of one kind, with its bin | `Hypothesis` |
 | bin | the region a hypothesis grew for itself: one piece, the seed in it, each facet held by its surface; bins may share facets | `Hypothesis::bin` |
-| starved | a hypothesis with nothing left to follow, until it is fitted again | `State::Starved` |
+| finished | a hypothesis with nothing left beside its bin within its hold limit | `State::Starved` |
+| fork | a hypothesis going on from a finished one: its bin, a surface fitted on all of it, a hold limit twice as wide; five in a line at most | `fork`, `FORKS` |
+| line | a hypothesis and its forks, each from the one before; the largest bin whose farthest corner stays within 2 × the first's stands for it, the others outgrown | `stand`, `LEAP` |
+| overtaken | ended by another that finished first with U under 0.1 and more than half the mesh's facets; a simpler kind never is | `overtake`, `finished` |
 
 ## Fitting
 
@@ -45,7 +48,7 @@ The surface holds the facet, never the other way round.
 | fit check | the verdict on a fit: it is plausible, cuts no facet and holds every facet it was given | the second half of `try_fit` |
 | try fit | the facets show enough of the kind, then a fit, then its fit check | `try_fit` |
 | birth | a try fit on facets scouted (all of them, then fewer from the seed on), a new hypothesis made of it | `births`, `born` |
-| refit | a try fit of a hypothesis's own kind on its bin as it is now | `refit` |
+| refit | a try fit of a hypothesis's own kind on its bin as it is now: each time the bin doubles, and at a fork | `refit`, `fork` |
 | final fit | the winner's last try fit, on its bin | `winner` |
 
 Not used: "fit holds". Say hold test for one facet, fit check for a whole fit.
