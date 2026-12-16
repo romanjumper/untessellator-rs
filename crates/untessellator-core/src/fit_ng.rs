@@ -26,12 +26,12 @@ pub struct Fit {
     /// A start for refinement only, never a result itself.
     pub start_only: bool,
     /// How well the points it was fitted on fix it along its curvature (RFC 0003): filled for the fit returned.
-    pub uncertainty: Uncertainty,
+    pub seen: Seen,
 }
 
 impl Fit {
     fn new(surface: Surface, residual: f64) -> Fit {
-        Fit { surface, residual, score: f64::INFINITY, axis_cost: f64::INFINITY, start_only: false, uncertainty: Uncertainty::UNKNOWN }
+        Fit { surface, residual, score: f64::INFINITY, axis_cost: f64::INFINITY, start_only: false, seen: Seen::Nothing }
     }
     fn start(surface: Surface) -> Fit {
         Fit { start_only: true, ..Fit::new(surface, f64::INFINITY) }
@@ -1718,7 +1718,7 @@ pub enum Rejected {
 }
 
 /// Fit `tris` as `kind`; None when the region cannot be fitted as one, or the work is to stop (`watch`, watch.rs).
-/// `reach`: how near two points are one place along the curvature (its uncertainty, [`uncertainty_of`]).
+/// `reach`: how near two points are one place along the curvature ([`seen_in`]).
 pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, reach: f64, watch: &Watch) -> Option<Fit> {
     fit_region_why(kind, tris, mesh, reach, watch).ok()
 }
@@ -1726,9 +1726,9 @@ pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, reach: f64, watch:
 /// [`fit_region_as`], with why none was found. The fitter makes the surface its equations determine, however far the
 /// facets lie from it (the caller judges that against its tolerance): it refuses only where the points do not
 /// determine one, Rejected::TooFew. Once the work is to stop, TooFew (the result to be discarded). The fit carries its
-/// uncertainty on `tris` ([`uncertainty_of`], `reach` as there).
+/// what `tris` show of it ([`seen_in`], `reach` as there).
 pub fn fit_region_why(kind: Kind, tris: &[usize], mesh: &Mesh, reach: f64, watch: &Watch) -> Result<Fit, Rejected> {
-    let fit = fit_uncached(kind, tris, mesh, watch).map(|f| Fit { uncertainty: uncertainty_of(&f.surface, tris, mesh, reach, watch), ..f });
+    let fit = fit_uncached(kind, tris, mesh, watch).map(|f| Fit { seen: seen_in(&f.surface, tris, mesh, reach, watch), ..f });
     if watch.stopped() { Err(Rejected::TooFew) } else { fit }
 }
 
@@ -1754,57 +1754,83 @@ fn fit_as<const K: usize, P: Primitive<K>>(g: &Gather) -> Option<Fit> {
     refine_best::<K, P>(g, starts, dedupe).or(best)
 }
 
-// ── The fit's uncertainty along its curvature (rfc/0003-fit-uncertainty.md) ─────────────────────────────────────────
+// ── What the points show of the surface along its curvature (rfc/0003-fit-uncertainty.md) ───────────────────────────
 
-/// The places a circle passes through whatever they are (any 3 points lie on one): a curved kind's points fix it
-/// along its curvature only past them.
-const CIRCLE_PLACES: f64 = 3.0;
-/// A plane on one facet: its uncertainty with a right-angled corner (a CAD face's rectangle split in two: one facet
-/// of a quad already tells its face's edges), else 1; on n facets, this over n.
-const PLANE_RIGHT_U: f64 = 0.5;
 /// A corner is right-angled when the cosine between its sides is at most this (about 0.06 degrees).
 const RIGHT_COS: f64 = 1e-3;
-/// A plane whose facets' corners lie farther off it than the diagonal's tolerance (PREFLIGHT_DEV x the diagonal): its
-/// uncertainty, whatever their number (no exact plane: its facets a near-flat curve's or a rough face's).
-const PLANE_OFF_U: f64 = 0.4;
-/// The checks (places past those fixing the curve whatever it is) that bring the uncertainty to 1:
-/// U = min(1, HALVING / checks), halved as the checks double.
-pub const HALVING: f64 = 1.0;
 /// Places round a whole circle (no ends): the gap across the cut at most this many times their median gap.
 const CLOSED_GAP: f64 = 1.5;
-/// The least uncertainty of points along a curvature spanning less than an arc (degrees, the first that applies): a
-/// short arc fixes its curve's radius poorly however many points lie on it (its sagitta, the radius's only witness,
-/// goes as the arc's square).
-const ARC_FLOORS: [(f64, f64); 3] = [(1.0, 0.6), (5.0, 0.4), (10.0, 0.2)];
 /// Corners closer along the curvature than this share of the faceting's step (the median facet's span along it) are
 /// one place: the faceting tells no step between them (a row of a sphere's corners, off the direction measured along
 /// by a little).
 const PLACE_SHARE: f64 = 0.5;
 
-/// How well a fit's points fix its surface along its curvature (RFC 0003): `u` from 1 (they barely fix it) to 0.
+/// The places a fit's points take along one curvature.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Uncertainty {
-    /// 1 / max(1, (n_eff − k) / HALVING), k the places fixing the curve whatever it is; a torus's the larger of its
-    /// two (round its axis, round its tube).
-    pub u: f64,
-    /// The places' effective count (Kish's, of their cells: the half gaps on either side of each); the one giving `u`.
+pub struct Places {
+    /// The distinct ones (merged within the reach).
+    pub count: usize,
+    /// Their effective count (Kish's, of their cells: the half gaps on either side of each): `count` when evenly spread.
     pub n_eff: f64,
-    /// The distinct places the points take (merged within the reach); the one giving `u`.
-    pub places: usize,
+    /// The arc they span, degrees; 360 round a whole circle.
+    pub arc: f64,
 }
 
-impl Uncertainty {
-    /// Nothing known of it: as unsure as a fit can be.
-    pub const UNKNOWN: Uncertainty = Uncertainty { u: 1.0, n_eff: 0.0, places: 0 };
+/// What a fit's points show of its surface (RFC 0003): how likely that makes it is certainty.rs's to say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seen {
+    /// Nothing known of it.
+    Nothing,
+    /// A plane's `facets`; whether one has a right-angled corner (`right`: a CAD face's rectangle split in two, so one facet
+    /// already tells its face's edges); whether a corner lies `off` it past the diagonal's tolerance (PREFLIGHT_DEV x the
+    /// diagonal: no exact plane, its facets a near-flat curve's or a rough face's).
+    Plane { facets: usize, right: bool, off: bool },
+    /// A cylinder's or a cone's places round its axis, a sphere's along its patch's longest direction.
+    Curve(Places),
+    /// A torus's round its axis and round its tube.
+    Torus { axis: Places, tube: Places },
 }
 
-/// The uncertainty of `s` on the facets `tris` (RFC 0003): their corners taken to the surface's coordinate along its
+impl Seen {
+    /// How poorly they fix the surface, from 1 (they barely do) to 0: 1 over the places past the 3 that fix any circle, more
+    /// where they span a short arc.
+    pub fn u(&self) -> f64 {
+        let of = |p: &Places| {
+            let least = [(1.0, 0.6), (5.0, 0.4), (10.0, 0.2)].iter().find(|&&(arc, _)| p.arc < arc).map_or(0.0, |f| f.1);
+            if p.n_eff > 3.0 { (1.0 / (p.n_eff - 3.0)).min(1.0).max(least) } else { 1.0 }
+        };
+        match self {
+            Seen::Nothing => 1.0,
+            Seen::Plane { off: true, .. } => 0.4,
+            Seen::Plane { facets, right, .. } => (if *right { 0.5 } else { 1.0 }) / *facets as f64,
+            Seen::Curve(p) => of(p),
+            Seen::Torus { axis, tube } => of(axis).max(of(tube)),
+        }
+    }
+
+    /// The places along its curvature, a torus's where they are fewer; a plane's its facets.
+    pub fn places(&self) -> Places {
+        match *self {
+            Seen::Nothing => Places { count: 0, n_eff: 0.0, arc: 0.0 },
+            Seen::Plane { facets, .. } => Places { count: facets, n_eff: facets as f64, arc: 0.0 },
+            Seen::Curve(p) => p,
+            Seen::Torus { axis, tube } => {
+                if tube.n_eff <= axis.n_eff {
+                    tube
+                } else {
+                    axis
+                }
+            }
+        }
+    }
+}
+
+/// What the facets `tris` show of `s` (RFC 0003): their corners taken to the surface's coordinate along its
 /// curvature (round the axis: a cylinder, a cone; round the axis and round the tube, each: a torus; along a sphere
-/// patch's longest direction through its centre; across a plane patch's thinner direction), those closer than
-/// `reach` (an arc length) one place, and the places' effective count against those fixing the curve whatever it
-/// is. UNKNOWN once `watch` stops.
-pub fn uncertainty_of(s: &Surface, tris: &[usize], mesh: &Mesh, reach: f64, watch: &Watch) -> Uncertainty {
-    let mut charge = watch.charge("the fit's uncertainty: its corners");
+/// patch's longest direction through its centre), those closer than `reach` (an arc length) one place. Nothing once
+/// `watch` stops.
+pub fn seen_in(s: &Surface, tris: &[usize], mesh: &Mesh, reach: f64, watch: &Watch) -> Seen {
+    let mut charge = watch.charge("what the facets show of the fit: their corners");
     let mut corners: Vec<V3> = Vec::new();
     for (i, &t) in watch.watched(tris.iter().enumerate()) {
         corners.extend((0..3).map(|k| mesh.corner(t, k)));
@@ -1814,7 +1840,7 @@ pub fn uncertainty_of(s: &Surface, tris: &[usize], mesh: &Mesh, reach: f64, watc
         }
     }
     if watch.stopped() {
-        return Uncertainty::UNKNOWN;
+        return Seen::Nothing;
     }
     // each corner's coordinate along the curvature and the length one unit of it spans there
     let round = |o: V3, a: V3, per: &dyn Fn(V3) -> f64| -> Vec<(f64, f64)> {
@@ -1826,11 +1852,11 @@ pub fn uncertainty_of(s: &Surface, tris: &[usize], mesh: &Mesh, reach: f64, watc
         })
     };
     let out = match *s {
-        Surface::Plane { origin, normal } => plane_uncertainty(origin, normal, &corners, mesh, watch),
-        Surface::Cylinder { axis, point, radius } => places_of(round(point, axis, &|_| radius), true, reach, CIRCLE_PLACES, watch),
+        Surface::Plane { origin, normal } => plane_seen(origin, normal, &corners, mesh, watch),
+        Surface::Cylinder { axis, point, radius } => Seen::Curve(places_of(round(point, axis, &|_| radius), reach, watch)),
         Surface::Cone { axis, apex, .. } => {
             let a = normalize(axis);
-            places_of(round(apex, a, &|d| norm(sub(d, scale(a, dot(d, a))))), true, reach, CIRCLE_PLACES, watch)
+            Seen::Curve(places_of(round(apex, a, &|d| norm(sub(d, scale(a, dot(d, a))))), reach, watch))
         }
         Surface::Sphere { center, radius } => {
             let dirs: Vec<V3> = watch.map_indices(corners.len(), |i| normalize(sub(corners[i], center)));
@@ -1842,37 +1868,32 @@ pub fn uncertainty_of(s: &Surface, tris: &[usize], mesh: &Mesh, reach: f64, watc
             // the longest direction: square to the thinner
             let e = add(scale(t1, -s), scale(t2, c));
             let along: Vec<(f64, f64)> = watch.map_indices(dirs.len(), |i| (dot(dirs[i], e).atan2(dot(dirs[i], m)), radius));
-            places_of(along, true, reach, CIRCLE_PLACES, watch)
+            Seen::Curve(places_of(along, reach, watch))
         }
         Surface::Torus { axis, center, minor, major } => {
             let a = normalize(axis);
-            let round_axis = places_of(round(center, a, &|d| norm(sub(d, scale(a, dot(d, a))))), true, reach, CIRCLE_PLACES, watch);
+            let round_axis = places_of(round(center, a, &|d| norm(sub(d, scale(a, dot(d, a))))), reach, watch);
             let tube: Vec<(f64, f64)> = watch.map_indices(corners.len(), |i| {
                 let q = corners[i];
                 let r = radial_unit(q, center, a);
                 let e = sub(q, add(center, scale(r, major)));
                 (dot(e, a).atan2(dot(e, r)), minor)
             });
-            let round_tube = places_of(tube, true, reach, CIRCLE_PLACES, watch);
-            if round_tube.u >= round_axis.u { round_tube } else { round_axis }
+            Seen::Torus { axis: round_axis, tube: places_of(tube, reach, watch) }
         }
     };
-    if watch.stopped() { Uncertainty::UNKNOWN } else { out }
+    if watch.stopped() { Seen::Nothing } else { out }
 }
 
-/// A plane's uncertainty on its facets' corners (three each, in order): PLANE_RIGHT_U on one facet with a
-/// right-angled corner, else 1, over the facets' number; PLANE_OFF_U once a corner lies off it past the diagonal's
-/// tolerance.
-fn plane_uncertainty(origin: V3, normal: V3, corners: &[V3], mesh: &Mesh, watch: &Watch) -> Uncertainty {
+/// What a plane's facets show of it, by their corners (three each, in order).
+fn plane_seen(origin: V3, normal: V3, corners: &[V3], mesh: &Mesh, watch: &Watch) -> Seen {
     let n = normalize(normal);
     let facets = corners.len() / 3;
     if facets == 0 {
-        return Uncertainty::UNKNOWN;
+        return Seen::Nothing;
     }
-    let off = watch.watched(corners).map(|&c| dot(sub(c, origin), n).abs()).fold(0.0, f64::max);
-    if !(off <= super::measurements::PREFLIGHT_DEV * mesh.diagonal) {
-        return Uncertainty { u: PLANE_OFF_U, n_eff: facets as f64, places: facets };
-    }
+    let far = watch.watched(corners).map(|&c| dot(sub(c, origin), n).abs()).fold(0.0, f64::max);
+    let off = !(far <= super::measurements::PREFLIGHT_DEV * mesh.diagonal);
     let right = watch.watched(corners.as_chunks::<3>().0).any(|c| {
         (0..3).any(|k| {
             let (a, b) = (sub(c[(k + 1) % 3], c[k]), sub(c[(k + 2) % 3], c[k]));
@@ -1880,8 +1901,7 @@ fn plane_uncertainty(origin: V3, normal: V3, corners: &[V3], mesh: &Mesh, watch:
             la > 0.0 && lb > 0.0 && (dot(a, b) / (la * lb)).abs() <= RIGHT_COS
         })
     });
-    let u0 = if right { PLANE_RIGHT_U } else { 1.0 };
-    Uncertainty { u: u0 / facets as f64, n_eff: facets as f64, places: facets }
+    Seen::Plane { facets, right, off }
 }
 
 /// The unit direction (cos, sin) along which the 2D points spread least (their covariance's minor axis).
@@ -1897,15 +1917,14 @@ fn thinner(p: &[(f64, f64)], watch: &Watch) -> (f64, f64) {
     (minor.cos(), minor.sin())
 }
 
-/// The uncertainty of points along one coordinate (each its value and the length a unit of it spans there; the
-/// facets' corners, three by three): `angular` values are angles, cut at their widest gap (none: round a whole
-/// circle); those closer (in length, from the first of a place) than PLACE_SHARE x the faceting's step along it (the
+/// The places points take round a circle (each its angle and the length a unit of it spans there; the facets' corners,
+/// three by three): cut at their widest gap (none: round a whole circle); those closer (in length, from the first of a place) than PLACE_SHARE x the faceting's step along it (the
 /// median facet's span), and at least `reach`, one place at their mean; then the places' cells, each the half gaps on
-/// either side (an end's missing side its one gap again), and their Kish count against `k`.
-fn places_of(mut v: Vec<(f64, f64)>, angular: bool, reach: f64, k: f64, watch: &Watch) -> Uncertainty {
+/// either side (an end's missing side its one gap again), and their Kish count.
+fn places_of(mut v: Vec<(f64, f64)>, reach: f64, watch: &Watch) -> Places {
     use std::f64::consts::{PI, TAU};
     // each facet's span along the coordinate (an angle's difference the short way round), in length
-    let apart = |a: f64, b: f64| if angular { (a - b + PI).rem_euclid(TAU) - PI } else { a - b }.abs();
+    let apart = |a: f64, b: f64| ((a - b + PI).rem_euclid(TAU) - PI).abs();
     let mut spans: Vec<f64> = watch
         .watched(v.as_chunks::<3>().0)
         .filter(|c| c.iter().all(|p| p.0.is_finite() && p.1.is_finite()))
@@ -1921,9 +1940,9 @@ fn places_of(mut v: Vec<(f64, f64)>, angular: bool, reach: f64, k: f64, watch: &
     v.sort_by(|a, b| a.0.total_cmp(&b.0));
     let m = v.len();
     if m == 0 {
-        return Uncertainty::UNKNOWN;
+        return Places { count: 0, n_eff: 0.0, arc: 0.0 };
     }
-    if angular && m > 1 {
+    if m > 1 {
         // start after the widest gap, the wrap included, so the values run up from there
         let gap = |i: usize| if i + 1 < m { v[i + 1].0 - v[i].0 } else { v[0].0 + TAU - v[m - 1].0 };
         let widest = watch.indices(m).max_by(|&a, &b| gap(a).total_cmp(&gap(b))).unwrap_or(m - 1);
@@ -1953,7 +1972,7 @@ fn places_of(mut v: Vec<(f64, f64)>, angular: bool, reach: f64, k: f64, watch: &
     } else {
         let mut gaps: Vec<f64> = watch.indices(n - 1).map(|i| pos[i + 1] - pos[i]).collect();
         let wrap = pos[0] + TAU - pos[n - 1];
-        let closed = angular && {
+        let closed = {
             let mut sorted = gaps.clone();
             sorted.sort_by(f64::total_cmp);
             wrap <= CLOSED_GAP * sorted[sorted.len() / 2]
@@ -1968,18 +1987,13 @@ fn places_of(mut v: Vec<(f64, f64)>, angular: bool, reach: f64, k: f64, watch: &
         let (sum, sq) = watch.watched(&cells).fold((0.0, 0.0), |(s, q), &c| (s + c, q + c * c));
         if sq > 0.0 { sum * sum / sq } else { n as f64 }
     };
-    let mut u = if n_eff > k { (HALVING / (n_eff - k)).min(1.0) } else { 1.0 };
-    if angular && !whole {
-        // the arc the points span (cut at the widest gap above): a short one floors the uncertainty (ARC_FLOORS)
-        let span = match (v.first(), v.last()) {
-            (Some(a), Some(b)) => (b.0 - a.0).to_degrees(),
-            _ => 0.0,
-        };
-        if let Some(&(_, least)) = ARC_FLOORS.iter().find(|&&(arc, _)| span < arc) {
-            u = u.max(least);
-        }
-    }
-    Uncertainty { u, n_eff, places: n }
+    // the arc they span, cut at the widest gap above
+    let arc = match (v.first(), v.last()) {
+        _ if whole => 360.0,
+        (Some(a), Some(b)) => (b.0 - a.0).to_degrees(),
+        _ => 0.0,
+    };
+    Places { count: n, n_eff, arc }
 }
 
 #[cfg(test)]

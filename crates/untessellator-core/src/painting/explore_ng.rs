@@ -6,7 +6,7 @@
 //! so its order can be checked.
 
 use super::super::certainty::{Certainty, Evidence, certainty, hold_times};
-use super::super::fit_ng::{Uncertainty, fit_region_why, uncertainty_of};
+use super::super::fit_ng::{Seen, fit_region_why, seen_in};
 use super::super::steps::{Change, Held, Missed, Scouted, Sought};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::*;
@@ -75,7 +75,7 @@ struct Hypothesis {
     born_with: usize,
     /// How uncertain it is now (RFC 0003): its bin's places on its surface, measured as the bin grows (Walk::measure),
     /// not only by its fits. With its deviation, its hold limit follows from it.
-    unc: Uncertainty,
+    seen: Seen,
     /// Its bin's size when its uncertainty was last measured.
     measured_at: usize,
     /// Its last fit's deviation (the farthest corner of the facets it was fitted on).
@@ -100,7 +100,7 @@ struct Hypothesis {
 struct Fitted {
     surface: Surface,
     proven: bool,
-    unc: Uncertainty,
+    seen: Seen,
     dev: f64,
 }
 
@@ -109,7 +109,7 @@ struct Fitted {
 #[derive(Clone, Copy, Debug)]
 struct Shaped {
     surface: Surface,
-    unc: Uncertainty,
+    seen: Seen,
     off: f64,
 }
 
@@ -120,7 +120,7 @@ impl Hypothesis {
 
     /// How likely it is now.
     fn certainty(&self) -> Certainty {
-        certainty(self.kind(), &Evidence { unc: self.unc, proven: self.proven })
+        certainty(self.kind(), &Evidence { seen: self.seen, proven: self.proven })
     }
 
     fn open(&self) -> bool {
@@ -353,9 +353,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             born_with: h.born_with,
             fitted_at: h.fitted_at,
             certainty: h.certainty(),
-            uncertainty: h.unc.u,
-            n_eff: h.unc.n_eff,
-            places: h.unc.places,
+            uncertainty: h.seen.u(),
+            n_eff: h.seen.places().n_eff,
+            places: h.seen.places().count,
             deviation: h.dev,
             limit: self.hold_limit(i),
             fresh: h.fresh,
@@ -372,7 +372,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             let a = along(u, self.mesh, &h.surface, limit, self.face_tol);
             let held =
                 Held { corner: corner_dist(u, self.mesh, &h.surface), limit, tol, edge: a.edge, lean: a.lean_past, centre: a.centre, most: a.most };
-            Event::ExploreAdmitted { id: h.id, facet: u, from: n.from, uncertainty: h.unc.u, alike: n.alike, cost: self.cost(i, n), held }
+            Event::ExploreAdmitted { id: h.id, facet: u, from: n.from, uncertainty: h.seen.u(), alike: n.alike, cost: self.cost(i, n), held }
         });
     }
 
@@ -412,10 +412,10 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     fn measure_now(&mut self, i: usize) {
         let h = &self.hyps[i];
         let (t0, n) = (self.watch.step_clock(), h.bin.len());
-        let (now, cap) = (uncertainty_of(&h.surface, &h.bin, self.mesh, self.base_limit(h.kind()), self.watch), self.hold_limit(i));
+        let (now, cap) = (seen_in(&h.surface, &h.bin, self.mesh, self.base_limit(h.kind()), self.watch), self.hold_limit(i));
         self.watch.worked("a grown bin's uncertainty measured", n, t0);
         let h = &mut self.hyps[i];
-        (h.unc, h.measured_at, h.cap) = (now, n, cap);
+        (h.seen, h.measured_at, h.cap) = (now, n, cap);
     }
 
     /// Facet `u` joins the region scouted, its open neighbours offered to it.
@@ -529,14 +529,14 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.watch.record_coarse(|| Event::Fitted { kind, on: on.len(), ok, why, took: (self.watch.step_clock() - begun).max(0.0) });
         let Ok(f) = fitted else { return Err(why) };
         let checked = self.watch.step_clock();
-        let unc = if on.len() == tris.len() { f.uncertainty } else { uncertainty_of(&f.surface, tris, self.mesh, reach, self.watch) };
+        let seen = if on.len() == tris.len() { f.seen } else { seen_in(&f.surface, tris, self.mesh, reach, self.watch) };
         let shaped = if !super::super::measurements::surface_plausible(&f.surface, self.mesh) {
             Err("implausible")
         } else if !uncut(&f.surface, tris, self.mesh, self.watch) {
             Err("misfit: it cuts through a facet")
         } else {
             let off = self.watch.watched(on).map(|&u| corner_dist(u, self.mesh, &f.surface)).fold(0.0, f64::max);
-            Ok(Shaped { surface: f.surface, unc, off })
+            Ok(Shaped { surface: f.surface, seen, off })
         };
         self.watch.worked("the fit checked on its facets", tris.len(), checked);
         shaped
@@ -555,20 +555,20 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     ) -> Option<Fitted> {
         let (out, why) = match shaped {
             Err(why) => (None, why),
-            Ok(Shaped { surface, unc, off }) => {
+            Ok(Shaped { surface, seen, off }) => {
                 let checked = self.watch.step_clock();
                 // a plane's deviation at least the diagonal's tolerance (PREFLIGHT_DEV x the diagonal): an exact
                 // plane's facets lie on it to their rounding, a zero deviation no measure of what it may hold (its
                 // limit, x hold_times, from that bar, not from nothing)
                 let dev = if kind == Kind::Plane { off.max(super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal) } else { off };
                 // its proof, looked for once it holds them, makes none likelier than possible
-                let level = certainty(kind, &Evidence { unc, proven: false });
+                let level = certainty(kind, &Evidence { seen, proven: false });
                 let reach = again.map_or(self.base_limit(kind), |(limit, wider)| self.hold_limit_of(kind, level, dev, wider).min(limit));
                 let judged = if !self.watch.watched(tris).all(|&u| self.miss(u, &surface, reach).is_none()) {
                     (None, "misfit: off a facet it was fitted on")
                 } else {
                     let proven = kind == Kind::Plane || self.proven(&surface, tris);
-                    (Some(Fitted { surface, proven, unc, dev }), if proven { "held, proven" } else { "held, not proven" })
+                    (Some(Fitted { surface, proven, seen, dev }), if proven { "held, proven" } else { "held, not proven" })
                 };
                 self.watch.worked("the fit held to its limit on its facets", tris.len(), checked);
                 judged
@@ -611,7 +611,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// A hypothesis born of `fitted` on `bin`.
     fn born(&mut self, fitted: Fitted, bin: Vec<usize>) {
-        let Fitted { surface, proven, unc, dev } = fitted;
+        let Fitted { surface, proven, seen, dev } = fitted;
         let (id, n) = (self.hyps.len(), bin.len());
         self.hyps.push(Hypothesis {
             id,
@@ -623,7 +623,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             turn_at: n,
             checked_at: n,
             born_with: n,
-            unc,
+            seen,
             measured_at: n,
             dev,
             cap: f64::INFINITY,
@@ -686,7 +686,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
         // one of its kind open and unsure: the new one in its place when surer
         let old = self.hyps.iter().position(|h| h.open() && h.kind() == kind);
-        let surer = |f: &Fitted| old.and_then(|i| self.hyps.get(i)).is_none_or(|h| f.unc.u < h.unc.u);
+        let surer = |f: &Fitted| old.and_then(|i| self.hyps.get(i)).is_none_or(|h| f.seen.u() < h.seen.u());
         match found.filter(|(f, _)| surer(f)) {
             Some((fitted, tris)) => {
                 self.born(fitted, tris);
@@ -738,7 +738,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         };
         let h = &mut self.hyps[i];
         let (n, was_proven) = (h.bin.len(), h.proven);
-        (h.surface, h.proven, h.unc, h.dev, h.cap) = (f.surface, f.proven, f.unc, f.dev, cap);
+        (h.surface, h.proven, h.seen, h.dev, h.cap) = (f.surface, f.proven, f.seen, f.dev, cap);
         (h.measured_at, h.fitted_at, h.checked_at, h.fresh) = (n, n, n, 0);
         h.failed.clear();
         self.record(i, Change::Refitted, None);
@@ -756,7 +756,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let fitted = if self.hyps[i].fresh > 0 { self.refitted(i, cap, wider) } else { None };
         let (id, h) = (self.hyps.len(), &self.hyps[i]);
         let (n, was_proven) = (h.bin.len(), h.proven);
-        let f = fitted.unwrap_or(Fitted { surface: h.surface, proven: h.proven, unc: h.unc, dev: h.dev });
+        let f = fitted.unwrap_or(Fitted { surface: h.surface, proven: h.proven, seen: h.seen, dev: h.dev });
         let next = Hypothesis {
             id,
             surface: f.surface,
@@ -767,7 +767,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             turn_at: n,
             checked_at: n,
             born_with: h.born_with,
-            unc: f.unc,
+            seen: f.seen,
             measured_at: n,
             dev: f.dev,
             cap,
@@ -866,7 +866,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// alone to step onto another faceting first, a certain one is. It orders them only: whether one joins is its hold
     /// test's to say.
     fn cost(&self, i: usize, n: &Near) -> f64 {
-        n.off / self.hold_limit(i) + self.hyps[i].unc.u * (1.0 - n.alike)
+        n.off / self.hold_limit(i) + self.hyps[i].seen.u() * (1.0 - n.alike)
     }
 
     fn offer(&self, i: usize, n: Near, near: &mut Candidates) {
