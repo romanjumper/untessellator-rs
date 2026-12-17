@@ -168,7 +168,7 @@ renderer.domElement.addEventListener('wheel', (e) => {
   controls.update();
 }, { passive: false });
 function clearRoot() {
-  root.traverse((o) => { o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
+  root.traverse((o) => { if (o.userData.wide) wideLines.delete(o.userData.wide); o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
   root.clear();
 }
 
@@ -217,7 +217,7 @@ async function open(file) {
     return;
   }
   if (!bytes.length) { status(`${file.name}: the file is empty (0 bytes read).`, 'error'); return; }
-  S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null; meetReset();
+  S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; S.overlaps = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null; meetReset();
   $('fileName').textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
   $('fileName').title = file.name;
   $('hint').hidden = true;
@@ -358,6 +358,7 @@ async function finish(out) {
   liveEnd(!!error);
   if (error) { status(`Painting failed: ${error}`, 'error'); return; }
   S.report = report; S.info = info; S.secs = secs; S.clouds = out.clouds ? new DataView(out.clouds) : null;
+  S.overlaps = out.overlaps ? new Float32Array(out.overlaps) : null;
   await showPainting(glb);
   // the borders judged unhealthy (the report's borders.faults, brep::Conflicts::faults): a warning sign before the status
   const faults = report.borders?.faults ?? [];
@@ -433,6 +434,7 @@ async function showPainting(glb) {
   });
   addEdges();
   addClouds();
+  addOverlaps();
   frame(root);
   setModes(true);
   setMode(S.mode === 'mesh' ? 'group' : S.mode);
@@ -525,6 +527,12 @@ function addClouds() {
   pts.set(pos, col);
   for (const p of pts.objects) root.add(p);
   $('clouds').closest('label').title = `Each region's sparse cloud: ${n} points on ${regions.size} regions (at most 32 a region of up to 512 facets, 64 a larger one), coloured by region`;
+}
+// the regions that share facets with another (S.overlaps: six numbers an edge), each one's perimeter in white, on a dark
+// halo so it reads on light colours too
+function addOverlaps() {
+  if (!S.overlaps?.length) return;
+  root.add(wideSegments(S.overlaps, new THREE.Color(0x000000), 4.5, 1), wideSegments(S.overlaps, new THREE.Color(0xffffff), 2.5, 2));
 }
 $('clouds').addEventListener('change', (e) => { for (const o of [...root.children, ...labRoot.children]) if (o.userData.clouds) o.visible = e.target.checked; lab.cloudsShown?.(); });
 $('edges').addEventListener('change', (e) => { for (const o of [...root.children, ...labRoot.children]) if (o.userData.edges) o.visible = e.target.checked; });

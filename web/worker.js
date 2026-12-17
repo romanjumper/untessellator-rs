@@ -38,7 +38,9 @@ async function paintWith(module, bytes, tol, face, flow, told = () => {}) {
   const report = JSON.parse(text(w.report_ptr(), w.report_len()));
   // the regions' sparse clouds (20 bytes a point: its centroid, three f32; its region, a u32; its group, a u32)
   const clouds = take(w.clouds_ptr(), w.clouds_len()).buffer;
-  return { glb: glb.buffer, report, info, secs, clouds };
+  // the perimeters of the regions that share facets with another (six f32 an edge: its two ends)
+  const overlaps = take(w.overlaps_ptr(), w.overlaps_len()).buffer;
+  return { glb: glb.buffer, report, info, secs, clouds, overlaps };
 }
 
 // experimental: the plane detection alone (PD) on an instance of `module`: { owner (each facet's plane, a Uint32Array's
@@ -167,7 +169,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
         return;
       }
       const out = await paintWith(await moduleOf(module), bytes, tol, face, flow, (event) => self.postMessage({ event }));
-      self.postMessage(out, [out.glb, out.clouds].filter(Boolean));
+      self.postMessage(out, [out.glb, out.clouds, out.overlaps].filter(Boolean));
     } catch (err) {
       // a trap (the module stopped) or a load failure
       self.postMessage({ error: String(err?.message ?? err) });
