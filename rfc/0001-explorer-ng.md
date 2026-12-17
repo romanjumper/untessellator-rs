@@ -413,6 +413,11 @@ explore(seed):
 
 - **No slot limit**: at most one open hypothesis of each kind, and its forks.
 
+- **Overlap** (2026-12-17, `ExplorerNg::overlap`, off by default; `--overlap`). On, a walk takes the facets other regions
+  hold as well; seeds are still taken only where nothing is painted. Who is painted a shared facet is open: the largest
+  region, for now. Measured on 324 parts with it on: turns 5310 to 5072, perimeter ÷ diagonal 4589.8 to 4555.6, area on its
+  surface 99.786% to 99.606%, misplaced 3762 to 5067, CPU +40%; painted by the first region to take it: turns 5802, perimeter
+  4665.9, 99.701%, misplaced 5865.
 - **The flow** (2026-12-16): `painting::surfaces_ng`, the NG pipeline's loop, walks from each facet no region has, the most
   curved first; what wins is a region as it stands. A region's tolerance is capped at `SHORT_REACH` × the mesh's, as the
   classic flow's, so facets a walk held by a wider limit count as off their surface.

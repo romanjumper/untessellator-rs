@@ -120,10 +120,17 @@ fn the_ng_loop_stops_when_told_and_its_progress_goes_forward() {
                 told.lock().unwrap().push((done, total));
             }
         };
-        let regions = painting::surfaces_ng(&m, FaceTol::Chord, &Watch::new(&count, &tell)).unwrap();
-        // every facet in one region
-        let mut held: Vec<usize> = regions.iter().flat_map(|v| v.support.iter().copied()).collect();
-        held.sort_unstable();
+        let regions = painting::surfaces_ng(&m, FaceTol::Chord, painting::ExplorerNg::default(), &Watch::new(&count, &tell)).unwrap();
+        // every facet in one region, and where they may overlap in one at least
+        let over = painting::surfaces_ng(&m, FaceTol::Chord, painting::ExplorerNg { overlap: true }, &Watch::none()).unwrap();
+        let facets = |regions: &[painting::Region]| {
+            let mut held: Vec<usize> = regions.iter().flat_map(|v| v.support.iter().copied()).collect();
+            held.sort_unstable();
+            held
+        };
+        let (held, mut shared) = (facets(&regions), facets(&over));
+        shared.dedup();
+        assert_eq!(held, shared, "{name}");
         assert_eq!(held, (0..m.count).filter(|&t| !m.degenerate[t]).collect::<Vec<_>>(), "{name}");
         let told = told.into_inner().unwrap();
         assert!(told.windows(2).all(|w| w[0].0 < w[1].0), "{name}: {told:?}");
@@ -141,7 +148,7 @@ fn the_ng_loop_stops_when_told_and_its_progress_goes_forward() {
                 }
                 yes
             };
-            let got = painting::surfaces_ng(&m, FaceTol::Chord, &Watch::new(&stop, &|_| {}));
+            let got = painting::surfaces_ng(&m, FaceTol::Chord, painting::ExplorerNg::default(), &Watch::new(&stop, &|_| {}));
             assert_eq!(got.err(), Some(Error::Cancelled), "{name}: stopped at ask {n} of {total}");
             let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
             assert!(after <= STOPS_WITHIN, "{name}: stopped at ask {n} of {total}: returned {after:?} after");

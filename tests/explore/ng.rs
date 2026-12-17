@@ -6,7 +6,7 @@ use untessellator::painting::ExplorerNg;
 
 /// The NG walk from `m`'s facet `seed`: the kind and its facets, sorted.
 fn read(m: &Mesh, seed: usize) -> (Kind, Vec<usize>) {
-    explored_by(&ExplorerNg, m, seed)
+    explored_by(&ExplorerNg::default(), m, seed)
 }
 
 #[test]
@@ -19,7 +19,7 @@ fn ng_takes_a_plane_however_it_is_faceted_and_two_planes_apart() {
         ("shuffled", &|s, seed| s.clone().shuffled(seed)),
     ];
     for (how, change) in changes {
-        let bad = misread_by(&ExplorerNg, &["plane"], |s, seed, _| change(s, seed));
+        let bad = misread_by(&ExplorerNg::default(), &["plane"], |s, seed, _| change(s, seed));
         assert!(bad.is_empty(), "{how}: {bad:#?}");
     }
     let flat = shapes::plane(4.0, 3.0, 4, 3);
@@ -33,9 +33,9 @@ fn ng_takes_a_plane_however_it_is_faceted_and_two_planes_apart() {
 
 #[test]
 fn ng_takes_a_cylinder_a_cone_and_a_sphere_whole() {
-    let bad = misread_by(&ExplorerNg, &["cylinder", "cone", "sphere"], |s, _, _| s.clone());
+    let bad = misread_by(&ExplorerNg::default(), &["cylinder", "cone", "sphere"], |s, _, _| s.clone());
     assert!(bad.is_empty(), "{bad:#?}");
-    let bad = misread_by(&ExplorerNg, &["cylinder"], noisy);
+    let bad = misread_by(&ExplorerNg::default(), &["cylinder"], noisy);
     assert!(bad.is_empty(), "noise: {bad:#?}");
 }
 
@@ -44,22 +44,25 @@ fn ng_reads_a_strip_into_a_fillet_and_coaxial_cones_face_by_face() {
     use shapes::Profile;
     // the narrow strip the classic walk misreads (its fillet's first strip returned alone, as a plane)
     let strip = Profile::start((0.0, 0.0)).line((1.0, 0.0), 1).arc((1.0, 5.0), 90.0, 6).tangent_line(10.0, 2).extrude(5.0, 2);
-    let bad = misread_faces_by(&ExplorerNg, "a narrow strip into a fillet", &strip, true);
+    let bad = misread_faces_by(&ExplorerNg::default(), "a narrow strip into a fillet", &strip, true);
     assert!(bad.is_empty(), "{bad:#?}");
     let cones = Profile::start((5.0, 0.0)).line((6.0, 3.0), 3).line((8.0, 5.0), 3).revolve(&quarter());
-    let bad = misread_faces_by(&ExplorerNg, "two cones at a 20 degree crease", &cones, false);
+    let bad = misread_faces_by(&ExplorerNg::default(), "two cones at a 20 degree crease", &cones, false);
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// A walk stops at other regions' facets; where they may overlap it takes them as its surface holds them, the whole face.
 #[test]
-fn ng_leaves_facets_others_own_and_stops_when_told() {
+fn ng_leaves_facets_others_own_unless_they_may_overlap_and_stops_when_told() {
     let m = shapes::cylinder(5.0, 4.0, 3, 0.0, 90.0, 12).mesh();
     let owner: Vec<usize> = (0..m.count).map(|f| if f < m.count / 2 { 0 } else { usize::MAX }).collect();
-    let got = ExplorerNg.explore(m.count - 1, &m, &owner, FaceTol::Chord, m.exact(), &Watch::none());
+    let over = ExplorerNg { overlap: true }.explore(m.count - 1, &m, &owner, FaceTol::Chord, m.exact(), &Watch::none());
+    assert_eq!((over.surface.kind(), over.facets.len()), (Kind::Cylinder, m.count));
+    let got = ExplorerNg::default().explore(m.count - 1, &m, &owner, FaceTol::Chord, m.exact(), &Watch::none());
     assert!(got.facets.iter().all(|&f| f >= m.count / 2), "{:?}", got.facets);
     let (stop, quiet) = (|| true, |_: untessellator::watch::Progress<'_>| {});
     let w = Watch::new(&stop, &quiet);
-    let got = ExplorerNg.explore(m.count / 2, &m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &w);
+    let got = ExplorerNg::default().explore(m.count / 2, &m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &w);
     assert!(got.facets.iter().all(|&f| f < m.count), "{:?}", got.facets);
 }
 
@@ -67,7 +70,7 @@ fn ng_leaves_facets_others_own_and_stops_when_told() {
 fn ng_twice_gives_the_same_result() {
     let m = shapes::torus(10.0, 2.0, -45.0, 45.0, 6, 0.0, 60.0, 12).and(&shapes::cylinder(3.0, 2.0, 2, 0.0, 90.0, 8).moved([30.0, 0.0, 0.0])).mesh();
     let run = |seed: usize| {
-        let e = ExplorerNg.explore(seed, &m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &Watch::none());
+        let e = ExplorerNg::default().explore(seed, &m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &Watch::none());
         format!("{:?} {:?}", e.surface, e.facets)
     };
     for seed in [0, m.count / 3, m.count - 1] {
@@ -77,22 +80,22 @@ fn ng_twice_gives_the_same_result() {
 
 #[test]
 fn ng_takes_a_torus_whole() {
-    let bad = misread_by(&ExplorerNg, &["torus"], |s, _, _| s.clone());
+    let bad = misread_by(&ExplorerNg::default(), &["torus"], |s, _, _| s.clone());
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
 #[test]
 fn ng_ignores_the_facets_order() {
-    let bad = misread_by(&ExplorerNg, &["cylinder", "cone", "sphere"], |s, seed, _| s.clone().shuffled(seed));
+    let bad = misread_by(&ExplorerNg::default(), &["cylinder", "cone", "sphere"], |s, seed, _| s.clone().shuffled(seed));
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
 #[test]
 fn ng_takes_curves_split_flipped_or_noisy() {
     let flip = |s: &shapes::Soup, seed: u64, _: &dyn Fn(V3) -> V3| s.clone().flipped(seed, 0.5);
-    let mut bad = misread_by(&ExplorerNg, &["cylinder", "sphere"], split_onto);
-    bad.extend(misread_by(&ExplorerNg, &["cylinder", "cone"], flip));
-    bad.extend(misread_by(&ExplorerNg, &["cylinder", "cone"], noisy));
+    let mut bad = misread_by(&ExplorerNg::default(), &["cylinder", "sphere"], split_onto);
+    bad.extend(misread_by(&ExplorerNg::default(), &["cylinder", "cone"], flip));
+    bad.extend(misread_by(&ExplorerNg::default(), &["cylinder", "cone"], noisy));
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
@@ -102,9 +105,9 @@ fn ng_takes_curves_split_flipped_or_noisy() {
             a dozen small facets of its own (its starts' tube found wrong), a flipped quad past the bend limit"]
 fn ng_takes_curves_split_flipped_or_noisy_all() {
     let flip = |s: &shapes::Soup, seed: u64, _: &dyn Fn(V3) -> V3| s.clone().flipped(seed, 0.5);
-    let mut bad = misread_by(&ExplorerNg, &["cone", "torus"], split_onto);
-    bad.extend(misread_by(&ExplorerNg, &["sphere", "torus"], flip));
-    bad.extend(misread_by(&ExplorerNg, &["sphere", "torus"], noisy));
+    let mut bad = misread_by(&ExplorerNg::default(), &["cone", "torus"], split_onto);
+    bad.extend(misread_by(&ExplorerNg::default(), &["sphere", "torus"], flip));
+    bad.extend(misread_by(&ExplorerNg::default(), &["sphere", "torus"], noisy));
     assert!(bad.is_empty(), "{} misread: {bad:#?}", bad.len());
 }
 
@@ -133,7 +136,8 @@ const JOINED_FAULTS: usize = 1;
 #[test]
 fn ng_reads_joined_faces_face_by_face() {
     let cases = joined();
-    let bad: Vec<String> = cases[..cases.len() - JOINED_FAULTS].iter().flat_map(|(name, s)| misread_faces_by(&ExplorerNg, name, s, false)).collect();
+    let bad: Vec<String> =
+        cases[..cases.len() - JOINED_FAULTS].iter().flat_map(|(name, s)| misread_faces_by(&ExplorerNg::default(), name, s, false)).collect();
     assert!(bad.is_empty(), "{} misread: {bad:#?}", bad.len());
 }
 
@@ -141,6 +145,31 @@ fn ng_reads_joined_faces_face_by_face() {
 #[ignore = "known fault: the wide strip into a fillet read from the fillet's first strip as a plane on it (4 facets): \
             a plane holds a strip of a curve's faceting exactly, and the simplest proven kind wins"]
 fn ng_reads_joined_faces_face_by_face_from_every_seed() {
-    let bad: Vec<String> = joined().iter().flat_map(|(name, s)| misread_faces_by(&ExplorerNg, name, s, true)).collect();
+    let bad: Vec<String> = joined().iter().flat_map(|(name, s)| misread_faces_by(&ExplorerNg::default(), name, s, true)).collect();
     assert!(bad.is_empty(), "{} misread: {bad:#?}", bad.len());
+}
+
+/// On faces joined the regions overlap where the surfaces of both hold a facet; each facet is painted once all the same, the
+/// largest region's that holds it. Kept apart, no two regions share one.
+#[test]
+fn regions_overlap_and_are_painted_each_facet_once() {
+    use untessellator::painting::{painted, surfaces_ng};
+    let mut shared = 0;
+    for (name, swept) in joined() {
+        let m = swept.soup.mesh();
+        for overlap in [true, false] {
+            let regions = surfaces_ng(&m, FaceTol::Chord, ExplorerNg { overlap }, &Watch::none()).unwrap();
+            let held: usize = regions.iter().map(|v| v.support.len()).sum();
+            assert!(held >= m.count && (overlap || held == m.count), "{name}, overlap {overlap}: {held} held of {}", m.count);
+            shared += held - m.count;
+            let p = painted(&m, &regions, &Watch::none()).unwrap();
+            assert_eq!(p.groups.iter().map(|g| g.tris.len()).sum::<usize>(), m.count, "{name}, overlap {overlap}");
+            for g in &p.groups {
+                assert!(g.tris.iter().all(|&t| p.owner[t] == g.id as i64), "{name}, overlap {overlap}: group {}", g.id);
+                let first = regions.iter().find(|v| v.support.contains(&g.tris[0])).map(|v| v.surface);
+                assert_eq!(g.surface, first, "{name}, overlap {overlap}: group {} not the largest region's", g.id);
+            }
+        }
+    }
+    assert!(shared > 0, "no facet shared");
 }

@@ -50,7 +50,7 @@ fn read_with(soup: &Soup, rogue: [V3; 3], kind: Kind, r: &mut Rng) -> Option<boo
     m.set_tolerance(TOL * m.diagonal).unwrap();
     let n = soup.count();
     let seed = (r.next() % n as u64) as usize;
-    let (read, facets) = explored_by(&ExplorerNg, &m, seed);
+    let (read, facets) = explored_by(&ExplorerNg::default(), &m, seed);
     let own = facets.iter().filter(|&&t| t < n).count();
     ((read, own) == (kind, n)).then(|| facets.contains(&n))
 }

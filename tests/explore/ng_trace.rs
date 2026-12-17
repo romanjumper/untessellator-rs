@@ -24,7 +24,7 @@ fn recording(m: &Mesh, seed: usize) -> Vec<Event> {
     let recorder = Steps::new(Window::ALL, 1 << 20, 1 << 24);
     let (never, told) = (|| false, |_: Progress<'_>| {});
     let watch = Watch::new(&never, &told).with_steps(&recorder);
-    ExplorerNg.explore(seed, m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &watch);
+    ExplorerNg::default().explore(seed, m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &watch);
     drop(watch);
     let recorded = recorder.into_recorded();
     assert!(!recorded.truncated);
@@ -795,7 +795,7 @@ fn a_seed_fenced_in_by_sharp_bends_is_explored() {
     let strip = shapes::plane(1.0, 1.0, 1, 1);
     let m = strip.clone().and(&strip.map(|[x, y, _]| [0.0, y, x])).mesh();
     for seed in 0..m.count {
-        let got = ExplorerNg.explore(seed, &m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &Watch::none());
+        let got = ExplorerNg::default().explore(seed, &m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &Watch::none());
         assert!(got.facets.contains(&seed) && got.facets.len() <= 2, "from {seed}: {:?}", got.facets);
     }
 }

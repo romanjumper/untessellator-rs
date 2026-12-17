@@ -89,16 +89,17 @@ pub extern "C" fn input(len: usize) -> usize {
     st.input.as_mut_ptr() as usize
 }
 
-/// What the page asks of the flow: the tolerances, each where given, and the flow by its number (1: the NG flow).
+/// What the page asks of the flow: the tolerances, each where given, and the flow by its number (1: the NG flow; 2: the same,
+/// its regions free to overlap, painting::ExplorerNg::overlap).
 fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options {
-    let flow = if flow == 1 { Flow::Ng } else { Flow::Classic };
-    Options { tol, settings: painting::Settings { face_tol: face, ..painting::Settings::default() }, solid: false, flow }
+    let settings = painting::Settings { face_tol: face, overlap: flow == 2, ..painting::Settings::default() };
+    Options { tol, settings, solid: false, flow: if matches!(flow, 1 | 2) { Flow::Ng } else { Flow::Classic } }
 }
 
 /// Paints the input: `tol` the point tolerance (mm; 0 or less: read from the mesh's bends, then the tolerance game),
 /// `face` the face tolerance (mm; 0 or less: each chord's own sag, at least the floor read from the bends). 0 when
-/// painted (glb, report and info set), 1 on an error (info: {"error": ...}). `flow`: 1 the NG flow, else the classic
-/// (pipeline::Flow).
+/// painted (glb, report and info set), 1 on an error (info: {"error": ...}). `flow`: 1 the NG flow, 2 the same with
+/// regions that may overlap, else the classic (asked).
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
 pub extern "C" fn paint(tol: f64, face: f64, flow: u32) -> u32 {

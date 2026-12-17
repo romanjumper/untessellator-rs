@@ -17,7 +17,7 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--ng] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--ng [--overlap]] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol,
@@ -56,6 +56,9 @@ Options:
   --ng              the NG pipeline (experimental): no tolerance game, no planes first, no passes; a walk following
                     several surfaces at once from each facet not painted yet, the most curved first. Not with
                     --passes, --tol-rounds or --no-planes, which it has no use for
+  --overlap         with --ng: a walk takes the facets painted already too, so regions may overlap (a walk still
+                    begins only at a facet not painted); a facet of several regions is painted as the largest
+                    one's. By default a walk stops at them
   -q, --quiet       no progress or summary on stderr
 ";
 
@@ -73,8 +76,9 @@ fn main() -> ExitCode {
     let mut memory: Option<usize> = None;
     let mut settings = painting::Settings::default();
     let mut flow = pipeline::Flow::Classic;
-    // the last option given that only the classic pipeline has
+    // the last option given that only the classic pipeline has, and that only the NG one has
     let mut classic_only: Option<String> = None;
+    let mut ng_only: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         if matches!(args[i].as_str(), "--passes" | "--tol-rounds" | "--no-planes") {
@@ -116,6 +120,10 @@ fn main() -> ExitCode {
             "--solid" => solid = true,
             "--no-planes" => settings.planes = false,
             "--ng" => flow = pipeline::Flow::Ng,
+            "--overlap" => {
+                settings.overlap = true;
+                ng_only = Some(args[i].clone());
+            }
             "--passes" => {
                 i += 1;
                 match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
@@ -163,6 +171,10 @@ fn main() -> ExitCode {
     }
     if let (pipeline::Flow::Ng, Some(option)) = (flow, &classic_only) {
         eprint!("{option} does nothing with --ng: give one or the other\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    if let (pipeline::Flow::Classic, Some(option)) = (flow, &ng_only) {
+        eprint!("{option} does nothing without --ng\n\n{USAGE}");
         return ExitCode::from(2);
     }
     let Some(input) = input else {

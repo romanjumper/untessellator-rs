@@ -30,7 +30,7 @@ pub enum Flow {
     #[default]
     Classic,
     /// The NG walk from each facet no region has, the most curved first (painting::surfaces_ng). Experimental. Of the
-    /// settings only the face tolerance counts.
+    /// settings only the face tolerance and `overlap` count.
     Ng,
 }
 
@@ -134,7 +134,7 @@ pub fn untessellate(mut mesh: Mesh, options: &Options, watch: &Watch) -> Result<
     let step = watch.begin("4", "regions");
     let regions = match options.flow {
         Flow::Classic => painting::surfaces_set(&mesh, watch, &settings)?,
-        Flow::Ng => painting::surfaces_ng(&mesh, settings.face_tol(), watch)?,
+        Flow::Ng => painting::surfaces_ng(&mesh, settings.face_tol(), painting::ExplorerNg { overlap: settings.overlap }, watch)?,
     };
     step.done(|| format!("{} regions", regions.len()));
 

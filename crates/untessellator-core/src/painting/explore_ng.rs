@@ -147,7 +147,7 @@ impl Hypothesis {
 
 /// EXPLORING WITH SEVERAL HYPOTHESES (RFC 0001, 4.13). Scouting grows a region of its own from the seed, with no surface:
 /// the open neighbour nearest the seed first, its centre's distance from the seed's the longer the less alike it is the
-/// facet beside it (scout_cost); across no edge bending past BEND_MAX, onto facets no region has; SCOUT_MOST at most.
+/// facet beside it (scout_cost); across no edge bending past BEND_MAX, nor onto another region's facets unless they may overlap (ExplorerNg::overlap); SCOUT_MOST at most.
 ///
 /// The seed's own plane is the first hypothesis, on the seed alone (born_flat). Scouting comes next, all of it, before any
 /// other surface is tried. Then rounds: in each every kind is settled, the cheapest to
@@ -171,11 +171,15 @@ impl Hypothesis {
 /// (Candidate::per_facet); fitted once more on them. None: a plane on fewer facets, as the classic walk's. No cloud
 /// returned: a region seeded with it builds its own.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ExplorerNg;
+pub struct ExplorerNg {
+    /// Whether a walk takes the facets other regions hold as it finds them: what is painted says nothing of the surface
+    /// beside it, and a walk kept off it reads its own on what is left. Off, the default: it stops at them, as the classic walk.
+    pub overlap: bool,
+}
 
 impl Explorer for ExplorerNg {
     fn explore(&self, seed: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plane_tol: f64, watch: &Watch) -> Explored {
-        let mut walk = Walk::new(seed, mesh, owner, face_tol, plane_tol, watch);
+        let mut walk = Walk::new(seed, mesh, (!self.overlap).then_some(owner), face_tol, plane_tol, watch);
         let (surface, facets) = walk.run();
         Explored { surface, facets, cloud: Cloud::default() }
     }
@@ -229,7 +233,8 @@ struct Trial {
 struct Walk<'a, 'w, 'b> {
     seed: usize,
     mesh: &'a Mesh,
-    owner: &'a [usize],
+    /// Each facet's region, where the walk stops at another's; None: it takes them.
+    owner: Option<&'a [usize]>,
     face_tol: FaceTol,
     plane_tol: f64,
     watch: &'w Watch<'b>,
@@ -245,7 +250,7 @@ struct Walk<'a, 'w, 'b> {
 }
 
 impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
-    fn new(seed: usize, mesh: &'a Mesh, owner: &'a [usize], face_tol: FaceTol, plane_tol: f64, watch: &'w Watch<'b>) -> Self {
+    fn new(seed: usize, mesh: &'a Mesh, owner: Option<&'a [usize]>, face_tol: FaceTol, plane_tol: f64, watch: &'w Watch<'b>) -> Self {
         let (scout, trials, births, hyps) = (Scout::default(), Default::default(), Default::default(), Vec::new());
         Walk { seed, mesh, owner, face_tol, plane_tol, watch, scout, trials, births, hyps, round_cap: ROUND_WIDER }
     }
@@ -311,10 +316,18 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.seed_distance(u) * UNLIKE_FARTHER.powf(1.0 - super::super::similarity::score(self.mesh, f, u))
     }
 
-    /// Whether the neighbour across edge `k` of `g` may join at all: no region's, not degenerate, no sharp bend.
+    /// The region facet `t` is shut to the walk by (usize::MAX: it is no facet); None: it is open.
+    fn taken(&self, t: usize) -> Option<usize> {
+        match self.owner.map(|o| o.get(t).copied()) {
+            None | Some(Some(usize::MAX)) => None,
+            Some(o) => Some(o.unwrap_or(usize::MAX)),
+        }
+    }
+
+    /// Whether the neighbour across edge `k` of `g` may join at all: not shut by another region, not degenerate, no sharp bend.
     fn open_edge(&self, g: usize, k: usize) -> bool {
         let m = self.mesh;
-        m.adjacency[g].get(k).is_some_and(|e| self.owner.get(e.neighbor) == Some(&usize::MAX) && !m.degenerate[e.neighbor] && e.angle <= BEND_MAX)
+        m.adjacency[g].get(k).is_some_and(|e| self.taken(e.neighbor).is_none() && !m.degenerate[e.neighbor] && e.angle <= BEND_MAX)
     }
 
     fn record(&self, i: usize, change: Change, other: Option<usize>) {
@@ -479,9 +492,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 continue;
             }
             if !self.open_edge(u, k) {
-                let why = match self.owner.get(v).copied() {
-                    Some(o) if o != usize::MAX => Refused::Taken(o),
-                    None => Refused::Taken(usize::MAX),
+                let why = match self.taken(v) {
+                    Some(o) => Refused::Taken(o),
                     _ if self.mesh.degenerate[v] => Refused::Degenerate,
                     _ => Refused::Bend(e.angle),
                 };

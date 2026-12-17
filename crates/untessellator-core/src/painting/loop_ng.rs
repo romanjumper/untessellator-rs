@@ -1,16 +1,17 @@
 //! THE NG LOOP: the regions of the NG flow (pipeline::Flow::Ng; rfc/0001-explorer-ng.md). The facets in the classic
 //! flow's seeding order, the most curved first; each no region has yet is explored from by the NG walk ([`ExplorerNg`]),
 //! and what the walk wins is a region as it stands: no planes found first, no passes, nothing merged, claimed or fitted
-//! again after. So what a walk reads is what is painted.
+//! again after. The regions may overlap if asked ([`ExplorerNg::overlap`]): a walk is still seeded only where nothing is painted,
+//! but takes what its surface holds, painted or not. The painting gives a facet of several to one of them (painting::painted).
 
 use super::*;
 
-/// The regions of `mesh`, the largest first, every facet but the degenerate ones in one. Each one's tolerance is a
-/// little past its farthest corner (WIDEN_MARGIN), at least the mesh's and at most SHORT_REACH x it.
+/// The regions of `mesh` as `explorer` walks them, the largest first, every facet but the degenerate ones in one (at least,
+/// where they may overlap). Each one's tolerance is a little past its farthest corner (WIDEN_MARGIN), at least the mesh's and at most SHORT_REACH x it.
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota.
-pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, watch: &Watch) -> Result<Vec<Region>, Error> {
+pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: &Watch) -> Result<Vec<Region>, Error> {
     watch.hold(Holder::Mesh, mesh.bytes())?;
     let step = watch.begin("4.1", "the seeds, the most curved facet first");
     let order = seeds_curved_first(mesh, watch)?;
@@ -22,18 +23,19 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, watch: &Watch) -> Result<Vec<
     watch.check()?;
     let mut owner = vec![usize::MAX; mesh.count];
     let mut regions: Vec<Region> = Vec::new();
-    let mut held = 0;
+    // the facets painted, and the regions' facets in all: more, where they overlap
+    let (mut done, mut held) = (0, 0);
     watch.record_coarse(|| Event::FillBegun);
     for &seed in watch.watched(&order) {
         if owner.get(seed) != Some(&usize::MAX) {
             continue;
         }
-        watch.progress(Stage::Painting, held, order.len());
-        let Explored { surface, facets, .. } = ExplorerNg.explore(seed, mesh, &owner, face_tol, mesh.exact(), watch);
+        watch.progress(Stage::Painting, done, order.len());
+        let Explored { surface, facets, .. } = explorer.explore(seed, mesh, &owner, face_tol, mesh.exact(), watch);
         // a walk stopped: its result is none
         watch.check()?;
         let region = regions.len();
-        let mut support: Vec<usize> = watch.watched(facets).filter(|&t| owner.get(t) == Some(&usize::MAX)).collect();
+        let mut support: Vec<usize> = watch.watched(facets).filter(|&t| owner.get(t).is_some_and(|&o| explorer.overlap || o == usize::MAX)).collect();
         // a walk holds its seed; were one not to, the seed on its own plane, so the loop ends
         let surface = if support.contains(&seed) {
             surface
@@ -43,7 +45,10 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, watch: &Watch) -> Result<Vec<
         };
         support.sort_unstable();
         for &t in watch.watched(&support) {
-            owner[t] = region;
+            if owner[t] == usize::MAX {
+                owner[t] = region;
+                done += 1;
+            }
         }
         held += support.len();
         let far = worst_distance(&support, mesh, &surface, f64::INFINITY, watch);

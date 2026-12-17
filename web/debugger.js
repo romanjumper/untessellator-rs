@@ -26,7 +26,7 @@ export async function start(ctx) {
   const seenOf = (h) => (h.kind === 'plane' ? `${h.snap.places} facets` : `${h.snap.nEff.toFixed(2)} effective places of ${h.snap.places} along its curvature, over ${h.snap.arc.toFixed(1)}°${Number.isNaN(h.snap.taper) ? '' : `, its radius changing by ${h.snap.taper.toFixed(2)} × how far they lie off it${h.snap.taper >= 3 ? '' : ' (under 3: it may as well be a cylinder, so only possible)'}`}`);
   const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'finished', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended', 'deviated', 'overtaken', 'forked', 'outgrown', 'fork rejected'];
   const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
-  const tol = num('tol'), face = num('face'), flow = Number($('flow').value);
+  const tol = num('tol'), face = num('face'), flow = ctx.flowAsked();
 
   // ── the index: coarse events and the clock ──────────────────────────────────
   labStatus(`Debugger: recording ${S.file.name}'s index…`, 'busy');
@@ -153,7 +153,11 @@ export async function start(ctx) {
         st.owner.fill(-1); st.reached.fill(-1); st.clouds = new Map(); st.explore = null;
         for (const m of [st.surf, st.size]) for (const k of [...m.keys()]) if (k >= 0) m.delete(k);
         return true;
-      case C.region_added: for (const f of list(e.b, e.c)) st.owner[f] = e.a; grow(e.a, e.c); return true;
+      // the regions may overlap: a facet of several is shown as it is painted, the largest one's; a region's size is all it holds
+      case C.region_added:
+        for (const f of list(e.b, e.c)) if (st.owner[f] < 0 || st.size.get(st.owner[f]) < e.c) st.owner[f] = e.a;
+        grow(e.a, e.c);
+        return true;
       case C.reached: st.reached[e.b] = e.a; break;
       case C.given: grow(st.owner[e.b], -1); st.owner[e.b] = e.a; grow(e.a, 1); st.reached[e.b] = -1; break;
       case C.released: grow(st.owner[e.b], -1); st.owner[e.b] = -1; break;
@@ -1197,7 +1201,8 @@ export async function start(ctx) {
     switch (e.code) {
       case C.reached: case C.not_reached: case C.explore_reached: case C.explore_refused: return [e.b, e.c].filter((f) => f < n);
       case C.given: case C.released: case C.cloud: case C.explore_missed: return [e.b];
-      case C.region_added: case C.refit: case C.cloud_set: return regionFacets(e.a);
+      case C.region_added: return list(e.b, e.c);
+      case C.refit: case C.cloud_set: return regionFacets(e.a);
       case C.merged: return regionFacets(e.b);
       case C.tried: return [...regionFacets(e.a), ...(e.b !== NONE ? regionFacets(e.b) : [])];
       case C.surfaced: return e.a === NONE ? [] : regionFacets(e.a);

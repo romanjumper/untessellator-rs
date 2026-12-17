@@ -62,7 +62,8 @@ fn mesh(name: &str) -> Mesh {
 
 /// The painting under `watch`, its regions read by the NG loop (`ng`) or the classic flow.
 fn paint(ng: bool, mesh: &Mesh, watch: &Watch) -> Result<Painted, Error> {
-    let regions = if ng { painting::surfaces_ng(mesh, FaceTol::Chord, watch)? } else { painting::surfaces(mesh, watch)? };
+    let regions =
+        if ng { painting::surfaces_ng(mesh, FaceTol::Chord, painting::ExplorerNg::default(), watch)? } else { painting::surfaces(mesh, watch)? };
     painting::painted(mesh, &regions, watch)
 }
 

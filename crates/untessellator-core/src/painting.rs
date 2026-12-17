@@ -130,6 +130,8 @@ pub struct Settings {
     pub planes: bool,
     /// The explorer every region is seeded with, in the tolerance game's trials and the passes ([`Exploring`]).
     pub explorer: Exploring,
+    /// Whether the NG flow's regions may overlap ([`ExplorerNg::overlap`]; by default not). The classic flow's never do.
+    pub overlap: bool,
 }
 
 impl Settings {
@@ -150,7 +152,15 @@ pub const PASSES: usize = 8;
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { passes: PASSES, face_tol: None, face_floor: None, tol_rounds: TRIAL_ROUNDS, planes: true, explorer: Exploring::Classic }
+        Settings {
+            passes: PASSES,
+            face_tol: None,
+            face_floor: None,
+            tol_rounds: TRIAL_ROUNDS,
+            planes: true,
+            explorer: Exploring::Classic,
+            overlap: false,
+        }
     }
 }
 
@@ -2561,7 +2571,7 @@ pub fn type_counts(groups: &[Group]) -> [usize; 6] {
 }
 
 /// The regions as a painting, to look at and measure as one (the partition a solid built from them would have): each
-/// region's facets, in their connected parts, a group on its surface; the facets no region kept, in their parts, groups
+/// region's facets, in their connected parts, a group on its surface, a facet several regions hold the first one's; the facets no region kept, in their parts, groups
 /// with no surface. Nothing is grown, joined or refined: the
 /// regions' passes did that.
 ///
@@ -2582,24 +2592,24 @@ pub fn painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Result<Painted
     Ok(p)
 }
 
-/// The regions' facets, each region's connected parts a group on its surface, the rest groups with no surface.
+/// The regions' facets, each region's connected parts a group on its surface, the rest groups with no surface. A facet
+/// several regions hold is the first one's: the largest, as the flows give them.
 fn parts_painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Painted {
     let mut groups: Vec<Group> = Vec::new();
     let mut owner = vec![-1i64; mesh.count];
     for v in watch.watched(regions) {
         let t0 = watch.step_clock();
-        for part in mesh.parts(&v.support, watch) {
+        let free: Vec<usize> = watch.watched(&v.support).copied().filter(|&t| owner.get(t) == Some(&-1)).collect();
+        for part in mesh.parts(&free, watch) {
             let max_deviation = worst_distance(&part, mesh, &v.surface, f64::INFINITY, watch);
+            for &t in watch.watched(&part) {
+                owner[t] = groups.len() as i64;
+            }
             groups.push(Group { id: groups.len(), tris: part, surface: Some(v.surface), max_deviation, tol: Some(v.tol) });
         }
         watch.worked("a region's connected parts made groups", v.support.len(), t0);
     }
     let t0 = watch.step_clock();
-    for g in watch.watched(&groups) {
-        for &t in watch.watched(&g.tris) {
-            owner[t] = g.id as i64;
-        }
-    }
     let left: Vec<usize> = watch.indices(mesh.count).filter(|&t| owner[t] < 0).collect();
     for part in mesh.parts(&left, watch) {
         for &t in watch.watched(&part) {

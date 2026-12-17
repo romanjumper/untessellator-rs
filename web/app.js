@@ -368,7 +368,7 @@ $('paint').addEventListener('click', async () => {
   // debug mode (the experimental bar shown): the debugger paints instead
   if ($('labDebug').checked && !$('lab').hidden && !ONE) { debug(); return; }
   const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
-  const tol = num('tol'), face = num('face'), flow = Number($('flow').value);
+  const tol = num('tol'), face = num('face'), flow = flowAsked();
   stopWorker();
   $('paint').disabled = true;
   status(`Painting ${S.file.name}…`, 'busy');
@@ -846,7 +846,7 @@ async function debug() {
     const view = S.mode === 'mesh' ? 'group' : S.mode;
     const views = { typeColor, VERDICTS, heatAt, HEAT, HEAT_STOPS, NO_SURFACE };
     const opened = () => { for (const b of modeButtons) b.disabled = false; pressMode(view); };
-    await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, cloudPoints, wideSegments, stage: $('drop') });
+    await start({ THREE, $, S, flowAsked, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, cloudPoints, wideSegments, stage: $('drop') });
     lab.view = 'debug';
   } catch (err) { labStatus(`Debugger failed: ${err.message ?? err}`, 'error'); }
   $('paint').disabled = !S.bytes;
@@ -901,6 +901,13 @@ function showPlanes(owner, info, secs) {
   labStatus(`Planes (PD): ${info.planes} planes, ${pct(info.held, info.free)} of the facets, in ${secs.toFixed(2)} s.`);
 }
 $('labClear').addEventListener('click', labClear);
+
+// the pipeline asked for, as the module numbers it (web/wasm/src/lib.rs, asked): 0 the classic, 1 NG, 2 NG with regions
+// that may overlap (the experimental bar's choice, off while the bar is hidden)
+function flowAsked() {
+  const flow = Number($('flow').value);
+  return flow === 1 && !$('lab').hidden && $('labOverlap').checked ? 2 : flow;
+}
 
 // Manual painting (experimental): the mesh opened once in a worker of its own (its tolerances found as the flow finds
 // them), then each facet clicked explored from (by the walk of the pipeline chosen on the top bar: Classic or ExplorerNg), its facets a region of
@@ -1000,7 +1007,7 @@ async function manualTimeline(r) {
     const { start } = await import('./debugger.js');
     const views = { typeColor, VERDICTS, heatAt, HEAT, HEAT_STOPS, NO_SURFACE };
     const opened = () => { for (const b of modeButtons) b.disabled = false; pressMode(view); };
-    await start({ THREE, $, S, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, cloudPoints, wideSegments, stage: $('drop'),
+    await start({ THREE, $, S, flowAsked, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, cloudPoints, wideSegments, stage: $('drop'),
       recorded: g.rec, before: { owner: g.before, surf, size }, back: { label: '← Back to manual painting', go: back },
       // Clear: the manual mesh goes too
       closed: () => { if (failing) return; for (const o of kept) { o.geometry?.dispose(); [].concat(o.material ?? []).forEach((m) => m.dispose()); } manualStop(); } });
@@ -1019,7 +1026,7 @@ async function manualClick(e) {
   if (!hit || hit.faceIndex == null) return;
   const seed = manual.view === 'face' ? Math.floor(hit.faceIndex / 4) : hit.faceIndex;
   if (manual.owner[seed] !== 0xffffffff) { labStatus(`Manual: facet ${seed} is region ${manual.owner[seed] + 1}'s already.`); return; }
-  const which = Number($('flow').value);
+  const which = flowAsked();
   manual.busy = true;
   labStatus(`Manual: exploring from facet ${seed}…`, 'busy');
   let out;
@@ -1031,7 +1038,8 @@ async function manualClick(e) {
   const region = out.info.region;
   // the regions before the walk: the timeline's start
   const before = out.steps ? Int32Array.from(manual.owner, (o) => (o === 0xffffffff ? -1 : o)) : null;
-  for (const f of facets) if (f < manual.owner.length) manual.owner[f] = region;
+  // a facet of several regions is the largest one's, as the flow paints it
+  for (const f of facets) if (f < manual.owner.length && !(manual.regions[manual.owner[f]]?.facets >= facets.length)) manual.owner[f] = region;
   const trace = out.steps ? manualTrace(out) : null;
   const p = out.info.p ?? [];
   const rec = out.steps ? { steps: out.steps, lists: out.lists, times: out.times ?? new ArrayBuffer(0), info: { ...out.info, facets: manual.owner.length } } : null;

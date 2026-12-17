@@ -1,6 +1,7 @@
 //! Experimental: manual painting. The page opens the input once (`manual_open`: the mesh read and its tolerances found
 //! as the flow's steps 1 and 2 find them), then each facet clicked is explored from (`manual_explore`: one walk of an
-//! explorer, painting::Classic or painting::ExplorerNg, leaving the facets earlier walks took), its facets a region
+//! explorer, painting::Classic or painting::ExplorerNg, leaving the facets earlier walks took; the second takes them too if
+//! asked), its facets a region
 //! of their own. In the debug build (the `steps` feature) a walk may be recorded event by event, as the debugger's
 //! recording is (debug.rs): steps, step_lists and step_times.
 //!
@@ -84,8 +85,8 @@ fn open(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result<(Manual, Str
     Ok((Manual { face: settings.face_tol(), mesh, owner, regions: 0 }, said))
 }
 
-/// Explores from facet `seed` with explorer `which` (0: the classic walk, 1: the NG walk), the facets
-/// earlier walks took left out; its facets (those no earlier region holds) a new region. `record` (the debug build
+/// Explores from facet `seed` with explorer `which` (0: the classic walk, 1: the NG walk, 2: the NG walk
+/// taking the facets of earlier walks too), the facets earlier walks took left out but for 2; its facets a new region. `record` (the debug build
 /// only; 0: not): the walk recorded event by event (steps, step_lists, step_times; the info's fields as `steps`'s).
 /// 0 when explored (manual and info set: the region, the kind, the surface and its numbers `p`, the facets, the
 /// seconds), 1 on an error
@@ -108,8 +109,12 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
     if m.owner[t] != usize::MAX {
         return fail(format!("facet {t} is region {}'s already", m.owner[t]));
     }
-    let explorer: &dyn Explorer = if which == 1 { &ExplorerNg } else { &Classic };
-    let name = if which == 1 { "ng" } else { "classic" };
+    let explorer: &dyn Explorer = match which {
+        1 => &ExplorerNg { overlap: false },
+        2 => &ExplorerNg { overlap: true },
+        _ => &Classic,
+    };
+    let name = if matches!(which, 1 | 2) { "ng" } else { "classic" };
     warm(explorer, t, m, record != 0);
     let t0 = page_clock();
     let (got, fields) = walk(explorer, t, m, record != 0);
@@ -117,8 +122,12 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
     let region = m.regions;
     let mut mine = Vec::with_capacity(got.facets.len());
     for &f in &got.facets {
-        if m.owner.get(f) == Some(&usize::MAX) {
-            m.owner[f] = region;
+        let Some(o) = m.owner.get_mut(f) else { continue };
+        let free = *o == usize::MAX;
+        if free {
+            *o = region;
+        }
+        if free || which == 2 {
             mine.push(f);
         }
     }
