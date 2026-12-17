@@ -10,6 +10,8 @@
 //! point, little-endian: its facet's centroid (three f32), its region (u32, numbered as the flow's regions) and the
 //! painted group its facet is in (u32; u32::MAX for none). And `overlaps_ptr`/`overlaps_len`: the perimeters of the
 //! regions that share facets with another, 24 bytes an edge, little-endian: its two ends (six f32).
+//! Those regions themselves, the largest first, are the info's `sharing`, and `sharing_ptr`/`sharing_len` their facets: each
+//! region's one after the other (u32 each, ascending; as many as its `triangles`).
 //!
 //! `triangles()` reads the input alone (STL or OpenCTM) for the page's preview: `triangles_ptr`/`triangles_len`, each
 //! facet's three corners as nine little-endian f32, in the order every other output counts the facets.
@@ -52,6 +54,7 @@ struct State {
     triangles: Vec<u8>,
     clouds: Vec<u8>,
     overlaps: Vec<u8>,
+    sharing: Vec<u8>,
     // the last manual walk's facets (manual.rs)
     manual: Vec<u8>,
     // the debug build's recording (debug.rs)
@@ -72,6 +75,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     triangles: Vec::new(),
     clouds: Vec::new(),
     overlaps: Vec::new(),
+    sharing: Vec::new(),
     manual: Vec::new(),
     #[cfg(feature = "steps")]
     steps: Vec::new(),
@@ -113,10 +117,11 @@ pub extern "C" fn paint(tol: f64, face: f64, flow: u32) -> u32 {
     let out = run(&data, &asked(given(tol), given(face), flow), Some(&page_clock), &page_tell);
     let mut st = state();
     match out {
-        Ok(Output { glb, report, info, clouds, overlaps }) => {
+        Ok(Output { glb, report, info, clouds, overlaps, sharing }) => {
             st.glb = glb;
             st.clouds = clouds;
             st.overlaps = overlaps;
+            st.sharing = sharing;
             st.report = report.into_bytes();
             st.info = info.into_bytes();
             0
@@ -125,6 +130,7 @@ pub extern "C" fn paint(tol: f64, face: f64, flow: u32) -> u32 {
             st.glb = Vec::new();
             st.clouds = Vec::new();
             st.overlaps = Vec::new();
+            st.sharing = Vec::new();
             st.report = Vec::new();
             st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
             1
@@ -201,6 +207,7 @@ getters! {
     triangles_ptr, triangles_len, triangles;
     clouds_ptr, clouds_len, clouds;
     overlaps_ptr, overlaps_len, overlaps;
+    sharing_ptr, sharing_len, sharing;
     manual_ptr, manual_len, manual;
 }
 // the debug build's recording (debug.rs)
@@ -352,6 +359,7 @@ pub struct Output {
     info: String,
     clouds: Vec<u8>,
     overlaps: Vec<u8>,
+    sharing: Vec<u8>,
 }
 
 pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Sync)>, tell: &(dyn Fn(&str) + Sync)) -> Result<Output, String> {
@@ -397,9 +405,10 @@ pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Syn
     let borders = untessellator_core::brep::conflicts(&mesh, &painted, settings.face_tol(), &watch).map_err(|e| e.to_string())?;
     let report = report::report_json("part", &mesh, &painted, &dev, 0.0, watch.peak(), watch.quota(), Some(&borders));
     let glb = report::glb(&mesh, &painted, &dev);
+    let sharing = sharing_of(&mesh, &regions);
     let num = |x: Option<f64>| x.filter(|v| v.is_finite()).map_or("null".to_string(), |v| format!("{v:e}"));
     let info = format!(
-        "{{\"triangles\":{},\"diagonal\":{},\"tol\":{},\"tolRel\":{},\"tolGiven\":{},\"faceTol\":{},\"faceFloor\":{},\"fromBends\":{},\"steps\":[{}]}}",
+        "{{\"triangles\":{},\"diagonal\":{},\"tol\":{},\"tolRel\":{},\"tolGiven\":{},\"faceTol\":{},\"faceFloor\":{},\"fromBends\":{},\"sharing\":[{}],\"steps\":[{}]}}",
         mesh.count,
         num(Some(mesh.diagonal)),
         num(Some(mesh.exact())),
@@ -408,10 +417,12 @@ pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Syn
         num(settings.face_tol),
         num(settings.face_floor),
         from_bends,
+        sharing.iter().map(|v| report::region_json(v, &mesh)).collect::<Vec<_>>().join(","),
         steps.into_inner().unwrap_or_else(PoisonError::into_inner).join(",")
     );
     let clouds = clouds_of(&mesh, &regions, &painted.owner);
-    Ok(Output { glb, report, info, clouds, overlaps: overlaps_of(&mesh, &regions) })
+    let facets = sharing.iter().flat_map(|v| &v.support).flat_map(|&t| u32::try_from(t).unwrap_or(u32::MAX).to_le_bytes()).collect();
+    Ok(Output { glb, report, info, clouds, overlaps: overlaps_of(&mesh, &sharing), sharing: facets })
 }
 
 /// The regions' sparse clouds as the page draws them: each point its facet's centroid (three f32), its region (u32) and
@@ -432,15 +443,20 @@ fn clouds_of(mesh: &Mesh, regions: &[painting::Region], owner: &[i64]) -> Vec<u8
     out
 }
 
-/// The perimeters of the regions that share facets with another, as the page draws them: each edge of a region's facets
-/// with none of its own across it, its two ends (six f32, little-endian).
-fn overlaps_of(mesh: &Mesh, regions: &[painting::Region]) -> Vec<u8> {
+/// The regions that share facets with another, in their order.
+fn sharing_of<'a>(mesh: &Mesh, regions: &'a [painting::Region]) -> Vec<&'a painting::Region> {
     let mut holders = vec![0u32; mesh.count];
     for &t in regions.iter().flat_map(|v| &v.support) {
         holders[t] += 1;
     }
+    regions.iter().filter(|v| v.support.iter().any(|&t| holders[t] > 1)).collect()
+}
+
+/// The perimeters of `regions` as the page draws them: each edge of a region's facets
+/// with none of its own across it, its two ends (six f32, little-endian).
+fn overlaps_of(mesh: &Mesh, regions: &[&painting::Region]) -> Vec<u8> {
     let mut out = Vec::new();
-    for v in regions.iter().filter(|v| v.support.iter().any(|&t| holders[t] > 1)) {
+    for v in regions {
         let mut own = vec![false; mesh.count];
         for &t in &v.support {
             own[t] = true;
@@ -481,12 +497,12 @@ mod tests {
         let clock = || ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as f64;
         let events = std::sync::Mutex::new(Vec::new());
         let tell = |e: &str| events.lock().unwrap().push(e.to_string());
-        let super::Output { glb, report, info, clouds, overlaps } =
+        let super::Output { glb, report, info, clouds, overlaps, sharing } =
             super::run(data, &super::asked(None, None, 0), Some(&clock), &tell).expect("painted");
         // the regions' clouds: 20 bytes a point, some points, each at most 64 to a region
         assert!(!clouds.is_empty() && clouds.len().is_multiple_of(20));
         // no two of its regions share a facet
-        assert!(overlaps.is_empty());
+        assert!(overlaps.is_empty() && sharing.is_empty() && info.contains("\"sharing\":[]"));
         assert_eq!(&glb[..4], b"glTF");
         assert!(report.contains("\"groups\""));
         assert!(info.contains("\"tol\""));
@@ -511,9 +527,12 @@ mod tests {
             cloud: Vec::new(),
         };
         // two squares each, the second shared: six edges round each region; the fourth square's region shares none
-        let out = super::overlaps_of(&mesh, &[region(vec![0, 1, 2, 3]), region(vec![2, 3, 4, 5]), region(vec![6, 7])]);
+        let regions = [region(vec![0, 1, 2, 3]), region(vec![2, 3, 4, 5]), region(vec![6, 7])];
+        let sharing = super::sharing_of(&mesh, &regions);
+        assert_eq!(sharing.iter().map(|v| v.support[0]).collect::<Vec<_>>(), [0, 2]);
+        let out = super::overlaps_of(&mesh, &sharing);
         assert_eq!(out.len(), 12 * 24);
-        assert!(super::overlaps_of(&mesh, &[region(vec![0, 1, 2, 3]), region(vec![4, 5, 6, 7])]).is_empty());
+        assert!(super::sharing_of(&mesh, &[region(vec![0, 1, 2, 3]), region(vec![4, 5, 6, 7])]).is_empty());
     }
 
     #[test]

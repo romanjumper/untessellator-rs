@@ -217,7 +217,7 @@ async function open(file) {
     return;
   }
   if (!bytes.length) { status(`${file.name}: the file is empty (0 bytes read).`, 'error'); return; }
-  S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; S.overlaps = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null; meetReset();
+  S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; S.overlaps = null; S.sharing = []; S.whole = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null; meetReset();
   $('fileName').textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
   $('fileName').title = file.name;
   $('hint').hidden = true;
@@ -359,6 +359,7 @@ async function finish(out) {
   if (error) { status(`Painting failed: ${error}`, 'error'); return; }
   S.report = report; S.info = info; S.secs = secs; S.clouds = out.clouds ? new DataView(out.clouds) : null;
   S.overlaps = out.overlaps ? new Float32Array(out.overlaps) : null;
+  S.sharing = sharingOf(out);
   await showPainting(glb);
   // the borders judged unhealthy (the report's borders.faults, brep::Conflicts::faults): a warning sign before the status
   const faults = report.borders?.faults ?? [];
@@ -410,7 +411,7 @@ $('paint').addEventListener('click', async () => {
 async function showPainting(glb) {
   const gltf = await new GLTFLoader().parseAsync(glb, '');
   clearRoot();
-  S.preview = null; S.meshes = []; S.picked = null; meetReset();
+  S.preview = null; S.meshes = []; S.picked = null; sharingShown = []; meetReset(); showPicked();
   const verdict = new Map(S.report.groups.map((g) => [g.id, g.deviation?.verdict ?? 'none']));
   gltf.scene.updateMatrixWorld(true);
   gltf.scene.traverse((o) => {
@@ -582,6 +583,7 @@ function setMode(mode) {
     m.material.emissive = new THREE.Color(hi ? 0x333333 : 0x000000);
     m.material.needsUpdate = true;
   }
+  showSharing();
   showSurface();
   legend();
 }
@@ -664,8 +666,9 @@ function surfaceGeometryOf(g) {
 const meet = { chosen: [], picked: new Map(), picking: null, worker: null, id: 0, shared: null, borders: new Map(), curves: new Map() };
 const MEET_KINDS = ['plane', 'cylinder', 'cone', 'sphere', 'torus'];
 const MEET_CURVE = new THREE.Color(0xe6007a);
-const groupOf = (id) => S.report?.groups.find((x) => x.id === id);
-const groupColorOf = (id) => S.meshes.find((m) => m.userData.group === id)?.userData.groupColor ?? PREVIEW;
+// a group, or a region sharing facets with another (S.sharing), by its id
+const groupOf = (id) => S.report?.groups.find((x) => x.id === id) ?? S.sharing.find((x) => x.id === id);
+const groupColorOf = (id) => S.meshes.find((m) => m.userData.group === id)?.userData.groupColor ?? (S.sharing.some((x) => x.id === id) ? planeColor(id) : PREVIEW);
 const pairKey = (a, b) => (a < b ? `${a}:${b}` : `${b}:${a}`);
 // a new painting: nothing chosen, no point picked, no border known
 function meetReset() {
@@ -834,9 +837,9 @@ function drawCurves(met) {
 }
 // the panel: the groups chosen, and each two's curve with the points it is made along
 function meetPanel(pairs) {
-  const all = S.report.groups.length, n = meet.chosen.length;
-  Object.assign($('meetAll'), { checked: n === all && n > 0, indeterminate: n > 0 && n < all });
-  $('meetCount').textContent = `${n} of ${all}`;
+  const all = S.report.groups.length, n = meet.chosen.filter((id) => id < all).length, more = meet.chosen.length - n;
+  Object.assign($('meetAll'), { checked: n === all && n > 0, indeterminate: meet.chosen.length > 0 && n < all });
+  $('meetCount').textContent = `${n} of ${all}${more ? ` + ${more} overlapped` : ''}`;
   const sw = (id) => `<span class="sw" style="background:#${groupColorOf(id).getHexString(THREE.SRGBColorSpace)}"></span>`;
   const name = (id) => groupOf(id)?.name ?? `group ${id}`;
   $('meetChosen').innerHTML = meet.chosen.map((id) => `<div class="meet-row">${sw(id)}<span>${name(id)}${groupOf(id)?.surface ? '' : ' (no surface)'}</span><button data-drop="${id}" title="Leave it out">×</button></div>`).join('') || 'None yet: click groups on the part.';
@@ -945,27 +948,81 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ptr, camera);
   const hit = ray.intersectObjects(S.meshes, false)[0];
-  const g = hit?.object.userData.group ?? null;
+  const here = regionsAt(hit);
   if (S.mode === 'surface' && !lab.view) {
     // a point for the pair picking them, else the group in or out of those chosen (beside the part: nothing)
     if (!hit) return;
     if (meet.picking) meet.picked.set(meet.picking, [...(meet.picked.get(meet.picking) ?? []), hit.point.toArray()]);
-    else if (g !== null) meet.chosen = meet.chosen.includes(g) ? meet.chosen.filter((id) => id !== g) : [...meet.chosen, g];
+    else if (here.length) {
+      // the one chosen here out, the next here in (none after the last)
+      const at = here.findLastIndex((id) => meet.chosen.includes(id)), next = here[at + 1];
+      meet.chosen = [...meet.chosen.filter((id) => id !== here[at]), ...(next === undefined ? [] : [next])];
+    }
     meetChanged();
     return;
   }
-  S.picked = g === S.picked ? null : g;
+  // the next region here after the one picked: the first when it is not here, none after the last
+  S.picked = here[here.indexOf(S.picked) + 1] ?? null;
   setMode(S.mode);
-  showPicked();
+  showPicked(here);
 });
-function showPicked() {
+// ── the regions that overlap, picked one after the other ────────────────────
+// the regions sharing facets with another (info.sharing, their facets in `sharing`), the largest first, numbered on from the
+// groups
+function sharingOf({ report, info, sharing }) {
+  const all = new Uint32Array(sharing ?? 0);
+  let at = 0;
+  return (info.sharing ?? []).map((v, i) => ({ ...v, id: report.groups.length + i, name: `Overlapped ${v.type} ${i + 1}`, facets: all.subarray(at, (at += v.triangles)) }));
+}
+// what a click at `hit` (on the painting, under `ray`) may pick, in turn: the group painted there, then the other regions
+// holding its facet, the largest first (the largest of all is the one painted)
+function regionsAt(hit) {
+  const g = hit?.object.userData.group ?? null;
+  if (g === null) return [];
+  if (!S.sharing.length) return [g];
+  // the facet by its number in the file, as the regions name them: hit on the mesh as read
+  S.whole ??= new THREE.Mesh(facetsGeometry(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  if (S.whole.geometry.getAttribute('position').count !== 3 * S.info.triangles) return [g];
+  const f = ray.intersectObject(S.whole, false)[0]?.faceIndex;
+  return [g, ...S.sharing.filter((v) => holds(v.facets, f)).slice(1).map((v) => v.id)];
+}
+// whether `facets`, ascending, have `f`
+function holds(facets, f) {
+  let lo = 0, hi = facets.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (facets[m] < f) lo = m + 1; else hi = m; }
+  return facets[lo] === f;
+}
+// the overlapped regions picked (in the surface view: chosen), each whole in its colour over the painting
+let sharingShown = [];
+function showSharing() {
+  for (const m of sharingShown) { root.remove(m); m.geometry.dispose(); m.material.dispose(); }
+  sharingShown = [];
+  if (!S.report || !S.sharing.length) return;
+  const ids = S.mode === 'surface' ? meet.chosen : [S.picked];
+  for (const v of S.sharing) {
+    if (!ids.includes(v.id)) continue;
+    S.whole ??= new THREE.Mesh(facetsGeometry(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    const from = S.whole.geometry.getAttribute('position'), pos = new Float32Array(9 * v.triangles);
+    v.facets.forEach((f, i) => { for (let k = 0; k < 3; k++) { pos[9 * i + 3 * k] = from.getX(3 * f + k); pos[9 * i + 3 * k + 1] = from.getY(3 * f + k); pos[9 * i + 3 * k + 2] = from.getZ(3 * f + k); } });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.computeVertexNormals();
+    // before the painting (its facets set back by 1), behind the lines drawn over it
+    const mat = new THREE.MeshStandardMaterial({ color: groupColorOf(v.id), emissive: 0x333333, flatShading: true, side: THREE.DoubleSide, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: 0.5, polygonOffsetUnits: 0.5 });
+    const m = Object.assign(new THREE.Mesh(geo, mat), { raycast: () => {} });
+    sharingShown.push(m); root.add(m);
+  }
+}
+// the group or region picked; `here`: the regions at the point clicked, in the order clicks pick them
+function showPicked(here = []) {
   const el = $('picked');
-  const g = S.picked === null ? null : S.report.groups.find((x) => x.id === S.picked);
+  const g = S.picked === null ? null : groupOf(S.picked), at = here.indexOf(S.picked);
   if (!g) { el.innerHTML = ''; return; }
   const surf = g.surface ? Object.entries(g.surface).filter(([k]) => k !== 'type').map(([k, v]) => `${k} ${Array.isArray(v) ? `(${v.map(fmt).join(', ')})` : fmt(v)}`).join('<br>') : 'none';
   const d = g.deviation ?? {};
   el.innerHTML = `<b>${g.name}</b> · ${g.type ?? 'no surface'} · ${g.triangles} triangles, area ${fmt(g.area)}<br>
-    ${surf}<br>deviation: ${VERDICTS[d.verdict]?.[1] ?? '–'}, worst ${fmt(d.max)}, RMS ${fmt(d.rms)}${d.tol ? `, its tolerance ${fmt(d.tol)}` : ''}`;
+    ${surf}<br>${g.deviation ? `deviation: ${VERDICTS[d.verdict]?.[1] ?? '–'}, worst ${fmt(d.max)}, RMS ${fmt(d.rms)}${d.tol ? `, its tolerance ${fmt(d.tol)}` : ''}` : `its tolerance ${fmt(g.tol)}`}${
+    here.length > 1 && at >= 0 ? `<br>${at + 1} of ${here.length} overlapping here; click again ${at + 1 < here.length ? 'for the next' : 'to clear'}` : ''}`;
 }
 
 // what was built: under the title, the release (or the version and the commit) linked to it on GitHub; its full

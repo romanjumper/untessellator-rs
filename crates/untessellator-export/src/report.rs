@@ -127,6 +127,19 @@ pub(crate) fn surface_json(s: &Surface) -> String {
     }
 }
 
+/// A region of the flow as the report tells a group (JSON): its kind, its facets' count and area, its surface and tolerance.
+pub fn region_json(v: &untessellator_core::painting::Region, mesh: &Mesh) -> String {
+    let area: f64 = v.support.iter().filter_map(|&t| mesh.areas.get(t)).sum();
+    format!(
+        "{{\"type\":{},\"triangles\":{},\"area\":{},\"surface\":{},\"tol\":{}}}",
+        kind_json(Some(v.surface.kind())),
+        v.support.len(),
+        num(area),
+        surface_json(&v.surface),
+        num(v.tol)
+    )
+}
+
 /// The report: `secs` the time it took, `memory` the most memory its work held at once (bytes; the watch's ledger,
 /// Watch::peak; 0: not measured), and `quota` the most it was allowed (Watch::quota; none: no quota, and `quota` and
 /// `used`, the peak's share of it, are null); `borders` the borders judged against the surfaces (brep::conflicts;

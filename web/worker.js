@@ -40,7 +40,9 @@ async function paintWith(module, bytes, tol, face, flow, told = () => {}) {
   const clouds = take(w.clouds_ptr(), w.clouds_len()).buffer;
   // the perimeters of the regions that share facets with another (six f32 an edge: its two ends)
   const overlaps = take(w.overlaps_ptr(), w.overlaps_len()).buffer;
-  return { glb: glb.buffer, report, info, secs, clouds, overlaps };
+  // those regions' facets, one region's after the other (u32; info.sharing tells each)
+  const sharing = take(w.sharing_ptr(), w.sharing_len()).buffer;
+  return { glb: glb.buffer, report, info, secs, clouds, overlaps, sharing };
 }
 
 // experimental: the plane detection alone (PD) on an instance of `module`: { owner (each facet's plane, a Uint32Array's
@@ -169,7 +171,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
         return;
       }
       const out = await paintWith(await moduleOf(module), bytes, tol, face, flow, (event) => self.postMessage({ event }));
-      self.postMessage(out, [out.glb, out.clouds, out.overlaps].filter(Boolean));
+      self.postMessage(out, [out.glb, out.clouds, out.overlaps, out.sharing].filter(Boolean));
     } catch (err) {
       // a trap (the module stopped) or a load failure
       self.postMessage({ error: String(err?.message ?? err) });
