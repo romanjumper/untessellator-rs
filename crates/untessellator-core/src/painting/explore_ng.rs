@@ -97,6 +97,8 @@ struct Hypothesis {
     /// Facets its bin gained since it was last refitted (or such a fit refused), finished or forked: told to the recorder,
     /// nothing decided by it (whether its surface saw all of its bin: fitted_at).
     fresh: usize,
+    /// A fork of it was rejected (Walk::outweighed): it is forked no more.
+    unforked: bool,
     state: State,
 }
 
@@ -152,7 +154,8 @@ impl Hypothesis {
 /// own, its bin: by following alone, whatever scouting and the other hypotheses took. A facet joins within its hold
 /// limit (its fit's deviation x HOLD_TIMES, twice as much for each fork); each time its bin doubles
 /// (REFIT_GROWTH), or nothing is left beside it within the limit, it is fitted again. With nothing joined since, it is finished, and a fork of it goes
-/// on with a wider one (FORK_WIDER). Both stay open, to be compared. A bin is one piece, the seed in it.
+/// on with a wider one (FORK_WIDER). Both stay open, to be compared, but for a fork whose area grew less than its deviation: it
+/// is rejected, the last of its line. A bin is one piece, the seed in it.
 ///
 /// No limit is wider than the round's: ROUND_WIDER x the tolerance, then as many times wider in each round, up to
 /// LIMIT_DIAG. Once every kind had its turn in a round the best may be the clear winner (Walk::clear), and the walk ends: the
@@ -652,6 +655,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             followed: 0,
             failed: HashSet::new(),
             fresh: 0,
+            unforked: false,
             state: State::Live,
         });
         self.record(id, Change::Born, None);
@@ -809,6 +813,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             followed: h.followed,
             failed: HashSet::new(),
             fresh: 0,
+            unforked: false,
             state: State::Live,
         };
         self.hyps.push(next);
@@ -817,6 +822,12 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             self.record(id, Change::Proven, None);
         }
         id
+    }
+
+    /// Whether fork `i`, finished, gained less than it gave up against `parent`, which it was forked from: its area grown by a
+    /// smaller factor than how far off it lies (Walk::off). Its wider limit then let in faces beside its own, or bent it.
+    fn outweighed(&self, i: usize, parent: usize) -> bool {
+        self.hyps[i].area * self.off(parent) < self.hyps[parent].area * self.off(i)
     }
 
     /// How far hypothesis `i`'s farthest corner lies off its surface (model units), at least its kind's tolerance: nearer is
@@ -833,17 +844,26 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// The hypothesis of `kind` followed along its surface: grown on it as it is (grow), then fitted again in place, until
-    /// nothing is left within its hold limit; then a fork of it goes on with a wider one, while the round lets it be wider.
+    /// nothing is left within its hold limit; then a fork of it goes on with a wider one, while the round lets it be wider,
+    /// until one is rejected, its area grown less than how far off it lies (outweighed): the one before it stands.
     /// One finished in the round before goes on as a fork too.
     fn follow(&mut self, kind: Kind) {
         let Some(mut i) = self.hyps.iter().rposition(|h| h.open() && h.kind() == kind) else { return };
         let mut charge = self.watch.charge("following's bins");
+        let mut from = None;
         while !self.watch.ticks(1) {
             if self.hyps[i].state != State::Live {
-                if !(self.hold_limit(i) < self.most_limit(kind)) {
+                // a fork finished: kept only where it was worth its wider limit
+                if let Some(parent) = from.filter(|&p| self.outweighed(i, p)) {
+                    self.hyps[parent].unforked = true;
+                    self.hyps[i].state = State::Ended;
+                    self.record(i, Change::ForkRejected, Some(parent));
                     return;
                 }
-                i = self.fork(i);
+                if self.hyps[i].unforked || !(self.hold_limit(i) < self.most_limit(kind)) {
+                    return;
+                }
+                (from, i) = (Some(i), self.fork(i));
             }
             let (t0, size) = (self.watch.step_clock(), self.hyps[i].bin.len());
             let bins: usize = self.hyps.iter().map(|h| h.bin.len() + h.failed.len()).sum();

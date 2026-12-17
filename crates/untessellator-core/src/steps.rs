@@ -206,6 +206,9 @@ pub enum Change {
     Forked,
     /// Another of its line (`other`: the one it was forked from, or a fork) stands for it: ended.
     Outgrown,
+    /// A fork, finished, its area grown by a smaller factor than its deviation since the one it was forked from (`other`):
+    /// ended, that one forked no more.
+    ForkRejected,
 }
 
 /// One decision of the painting. Facets and regions by their numbers in the whole mesh and in the game's fill.

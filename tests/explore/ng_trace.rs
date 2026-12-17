@@ -83,7 +83,7 @@ fn kinds_of(events: &[Event]) -> HashMap<usize, Kind> {
 }
 
 fn ends(c: Change) -> bool {
-    matches!(c, Change::Dominated | Change::Refuted | Change::Pruned | Change::Deviated | Change::Overtaken | Change::Outgrown)
+    matches!(c, Change::Dominated | Change::Refuted | Change::Pruned | Change::Deviated | Change::Overtaken | Change::Outgrown | Change::ForkRejected)
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn made_in(c: Change) -> &'static [usize] {
         Change::Proven => &[0, 1, 2],
         // the surer one of a kind ends the other as it is born
         Change::Born | Change::Dominated => &[0],
-        Change::Starved | Change::Forked => &[1],
+        Change::Starved | Change::Forked | Change::ForkRejected => &[1],
         Change::Refitted | Change::RefitRefused => &[1],
         Change::Won => &[],
         // made by no NG walk
@@ -911,4 +911,53 @@ fn the_choice_of_the_winner_is_told_step_by_step_and_its_steps_make_it() {
         }
     }
     assert!(choices > 0 && passed_on > 0 && clear > 0, "{choices} choices, the lead passed on {passed_on} times, {clear} clear winners");
+}
+
+/// A fork is rejected where its area grew by a smaller factor than how far off it lies, against the one it was forked from as
+/// both finished, and nowhere else; that one is forked no more.
+#[test]
+fn a_fork_whose_area_grew_less_than_its_deviation_is_rejected() {
+    let (mut rejected, mut kept) = (0, 0);
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            // each hypothesis's area and how far off its farthest corner lies, at least the tolerance, as last told
+            let mut last: HashMap<usize, (f64, f64)> = HashMap::new();
+            let (mut parent, mut spent, mut thrown) = (HashMap::new(), HashSet::new(), HashSet::new());
+            let mut finished = HashSet::new();
+            for e in recording(&m, seed) {
+                match e {
+                    Event::ExploreHypothesis { id, change: Change::Forked, other: Some(from), .. } => {
+                        assert!(!spent.contains(&from), "{name}, from {seed}: {from} forked again, a fork of it rejected");
+                        parent.insert(id, from);
+                    }
+                    Event::ExploreHypothesis { id, change: Change::Starved, .. } => {
+                        finished.insert(id);
+                    }
+                    Event::ExploreHypothesis { id, change: Change::ForkRejected, other, .. } => {
+                        assert_eq!(other, parent.get(&id).copied(), "{name}, from {seed}: {id} rejected against another");
+                        spent.extend(other);
+                        thrown.insert(id);
+                    }
+                    Event::ExploreBin { id, surface, facets, area, .. } => {
+                        let corners = facets.iter().flat_map(|&t| (0..3).map(move |k| (t, k)));
+                        let off = corners.map(|(t, k)| surface.distance(m.corner(t, k)).abs()).fold(m.exact(), f64::max);
+                        last.insert(id, (area, off));
+                    }
+                    _ => {}
+                }
+            }
+            for (id, from) in parent.into_iter().filter(|(id, _)| finished.contains(id)) {
+                let ((area, off), (was, near)) = (last[&id], last[&from]);
+                let less = area / was - off / near;
+                if thrown.contains(&id) {
+                    assert!(less < 1e-9, "{name}, from {seed}: {id} rejected, its area x {}, its deviation x {}", area / was, off / near);
+                    rejected += 1;
+                } else {
+                    assert!(less > -1e-9, "{name}, from {seed}: {id} kept, its area x {}, its deviation x {}", area / was, off / near);
+                    kept += 1;
+                }
+            }
+        }
+    }
+    assert!(rejected > 0 && kept > 0, "{rejected} forks rejected, {kept} kept");
 }

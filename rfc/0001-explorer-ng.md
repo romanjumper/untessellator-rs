@@ -340,7 +340,9 @@ explore(seed):
   at a low U any no better than the fit's own worst, so a rough face was fitted again at almost every facet.
 - **Forks.** With nothing left within its hold limit a hypothesis is finished, and a fork goes on from it: the same bin, a
   surface fitted on all of it, the limit twice as wide (`FORK_WIDER`), never past the round's. All stay open for the winner's
-  comparison.
+  comparison, but for a fork that was not worth its wider limit (2026-12-17, `outweighed`): finished, its area grown by a
+  smaller factor than how far its farthest corner lies off it (at least the tolerance), against the one it was forked from. It
+  is rejected, and that one is forked no more, in later rounds either. One that gained nothing is no worse, and stays.
   Measured on two profiles with every corner moved, 108 walks, the share of the face held and (leaked):
 
   | corners moved by (× tolerance) | no forks | the largest stands | within 2 × | within 4 × |

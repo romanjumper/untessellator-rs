@@ -36,8 +36,8 @@ The surface holds the facet, never the other way round.
 | hypothesis | a candidate surface of one kind, with its bin | `Hypothesis` |
 | bin | the region a hypothesis grew for itself: one piece, the seed in it, each facet held by its surface; bins may share facets | `Hypothesis::bin` |
 | finished | a hypothesis with nothing left beside its bin within its hold limit | `State::Starved` |
-| fork | a hypothesis going on from a finished one: its bin, a surface fitted on all of it, a hold limit twice as wide, up to the round's cap | `fork`, `FORK_WIDER` |
-| line | a hypothesis and its forks, each from the one before; all stay open, to be compared at the end | `follow` |
+| fork | a hypothesis going on from a finished one: its bin, a surface fitted on all of it, a hold limit twice as wide, up to the round's cap; rejected, the last of its line, when its area grew by a smaller factor than its deviation | `fork`, `FORK_WIDER`, `outweighed` |
+| line | a hypothesis and its forks, each from the one before; all but a rejected fork stay open, to be compared at the end | `follow` |
 | off per facet | what hypotheses are compared by: how far the farthest corner of its bin lies off its surface (at least the tolerance) ÷ the facets in its bin; of the likely ones, or with none of the possible, the least wins, so one farther off wins only if it holds more facets by a larger factor; equal, the simpler kind | `Candidate::per_facet` |
 
 ## Fitting

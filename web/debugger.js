@@ -24,7 +24,7 @@ export async function start(ctx) {
   const LEVELS = ['very unlikely', 'possible', 'likely', 'highly likely'];
   // what its bin shows of hypothesis `h`'s surface: a plane's facets, else its places and their arc
   const seenOf = (h) => (h.kind === 'plane' ? `${h.snap.places} facets` : `${h.snap.nEff.toFixed(2)} effective places of ${h.snap.places} along its curvature, over ${h.snap.arc.toFixed(1)}°${Number.isNaN(h.snap.taper) ? '' : `, its radius changing by ${h.snap.taper.toFixed(2)} × how far they lie off it${h.snap.taper >= 3 ? '' : ' (under 3: it may as well be a cylinder, so only possible)'}`}`);
-  const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'finished', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended', 'deviated', 'overtaken', 'forked', 'outgrown'];
+  const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'finished', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended', 'deviated', 'overtaken', 'forked', 'outgrown', 'fork rejected'];
   const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
   const tol = num('tol'), face = num('face'), flow = Number($('flow').value);
 
@@ -1321,7 +1321,7 @@ export async function start(ctx) {
       }
       const hist = h.changes.map((c) => {
         const i = rec.ev.findIndex((x) => x.seq === c.seq);
-        return `<a href="#" data-i="${i}">${c.seq.toLocaleString()}</a> ${CHANGES[c.change] ?? c.change}${c.other !== NONE ? ` ${c.change === 13 ? 'from' : 'by'} #${c.other}` : ''} · bin ${c.bin} of ${c.size}`;
+        return `<a href="#" data-i="${i}">${c.seq.toLocaleString()}</a> ${CHANGES[c.change] ?? c.change}${c.other !== NONE ? ` ${c.change === 13 ? 'from' : c.change === 15 ? 'against' : 'by'} #${c.other}` : ''}${c.change === 15 ? ' (its area grew by a smaller factor than its deviation)' : ''} · bin ${c.bin} of ${c.size}`;
       }).join('<br>');
       return `<b>${swatchOf(colorOf(h.id))}Hypothesis ${h.id}</b>, a ${h.kind}: ${stateOf(h)}, ${provenOf(h) ? 'proven' : 'not proven'}<br>
         bin ${sn.facets.length} facets${region ? ` (${((100 * sn.facets.length) / region).toFixed(1)}% of the region's ${region})` : ''}<br>
