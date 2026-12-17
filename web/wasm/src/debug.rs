@@ -223,8 +223,8 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         }
         // sub: the kind + 256 proven + 512 starved + 1024 ended + 2048 x how likely it is (Certainty, 0 the least), a: the hypothesis, b, c: its bin
         // (lists), d: its numbers' offset in the lists (eight f64 as Surfaced's, then misses, followed, born_with,
-        // fitted_at, the arc its places span (degrees), n_eff, the places, the deviation, the hold limit and the new facets
-        // (ExploreBin::fresh) as f64)
+        // fitted_at, the arc its places span (degrees), n_eff, the places, the deviation, the hold limit, the new facets
+        // (ExploreBin::fresh) and the taper (NaN: no cone) as f64)
         Event::ExploreBin {
             id,
             surface,
@@ -238,6 +238,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             fitted_at,
             certainty,
             arc,
+            taper,
             n_eff,
             places,
             deviation,
@@ -257,6 +258,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 *deviation,
                 *limit,
                 *fresh as f64,
+                taper.unwrap_or(f64::NAN),
             ];
             for x in numbers(surface).into_iter().chain(counts) {
                 let bits = x.to_bits();

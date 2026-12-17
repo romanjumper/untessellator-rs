@@ -1804,8 +1804,11 @@ pub enum Seen {
     /// already tells its face's edges); whether a corner lies `off` it past the diagonal's tolerance (PREFLIGHT_DEV x the
     /// diagonal: no exact plane, its facets a near-flat curve's or a rough face's).
     Plane { facets: usize, right: bool, off: bool },
-    /// A cylinder's or a cone's places round its axis, a sphere's along its patch's longest direction.
+    /// A cylinder's places round its axis, a sphere's along its patch's longest direction.
     Curve(Places),
+    /// A cone's places round its axis; its `taper`: how much its radius changes over the facets, in how far their farthest
+    /// corner lies off it (at least the mesh's tolerance). Small, they lie as near a cylinder.
+    Cone { round: Places, taper: f64 },
     /// A torus's round its axis and round its tube.
     Torus { axis: Places, tube: Places },
 }
@@ -1816,7 +1819,7 @@ impl Seen {
         match *self {
             Seen::Nothing => Places { count: 0, n_eff: 0.0, arc: 0.0 },
             Seen::Plane { facets, .. } => Places { count: facets, n_eff: facets as f64, arc: 0.0 },
-            Seen::Curve(p) => p,
+            Seen::Curve(p) | Seen::Cone { round: p, .. } => p,
             Seen::Torus { axis, tube } => {
                 if tube.n_eff <= axis.n_eff {
                     tube
@@ -1857,9 +1860,15 @@ pub fn seen_in(s: &Surface, tris: &[usize], mesh: &Mesh, reach: f64, watch: &Wat
     let out = match *s {
         Surface::Plane { origin, normal } => plane_seen(origin, normal, &corners, mesh, watch),
         Surface::Cylinder { axis, point, radius } => Seen::Curve(places_of(round(point, axis, &|_| radius), reach, watch)),
-        Surface::Cone { axis, apex, .. } => {
+        Surface::Cone { axis, apex, half_angle } => {
             let a = normalize(axis);
-            Seen::Curve(places_of(round(apex, a, &|d| norm(sub(d, scale(a, dot(d, a))))), reach, watch))
+            let (mut low, mut high, mut off) = (f64::INFINITY, f64::NEG_INFINITY, mesh.exact());
+            for &c in watch.watched(&corners) {
+                let z = dot(sub(c, apex), a);
+                (low, high, off) = (low.min(z), high.max(z), off.max(s.distance(c).abs()));
+            }
+            let round = places_of(round(apex, a, &|d| norm(sub(d, scale(a, dot(d, a))))), reach, watch);
+            Seen::Cone { round, taper: (high - low) * half_angle.tan() / off }
         }
         Surface::Sphere { center, radius } => {
             let dirs: Vec<V3> = watch.map_indices(corners.len(), |i| normalize(sub(corners[i], center)));

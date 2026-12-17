@@ -201,6 +201,10 @@ U was a count rescaled, and the walk decided by the level made of it. So the fit
 
 A torus takes the lower level of its two ways. Every output of the 324 public parts was the same.
 
+Places round the axis say nothing of a cone's slope: a cylinder's facets fix a cone of a hundredth of a degree just as well.
+So a cone is possible at most unless its **taper** is at least 3: how much its radius changes over its facets, in how far
+their farthest corner lies off it (the mesh's tolerance at least).
+
 Two uses of U itself were left. Of two births of a kind the likelier stays, on a tie the first. In following's order (4.3)
 U gave way to a weight by the level (`unlike_weight`). Measured with the NG pipeline on those parts:
 
@@ -335,7 +339,7 @@ on 1 or 2 facets where a torus on 91 or 123 of 144 was).
   and whether a refit is due.
 - `ExploreMissed` carries the limit the facet was held to.
 - `ExploreFit`'s `far` is the fit's deviation in tolerances.
-- The NG window has the level and the effective places as columns. The hypothesis's stats show its places, n_eff, arc, deviation, limit and the
+- The NG window has the level and the effective places as columns. The hypothesis's stats show its places, n_eff, arc, a cone's taper, its deviation, limit and the
   share of it a joining facet asks a refit at.
 
 ## 6. Alternatives considered

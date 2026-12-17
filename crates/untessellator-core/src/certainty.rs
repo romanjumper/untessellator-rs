@@ -50,6 +50,10 @@ const CONE: Rules = Rules { highly_likely: Bar { places: 13.0, arc: 10.0 }, like
 const SPHERE: Rules = Rules { highly_likely: Bar { places: 13.0, arc: 10.0 }, likely: Bar { places: 5.0, arc: 1.0 } };
 const TORUS: Rules = Rules { highly_likely: Bar { places: 13.0, arc: 10.0 }, likely: Bar { places: 5.0, arc: 1.0 } };
 
+/// The least taper (Seen::Cone) a cone shows itself by: one whose radius changes less over its facets, against how far they
+/// lie off it, may as well be a cylinder, however well they fix it round its axis.
+const CONE_TAPER: f64 = 3.0;
+
 /// A plane's facets for a level, at least; one with a right-angled corner counts for two.
 const PLANE_HIGHLY_LIKELY: usize = 10;
 const PLANE_LIKELY: usize = 2;
@@ -62,8 +66,8 @@ pub fn certainty(kind: Kind, e: &Evidence) -> Certainty {
     match kind {
         Kind::Plane => plane(&e.seen),
         Kind::Cylinder => CYLINDER.level(e, e.proven || not_three_uneven(&e.seen)),
-        // facets that taper in a row, turning one way: the half angle is open, hardly the kind
-        Kind::Cone => CONE.level(e, true),
+        // facets that taper in a row, turning one way: the half angle is open, hardly the kind. Without the taper, the kind
+        Kind::Cone => CONE.level(e, true).min(if tapers(&e.seen) { Certainty::HighlyLikely } else { Certainty::Possible }),
         // a sphere passes close to any small patch curved one way: possible only with its shape seen
         Kind::Sphere => SPHERE.level(e, e.proven),
         // a torus has the most freedom, and holds any few facets: possible only with its shape seen
@@ -92,6 +96,11 @@ fn not_three_uneven(seen: &Seen) -> bool {
     places.count > 3 || places.n_eff >= EVEN_THREE
 }
 
+/// Whether a cone's facets show its taper.
+fn tapers(seen: &Seen) -> bool {
+    matches!(seen, Seen::Cone { taper, .. } if *taper >= CONE_TAPER)
+}
+
 impl Rules {
     /// The level on the evidence `e`; on too few places to fix the surface, possible when `open` (its kind is hardly in
     /// doubt, only its shape).
@@ -114,7 +123,7 @@ impl Bar {
         let on = |p: &Places| p.n_eff >= self.places && p.arc >= self.arc;
         match seen {
             Seen::Nothing | Seen::Plane { .. } => false,
-            Seen::Curve(p) => on(p),
+            Seen::Curve(p) | Seen::Cone { round: p, .. } => on(p),
             Seen::Torus { axis, tube } => on(axis) && on(tube),
         }
     }
@@ -174,6 +183,9 @@ mod tests {
                 let at = |n_eff, arc| {
                     let (p, full) = (on(n_eff, arc), on(40.0, 360.0));
                     let level = |seen| certainty(kind, &Evidence { seen, proven });
+                    if kind == Kind::Cone {
+                        return level(Seen::Cone { round: p, taper: 3.0 });
+                    }
                     if kind != Kind::Torus {
                         return level(Seen::Curve(p));
                     }
@@ -185,6 +197,16 @@ mod tests {
                 assert!(at(4.9, 90.0) < Likely && at(40.0, 0.9) < Likely, "{kind:?}");
             }
         }
+    }
+
+    /// A cone whose radius hardly changes over its facets, against how far they lie off it, is possible at most, however
+    /// well they fix it round its axis, and holds them as near all the same.
+    #[test]
+    fn a_cone_without_its_taper_is_only_possible() {
+        let seen = |taper| Seen::Cone { round: Places { count: 40, n_eff: 40.0, arc: 360.0 }, taper };
+        let at = |taper| certainty(Kind::Cone, &Evidence { seen: seen(taper), proven: true });
+        assert_eq!([at(0.0), at(2.9), at(f64::NAN), at(3.0), at(1e3)], [Possible, Possible, Possible, HighlyLikely, HighlyLikely]);
+        assert_eq!(hold_times(Kind::Cone, &seen(0.0)), 1.5);
     }
 
     /// A plane by its facets, one with a right-angled corner worth two; off its corners never highly likely.

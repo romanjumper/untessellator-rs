@@ -285,6 +285,8 @@ pub enum Event {
         fitted_at: usize,
         certainty: Certainty,
         arc: f64,
+        /// A cone's taper (fit_ng::Seen::Cone); None: another kind's.
+        taper: Option<f64>,
         n_eff: f64,
         places: usize,
         deviation: f64,

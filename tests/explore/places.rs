@@ -177,3 +177,31 @@ fn a_plane_shows_its_facets_their_right_corners_and_how_flat() {
     let bent = grid.map(|[x, y, zz]| [x, y, zz + 1e-3 * (x / 4.0) * (x / 4.0)]);
     assert!(shown(&bent).2, "a bent grid");
 }
+
+/// A cone's taper: how much its radius changes over its facets, in how far they lie off it, the mesh's tolerance at least;
+/// one fitted to a cylinder's facets shows next to none.
+#[test]
+fn a_cone_shows_how_much_its_radius_changes() {
+    let soup = cylinder(5.0, 4.0, 2, 0.0, 90.0, 9);
+    // the radius 5 at z = 0, `to` at z = 4
+    let cone = |to: f64| {
+        let half_angle = ((to - 5.0) / 4.0).atan();
+        let s = Surface::Cone { axis: [0.0, 0.0, 1.0], apex: [0.0, 0.0, -5.0 / half_angle.tan()], half_angle };
+        (
+            s,
+            soup.clone().map(|[x, y, z]| {
+                let k = 1.0 + (to - 5.0) * z / 4.0 / 5.0;
+                [x * k, y * k, z]
+            }),
+        )
+    };
+    let taper = |s: &Surface, soup: &Soup| match of(s, soup) {
+        Seen::Cone { taper, .. } => taper,
+        other => panic!("not a cone's: {other:?}"),
+    };
+    let (s, on) = cone(6.0);
+    let want = 1.0 / on.mesh().exact();
+    assert!((taper(&s, &on) / want - 1.0).abs() < 1e-6, "{} (expected {want})", taper(&s, &on));
+    // the cylinder's own facets, off it by up to the whole change
+    assert!(taper(&s, &soup) < 1.1, "{}", taper(&s, &soup));
+}

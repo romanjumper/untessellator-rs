@@ -23,7 +23,7 @@ export async function start(ctx) {
   // steps::Change, in order
   const LEVELS = ['very unlikely', 'possible', 'likely', 'highly likely'];
   // what its bin shows of hypothesis `h`'s surface: a plane's facets, else its places and their arc
-  const seenOf = (h) => (h.kind === 'plane' ? `${h.snap.places} facets` : `${h.snap.nEff.toFixed(2)} effective places of ${h.snap.places} along its curvature, over ${h.snap.arc.toFixed(1)}°`);
+  const seenOf = (h) => (h.kind === 'plane' ? `${h.snap.places} facets` : `${h.snap.nEff.toFixed(2)} effective places of ${h.snap.places} along its curvature, over ${h.snap.arc.toFixed(1)}°${Number.isNaN(h.snap.taper) ? '' : `, its radius changing by ${h.snap.taper.toFixed(2)} × how far they lie off it${h.snap.taper >= 3 ? '' : ' (under 3: it may as well be a cylinder, so only possible)'}`}`);
   const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'finished', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended', 'deviated', 'overtaken', 'forked', 'outgrown'];
   const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
   const tol = num('tol'), face = num('face'), flow = Number($('flow').value);
@@ -182,10 +182,10 @@ export async function start(ctx) {
       }
       case C.explore_bin: {
         const h = st.hyps.get(e.a) ?? { id: e.a, born: e.seq, snap: null, changes: [] };
-        const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = new Float64Array(18);
-        for (let i = 0; i < 18; i++) q[i] = dv.getFloat64(4 * (e.d + 2 * i), true);
+        const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = new Float64Array(19);
+        for (let i = 0; i < 19; i++) q[i] = dv.getFloat64(4 * (e.d + 2 * i), true);
         const kind = K[e.sub & 0xff], p = q.slice(0, 8);
-        st.hyps.set(e.a, { ...h, kind, snap: { seq: e.seq, facets: list(e.b, e.c), s: { kind, p, cos: Math.cos(p[6]), sin: Math.sin(p[6]) }, proven: !!(e.sub & 256), starved: !!(e.sub & 512), ended: !!(e.sub & 1024), level: (e.sub >> 11) & 3, misses: q[8], followed: q[9], bornWith: q[10], fittedAt: q[11], arc: q[12], nEff: q[13], places: q[14], fitDev: q[15], limit: q[16], fresh: q[17] } });
+        st.hyps.set(e.a, { ...h, kind, snap: { seq: e.seq, facets: list(e.b, e.c), s: { kind, p, cos: Math.cos(p[6]), sin: Math.sin(p[6]) }, proven: !!(e.sub & 256), starved: !!(e.sub & 512), ended: !!(e.sub & 1024), level: (e.sub >> 11) & 3, misses: q[8], followed: q[9], bornWith: q[10], fittedAt: q[11], arc: q[12], nEff: q[13], places: q[14], fitDev: q[15], limit: q[16], fresh: q[17], taper: q[18] } });
         break;
       }
       // a facet not in a hypothesis's bin: counted by why, the farthest of each, the last kept
@@ -1403,7 +1403,7 @@ export async function start(ctx) {
       const region = st.explore?.facets.size ?? 0;
       $('spWhere').textContent = st.explore ? ` · ${open.length} open of ${all.length} · region ${region}, ${Math.max(0, region - inBins.size)} in no bin` : ' · no walk now';
       scoutShown();
-      const header = '<div class="sp-row sp-th" title="State: live, finished (nothing left beside it within its limit; a fork goes on from it with a limit twice as wide, up to the cap of the round) or ended; proven: its shape shows in its facets (profile and arcs), apart from its state; bin: the facets it holds, (old + new) when new ones joined since it was last born, refitted, finished or forked; likely: how likely it is what its facets are of, by the rule of its kind on its places, their arc and its proof (only a likely one wins, or with none a possible one); places: the effective places its points take along its curvature (a torus: round its axis or its tube, the fewer; a plane: its facets), measured as its bin grows (its hold limit is the deviation of its fit x 1.5 when likely or highly likely, x 30 when possible or very unlikely, at least 2.5 x the tolerance, at most the cap of the round, never wider than it was); deviation: the deviation of its fit as the walk holds it (for a plane at least the tolerance of the diagonal); limit: its hold limit now, how far off it a facet joining it may lie (both model units, as the walk holds them)"><span></span><span>hypothesis</span><span>state</span><span>proven</span><span>bin</span><span>likely</span><span>places</span><span>deviation</span><span>limit</span><span>last change</span></div>';
+      const header = '<div class="sp-row sp-th" title="State: live, finished (nothing left beside it within its limit; a fork goes on from it with a limit twice as wide, up to the cap of the round) or ended; proven: its shape shows in its facets (profile and arcs), apart from its state; bin: the facets it holds, (old + new) when new ones joined since it was last born, refitted, finished or forked; likely: how likely it is what its facets are of, by the rule of its kind on its places, their arc, its proof and a cone by its taper (only a likely one wins, or with none a possible one); places: the effective places its points take along its curvature (a torus: round its axis or its tube, the fewer; a plane: its facets), measured as its bin grows (its hold limit is the deviation of its fit x 1.5 when likely or highly likely, x 30 when possible or very unlikely, at least 2.5 x the tolerance, at most the cap of the round, never wider than it was); deviation: the deviation of its fit as the walk holds it (for a plane at least the tolerance of the diagonal); limit: its hold limit now, how far off it a facet joining it may lie (both model units, as the walk holds them)"><span></span><span>hypothesis</span><span>state</span><span>proven</span><span>bin</span><span>likely</span><span>places</span><span>deviation</span><span>limit</span><span>last change</span></div>';
       const scouting = scoutRow();
       $('spList').innerHTML = scouting || list.length ? header + scouting + list.map((h) => {
         const last = h.changes[h.changes.length - 1], sn = h.snap;

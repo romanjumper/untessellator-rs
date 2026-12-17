@@ -361,6 +361,10 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             fitted_at: h.fitted_at,
             certainty: h.certainty(),
             arc: h.evidence.seen.places().arc,
+            taper: match h.evidence.seen {
+                Seen::Cone { taper, .. } => Some(taper),
+                _ => None,
+            },
             n_eff: h.evidence.seen.places().n_eff,
             places: h.evidence.seen.places().count,
             deviation: h.dev,
