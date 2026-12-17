@@ -195,8 +195,8 @@ U was a count rescaled, and the walk decided by the level made of it. So the fit
 
 | level | a curve's effective places, on an arc of at least | a plane's facets (one with a right angle: each counts for two) |
 |---|---|---|
-| highly likely | 13, 10 degrees | 10 |
-| likely | 5, 1 degree | 2; however many, with a corner off it past the diagonal's tolerance |
+| highly likely | 13, 10 degrees | 10, at least 6 of them facets |
+| likely | 5, 1 degree | 6 facets, a right angle or not (2 until 2026-12-17); however many, with a corner off it past the diagonal's tolerance |
 | else | 3.5's table | possible |
 
 A torus takes the lower level of its two ways. Every output of the 324 public parts was the same.
@@ -204,6 +204,9 @@ A torus takes the lower level of its two ways. Every output of the 324 public pa
 Places round the axis say nothing of a cone's slope: a cylinder's facets fix a cone of a hundredth of a degree just as well.
 So a cone is possible at most unless its **taper** is at least 3: how much its radius changes over its facets, in how far
 their farthest corner lies off it (the mesh's tolerance at least).
+
+The walk's first hypothesis is the seed's own plane, on the seed alone, before any other facet is scouted. A curve's facets are
+flat by twos, so a plane is only possible on fewer than 6 facets; it holds others as near as a likely one all the same.
 
 Two uses of U itself were left. Of two births of a kind the likelier stays, on a tie the first. In following's order (4.3)
 U gave way to a weight by the level (`unlike_weight`). Measured with the NG pipeline on those parts:

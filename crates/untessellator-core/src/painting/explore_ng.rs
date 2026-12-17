@@ -139,7 +139,8 @@ impl Hypothesis {
 /// the open neighbour nearest the seed first, its centre's distance from the seed's the longer the less alike it is the
 /// facet beside it (scout_cost); across no edge bending past BEND_MAX, onto facets no region has; SCOUT_MOST at most.
 ///
-/// Scouting comes first, all of it, before any surface is tried. Then rounds: in each every kind is settled, the cheapest to
+/// The seed's own plane is the first hypothesis, on the seed alone (born_flat). Scouting comes next, all of it, before any
+/// other surface is tried. Then rounds: in each every kind is settled, the cheapest to
 /// fit first (CHEAPEST), and only then is any grown. A kind is settled by trying it on the facets scouted, more of them at
 /// each of PASSES, until one of it is likely or it was a misfit BIRTH_TRIES times (on fewer than show enough of it, it only
 /// waits). The hypothesis born, on the most facets from the seed on that its surface holds, then grows a region of its
@@ -648,6 +649,18 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
+    /// The first hypothesis: the seed's own plane, on the seed alone, whatever scouting finds. Exact with nothing to fit, it
+    /// grows as any other does, over the seed's face where that is flat, however few its facets; only possible until
+    /// it holds more than a curve's few flat ones, and a likelier plane born of the facets scouted takes its place (birth).
+    fn born_flat(&mut self) {
+        phase(self.watch, PHASES[0], true);
+        let (surface, bin) = (self.own_plane(), vec![self.seed]);
+        let seen = seen_in(&surface, &bin, self.mesh, self.base_limit(Kind::Plane), self.watch);
+        let dev = super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal;
+        self.born(Fitted { surface, evidence: Evidence { seen, proven: true }, dev }, bin);
+        phase(self.watch, PHASES[0], false);
+    }
+
     /// Kind `k` (KINDS' index) settled: tried (birth) on the first facets scouted, more of them at each pass, until one of it is
     /// likely, or it is a misfit BIRTH_TRIES times, or it was tried on all of them.
     fn settle(&mut self, k: usize) {
@@ -995,7 +1008,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             }
         }
         let Some(k) = KINDS.iter().position(|&x| x == kind) else { return };
-        if again && !self.hyps.iter().any(|h| h.open() && h.kind() == kind) {
+        // the seed's own plane, still unsure, is none of those born of the facets scouted
+        let counts = |h: &Hypothesis| h.born_with > 1 || h.certainty() >= Certainty::Likely;
+        if again && !self.hyps.iter().any(|h| h.open() && h.kind() == kind && counts(h)) {
             self.trials[k] = Trial::default();
         }
         self.settle(k);
@@ -1047,6 +1062,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.watch.record_coarse(|| Event::ExploreBegun { seed: t });
         self.scouted(t);
         self.record_scout(None);
+        self.born_flat();
         self.scouting(SCOUT_MOST);
         self.rounds();
         let (surface, facets) = if self.watch.stopped() { (self.own_plane(), vec![t]) } else { self.winner() };

@@ -54,9 +54,10 @@ const TORUS: Rules = Rules { highly_likely: Bar { places: 13.0, arc: 10.0 }, lik
 /// lie off it, may as well be a cylinder, however well they fix it round its axis.
 const CONE_TAPER: f64 = 3.0;
 
-/// A plane's facets for a level, at least; one with a right-angled corner counts for two.
+/// A plane's facets to be likely, at least: a curve's facets are flat by twos, and a few lie near one plane.
+const PLANE_LIKELY: usize = 6;
+/// And to be highly likely; one with a right-angled corner counts for two here.
 const PLANE_HIGHLY_LIKELY: usize = 10;
-const PLANE_LIKELY: usize = 2;
 
 /// The effective count of three places whose two gaps are within a fifth of each other (3 when equal).
 const EVEN_THREE: f64 = 2.98;
@@ -80,12 +81,12 @@ pub fn certainty(kind: Kind, e: &Evidence) -> Certainty {
 fn plane(seen: &Seen) -> Certainty {
     let Seen::Plane { facets, right, off } = *seen else { return Certainty::Possible };
     let worth = if right { 2 * facets } else { facets };
-    if worth >= PLANE_HIGHLY_LIKELY && !off {
-        Certainty::HighlyLikely
-    } else if worth >= PLANE_LIKELY {
-        Certainty::Likely
-    } else {
+    if facets < PLANE_LIKELY {
         Certainty::Possible
+    } else if worth >= PLANE_HIGHLY_LIKELY && !off {
+        Certainty::HighlyLikely
+    } else {
+        Certainty::Likely
     }
 }
 
@@ -134,7 +135,8 @@ impl Bar {
 /// Whether what is seen of a surface of `kind` fixes its shape.
 fn fixed(kind: Kind, seen: &Seen) -> bool {
     match kind {
-        Kind::Plane => plane(seen) >= Certainty::Likely,
+        // one facet fixes its plane: what is open on few is whether they are a plane's
+        Kind::Plane => matches!(seen, Seen::Plane { .. }),
         Kind::Cylinder => CYLINDER.likely.met(seen),
         Kind::Cone => CONE.likely.met(seen),
         Kind::Sphere => SPHERE.likely.met(seen),
@@ -213,8 +215,9 @@ mod tests {
     #[test]
     fn a_plane_is_likely_by_its_facets() {
         let at = |facets, right, off| certainty(Kind::Plane, &Evidence { seen: Seen::Plane { facets, right, off }, proven: true });
-        assert_eq!([at(1, false, false), at(2, false, false), at(9, false, false), at(10, false, false)], [Possible, Likely, Likely, HighlyLikely]);
-        assert_eq!([at(1, true, false), at(4, true, false), at(5, true, false)], [Likely, Likely, HighlyLikely]);
+        assert_eq!([at(1, false, false), at(5, false, false), at(6, false, false)], [Possible, Possible, Likely]);
+        assert_eq!([at(9, false, false), at(10, false, false)], [Likely, HighlyLikely]);
+        assert_eq!([at(1, true, false), at(5, true, false), at(6, true, false)], [Possible, Possible, HighlyLikely]);
         assert_eq!(at(50, true, true), Likely);
     }
 
@@ -240,6 +243,6 @@ mod tests {
         let torus = |axis, tube| hold_times(Kind::Torus, &Seen::Torus { axis, tube });
         assert_eq!([torus(on(5.0, 1.0), on(5.0, 1.0)), torus(on(4.9, 90.0), on(40.0, 90.0))], [1.5, 30.0]);
         let plane = |facets| hold_times(Kind::Plane, &Seen::Plane { facets, right: false, off: true });
-        assert_eq!([plane(2), plane(1)], [1.5, 30.0]);
+        assert_eq!([plane(2), plane(1)], [1.5, 1.5]);
     }
 }

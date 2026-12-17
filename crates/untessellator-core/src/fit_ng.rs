@@ -1983,6 +1983,10 @@ fn places_of(mut v: Vec<(f64, f64)>, reach: f64, watch: &Watch) -> Places {
         n as f64
     } else {
         let mut gaps: Vec<f64> = watch.indices(n - 1).map(|i| pos[i + 1] - pos[i]).collect();
+        // stopped meanwhile: not every gap is there
+        if watch.stopped() {
+            return Places { count: 0, n_eff: 0.0, arc: 0.0 };
+        }
         let wrap = pos[0] + TAU - pos[n - 1];
         let closed = {
             let mut sorted = gaps.clone();
@@ -2011,6 +2015,20 @@ fn places_of(mut v: Vec<(f64, f64)>, reach: f64, watch: &Watch) -> Places {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stopped at any iteration, the places are counted to an end all the same (what they come to is discarded).
+    #[test]
+    fn places_stopped_at_any_iteration_come_to_an_end() {
+        use super::super::watch::ASK_EVERY;
+        let round: Vec<(f64, f64)> = (0..36).map(|i| (0.1 * (i / 3 + i % 3) as f64, 1.0)).collect();
+        for before in 0..=ASK_EVERY {
+            // the thread `before` iterations past its last ask, the next one told to stop
+            let unwatched = Watch::none();
+            unwatched.ticks(ASK_EVERY + 1);
+            unwatched.ticks(before);
+            places_of(round.clone(), 0.01, &Watch::new(&|| true, &|_| {}));
+        }
+    }
 
     /// `shape`'s slopes at `x` against its distances' central differences, at points all round its frame.
     fn slopes_are_the_distances<const K: usize>(name: &str, shape: &impl Primitive<K>, x: [f64; K]) {
