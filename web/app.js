@@ -653,7 +653,7 @@ function surfaceGeometryOf(g) {
 // The surface view: the groups chosen (click: one more, or one less), each one's surface drawn, and for each two of them the
 // curve their surfaces meet in, as the core's brep module makes a solid's edge (brep::meeting): along the points of the
 // border the two share (all its vertices, or as many as asked, spread evenly), or along points picked on the part
-const meet = { chosen: [], picked: new Map(), picking: null, worker: null, id: 0, borders: new Map(), curves: new Map() };
+const meet = { chosen: [], picked: new Map(), picking: null, worker: null, id: 0, shared: null, borders: new Map(), curves: new Map() };
 const MEET_KINDS = ['plane', 'cylinder', 'cone', 'sphere', 'torus'];
 const MEET_CURVE = new THREE.Color(0xe6007a);
 const groupOf = (id) => S.report?.groups.find((x) => x.id === id);
@@ -661,7 +661,7 @@ const groupColorOf = (id) => S.meshes.find((m) => m.userData.group === id)?.user
 const pairKey = (a, b) => (a < b ? `${a}:${b}` : `${b}:${a}`);
 // a new painting: nothing chosen, no point picked, no border known
 function meetReset() {
-  Object.assign(meet, { chosen: [], picking: null, id: meet.id + 1 });
+  Object.assign(meet, { chosen: [], picking: null, shared: null, id: meet.id + 1 });
   for (const m of [meet.picked, meet.borders, meet.curves]) m.clear();
 }
 // a surface as the module reads it: its kind and eight numbers (web/wasm/src/meet.rs); null with none
@@ -671,27 +671,33 @@ function surfaceNumbers(g) {
   const n = [[s.origin, s.normal], [s.axis, s.point, s.radius], [s.axis, s.apex, THREE.MathUtils.degToRad(s.halfAngleDeg)], [s.center, s.radius], [s.axis, s.center, s.majorRadius, s.minorRadius]][kind].flat();
   return [kind, ...n, ...Array(8 - n.length).fill(0)];
 }
+// the edges each two groups share, by their pairKey, read off the mesh once: { at (a vertex's place by its key), pairs }
+function sharedEdges() {
+  if (meet.shared) return meet.shared;
+  const at = new Map(), of = new Map(), pairs = new Map();
+  for (const m of S.meshes) {
+    const id = m.userData.group, pos = m.userData.base.getAttribute('position');
+    if (id === null) continue;
+    const corner = (i) => { const p = [pos.getX(i), pos.getY(i), pos.getZ(i)], k = p.join(); if (!at.has(k)) at.set(k, p); return k; };
+    for (let f = 0; f + 2 < pos.count; f += 3) {
+      const c = [corner(f), corner(f + 1), corner(f + 2)];
+      for (let k = 0; k < 3; k++) {
+        const e = [c[k], c[(k + 1) % 3]].sort(), key = e.join('|'), ids = of.get(key);
+        if (!ids) { of.set(key, [id]); continue; }
+        if (ids.includes(id)) continue;
+        for (const o of ids) { const both = pairKey(o, id); if (!pairs.has(both)) pairs.set(both, []); pairs.get(both).push(e); }
+        ids.push(id);
+      }
+    }
+  }
+  return (meet.shared = { at, pairs });
+}
 // the border groups `a` and `b` share: its chains of vertices in order, each a list of points (closed: its first again last)
 function borderOf(a, b) {
   const key = pairKey(a, b);
   if (meet.borders.has(key)) return meet.borders.get(key);
-  const at = new Map();
-  const edges = (id) => {
-    const out = new Map();
-    for (const m of S.meshes) {
-      if (m.userData.group !== id) continue;
-      const pos = m.userData.base.getAttribute('position');
-      const corner = (i) => { const p = [pos.getX(i), pos.getY(i), pos.getZ(i)], k = p.join(); at.set(k, p); return k; };
-      for (let f = 0; f + 2 < pos.count; f += 3) {
-        const c = [corner(f), corner(f + 1), corner(f + 2)];
-        for (let k = 0; k < 3; k++) { const e = [c[k], c[(k + 1) % 3]].sort(); out.set(e.join('|'), e); }
-      }
-    }
-    return out;
-  };
-  const ea = edges(a), eb = edges(b), next = new Map();
-  for (const [k, [p, q]] of ea) {
-    if (!eb.has(k)) continue;
+  const { at, pairs } = sharedEdges(), next = new Map();
+  for (const [p, q] of pairs.get(key) ?? []) {
     for (const [x, y] of [[p, q], [q, p]]) { if (!next.has(x)) next.set(x, new Set()); next.get(x).add(y); }
   }
   // the open chains from their ends (or where the border forks), then the loops left
@@ -729,12 +735,15 @@ function spread(chain, n) {
   out.push(chain[last]);
   return out;
 }
+// of more groups chosen than this, only the pairs side by side (or with points picked) are met: the others are too many
+const MEET_APART = 12;
 // the pairs of the groups chosen that have surfaces: { a, b, key, lines (each a list of points), side (they share a border), picked }
 function meetPairs() {
   const n = Math.round(Number($('meetPoints').value)), ids = meet.chosen.filter((id) => surfaceNumbers(groupOf(id)));
   const pairs = [];
   for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
     const [a, b] = [ids[i], ids[j]], key = pairKey(a, b), picked = meet.picked.get(key);
+    if (ids.length > MEET_APART && !picked?.length && meet.picking !== key && !sharedEdges().pairs.has(key)) continue;
     const border = borderOf(a, b), lines = picked?.length ? [picked] : border.map((c) => (n >= 2 ? spread(c, n) : c));
     pairs.push({ a, b, key, lines, side: border.length > 0, picked: picked?.length ?? 0 });
   }
@@ -817,6 +826,9 @@ function drawCurves(met) {
 }
 // the panel: the groups chosen, and each two's curve with the points it is made along
 function meetPanel(pairs) {
+  const all = S.report.groups.length, n = meet.chosen.length;
+  Object.assign($('meetAll'), { checked: n === all && n > 0, indeterminate: n > 0 && n < all });
+  $('meetCount').textContent = `${n} of ${all}`;
   const sw = (id) => `<span class="sw" style="background:#${groupColorOf(id).getHexString(THREE.SRGBColorSpace)}"></span>`;
   const name = (id) => groupOf(id)?.name ?? `group ${id}`;
   $('meetChosen').innerHTML = meet.chosen.map((id) => `<div class="meet-row">${sw(id)}<span>${name(id)}${groupOf(id)?.surface ? '' : ' (no surface)'}</span><button data-drop="${id}" title="Leave it out">×</button></div>`).join('') || 'None yet: click groups on the part.';
@@ -827,7 +839,7 @@ function meetPanel(pairs) {
     const what = p.lines.length ? (met.length ? met.map(said).join('<br>') : '…') : 'no shared border: pick points';
     return `<div class="meet-pair"><div class="meet-row">${sw(p.a)}<span>${name(p.a)} × ${name(p.b)}</span>${sw(p.b)}</div>${what}
       <div class="meet-row"><button data-pick="${p.key}" aria-pressed="${on}" title="Click points on the part near where the two meet, in order along it: the curve is made along them instead of the border's. One is enough for a circle">${on ? 'Picking…' : 'Pick points'}</button>${p.picked ? `<span></span><span>${p.picked} picked</span><button data-undo="${p.key}" title="Take the last point back">Undo</button><button data-unpick="${p.key}" title="Back to the border's points">Reset</button>` : ''}</div></div>`;
-  }).join('') || 'Choose two surfaces or more.';
+  }).join('') || (meet.chosen.length > MEET_APART ? 'None of them side by side.' : 'Choose two surfaces or more.');
 }
 $('meet').addEventListener('click', (e) => {
   const d = e.target.closest('button')?.dataset;
@@ -839,6 +851,8 @@ $('meet').addEventListener('click', (e) => {
   else if (d.unpick) { meet.picked.delete(d.unpick); meet.picking = null; }
   meetChanged();
 });
+// every group chosen, or, with any chosen already, none
+$('meetAll').addEventListener('change', () => { meet.chosen = meet.chosen.length ? [] : S.report.groups.map((g) => g.id); meetChanged(); });
 $('meetSurfaces').addEventListener('change', () => { if (S.mode === 'surface') showSurface(); });
 $('meetPoints').addEventListener('input', () => { if (S.mode === 'surface') showSurface(); });
 // the choice changed: the last one chosen is the group picked, and points are picked only for a pair still chosen

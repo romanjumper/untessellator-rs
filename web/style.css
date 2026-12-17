@@ -166,5 +166,6 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .meet-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
 .meet-row > span:nth-of-type(2) { flex: 1; }
 .meet-pair { padding: 4px 0; border-top: 1px solid var(--line); }
+#meetChosen { max-height: 24vh; overflow: auto; }
 #meetPairs { max-height: 40vh; overflow: auto; }
 .meet .error { color: var(--error); }
