@@ -652,8 +652,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// The first hypothesis: the seed's own plane, on the seed alone, whatever scouting finds. Exact with nothing to fit, it
-    /// grows as any other does, over the seed's face where that is flat, however few its facets; only possible until
-    /// it holds more than a curve's few flat ones, and a likelier plane born of the facets scouted takes its place (birth).
+    /// grows as any other does, over the seed's face where that is flat, however few its facets; only possible on
+    /// the seed alone, and a likelier plane born of the facets scouted takes its place (birth).
     fn born_flat(&mut self) {
         phase(self.watch, PHASES[0], true);
         let (surface, bin) = (self.own_plane(), vec![self.seed]);

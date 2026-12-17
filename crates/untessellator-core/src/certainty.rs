@@ -54,8 +54,8 @@ const TORUS: Rules = Rules { highly_likely: Bar { places: 13.0, arc: 10.0 }, lik
 /// lie off it, may as well be a cylinder, however well they fix it round its axis.
 const CONE_TAPER: f64 = 3.0;
 
-/// A plane's facets to be likely, at least: a curve's facets are flat by twos, and a few lie near one plane.
-const PLANE_LIKELY: usize = 6;
+/// A plane's facets to be likely, at least: one lies on its own plane whatever it is of, two show a flat face.
+const PLANE_LIKELY: usize = 2;
 /// And to be highly likely; one with a right-angled corner counts for two here.
 const PLANE_HIGHLY_LIKELY: usize = 10;
 
@@ -195,9 +195,9 @@ mod tests {
     #[test]
     fn a_plane_is_likely_by_its_facets() {
         let at = |facets, right, off| certainty(Kind::Plane, &Evidence { seen: Seen::Plane { facets, right, off }, proven: true });
-        assert_eq!([at(1, false, false), at(5, false, false), at(6, false, false)], [Possible, Possible, Likely]);
+        assert_eq!([at(1, false, false), at(2, false, false)], [Possible, Likely]);
         assert_eq!([at(9, false, false), at(10, false, false)], [Likely, HighlyLikely]);
-        assert_eq!([at(1, true, false), at(5, true, false), at(6, true, false)], [Possible, Possible, HighlyLikely]);
+        assert_eq!([at(1, true, false), at(4, true, false), at(5, true, false)], [Possible, Likely, HighlyLikely]);
         assert_eq!(at(50, true, true), Likely);
     }
 
