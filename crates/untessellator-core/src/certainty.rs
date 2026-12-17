@@ -1,6 +1,6 @@
-//! HOW LIKELY A SURFACE IS what its facets are of (rfc/0003-fit-uncertainty.md, 3.5): a level, read from the evidence by a
-//! rule of each kind's own, so that one kind's can be changed without the others'. The NG walk decides by the
-//! level; the numbers behind it (the places along the curvature, the arc they span) are for these rules.
+//! HOW LIKELY A SURFACE IS what its facets are of (rfc/0003-fit-uncertainty.md, 3.5): a level, read from the evidence by the
+//! rules below. Each kind has its own numbers and its own word on few places, so that one kind's can be changed without
+//! the others'. Numbers only: what needs the mesh is measured before (fit_ng::seen_in) or tested by the walk.
 
 use super::fit_ng::{Places, Seen};
 use super::surface::Kind;
@@ -27,40 +27,117 @@ pub struct Evidence {
     pub proven: bool,
 }
 
-/// The level of a surface of `kind` on the evidence `e`: by its places where they fix it, by the kind where they don't.
-pub fn certainty(kind: Kind, e: &Evidence) -> Certainty {
-    match kind {
-        Kind::Plane => plane(e),
-        Kind::Cylinder => cylinder(e),
-        Kind::Cone => cone(e),
-        Kind::Sphere => sphere(e),
-        Kind::Torus => torus(e),
-    }
+// ── The rules, kind by kind ─────────────────────────────────────────────────────────────────────────────────────────
+
+/// What the places along a curvature must come to for a level, at least. Round a circle, 3 places lie on one whatever
+/// they are of: 5 are two past them, 13 ten. A short arc fixes its curve's radius poorly however many points lie on it
+/// (its sagitta, the radius's only witness, goes as the arc's square).
+struct Bar {
+    /// The effective places, evenly spread ones.
+    places: f64,
+    /// The arc they span, degrees.
+    arc: f64,
 }
 
-/// Round a circle, 3 places lie on one whatever they are of. This many (effective, evenly spread) fix it: two past them.
-const PLACES: f64 = 5.0;
-/// ... and this many fix it many times over: ten past them.
-const MANY_PLACES: f64 = 13.0;
-/// The least arc they span for it, degrees: a short arc fixes its curve's radius poorly however many points lie on it (its
-/// sagitta, the radius's only witness, goes as the arc's square).
-const ARC: f64 = 1.0;
-/// ... and many times over.
-const LONG_ARC: f64 = 10.0;
-/// A plane's facets that fix it, and that do many times over; one with a right-angled corner counts for two.
-const FACETS: usize = 2;
-const MANY_FACETS: usize = 10;
+/// A curved kind's bars.
+struct Rules {
+    highly_likely: Bar,
+    likely: Bar,
+}
+
+const CYLINDER: Rules = Rules { highly_likely: Bar { places: 13.0, arc: 10.0 }, likely: Bar { places: 5.0, arc: 1.0 } };
+const CONE: Rules = Rules { highly_likely: Bar { places: 13.0, arc: 10.0 }, likely: Bar { places: 5.0, arc: 1.0 } };
+const SPHERE: Rules = Rules { highly_likely: Bar { places: 13.0, arc: 10.0 }, likely: Bar { places: 5.0, arc: 1.0 } };
+const TORUS: Rules = Rules { highly_likely: Bar { places: 13.0, arc: 10.0 }, likely: Bar { places: 5.0, arc: 1.0 } };
+
+/// A plane's facets for a level, at least; one with a right-angled corner counts for two.
+const PLANE_HIGHLY_LIKELY: usize = 10;
+const PLANE_LIKELY: usize = 2;
 
 /// The effective count of three places whose two gaps are within a fifth of each other (3 when equal).
 const EVEN_THREE: f64 = 2.98;
 
-/// How many times its fit's deviation a surface so likely may hold a facet off it. One its facets fix holds little more
-/// than they show; one they leave open was fitted too close to few facets, the true one lying farther off them.
-pub fn hold_times(level: Certainty) -> f64 {
-    match level {
-        Certainty::HighlyLikely | Certainty::Likely => 1.5,
-        Certainty::Possible | Certainty::VeryUnlikely => 30.0,
+/// The level of a surface of `kind` on the evidence `e`: by its places where they fix it, by the kind where they don't.
+pub fn certainty(kind: Kind, e: &Evidence) -> Certainty {
+    match kind {
+        Kind::Plane => plane(&e.seen),
+        Kind::Cylinder => CYLINDER.level(e, e.proven || not_three_uneven(&e.seen)),
+        // facets that taper in a row, turning one way: the half angle is open, hardly the kind
+        Kind::Cone => CONE.level(e, true),
+        // a sphere passes close to any small patch curved one way: possible only with its shape seen
+        Kind::Sphere => SPHERE.level(e, e.proven),
+        // a torus has the most freedom, and holds any few facets: possible only with its shape seen
+        Kind::Torus => TORUS.level(e, e.proven),
     }
+}
+
+/// Flat facets are a plane's or a curve's few: possible on however few. With a corner off it, it is no exact plane, and
+/// never more than likely, however many its facets.
+fn plane(seen: &Seen) -> Certainty {
+    let Seen::Plane { facets, right, off } = *seen else { return Certainty::Possible };
+    let worth = if right { 2 * facets } else { facets };
+    if worth >= PLANE_HIGHLY_LIKELY && !off {
+        Certainty::HighlyLikely
+    } else if worth >= PLANE_LIKELY {
+        Certainty::Likely
+    } else {
+        Certainty::Possible
+    }
+}
+
+/// Three rulings lie on some cylinder whatever they are of. Evenly spaced they are a curve cut in two, its radius open,
+/// hardly its kind; unevenly, as likely a flat strip and the first of a curve beside it.
+fn not_three_uneven(seen: &Seen) -> bool {
+    let places = seen.places();
+    places.count > 3 || places.n_eff >= EVEN_THREE
+}
+
+impl Rules {
+    /// The level on the evidence `e`; on too few places to fix the surface, possible when `open` (its kind is hardly in
+    /// doubt, only its shape).
+    fn level(&self, e: &Evidence, open: bool) -> Certainty {
+        if self.highly_likely.met(&e.seen) {
+            Certainty::HighlyLikely
+        } else if self.likely.met(&e.seen) {
+            Certainty::Likely
+        } else if open {
+            Certainty::Possible
+        } else {
+            Certainty::VeryUnlikely
+        }
+    }
+}
+
+impl Bar {
+    /// Whether what is seen comes to it: both ways for a torus, or its shape is open.
+    fn met(&self, seen: &Seen) -> bool {
+        let on = |p: &Places| p.n_eff >= self.places && p.arc >= self.arc;
+        match seen {
+            Seen::Nothing | Seen::Plane { .. } => false,
+            Seen::Curve(p) => on(p),
+            Seen::Torus { axis, tube } => on(axis) && on(tube),
+        }
+    }
+}
+
+// ── What the walk makes of it ───────────────────────────────────────────────────────────────────────────────────────
+
+/// Whether what is seen of a surface of `kind` fixes its shape.
+fn fixed(kind: Kind, seen: &Seen) -> bool {
+    match kind {
+        Kind::Plane => plane(seen) >= Certainty::Likely,
+        Kind::Cylinder => CYLINDER.likely.met(seen),
+        Kind::Cone => CONE.likely.met(seen),
+        Kind::Sphere => SPHERE.likely.met(seen),
+        Kind::Torus => TORUS.likely.met(seen),
+    }
+}
+
+/// How many times its fit's deviation a surface of `kind` may hold a facet off it, by what is seen of it alone. One its
+/// facets fix holds little more than they show; one they leave open was fitted too close to few facets, the true one
+/// lying farther off them.
+pub fn hold_times(kind: Kind, seen: &Seen) -> f64 {
+    if fixed(kind, seen) { 1.5 } else { 30.0 }
 }
 
 /// How much a facet's unlikeness to its neighbour puts it off in following (Walk::cost), by how likely the surface is: one
@@ -73,65 +150,9 @@ pub fn unlike_weight(level: Certainty) -> f64 {
     }
 }
 
-/// The level the places along one curvature give by themselves; None: too few to fix it, or on too short an arc.
-fn by_places(p: &Places) -> Option<Certainty> {
-    if p.n_eff >= MANY_PLACES && p.arc >= LONG_ARC {
-        Some(Certainty::HighlyLikely)
-    } else if p.n_eff >= PLACES && p.arc >= ARC {
-        Some(Certainty::Likely)
-    } else {
-        None
-    }
-}
-
-/// The level what is seen of the surface gives by itself; None: too little to fix it.
-fn by_seen(seen: &Seen) -> Option<Certainty> {
-    match seen {
-        Seen::Nothing => None,
-        // no exact plane: never more than likely, however many its facets
-        Seen::Plane { off: true, .. } => Some(Certainty::Likely),
-        Seen::Plane { facets, right, .. } => match facets * if *right { 2 } else { 1 } {
-            MANY_FACETS.. => Some(Certainty::HighlyLikely),
-            FACETS.. => Some(Certainty::Likely),
-            _ => None,
-        },
-        Seen::Curve(p) => by_places(p),
-        // both ways, or its shape is open
-        Seen::Torus { axis, tube } => Some(by_places(axis)?.min(by_places(tube)?)),
-    }
-}
-
-/// Flat facets are a plane's or a curve's few: possible on however few.
-fn plane(e: &Evidence) -> Certainty {
-    by_seen(&e.seen).unwrap_or(Certainty::Possible)
-}
-
-/// Three rulings lie on some cylinder whatever they are of. Evenly spaced they are a curve cut in two, its radius open,
-/// hardly its kind; unevenly, as likely a flat strip and the first of a curve beside it.
-fn cylinder(e: &Evidence) -> Certainty {
-    let places = e.seen.places();
-    let shown = e.proven || places.count > 3 || places.n_eff >= EVEN_THREE;
-    by_seen(&e.seen).unwrap_or(if shown { Certainty::Possible } else { Certainty::VeryUnlikely })
-}
-
-/// Facets that taper in a row, turning one way: the half angle is open, hardly the kind.
-fn cone(e: &Evidence) -> Certainty {
-    by_seen(&e.seen).unwrap_or(Certainty::Possible)
-}
-
-/// A sphere passes close to any small patch curved one way: possible only with its shape seen.
-fn sphere(e: &Evidence) -> Certainty {
-    by_seen(&e.seen).unwrap_or(if e.proven { Certainty::Possible } else { Certainty::VeryUnlikely })
-}
-
-/// A torus has the most freedom, and holds any few facets: possible only with its shape seen.
-fn torus(e: &Evidence) -> Certainty {
-    by_seen(&e.seen).unwrap_or(if e.proven { Certainty::Possible } else { Certainty::VeryUnlikely })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Certainty::*, Evidence, Kind, Places, Seen, certainty};
+    use super::{Certainty::*, Evidence, Kind, Places, Seen, certainty, hold_times};
 
     const KINDS: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus];
 
@@ -184,5 +205,19 @@ mod tests {
         for kind in [Kind::Cylinder, Kind::Sphere, Kind::Torus] {
             assert_eq!((at(kind, false), at(kind, true)), (VeryUnlikely, Possible), "{kind:?}");
         }
+    }
+
+    /// How far off a surface may hold a facet goes by what is seen of it: near where that fixes it, far where not.
+    #[test]
+    fn a_surface_its_facets_fix_holds_them_near() {
+        let on = |n_eff: f64, arc| Places { count: n_eff as usize, n_eff, arc };
+        for kind in [Kind::Cylinder, Kind::Cone, Kind::Sphere] {
+            let at = |n_eff, arc| hold_times(kind, &Seen::Curve(on(n_eff, arc)));
+            assert_eq!([at(5.0, 1.0), at(4.9, 90.0), at(40.0, 0.9)], [1.5, 30.0, 30.0], "{kind:?}");
+        }
+        let torus = |axis, tube| hold_times(Kind::Torus, &Seen::Torus { axis, tube });
+        assert_eq!([torus(on(5.0, 1.0), on(5.0, 1.0)), torus(on(4.9, 90.0), on(40.0, 90.0))], [1.5, 30.0]);
+        let plane = |facets| hold_times(Kind::Plane, &Seen::Plane { facets, right: false, off: true });
+        assert_eq!([plane(2), plane(1)], [1.5, 30.0]);
     }
 }

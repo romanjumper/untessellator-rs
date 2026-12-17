@@ -1707,14 +1707,33 @@ fn extent(g: &Gather) -> f64 {
     if e > 0.0 { e } else { 1.0 }
 }
 
-/// Why a fit was refused: the facets refute the kind, or they show too little of it to tell.
+/// Why a fit is none the walk takes: the facets show too little of the kind to tell, or refute it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejected {
-    /// The geometry does not fit: a surface of the kind was found and the facets lie off it, or it cuts through them.
-    Misfit,
-    /// It could be the kind, but the points do not determine it: too few of them, or spread too little (a singular
-    /// system, no start the kind's search can take), or too little of its shape seen in them.
+    /// The facets show too little of the kind to fit it: too few corners, flat pieces or corners inside.
     TooFew,
+    /// The points do not determine one: too few of them, or spread too little (a singular system, no start the kind's
+    /// search can take).
+    Undetermined,
+    /// The surface found is of no plausible size for the mesh, or not finite.
+    TooLarge,
+    /// It passes through a facet, parts of it on both sides.
+    CutsFacet,
+    /// A facet it was fitted on lies off it, or not along it.
+    OffFacet,
+}
+
+impl Rejected {
+    /// It in words, as recordings tell it.
+    pub fn why(self) -> &'static str {
+        match self {
+            Rejected::TooFew => "too few to tell: the facets show too little of the kind",
+            Rejected::Undetermined => "too few to tell: the fitter found none",
+            Rejected::TooLarge => "misfit: too large for the part",
+            Rejected::CutsFacet => "misfit: it cuts through a facet",
+            Rejected::OffFacet => "misfit: off a facet it was fitted on",
+        }
+    }
 }
 
 /// Fit `tris` as `kind`; None when the region cannot be fitted as one, or the work is to stop (`watch`, watch.rs).
@@ -1725,17 +1744,17 @@ pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, reach: f64, watch:
 
 /// [`fit_region_as`], with why none was found. The fitter makes the surface its equations determine, however far the
 /// facets lie from it (the caller judges that against its tolerance): it refuses only where the points do not
-/// determine one, Rejected::TooFew. Once the work is to stop, TooFew (the result to be discarded). The fit carries its
+/// determine one, Rejected::Undetermined (and once the work is to stop, the result to be discarded). The fit carries
 /// what `tris` show of it ([`seen_in`], `reach` as there).
 pub fn fit_region_why(kind: Kind, tris: &[usize], mesh: &Mesh, reach: f64, watch: &Watch) -> Result<Fit, Rejected> {
     let fit = fit_uncached(kind, tris, mesh, watch).map(|f| Fit { seen: seen_in(&f.surface, tris, mesh, reach, watch), ..f });
-    if watch.stopped() { Err(Rejected::TooFew) } else { fit }
+    if watch.stopped() { Err(Rejected::Undetermined) } else { fit }
 }
 
 fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Result<Fit, Rejected> {
     let g = gather(tris, mesh, watch);
     if g.n < (if kind == Kind::Plane { 1 } else { 3 }) || g.wsum <= 0.0 {
-        return Err(Rejected::TooFew);
+        return Err(Rejected::Undetermined);
     }
     match kind {
         Kind::Plane => fit_as::<3, PlaneShape>(&g),
@@ -1745,7 +1764,7 @@ fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Resul
         Kind::Torus => fit_as::<7, TorusShape>(&g),
     }
     // none: the equations singular or no start found (the points too few or spread too little for the kind)
-    .ok_or(Rejected::TooFew)
+    .ok_or(Rejected::Undetermined)
 }
 
 /// A region fitted as kind `P`: its starts found, then refined.

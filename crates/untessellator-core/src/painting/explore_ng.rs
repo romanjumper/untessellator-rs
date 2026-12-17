@@ -6,7 +6,7 @@
 //! so its order can be checked.
 
 use super::super::certainty::{Certainty, Evidence, certainty, hold_times, unlike_weight};
-use super::super::fit_ng::{Seen, fit_region_why, seen_in};
+use super::super::fit_ng::{Rejected, Seen, fit_region_why, seen_in};
 use super::super::steps::{Change, Held, Missed, Scouted, Sought};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::*;
@@ -64,7 +64,9 @@ enum State {
 struct Hypothesis {
     id: usize,
     surface: Surface,
-    proven: bool,
+    /// What its bin shows of it: whether it is proven, and (RFC 0003) its places on it, measured as the bin grows
+    /// (Walk::measure), not only by its fits. With its deviation, its hold limit follows from it.
+    evidence: Evidence,
     /// The facets it holds, in the order they joined it: one piece, the seed first.
     bin: Vec<usize>,
     inside: HashSet<usize>,
@@ -73,10 +75,7 @@ struct Hypothesis {
     turn_at: usize,
     checked_at: usize,
     born_with: usize,
-    /// What its bin shows of its surface now (RFC 0003): its places on it, measured as the bin grows (Walk::measure),
-    /// not only by its fits. With its deviation, its hold limit follows from it.
-    seen: Seen,
-    /// Its bin's size when that was last measured.
+    /// Its bin's size when its places were last measured.
     measured_at: usize,
     /// Its last fit's deviation (the farthest corner of the facets it was fitted on).
     dev: f64,
@@ -94,13 +93,12 @@ struct Hypothesis {
     state: State,
 }
 
-/// A fit the walk takes (Walk::try_fit): its surface, whether it is proven, what its facets show of it (RFC 0003) and its deviation
+/// A fit the walk takes (Walk::try_fit): its surface, what its facets show of it (RFC 0003) and its deviation
 /// (the farthest corner of the facets it was fitted on, model units).
 #[derive(Clone, Copy, Debug)]
 struct Fitted {
     surface: Surface,
-    proven: bool,
-    seen: Seen,
+    evidence: Evidence,
     dev: f64,
 }
 
@@ -116,7 +114,7 @@ struct Shaped {
 impl Fitted {
     /// How likely it is.
     fn certainty(&self) -> Certainty {
-        certainty(self.surface.kind(), &Evidence { seen: self.seen, proven: self.proven })
+        certainty(self.surface.kind(), &self.evidence)
     }
 }
 
@@ -127,7 +125,7 @@ impl Hypothesis {
 
     /// How likely it is now.
     fn certainty(&self) -> Certainty {
-        certainty(self.kind(), &Evidence { seen: self.seen, proven: self.proven })
+        certainty(self.kind(), &self.evidence)
     }
 
     fn open(&self) -> bool {
@@ -144,7 +142,7 @@ impl Hypothesis {
 /// each of PASSES, until one of it is likely or it was a misfit BIRTH_TRIES times (on fewer than show enough of it, it only
 /// waits). The hypothesis born, on the most facets from the seed on that its surface holds, then grows a region of its
 /// own, its bin: by following alone, whatever scouting and the other hypotheses took. A facet joins within its hold
-/// limit (its fit's deviation x hold_times, by how likely it is as its bin grows); each time its bin doubles
+/// limit (its fit's deviation x hold_times, by what its bin shows of it as it grows); each time its bin doubles
 /// (REFIT_GROWTH) it is fitted again. With nothing left beside it within the limit it is finished, and a fork of it goes
 /// on with a wider one (FORK_WIDER). Both stay open, to be compared. A bin is one piece, the seed in it.
 ///
@@ -224,7 +222,7 @@ struct Walk<'a, 'w, 'b> {
     trials: [Trial; KINDS.len()],
     /// The surfaces each kind's births found (KINDS' order), or why none, each by how many of the first facets scouted it was
     /// fitted on: a few for each of PASSES, kept for the wider rounds (Walk::try_birth).
-    births: [Vec<(usize, Result<Shaped, &'static str>)>; KINDS.len()],
+    births: [Vec<(usize, Result<Shaped, Rejected>)>; KINDS.len()],
     hyps: Vec<Hypothesis>,
     /// The widest any hold limit may be in this round, x the kind's tolerance (ROUND_WIDER).
     round_cap: f64,
@@ -257,17 +255,17 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Hypothesis `i`'s hold limit (RFC 0003, model units): its fit's deviation (at least the kind's tolerance) x
-    /// hold_times (how likely it is now), at least SHORT_REACH x the tolerance and at most the round's; never wider than it has
+    /// hold_times (by what its bin shows of it now), at least SHORT_REACH x the tolerance and at most the round's; never wider than it has
     /// been (Hypothesis::cap).
     fn hold_limit(&self, i: usize) -> f64 {
         let h = &self.hyps[i];
-        self.hold_limit_of(h.kind(), h.certainty(), h.dev, h.wider).min(h.cap)
+        self.hold_limit_of(h.kind(), &h.evidence.seen, h.dev, h.wider).min(h.cap)
     }
 
-    /// The hold limit of a fit of `kind` so likely (`level`) and with deviation `dev` (hold_limit).
-    fn hold_limit_of(&self, kind: Kind, level: Certainty, dev: f64, wider: f64) -> f64 {
+    /// The hold limit of a fit of `kind` its facets show so much of (`seen`) and with deviation `dev` (hold_limit).
+    fn hold_limit_of(&self, kind: Kind, seen: &Seen, dev: f64, wider: f64) -> f64 {
         let (least, most) = (SHORT_REACH * self.tol(kind), self.most_limit(kind));
-        limit_between(wider * limit_between(hold_times(level) * dev.max(self.tol(kind)), least, most), least, most)
+        limit_between(wider * limit_between(hold_times(kind, seen) * dev.max(self.tol(kind)), least, most), least, most)
     }
 
     /// The widest any hold limit may be in any round (LIMIT_DIAG, model units).
@@ -351,7 +349,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.watch.record_step(|| Event::ExploreBin {
             id: h.id,
             surface: h.surface,
-            proven: h.proven,
+            proven: h.evidence.proven,
             starved: h.state == State::Starved,
             ended: h.state == State::Ended,
             facets: h.bin.clone(),
@@ -360,9 +358,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             born_with: h.born_with,
             fitted_at: h.fitted_at,
             certainty: h.certainty(),
-            arc: h.seen.places().arc,
-            n_eff: h.seen.places().n_eff,
-            places: h.seen.places().count,
+            arc: h.evidence.seen.places().arc,
+            n_eff: h.evidence.seen.places().n_eff,
+            places: h.evidence.seen.places().count,
             deviation: h.dev,
             limit: self.hold_limit(i),
             fresh: h.fresh,
@@ -430,7 +428,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let (now, cap) = (seen_in(&h.surface, &h.bin, self.mesh, self.base_limit(h.kind()), self.watch), self.hold_limit(i));
         self.watch.worked("what a grown bin shows of its surface measured", n, t0);
         let h = &mut self.hyps[i];
-        (h.seen, h.measured_at, h.cap) = (now, n, cap);
+        (h.evidence.seen, h.measured_at, h.cap) = (now, n, cap);
     }
 
     /// Facet `u` joins the region scouted, its open neighbours offered to it.
@@ -524,7 +522,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// The surface of `kind` the facets `tris` give by themselves, fitted on those of them in `on`, whatever limit they
     /// are then held to; or why none is taken.
-    fn shaped(&self, kind: Kind, tris: &[usize], on: &[usize]) -> Result<Shaped, &'static str> {
+    fn shaped(&self, kind: Kind, tris: &[usize], on: &[usize]) -> Result<Shaped, Rejected> {
         let t0 = self.watch.step_clock();
         let reach = self.base_limit(kind);
         // what the facets show of the kind, on all of them: a cloud sampled over them (past FIT_ON_FACETS) is scattered
@@ -532,23 +530,23 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let enough = enough_for(kind, tris, Shown::Patch, self.mesh, self.watch);
         self.watch.worked("what the facets show of the kind", tris.len(), t0);
         if !enough {
-            return Err("too few to tell: the facets show too little of the kind");
+            return Err(Rejected::TooFew);
         }
         // what is seen of it on every facet given, not only on those fitted on (a cloud of them past FIT_ON_FACETS)
         let begun = self.watch.step_clock();
         let fitted = fit_region_why(kind, on, self.mesh, reach, self.watch);
         let (ok, why) = match &fitted {
             Ok(_) => (true, "fitted"),
-            Err(_) => (false, "too few to tell: the fitter found none"),
+            Err(r) => (false, r.why()),
         };
         self.watch.record_coarse(|| Event::Fitted { kind, on: on.len(), ok, why, took: (self.watch.step_clock() - begun).max(0.0) });
-        let Ok(f) = fitted else { return Err(why) };
+        let f = fitted?;
         let checked = self.watch.step_clock();
         let seen = if on.len() == tris.len() { f.seen } else { seen_in(&f.surface, tris, self.mesh, reach, self.watch) };
         let shaped = if !super::super::measurements::surface_plausible(&f.surface, self.mesh) {
-            Err("implausible")
+            Err(Rejected::TooLarge)
         } else if !uncut(&f.surface, tris, self.mesh, self.watch) {
-            Err("misfit: it cuts through a facet")
+            Err(Rejected::CutsFacet)
         } else {
             let off = self.watch.watched(on).map(|&u| corner_dist(u, self.mesh, &f.surface)).fold(0.0, f64::max);
             Ok(Shaped { surface: f.surface, seen, off })
@@ -559,36 +557,23 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// The surface `shaped` of the facets `tris` (fitted on `on` of them) as the walk takes it, when it holds every one of
     /// them (try_fit, `again` as there); begun at `t0`.
-    fn held(
-        &self,
-        kind: Kind,
-        tris: &[usize],
-        on: usize,
-        shaped: Result<Shaped, &'static str>,
-        again: Option<(f64, f64)>,
-        t0: f64,
-    ) -> Option<Fitted> {
-        let (out, why) = match shaped {
-            Err(why) => (None, why),
-            Ok(Shaped { surface, seen, off }) => {
-                let checked = self.watch.step_clock();
-                // a plane's deviation at least the diagonal's tolerance (PREFLIGHT_DEV x the diagonal): an exact
-                // plane's facets lie on it to their rounding, a zero deviation no measure of what it may hold (its
-                // limit, x hold_times, from that bar, not from nothing)
-                let dev = if kind == Kind::Plane { off.max(super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal) } else { off };
-                // its proof, looked for once it holds them, makes none likelier than possible
-                let level = certainty(kind, &Evidence { seen, proven: false });
-                let reach = again.map_or(self.base_limit(kind), |(limit, wider)| self.hold_limit_of(kind, level, dev, wider).min(limit));
-                let judged = if !self.watch.watched(tris).all(|&u| self.miss(u, &surface, reach).is_none()) {
-                    (None, "misfit: off a facet it was fitted on")
-                } else {
-                    let proven = kind == Kind::Plane || self.proven(&surface, tris);
-                    (Some(Fitted { surface, proven, seen, dev }), if proven { "held, proven" } else { "held, not proven" })
-                };
-                self.watch.worked("the fit held to its limit on its facets", tris.len(), checked);
-                judged
-            }
-        };
+    fn held(&self, kind: Kind, tris: &[usize], on: usize, shaped: Result<Shaped, Rejected>, again: Option<(f64, f64)>, t0: f64) -> Option<Fitted> {
+        let out = shaped.and_then(|Shaped { surface, seen, off }| {
+            let checked = self.watch.step_clock();
+            // a plane's deviation at least the diagonal's tolerance (PREFLIGHT_DEV x the diagonal): an exact plane's
+            // facets lie on it to their rounding, a zero deviation no measure of what it may hold (its limit, x
+            // hold_times, from that bar, not from nothing)
+            let dev = if kind == Kind::Plane { off.max(super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal) } else { off };
+            let reach = again.map_or(self.base_limit(kind), |(limit, wider)| self.hold_limit_of(kind, &seen, dev, wider).min(limit));
+            let holds = self.watch.watched(tris).all(|&u| self.miss(u, &surface, reach).is_none());
+            let fitted = if holds {
+                Ok(Fitted { surface, evidence: Evidence { seen, proven: self.proven(&surface, tris) }, dev })
+            } else {
+                Err(Rejected::OffFacet)
+            };
+            self.watch.worked("the fit held to its limit on its facets", tris.len(), checked);
+            fitted
+        });
         let size = self.scout.region.len();
         self.watch.record_coarse(|| Event::ExploreFit {
             kind,
@@ -596,11 +581,15 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             on,
             far: shaped.map_or(0.0, |s| s.off / self.tol(kind)),
             away: 0,
-            alive: out.is_some(),
-            why,
+            alive: out.is_ok(),
+            why: match &out {
+                Ok(f) if f.evidence.proven => "held, proven",
+                Ok(_) => "held, not proven",
+                Err(r) => r.why(),
+            },
             took: (self.watch.step_clock() - t0).max(0.0),
         });
-        out
+        out.ok()
     }
 
     /// Whether `s`'s shape shows in `tris`: its profile circle and its largest arc (a plane always).
@@ -626,19 +615,18 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// A hypothesis born of `fitted` on `bin`.
     fn born(&mut self, fitted: Fitted, bin: Vec<usize>) {
-        let Fitted { surface, proven, seen, dev } = fitted;
+        let Fitted { surface, evidence, dev } = fitted;
         let (id, n) = (self.hyps.len(), bin.len());
         self.hyps.push(Hypothesis {
             id,
             surface,
-            proven,
+            evidence,
             inside: self.watch.watched(&bin).copied().collect(),
             bin,
             fitted_at: n,
             turn_at: n,
             checked_at: n,
             born_with: n,
-            seen,
             measured_at: n,
             dev,
             cap: f64::INFINITY,
@@ -649,7 +637,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             state: State::Live,
         });
         self.record(id, Change::Born, None);
-        if proven {
+        if evidence.proven {
             self.record(id, Change::Proven, None);
         }
     }
@@ -718,7 +706,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// An unproven hypothesis whose bin changed since it was last checked, checked again on its bin.
     fn prove(&mut self, i: usize) {
         let h = &self.hyps[i];
-        if h.proven || !h.open() || h.checked_at == h.bin.len() {
+        if h.evidence.proven || !h.open() || h.checked_at == h.bin.len() {
             return;
         }
         let t0 = self.watch.step_clock();
@@ -727,7 +715,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let h = &mut self.hyps[i];
         h.checked_at = h.bin.len();
         if proven {
-            h.proven = true;
+            h.evidence.proven = true;
             self.record(i, Change::Proven, None);
         }
     }
@@ -736,7 +724,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// no surface holds the bin, or it was proven and is no longer.
     fn refitted(&self, i: usize, limit: f64, wider: f64) -> Option<Fitted> {
         let h = &self.hyps[i];
-        self.try_fit(h.kind(), &h.bin, Some((limit, wider))).filter(|f| f.proven || !h.proven)
+        self.try_fit(h.kind(), &h.bin, Some((limit, wider))).filter(|f| f.evidence.proven || !h.evidence.proven)
     }
 
     /// Hypothesis `i`, grown and with facets left to take, fitted again in place, its limit tighter or as it was; no such
@@ -752,12 +740,12 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             return;
         };
         let h = &mut self.hyps[i];
-        let (n, was_proven) = (h.bin.len(), h.proven);
-        (h.surface, h.proven, h.seen, h.dev, h.cap) = (f.surface, f.proven, f.seen, f.dev, cap);
+        let (n, was_proven) = (h.bin.len(), h.evidence.proven);
+        (h.surface, h.evidence, h.dev, h.cap) = (f.surface, f.evidence, f.dev, cap);
         (h.measured_at, h.fitted_at, h.checked_at, h.fresh) = (n, n, n, 0);
         h.failed.clear();
         self.record(i, Change::Refitted, None);
-        if f.proven && !was_proven {
+        if f.evidence.proven && !was_proven {
             self.record(i, Change::Proven, None);
         }
     }
@@ -770,19 +758,18 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         // nothing joined since its fit: the same again
         let fitted = if self.hyps[i].fresh > 0 { self.refitted(i, cap, wider) } else { None };
         let (id, h) = (self.hyps.len(), &self.hyps[i]);
-        let (n, was_proven) = (h.bin.len(), h.proven);
-        let f = fitted.unwrap_or(Fitted { surface: h.surface, proven: h.proven, seen: h.seen, dev: h.dev });
+        let (n, was_proven) = (h.bin.len(), h.evidence.proven);
+        let f = fitted.unwrap_or(Fitted { surface: h.surface, evidence: h.evidence, dev: h.dev });
         let next = Hypothesis {
             id,
             surface: f.surface,
-            proven: f.proven,
+            evidence: f.evidence,
             inside: h.inside.clone(),
             bin: h.bin.clone(),
             fitted_at: if fitted.is_some() { n } else { h.fitted_at },
             turn_at: n,
             checked_at: n,
             born_with: h.born_with,
-            seen: f.seen,
             measured_at: n,
             dev: f.dev,
             cap,
@@ -794,7 +781,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         };
         self.hyps.push(next);
         self.record(id, Change::Forked, Some(i));
-        if f.proven && !was_proven {
+        if f.evidence.proven && !was_proven {
             self.record(id, Change::Proven, None);
         }
         id
@@ -810,7 +797,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// Hypothesis `i` as it is compared with others.
     fn candidate(&self, i: usize) -> Candidate {
         let h = &self.hyps[i];
-        Candidate { kind: h.kind(), proven: h.proven, certainty: h.certainty(), off: self.off(i), facets: h.bin.len() }
+        Candidate { kind: h.kind(), proven: h.evidence.proven, certainty: h.certainty(), off: self.off(i), facets: h.bin.len() }
     }
 
     /// The hypothesis of `kind` followed along its surface: grown on it as it is (grow), then fitted again in place, until
