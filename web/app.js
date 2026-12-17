@@ -769,7 +769,8 @@ function showSurface() {
   const id = ++meet.id, on = S.mode === 'surface' && !!S.report;
   $('meet').hidden = !on;
   if (!on) return;
-  for (const g of meet.chosen) {
+  // the surfaces, unless switched off: then the curves alone over the part
+  if ($('meetSurfaces').checked) for (const g of meet.chosen) {
     const geo = surfaceGeometryOf(groupOf(g));
     if (!geo) continue;
     const mat = SURFACE_MAT.clone();
@@ -838,6 +839,7 @@ $('meet').addEventListener('click', (e) => {
   else if (d.unpick) { meet.picked.delete(d.unpick); meet.picking = null; }
   meetChanged();
 });
+$('meetSurfaces').addEventListener('change', () => { if (S.mode === 'surface') showSurface(); });
 $('meetPoints').addEventListener('input', () => { if (S.mode === 'surface') showSurface(); });
 // the choice changed: the last one chosen is the group picked, and points are picked only for a pair still chosen
 function meetChanged() {

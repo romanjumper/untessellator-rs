@@ -160,7 +160,7 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 /* the Surface view's panel: the surfaces chosen, and each pair's curve */
 .meet[hidden] { display: none; }
 .meet-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 8px 0 4px; }
-.meet-head input { width: 56px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
+.meet-head input[type=number] { width: 56px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
 .meet button { padding: 0 6px; line-height: 18px; font-size: 12px; }
 .meet button[aria-pressed="true"] { background: var(--hi); border-color: var(--hi); color: #fff; }
 .meet-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
