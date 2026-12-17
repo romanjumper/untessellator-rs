@@ -212,3 +212,81 @@ fn a_thin_face_of_a_real_solid_is_not_split() {
     let b = solid(p).expect("a closed solid, not split");
     assert_eq!(b.bodies, 1);
 }
+
+/// Every pair of kinds placed to cross, along points guessed off it by a little: the curve lies on both surfaces to the
+/// tolerance all along, through the points moved onto it.
+#[test]
+fn two_surfaces_meet_along_the_points_given() {
+    use untessellator::{brep::EdgeCurve, surface::Surface, watch::Watch};
+    let unit = |v: V3| normalize(v);
+    let z = [0.0, 0.0, 1.0];
+    let cylinder = Surface::Cylinder { axis: z, point: [0.0; 3], radius: 5.0 };
+    let plane = |normal: V3| Surface::Plane { origin: [0.0, 0.0, 2.0], normal: unit(normal) };
+    let round = |r: f64, n: usize, f: &dyn Fn(f64) -> f64| -> Vec<V3> {
+        (0..=n).map(|k| 360.0 * k as f64 / n as f64).map(|a| [r * a.to_radians().cos(), r * a.to_radians().sin(), f(a)]).collect()
+    };
+    let cases: Vec<(&str, Surface, Surface, Vec<V3>, &str)> = vec![
+        ("a plane across a cylinder", plane(z), cylinder, round(5.01, 12, &|_| 2.01), "circle"),
+        ("a plane tilted on a cylinder", plane([1.0, 0.0, 2.0]), cylinder, round(5.0, 24, &|a| 2.0 - 2.5 * a.to_radians().cos()), "spline"),
+        (
+            "a plane along a cylinder",
+            Surface::Plane { origin: [3.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0] },
+            cylinder,
+            vec![[3.01, 4.01, 0.0], [2.99, 4.0, 7.0]],
+            "line",
+        ),
+        ("two planes", plane(z), plane([1.0, 0.0, 0.0]), vec![[0.01, 0.0, 2.0], [0.0, 3.0, 2.01]], "line"),
+        ("a sphere on a cylinder's axis", Surface::Sphere { center: [0.0; 3], radius: 6.0 }, cylinder, round(5.0, 12, &|_| 3.3), "circle"),
+        (
+            "a sphere off it",
+            Surface::Sphere { center: [1.0, 0.0, 0.0], radius: 6.5 },
+            cylinder,
+            round(5.0, 24, &|a| (42.25 - 26.0 + 10.0 * a.to_radians().cos()).sqrt()),
+            "spline",
+        ),
+        (
+            "a torus tangent to a cylinder",
+            Surface::Torus { axis: z, center: [0.0; 3], major: 7.0, minor: 2.0 },
+            cylinder,
+            round(5.0, 12, &|_| 0.0),
+            "circle",
+        ),
+        ("a cone across a cylinder", Surface::Cone { axis: z, apex: [0.0; 3], half_angle: 0.6 }, cylinder, round(5.0, 12, &|_| 7.3), "circle"),
+    ];
+    let tol = 1e-4;
+    for (name, a, b, points, want) in &cases {
+        let m = brep::meeting(a, b, points, tol, 0.5, &Watch::none()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let got = match m.curve {
+            EdgeCurve::Line { .. } => "line",
+            EdgeCurve::Circle { .. } => "circle",
+            EdgeCurve::BSpline { .. } => "spline",
+        };
+        assert_eq!(got, *want, "{name}");
+        let path = m.curve.drawn(m.points[m.points.len() - 1], &Watch::none());
+        assert!(path.len() >= 2, "{name}");
+        for q in &path {
+            assert!(
+                a.distance(*q).abs() < 2.0 * tol && b.distance(*q).abs() < 2.0 * tol,
+                "{name}: {q:?} off by {}, {}",
+                a.distance(*q),
+                b.distance(*q)
+            );
+        }
+        // from the first point to the last
+        assert!(norm(sub(path[0], m.points[0])) < 2.0 * tol && norm(sub(path[path.len() - 1], m.points[m.points.len() - 1])) < 2.0 * tol, "{name}");
+    }
+    // a quarter of the circle, not the rest of it
+    let quarter = brep::meeting(&cases[0].1, &cases[0].2, &cases[0].3[..4], tol, 0.5, &Watch::none()).unwrap();
+    let path = quarter.curve.drawn(quarter.points[3], &Watch::none());
+    assert!(path.iter().all(|q| q[0] > -0.01 && q[1] > -0.01), "{path:?}");
+    // one point: the whole circle, but no tilted curve and no line
+    let one = |k: usize| brep::meeting(&cases[k].1, &cases[k].2, &cases[k].3[..1], tol, 0.5, &Watch::none());
+    let whole = one(0).unwrap();
+    assert!(whole.curve.drawn(whole.points[0], &Watch::none()).iter().any(|q| q[0] < -4.9));
+    assert_eq!(one(1).err(), Some(brep::Unmet::TooFew));
+    assert_eq!(one(2).err(), Some(brep::Unmet::TooFew));
+    // too far from where they meet; nothing given
+    let far = brep::meeting(&cases[0].1, &cases[0].2, &[[5.0, 0.0, 2.0], [0.0, 5.0, 9.0]], tol, 0.5, &Watch::none());
+    assert_eq!(far.err(), Some(brep::Unmet::Apart(1)));
+    assert_eq!(brep::meeting(&cases[0].1, &cases[0].2, &[], tol, 0.5, &Watch::none()).err(), Some(brep::Unmet::TooFew));
+}

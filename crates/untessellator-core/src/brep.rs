@@ -1020,6 +1020,101 @@ fn refine(p: &[V3], on: &[Surface; 2], tol: f64, watch: &Watch) -> Option<Vec<V3
     Some(out)
 }
 
+/// Where two surfaces meet along given points ([`meeting`]).
+pub struct Meeting {
+    /// The points given, moved onto both surfaces (one as near the one before it as the tolerance left out).
+    pub points: Vec<V3>,
+    /// The curve through them.
+    pub curve: EdgeCurve,
+}
+
+/// Why [`meeting`] found no curve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unmet {
+    /// The surfaces do not meet within reach of this point (its number).
+    Apart(usize),
+    /// Two points at least are needed: the curve is no circle known from the surfaces alone.
+    TooFew,
+    /// Between two points the curve strays too far from them: they need more between, or are not in order along it.
+    Strays,
+    /// Told to stop.
+    Stopped,
+}
+
+/// The curve two surfaces meet in along `points`, in order (closed: the first again at the end), as a solid's edge is made
+/// along a border's vertices: each point moved onto both surfaces, at most `reach`; then the line or circle the two meet in
+/// where that is one, else a B-spline through the points and as many more as keep it within `tol` of both. It is the branch
+/// the points lie along: the others are not looked for. One point is enough for a circle, whole.
+///
+/// # Errors
+/// [`Unmet`]: why there is none.
+pub fn meeting(a: &Surface, b: &Surface, points: &[V3], tol: f64, reach: f64, watch: &Watch) -> Result<Meeting, Unmet> {
+    let on = [*a, *b];
+    let mut p: Vec<V3> = Vec::with_capacity(points.len());
+    for (k, &q) in watch.watched(points.iter().enumerate()) {
+        let x = snap(q, &on, tol, reach).ok_or(Unmet::Apart(k))?;
+        if p.last().is_none_or(|&l| norm(sub(x, l)) > tol) {
+            p.push(x);
+        }
+    }
+    if watch.stopped() {
+        return Err(Unmet::Stopped);
+    }
+    let (Some(&first), Some(&last)) = (p.first(), p.last()) else { return Err(Unmet::TooFew) };
+    let curve = if let Some(k) = Curve::meeting(a, b, &p, tol, watch) {
+        let k = k.through(first, last, tol).unwrap_or(k);
+        if p.len() < 2 && matches!(k, Curve::Line { .. }) {
+            return Err(Unmet::TooFew);
+        }
+        for q in watch.watched(p.iter_mut()) {
+            *q = k.project(*q);
+        }
+        known_curve(&k, &p, watch)
+    } else {
+        if p.len() < 2 {
+            return Err(Unmet::TooFew);
+        }
+        let fine = refine(&p, &on, tol, watch).ok_or(Unmet::Strays)?;
+        curve_through(&fine, Some(&on), tol, watch)
+    };
+    if watch.stopped() { Err(Unmet::Stopped) } else { Ok(Meeting { points: p, curve }) }
+}
+
+impl EdgeCurve {
+    /// Points along the curve to draw it by, from its start to `end` (a circle's, where it stops: its start again, or none
+    /// told apart from it, the whole circle).
+    pub fn drawn(&self, end: V3, watch: &Watch) -> Vec<V3> {
+        use std::f64::consts::TAU;
+        match self {
+            EdgeCurve::Line { origin, dir, length } => vec![*origin, add(*origin, scale(*dir, *length))],
+            EdgeCurve::Circle { frame, radius } => {
+                let side = cross(frame.axis, frame.ref_dir);
+                let d = sub(end, frame.origin);
+                let to = dot(d, side).atan2(dot(d, frame.ref_dir)).rem_euclid(TAU);
+                let to = if to > 1e-9 && to < TAU - 1e-9 { to } else { TAU };
+                // a chord every 3 degrees at most
+                let n = (to / TAU * 120.0).ceil().max(1.0) as usize;
+                let at = |k: usize| {
+                    let (sin, cos) = (to * k as f64 / n as f64).sin_cos();
+                    add(frame.origin, scale(add(scale(frame.ref_dir, cos), scale(side, sin)), *radius))
+                };
+                (0..=n).map(at).collect()
+            }
+            EdgeCurve::BSpline { degree, control, knots } => {
+                if *degree <= 1 {
+                    return control.clone();
+                }
+                let mut out = Vec::new();
+                for w in watch.watched(knots.windows(2)).filter(|w| w[1] > w[0]) {
+                    out.extend((0..8).map(|k| eval(knots, *degree, control, w[0] + (w[1] - w[0]) * k as f64 / 8.0)));
+                }
+                out.extend(control.last());
+                out
+            }
+        }
+    }
+}
+
 /// A fitted surface placed: a cone at the face's mean height above its apex (`pts`: the face's points, read for a
 /// cone only), where its radius is.
 fn placed<I: Iterator<Item = V3>>(s: &Surface, pts: impl FnOnce() -> I) -> FaceSurface {

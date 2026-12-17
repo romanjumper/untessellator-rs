@@ -217,7 +217,7 @@ async function open(file) {
     return;
   }
   if (!bytes.length) { status(`${file.name}: the file is empty (0 bytes read).`, 'error'); return; }
-  S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null;
+  S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null; meetReset();
   $('fileName').textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
   $('fileName').title = file.name;
   $('hint').hidden = true;
@@ -409,7 +409,7 @@ $('paint').addEventListener('click', async () => {
 async function showPainting(glb) {
   const gltf = await new GLTFLoader().parseAsync(glb, '');
   clearRoot();
-  S.preview = null; S.meshes = []; S.picked = null;
+  S.preview = null; S.meshes = []; S.picked = null; meetReset();
   const verdict = new Map(S.report.groups.map((g) => [g.id, g.deviation?.verdict ?? 'none']));
   gltf.scene.updateMatrixWorld(true);
   gltf.scene.traverse((o) => {
@@ -554,12 +554,15 @@ for (const b of modeButtons) b.addEventListener('click', () => {
 $('sideToggle').addEventListener('click', () => sidePanel($('side').hidden));
 const pressMode = (mode) => { for (const b of modeButtons) b.setAttribute('aria-pressed', String(b.dataset.mode === mode)); };
 function setMode(mode) {
+  // into the surface view with the group picked elsewhere: it is the one chosen
+  if (mode === 'surface' && S.mode !== 'surface' && !meet.chosen.includes(S.picked)) meet.chosen = S.picked === null ? [] : [S.picked];
+  if (mode !== 'surface') meet.picking = null;
   S.mode = mode;
   for (const b of modeButtons) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
   $('side-title').textContent = modeButtons.find((b) => b.dataset.mode === mode)?.textContent.trim() ?? '';
   $('side-empty').hidden = !!S.report;
   for (const m of S.meshes) {
-    const u = m.userData, hi = S.picked !== null && u.group === S.picked;
+    const u = m.userData, hi = mode === 'surface' ? meet.chosen.includes(u.group) : S.picked !== null && u.group === S.picked;
     m.geometry = mode === 'face' && u.faceGeo ? u.faceGeo : u.base;
     const vc = mode === 'deviation' || mode === 'face';
     m.material.vertexColors = vc;
@@ -647,13 +650,199 @@ function surfaceGeometryOf(g) {
   }
   return null;
 }
-// in the surface view, the picked group's surface drawn (none picked: none)
+// The surface view: the groups chosen (click: one more, or one less), each one's surface drawn, and for each two of them the
+// curve their surfaces meet in, as the core's brep module makes a solid's edge (brep::meeting): along the points of the
+// border the two share (all its vertices, or as many as asked, spread evenly), or along points picked on the part
+const meet = { chosen: [], picked: new Map(), picking: null, worker: null, id: 0, borders: new Map(), curves: new Map() };
+const MEET_KINDS = ['plane', 'cylinder', 'cone', 'sphere', 'torus'];
+const MEET_CURVE = new THREE.Color(0xe6007a);
+const groupOf = (id) => S.report?.groups.find((x) => x.id === id);
+const groupColorOf = (id) => S.meshes.find((m) => m.userData.group === id)?.userData.groupColor ?? PREVIEW;
+const pairKey = (a, b) => (a < b ? `${a}:${b}` : `${b}:${a}`);
+// a new painting: nothing chosen, no point picked, no border known
+function meetReset() {
+  Object.assign(meet, { chosen: [], picking: null, id: meet.id + 1 });
+  for (const m of [meet.picked, meet.borders, meet.curves]) m.clear();
+}
+// a surface as the module reads it: its kind and eight numbers (web/wasm/src/meet.rs); null with none
+function surfaceNumbers(g) {
+  const s = g?.surface, kind = MEET_KINDS.indexOf(g?.type);
+  if (!s || kind < 0) return null;
+  const n = [[s.origin, s.normal], [s.axis, s.point, s.radius], [s.axis, s.apex, THREE.MathUtils.degToRad(s.halfAngleDeg)], [s.center, s.radius], [s.axis, s.center, s.majorRadius, s.minorRadius]][kind].flat();
+  return [kind, ...n, ...Array(8 - n.length).fill(0)];
+}
+// the border groups `a` and `b` share: its chains of vertices in order, each a list of points (closed: its first again last)
+function borderOf(a, b) {
+  const key = pairKey(a, b);
+  if (meet.borders.has(key)) return meet.borders.get(key);
+  const at = new Map();
+  const edges = (id) => {
+    const out = new Map();
+    for (const m of S.meshes) {
+      if (m.userData.group !== id) continue;
+      const pos = m.userData.base.getAttribute('position');
+      const corner = (i) => { const p = [pos.getX(i), pos.getY(i), pos.getZ(i)], k = p.join(); at.set(k, p); return k; };
+      for (let f = 0; f + 2 < pos.count; f += 3) {
+        const c = [corner(f), corner(f + 1), corner(f + 2)];
+        for (let k = 0; k < 3; k++) { const e = [c[k], c[(k + 1) % 3]].sort(); out.set(e.join('|'), e); }
+      }
+    }
+    return out;
+  };
+  const ea = edges(a), eb = edges(b), next = new Map();
+  for (const [k, [p, q]] of ea) {
+    if (!eb.has(k)) continue;
+    for (const [x, y] of [[p, q], [q, p]]) { if (!next.has(x)) next.set(x, new Set()); next.get(x).add(y); }
+  }
+  // the open chains from their ends (or where the border forks), then the loops left
+  const chains = [], walk = (from) => {
+    const chain = [from];
+    for (let v = from; ;) {
+      const to = next.get(v).values().next().value;
+      if (to === undefined) break;
+      next.get(v).delete(to); next.get(to).delete(v);
+      chain.push(to); v = to;
+      if (to === from || ends.has(to)) break;
+    }
+    if (chain.length > 1) chains.push(chain.map((k) => at.get(k)));
+  };
+  const ends = new Set([...next].filter(([, to]) => to.size !== 2).map(([v]) => v));
+  for (const v of ends) while (next.get(v).size) walk(v);
+  for (const v of next.keys()) while (next.get(v).size) walk(v);
+  meet.borders.set(key, chains);
+  return chains;
+}
+// `n` points spread evenly along a chain, its ends kept (a closed one's `n` and its first again)
+function spread(chain, n) {
+  const closed = chain.length > 2 && chain[0] === chain[chain.length - 1], steps = closed ? n : n - 1;
+  const far = [0];
+  for (let i = 1; i < chain.length; i++) far.push(far[i - 1] + Math.hypot(...chain[i].map((x, k) => x - chain[i - 1][k])));
+  const out = [chain[0]];
+  for (let s = 1, i = 1; s < steps; s++) {
+    const d = (far[far.length - 1] * s) / steps;
+    while (i < chain.length - 1 && far[i] < d) i++;
+    const t = far[i] > far[i - 1] ? (d - far[i - 1]) / (far[i] - far[i - 1]) : 0;
+    out.push(chain[i].map((x, k) => chain[i - 1][k] + t * (x - chain[i - 1][k])));
+  }
+  out.push(chain[chain.length - 1]);
+  return out;
+}
+// the pairs of the groups chosen that have surfaces: { a, b, key, lines (each a list of points), side (they share a border), picked }
+function meetPairs() {
+  const n = Math.round(Number($('meetPoints').value)), ids = meet.chosen.filter((id) => surfaceNumbers(groupOf(id)));
+  const pairs = [];
+  for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+    const [a, b] = [ids[i], ids[j]], key = pairKey(a, b), picked = meet.picked.get(key);
+    const border = borderOf(a, b), lines = picked?.length ? [picked] : border.map((c) => (n >= 2 ? spread(c, n) : c));
+    pairs.push({ a, b, key, lines, side: border.length > 0, picked: picked?.length ?? 0 });
+  }
+  // those side by side first
+  return pairs.sort((p, q) => q.side - p.side);
+}
+// the module's answers for `jobs`, in a worker of its own kept for the next (the page's own thread when none can start)
+async function meetRun(args) {
+  const module = await wasmModule(), bytes = new Uint8Array(0);
+  const here = async () => {
+    if (!self.untessellatorLab) { if (!ONE) throw new Error('no worker could start'); (0, eval)(ONE.worker); }
+    return self.untessellatorLab('meet', module, bytes, args);
+  };
+  if (!meet.worker) try { meet.worker = newWorker(); } catch { return here(); }
+  const worker = meet.worker;
+  return new Promise((done, fail) => {
+    const stop = () => { worker.removeEventListener('message', answer); worker.removeEventListener('error', broke); };
+    const answer = (e) => { if (e.data.id !== args.id && !e.data.error) return; stop(); done(e.data); };
+    const broke = (e) => { e.preventDefault?.(); stop(); worker.terminate(); meet.worker = null; here().then(done, fail); };
+    worker.addEventListener('message', answer);
+    worker.addEventListener('error', broke);
+    worker.postMessage({ kind: 'meet', bytes, module, ...args });
+  });
+}
+// the chosen groups' surfaces drawn, then the curves each two of them meet in as the module answers
 function showSurface() {
-  for (const c of surfaceShow.children) c.geometry.dispose();
+  for (const c of surfaceShow.children) {
+    if (c.userData.wide) { wideLines.delete(c.userData.wide); c.material.dispose(); }
+    c.geometry.dispose();
+  }
   surfaceShow.clear();
-  if (S.mode !== 'surface' || S.picked === null || !S.report) return;
-  const geo = surfaceGeometryOf(S.report.groups.find((x) => x.id === S.picked));
-  if (geo) surfaceShow.add(Object.assign(new THREE.Mesh(geo, SURFACE_MAT), { renderOrder: 5, raycast: () => {} }));
+  const id = ++meet.id, on = S.mode === 'surface' && !!S.report;
+  $('meet').hidden = !on;
+  if (!on) return;
+  for (const g of meet.chosen) {
+    const geo = surfaceGeometryOf(groupOf(g));
+    if (!geo) continue;
+    const mat = SURFACE_MAT.clone();
+    if (meet.chosen.length > 1) mat.color.copy(groupColorOf(g));
+    surfaceShow.add(Object.assign(new THREE.Mesh(geo, mat), { renderOrder: 5, raycast: () => {} }));
+  }
+  const pairs = meetPairs();
+  meet.curves.clear();
+  meetPanel(pairs);
+  const jobs = [], of = [];
+  for (const p of pairs) for (const line of p.lines) {
+    jobs.push({ data: Float64Array.from([...surfaceNumbers(groupOf(p.a)), ...surfaceNumbers(groupOf(p.b)), ...line.flat()]),
+      // a border's vertex as far as a solid's edge may move it; a point picked lies as near the curve as a click does
+      reach: p.picked ? 0.1 * S.report.diagonal : 100 * S.info.tol });
+    of.push(p.key);
+  }
+  if (!jobs.length) return;
+  meetRun({ id, jobs, tol: S.info.tol }).catch((err) => ({ error: err.message ?? String(err) })).then((out) => {
+    if (id !== meet.id) return;
+    const met = out.met ?? jobs.map(() => ({ error: out.error ?? 'the module failed' }));
+    met.forEach((m, k) => { if (!meet.curves.has(of[k])) meet.curves.set(of[k], []); meet.curves.get(of[k]).push(m); });
+    drawCurves(met);
+    meetPanel(pairs);
+  });
+}
+function drawCurves(met) {
+  const seg = [], dots = [], picks = [];
+  for (const m of met) {
+    for (let i = 3; i < (m.path?.length ?? 0); i += 3) seg.push(...m.path.slice(i - 3, i + 3));
+    dots.push(...(m.points ?? []));
+  }
+  // over the part and the surfaces (as a transparent thing, or the surfaces, drawn last, would cover it): a curve lies
+  // inside the part where its facets bulge past it
+  const line = (col, width, order) => { const l = wideSegments(seg, col, width, order); l.material.depthTest = false; l.material.transparent = true; surfaceShow.add(l); };
+  if (seg.length) { line(new THREE.Color(0xffffff), 6, 10); line(MEET_CURVE, 3, 11); }
+  // the points picked where they were clicked, when their pair has no curve to move them onto
+  for (const [key, p] of meet.picked) if (!(meet.curves.get(key) ?? []).some((m) => m.points)) picks.push(...p.flat());
+  const all = [...dots, ...picks];
+  if (!all.length) return;
+  const pts = cloudPoints(), col = new Float32Array(all.length);
+  for (let i = 0; i < all.length; i += 3) (i < dots.length ? MEET_CURVE : NO_SURFACE).toArray(col, i);
+  pts.set(new Float32Array(all), col);
+  for (const o of pts.objects) { o.visible = true; o.userData.clouds = false; o.material.depthTest = false; o.material.transparent = true; o.renderOrder = 12 + (o === pts.objects[1]); surfaceShow.add(o); }
+}
+// the panel: the groups chosen, and each two's curve with the points it is made along
+function meetPanel(pairs) {
+  const sw = (id) => `<span class="sw" style="background:#${groupColorOf(id).getHexString(THREE.SRGBColorSpace)}"></span>`;
+  const name = (id) => groupOf(id)?.name ?? `group ${id}`;
+  $('meetChosen').innerHTML = meet.chosen.map((id) => `<div class="meet-row">${sw(id)}<span>${name(id)}${groupOf(id)?.surface ? '' : ' (no surface)'}</span><button data-drop="${id}" title="Leave it out">×</button></div>`).join('') || 'None yet: click groups on the part.';
+  const said = (m) => (m.error ? `<span class="error">${m.error}</span>`
+    : `${m.curve === 'circle' ? `circle, radius ${fmt(m.radius)}` : m.curve === 'line' ? `line, ${fmt(m.length)} long` : `B-spline, ${m.control} control points`} · ${m.points.length / 3} points`);
+  $('meetPairs').innerHTML = pairs.map((p) => {
+    const met = meet.curves.get(p.key) ?? [], on = meet.picking === p.key;
+    const what = p.lines.length ? (met.length ? met.map(said).join('<br>') : '…') : 'no shared border: pick points';
+    return `<div class="meet-pair"><div class="meet-row">${sw(p.a)}<span>${name(p.a)} × ${name(p.b)}</span>${sw(p.b)}</div>${what}
+      <div class="meet-row"><button data-pick="${p.key}" aria-pressed="${on}" title="Click points on the part near where the two meet, in order along it: the curve is made along them instead of the border's. One is enough for a circle">${on ? 'Picking…' : 'Pick points'}</button>${p.picked ? `<span></span><span>${p.picked} picked</span><button data-undo="${p.key}" title="Take the last point back">Undo</button><button data-unpick="${p.key}" title="Back to the border's points">Reset</button>` : ''}</div></div>`;
+  }).join('') || 'Choose two surfaces or more.';
+}
+$('meet').addEventListener('click', (e) => {
+  const d = e.target.closest('button')?.dataset;
+  if (!d) return;
+  if (e.target.closest('#meetClear')) { meet.chosen = []; meet.picking = null; }
+  else if (d.drop !== undefined) { meet.chosen = meet.chosen.filter((id) => id !== +d.drop); }
+  else if (d.pick) meet.picking = meet.picking === d.pick ? null : d.pick;
+  else if (d.undo) meet.picked.get(d.undo)?.pop();
+  else if (d.unpick) { meet.picked.delete(d.unpick); meet.picking = null; }
+  meetChanged();
+});
+$('meetPoints').addEventListener('input', () => { if (S.mode === 'surface') showSurface(); });
+// the choice changed: the last one chosen is the group picked, and points are picked only for a pair still chosen
+function meetChanged() {
+  S.picked = meet.chosen.at(-1) ?? null;
+  if (meet.picking && !meet.picking.split(':').every((id) => meet.chosen.includes(+id))) meet.picking = null;
+  setMode(S.mode);
+  showPicked();
 }
 
 function legend() {
@@ -673,7 +862,7 @@ function legend() {
     el.innerHTML = `<div class="small">Each group by its farthest corner from its surface, against the bars (on: within ${fmt(r.deviation.onBar)} of the diagonal, doubtful: within ${fmt(r.deviation.offBar)}).</div>
       <div class="key">${Object.entries(VERDICTS).map(([k, [c, label]]) => `${sw(c)}<span>${label}</span><span>${count[k] ?? 0} groups</span>`).join('')}</div>`;
   } else if (S.mode === 'deviation') el.innerHTML = ramp(HEAT.deviation, '', "Each corner's distance from its group's surface, by the part's diagonal");
-  else if (S.mode === 'surface') el.innerHTML = `<div class="small">Click a group: its whole fitted surface is drawn at 50%, a plane as a square the size of the part, a cylinder or a cone across the part along its axis (a cone from its apex), a sphere or a torus whole. A group with no surface has none drawn.</div>`;
+  else if (S.mode === 'surface') el.innerHTML = `<div class="small">Click groups to choose them, again to leave one out: the whole fitted surface of each is drawn at 50%, a plane as a square the size of the part, a cylinder or a cone across the part along its axis (a cone from its apex), a sphere or a torus whole. A group with no surface has none drawn. For each two chosen the curve their surfaces meet in is drawn too, with the points it is made along.</div>`;
   else if (S.mode === 'face') el.innerHTML = ramp(HEAT.face, ' mm', "Distance from its group's surface at each facet's corners and edge midpoints (the facet split in four), in mm");
 }
 
@@ -731,6 +920,14 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   ray.setFromCamera(ptr, camera);
   const hit = ray.intersectObjects(S.meshes, false)[0];
   const g = hit?.object.userData.group ?? null;
+  if (S.mode === 'surface' && !lab.view) {
+    // a point for the pair picking them, else the group in or out of those chosen (beside the part: nothing)
+    if (!hit) return;
+    if (meet.picking) meet.picked.set(meet.picking, [...(meet.picked.get(meet.picking) ?? []), hit.point.toArray()]);
+    else if (g !== null) meet.chosen = meet.chosen.includes(g) ? meet.chosen.filter((id) => id !== g) : [...meet.chosen, g];
+    meetChanged();
+    return;
+  }
   S.picked = g === S.picked ? null : g;
   setMode(S.mode);
   showPicked();

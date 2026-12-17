@@ -19,6 +19,7 @@
 //!
 //! Experimental: manual painting (manual.rs): `manual_open(tol, face)`, then `manual_explore(facet, explorer,
 //! record)` for each facet clicked (`manual_ptr`/`manual_len`: its walk's facets), `manual_reset()`.
+//! `meet(tol, reach)`: the curve two surfaces meet in (see meet.rs).
 //!
 //! The debug build (the `steps` feature: pkg/untessellator_web_debug.wasm) adds `steps(..)`: the painting recorded
 //! decision by decision for the page's debugger (see debug.rs).
@@ -32,6 +33,7 @@
 #[cfg(feature = "steps")]
 pub mod debug;
 pub mod manual;
+pub mod meet;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::pipeline::{self, Flow, Options, Untessellated};

@@ -132,8 +132,24 @@ async function manualWith(module, bytes, a) {
   return [out, [out.facets, out.steps, out.lists, out.times].filter(Boolean)];
 }
 
+// where pairs of fitted surfaces meet (the Surface view; web/wasm/src/meet.rs), on one instance kept: `a.jobs`, each its
+// request as the module reads it (`data`, a Float64Array) and `reach`: { id, met: [the module's info, or { error }] }
+let meeting = null;
+async function meetWith(module, a) {
+  meeting ??= (await WebAssembly.instantiate(module, { env: { now: () => performance.now() / 1000, tell: () => {} } })).exports;
+  const w = meeting, met = [];
+  for (const { data, reach } of a.jobs) {
+    const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength), at = w.input(bytes.length);
+    new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+    w.meet(a.tol, reach);
+    met.push(JSON.parse(new TextDecoder().decode(new Uint8Array(w.memory.buffer, w.info_ptr(), w.info_len()).slice())));
+  }
+  return { id: a.id, met };
+}
+
 // an experiment (or the facets, `triangles`) by its kind: its answer, and the buffers to hand over
 async function labWith(kind, module, bytes, a) {
+  if (kind === 'meet') return [await meetWith(module, a), []];
   if (kind.startsWith('manual')) return manualWith(module, bytes, { ...a, kind });
   if (kind === 'triangles') { const out = await trianglesWith(module, bytes); return [out, out.triangles ? [out.triangles] : []]; }
   if (kind === 'steps') { const out = await stepsWith(bytes, a); return [out, [out.steps, out.lists, out.times].filter(Boolean)]; }
