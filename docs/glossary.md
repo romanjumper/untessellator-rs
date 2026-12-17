@@ -35,6 +35,7 @@ The surface holds the facet, never the other way round.
 |---|---|---|
 | hypothesis | a candidate surface of one kind, with its bin | `Hypothesis` |
 | bin | the region a hypothesis grew for itself: one piece, the seed in it, each facet held by its surface; bins may share facets | `Hypothesis::bin` |
+| noise | how far a hypothesis's facets bend otherwise than its surface across their edges (degrees): the mean over the edges it took, begun at 5 as if one edge had shown it; a facet joins only across an edge bending by at most 4 × as much (at least 4), and what the mesh's rounding may turn the two | `Autonoise`, `Missed::Bend` |
 | finished | a hypothesis with nothing left beside its bin within its hold limit | `State::Starved` |
 | fork | a hypothesis going on from a finished one: its bin, a surface fitted on all of it, a hold limit twice as wide, up to the round's cap; rejected, the last of its line, when its area grew by a smaller factor than its deviation | `fork`, `FORK_WIDER`, `outweighed` |
 | line | a hypothesis and its forks, each from the one before; all but a rejected fork stay open, to be compared at the end | `follow` |

@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 mod explore_classic;
 pub use explore_classic::Classic;
+mod bend_ng;
 mod explore_ng;
 mod loop_ng;
 mod proof_ng;

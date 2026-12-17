@@ -1,0 +1,235 @@
+//! THE BEND ACROSS AN EDGE (the NG walk). A facet small against the hold limit lies within it however it is turned: where its
+//! corners lie says little, how it faces against the facet beside it much. So a facet joins a bin across an edge only where
+//! the two bend there as the surface does, to within what the bin's own facets stray from it (Autonoise).
+
+use super::super::geom::{V3, add, cross, dot, norm, normalize, scale, sub};
+use super::super::measurements::PREFLIGHT_DEV;
+use super::super::mesh::Mesh;
+use super::super::surface::Surface;
+
+/// The noise a hypothesis begins with, as if one edge had shown it (degrees).
+const SEED_NOISE: f64 = 5.0;
+/// How many times its noise an edge may bend past its surface. The noise is a mean: many of a rough face's edges lie past it.
+const NOISE_TIMES: f64 = 4.0;
+/// The least a bend past the surface tells (degrees): on a clean face the noise comes down to nothing, and a corner a little
+/// off would shut its facet out.
+const LEAST_BEND: f64 = 4.0;
+
+/// How far the facets of a hypothesis stray from how their surface bends, learned from its own: the mean over the edges it
+/// took (degrees), SEED_NOISE counted as one of them, so that it says less the more edges there are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Autonoise {
+    mean: f64,
+    edges: usize,
+}
+
+impl Autonoise {
+    pub fn new() -> Autonoise {
+        Autonoise { mean: SEED_NOISE, edges: 1 }
+    }
+
+    /// An edge taken, bending as `bend` says: what the mesh's rounding may have turned it by is no noise of the surface's.
+    pub fn take(&mut self, bend: &Bend) {
+        self.edges += 1;
+        self.mean += ((bend.excess - bend.rounding).max(0.0) - self.mean) / self.edges as f64;
+    }
+
+    /// The noise (degrees).
+    pub fn degrees(&self) -> f64 {
+        self.mean
+    }
+
+    /// The most an edge like `bend` may bend past the surface (degrees).
+    pub fn limit(&self, bend: &Bend) -> f64 {
+        (NOISE_TIMES * self.mean).max(LEAST_BEND) + bend.rounding
+    }
+
+    pub fn holds(&self, bend: &Bend) -> bool {
+        bend.excess <= self.limit(bend)
+    }
+}
+
+/// The bend across an edge against a surface's there (degrees).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Bend {
+    /// How far the two facets bend otherwise than the surface does, whichever way.
+    pub excess: f64,
+    /// How far the mesh's rounding of their corners may turn the two: much for a needle, next to nothing for others.
+    pub rounding: f64,
+}
+
+/// How facets `f` and `u`, side by side, bend against `s`: by how much their leans off it differ.
+pub(super) fn bend(f: usize, u: usize, mesh: &Mesh, s: &Surface) -> Bend {
+    let rounding = turned_by_rounding(f, mesh) + turned_by_rounding(u, mesh);
+    let apart = norm(sub(lean(u, mesh, s), lean(f, mesh, s)));
+    Bend { excess: 2.0 * (0.5 * apart).min(1.0).asin().to_degrees(), rounding }
+}
+
+/// How facet `t` leans off `s`: its normal less the nearest of those `s` has between its corners. A chord's facet, however
+/// coarse, faces as its surface does somewhere on it, and leans by nothing; one across a curve, its corners along an arc (a
+/// cap), stands up on the surface. That is the surface's own sliver where its corners lie on it to the mesh's rounding: then it
+/// is compared with the facet they make on it. Farther off, if within the tolerance, it is another face's lying near.
+fn lean(t: usize, mesh: &Mesh, s: &Surface) -> V3 {
+    let n = mesh.normals[t];
+    let corners = [0, 1, 2].map(|k| mesh.corner(t, k));
+    if corners.iter().all(|&c| s.distance(c).abs() <= PREFLIGHT_DEV * mesh.diagonal) {
+        let [a, b, c] = corners.map(|c| sub(c, scale(s.normal(c), s.distance(c))));
+        let (ab, ac) = (sub(b, a), sub(c, a));
+        let m = cross(ab, ac);
+        // no facing of its own with its corners on a line
+        return if norm(m) > 1e-9 * dot(ab, ab).max(dot(ac, ac)) { sub(n, normalize(m)) } else { [0.0; 3] };
+    }
+    let at = corners.map(|c| s.normal(c));
+    // the surface's side the facet faces (a hole's inside, a boss's outside)
+    let side = if dot(n, add(add(at[0], at[1]), at[2])) < 0.0 { -1.0 } else { 1.0 };
+    sub(n, nearest(n, at.map(|a| scale(a, side))))
+}
+
+/// The point of triangle `t` nearest `q`; `t` may be a segment or a point.
+fn nearest(q: V3, t: [V3; 3]) -> V3 {
+    let (u, v, w) = (sub(t[1], t[0]), sub(t[2], t[0]), sub(q, t[0]));
+    let (uu, uv, vv, wu, wv) = (dot(u, u), dot(u, v), dot(v, v), dot(w, u), dot(w, v));
+    let det = uu * vv - uv * uv;
+    if det > 1e-12 * uu * vv {
+        let (a, b) = ((vv * wu - uv * wv) / det, (uu * wv - uv * wu) / det);
+        if a >= 0.0 && b >= 0.0 && a + b <= 1.0 {
+            return add(t[0], add(scale(u, a), scale(v, b)));
+        }
+    }
+    let on = |a: V3, b: V3| {
+        let d = sub(b, a);
+        let l = dot(d, d);
+        if l > 0.0 { add(a, scale(d, (dot(sub(q, a), d) / l).clamp(0.0, 1.0))) } else { a }
+    };
+    let off = |p: &V3| norm(sub(q, *p));
+    let (a, b, c) = (on(t[0], t[1]), on(t[1], t[2]), on(t[2], t[0]));
+    let ab = if off(&b) < off(&a) { b } else { a };
+    if off(&c) < off(&ab) { c } else { ab }
+}
+
+/// How far facet `t` turns when a corner of it moves by the mesh's rounding (degrees).
+fn turned_by_rounding(t: usize, mesh: &Mesh) -> f64 {
+    let side = |k: usize| norm(sub(mesh.corner(t, (k + 1) % 3), mesh.corner(t, k)));
+    let longest = side(0).max(side(1)).max(side(2));
+    // its least height
+    let height = 2.0 * mesh.areas[t] / longest;
+    (PREFLIGHT_DEV * mesh.diagonal).atan2(height).to_degrees()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::perp;
+
+    /// A small random source (SplitMix64).
+    struct Rng(u64);
+
+    impl Rng {
+        fn range(&mut self, a: f64, b: f64) -> f64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            a + (b - a) * ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+        }
+        fn direction(&mut self) -> V3 {
+            normalize([self.range(-1.0, 1.0), self.range(-1.0, 1.0), self.range(0.1, 1.0)])
+        }
+    }
+
+    /// One surface of each kind, at a random place and turned at random, its radii 2 to 8; and a point on it.
+    fn surfaces(r: &mut Rng) -> [(Surface, V3); 5] {
+        let (o, a) = ([r.range(-9.0, 9.0), r.range(-9.0, 9.0), r.range(-9.0, 9.0)], r.direction());
+        let (x, turn, up, radius) = (perp(a), r.range(0.0, 6.0), r.range(3.0, 9.0), r.range(2.0, 8.0));
+        let out = add(scale(x, turn.cos()), scale(cross(a, x), turn.sin()));
+        let all = [
+            Surface::Plane { origin: o, normal: a },
+            Surface::Cylinder { axis: a, point: o, radius },
+            Surface::Cone { axis: a, apex: o, half_angle: r.range(0.2, 1.2) },
+            Surface::Sphere { center: o, radius },
+            Surface::Torus { axis: a, center: o, major: 3.0 * radius, minor: radius },
+        ];
+        all.map(|s| {
+            let near = add(add(o, scale(a, up)), scale(out, 3.5 * radius));
+            (s, sub(near, scale(s.normal(near), s.distance(near))))
+        })
+    }
+
+    /// The projection onto `s`, and two directions along it at `p`, across each other, turned at random.
+    fn about(s: &Surface, p: V3, r: &mut Rng) -> (impl Fn(V3) -> V3 + use<>, V3, V3) {
+        let s = *s;
+        let (n, turn) = (s.normal(p), r.range(0.0, 6.0));
+        let x = perp(n);
+        let along = add(scale(x, turn.cos()), scale(cross(n, x), turn.sin()));
+        (move |q: V3| sub(q, scale(s.normal(q), s.distance(q))), along, cross(n, along))
+    }
+
+    /// Two facets over the edge a-b, the first one's third corner `c`, the second's `d`.
+    fn two(a: V3, b: V3, c: V3, d: V3) -> Mesh {
+        Mesh::new([a, b, c, b, a, d].concat()).unwrap()
+    }
+
+    /// Of every kind, at random places, and small: a facet on the surface bends as it does; turned about the edge it shares, either
+    /// way, by as much more.
+    #[test]
+    fn a_facet_turned_about_its_edge_bends_past_the_surface_by_as_much() {
+        let mut r = Rng(7);
+        for _ in 0..400 {
+            for (s, p) in surfaces(&mut r) {
+                let (onto, along, across) = about(&s, p, &mut r);
+                let length = r.range(0.005, 0.02);
+                let (a, b) = (onto(sub(p, scale(along, length))), onto(add(p, scale(along, length))));
+                let (c, d) = (onto(add(p, scale(across, r.range(1.0, 2.0) * length))), onto(sub(p, scale(across, r.range(1.0, 2.0) * length))));
+                let on = bend(0, 1, &two(a, b, c, d), &s);
+                assert!(on.excess < 0.5, "{s:?}: on it, {on:?}");
+                let by = r.range(4.0, 25.0) * if r.range(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 };
+                // d turned about a-b (Rodrigues)
+                let (e, v, (sin, cos)) = (normalize(sub(b, a)), sub(d, a), by.to_radians().sin_cos());
+                let turned = add(add(scale(v, cos), scale(cross(e, v), sin)), scale(e, dot(e, v) * (1.0 - cos)));
+                let off = bend(0, 1, &two(a, b, c, add(a, turned)), &s);
+                // the surface turns by a little over the facets themselves
+                assert!((off.excess - by.abs()).abs() < 3.0, "{s:?}: turned by {by}, {off:?}");
+            }
+        }
+    }
+
+    /// Two halves of a quad along a cylinder bend by nothing past it however coarse, nor do two quads side by side; a cap across
+    /// it, its corners on the same arc, by as much as it stands up.
+    #[test]
+    fn a_coarse_chord_bends_as_its_surface_and_a_cap_does_not() {
+        let s = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 5.0 };
+        let at = |deg: f64, z: f64| [5.0 * deg.to_radians().cos(), 5.0 * deg.to_radians().sin(), z];
+        for step in [1.0, 10.0, 25.0] {
+            let halves = two(at(0.0, 0.0), at(step, 4.0), at(0.0, 4.0), at(step, 0.0));
+            assert!(bend(0, 1, &halves, &s).excess < 1e-6, "{step}: a quad's halves");
+            let beside = two(at(0.0, 0.0), at(0.0, 4.0), at(-step, 0.0), at(step, 0.0));
+            assert!(bend(0, 1, &beside, &s).excess < 1e-6, "{step}: two strips");
+        }
+        // the arc from 0 to 10 degrees sags by 5 (1 - cos 5), a third corner near its middle put 4 times as far down the axis
+        let sag = 5.0 * (1.0 - 5f64.to_radians().cos());
+        let cap = |off: f64| two(at(0.0, 0.0), at(10.0, 0.0), at(0.0, 4.0), scale(at(5.0, -4.0 * sag), 1.0 + off));
+        let own = bend(0, 1, &cap(0.0), &s);
+        assert!(own.excess < 1e-6, "its own sliver: {own:?}");
+        let (stands, other) = (0.25f64.atan().to_degrees(), bend(0, 1, &cap(1e-4), &s));
+        assert!((other.excess - stands).abs() < 1.0, "a cap near it: {other:?}, not {stands}");
+    }
+
+    /// The noise begins at its seed, comes down to what the edges show, and is worth less the more of them there are.
+    #[test]
+    fn the_noise_averages_its_seed_out() {
+        let edge = |excess| Bend { excess, rounding: 0.0 };
+        let mut noise = Autonoise::new();
+        assert_eq!(noise.degrees(), SEED_NOISE);
+        assert!(noise.holds(&edge(19.0)) && !noise.holds(&edge(21.0)));
+        for _ in 0..99 {
+            noise.take(&edge(1.0));
+        }
+        assert!((noise.degrees() - 1.04).abs() < 1e-9, "{noise:?}");
+        assert!(noise.holds(&edge(4.0)) && !noise.holds(&edge(4.5)));
+        assert!(noise.holds(&Bend { excess: 4.5, rounding: 1.0 }), "a needle its rounding turns");
+        assert!(!noise.holds(&edge(f64::NAN)));
+        for _ in 0..9999 {
+            noise.take(&edge(0.0));
+        }
+        assert!(noise.holds(&edge(3.9)) && !noise.holds(&edge(4.1)), "on a clean face");
+    }
+}

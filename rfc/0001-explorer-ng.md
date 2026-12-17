@@ -335,6 +335,21 @@ explore(seed):
   | distance × (1 + k (1 − likeness)), k = 1, 4, 10, 50, 200 | 120, 30, 14, 12, 12 | 253, 607, 638, 629, 608 |
   | distance × k^(1 − likeness), k = 20, 100, 1000 | 8, 8, 8 | 667, 666, 667 |
 
+- **The bend across an edge** (2026-12-17, `bend_ng`). A facet small against the hold limit lies within it however it is
+  turned, so a facet joins across an edge only where the two bend there as the surface does: each one's lean (its normal less
+  the nearest the surface has between its corners) may differ by at most `NOISE_TIMES` (4) × the hypothesis's noise, at least
+  `LEAST_BEND` (4°), and what the mesh's rounding may turn the two. The noise is the mean of that difference over the edges it
+  took, begun at 5° as if one edge had shown it. A facet standing up on the surface (its corners along an arc) is excused only
+  where they lie on it to the mesh's rounding: its own sliver; within the tolerance alone it is another face's. A birth keeps
+  the facets its seed reaches so, and is none where that is less than half. `BEND_MAX` (30°) stays the hard stop before it.
+  On 324 parts, against none:
+
+  | the least | on the surface | turns | perimeter ÷ diagonal | RMS, summed | misplaced |
+  |---|---|---|---|---|---|
+  | no rule | 99.762% | 5287 | 4578.4 | 9.58e-4 | 4177 |
+  | 1° | 99.850% | 5506 | 4603.4 | 8.46e-4 | 3647 |
+  | 2° | 99.845% | 5443 | 4598.4 | 8.70e-4 | 3822 |
+  | 4° | 99.786% | 5310 | 4589.8 | 7.80e-4 | 3762 |
 - **Refits.** One followed is fitted again in place each time its bin
   doubles (`REFIT_GROWTH`). Before, a facet past a share of the limit asked for a fit at once: every one at U = 1, and
   at a low U any no better than the fit's own worst, so a rough face was fitted again at almost every facet.

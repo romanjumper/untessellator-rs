@@ -2,6 +2,7 @@
 //! primitive, faces joined at creases and tangent, the facets reordered, split, flipped or moved off their surface. A
 //! fault found is kept as an ignored test naming it, until the walk reads it.
 
+mod bend;
 mod ng;
 #[cfg(feature = "steps")]
 mod ng_trace;

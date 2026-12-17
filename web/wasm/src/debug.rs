@@ -224,7 +224,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         // sub: the kind + 256 proven + 512 starved + 1024 ended + 2048 x how likely it is (Certainty, 0 the least), a: the hypothesis, b, c: its bin
         // (lists), d: its numbers' offset in the lists (eight f64 as Surfaced's, then misses, followed, born_with,
         // fitted_at, the arc its places span (degrees), n_eff, the places, the deviation, the hold limit, the new facets
-        // (ExploreBin::fresh), the taper (NaN: no cone) and the facets' area as f64)
+        // (ExploreBin::fresh), the taper (NaN: no cone), the facets' area and their noise (degrees) as f64)
         Event::ExploreBin {
             id,
             surface,
@@ -245,6 +245,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             limit,
             fresh,
             area,
+            noise,
         } => {
             let (at, n) = list(facets);
             let p = n32(lists.len());
@@ -261,6 +262,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 *fresh as f64,
                 taper.unwrap_or(f64::NAN),
                 *area,
+                *noise,
             ];
             for x in numbers(surface).into_iter().chain(counts) {
                 let bits = x.to_bits();
@@ -274,29 +276,32 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             Rec(26, sub, n32(*id), at, n, p, 0.0, 0.0)
         }
         // sub: why (0 a corner off, x in tolerances of the kind; 1 an edge's midpoint off, x in what the edge allows;
-        // 2 facing off, x degrees past what its edges allow), a: the hypothesis, b: the facet, y: the hold limit
+        // 2 facing off, x degrees past what its edges allow; 3 bent otherwise than the surface across an edge, x degrees, c the
+        // most it may, in thousandths of one), a: the hypothesis, b: the facet, y: the hold limit
         // it was held to (tolerances of the kind)
         Event::ExploreMissed { facet, id, why, limit } => {
-            let (sub, x) = match *why {
-                Missed::Corner(d) => (0, d),
-                Missed::Edge(d) => (1, d),
-                Missed::Facing(d) => (2, d),
+            let (sub, x, most) = match *why {
+                Missed::Corner(d) => (0, d, 0.0),
+                Missed::Edge(d) => (1, d, 0.0),
+                Missed::Facing(d) => (2, d, 0.0),
+                Missed::Bend { by, limit } => (3, by, limit),
             };
-            Rec(27, sub, n32(*id), n32(*facet), 0, 0, x as f32, *limit as f32)
+            Rec(27, sub, n32(*id), n32(*facet), (1e3 * most).round() as u32, 0, x as f32, *limit as f32)
         }
         // sub: 1 joined its bin, a: the hypothesis, b: the facet, c: its new facets
         // (ExploreBin::fresh), d: its misses, x: its following, y: its area
         Event::ExploreTally { id, facet, joined, fresh, misses, followed, area } => {
             Rec(28, u16::from(*joined), n32(*id), n32(*facet), n32(*fresh), n32(*misses), *followed as f32, *area as f32)
         }
-        // a: the hypothesis, b: the facet, c: the bin's facet beside it, d: its numbers' offset in the lists (ten f64:
+        // a: the hypothesis, b: the facet, c: the bin's facet beside it, d: its numbers' offset in the lists (thirteen f64:
         // the weight of their unlikeness, how alike the two facets are, its cost, the farthest corner off, the hold limit,
         // the kind's tolerance, the farthest edge off in what it allows, the lean past what its edges allow in degrees
-        // (NaN: not asked), the centre off, the most an edge allows)
+        // (NaN: not asked), the centre off, the most an edge allows, how far it bends otherwise than the
+        // surface, the most it may, the hypothesis's noise with it, in degrees)
         Event::ExploreAdmitted { id, facet, from, weight, alike, cost, held } => {
             let p = n32(lists.len());
             let h = held;
-            let numbers = [*weight, *alike, *cost, h.corner, h.limit, h.tol, h.edge, h.lean.unwrap_or(f64::NAN), h.centre, h.most];
+            let numbers = [*weight, *alike, *cost, h.corner, h.limit, h.tol, h.edge, h.lean.unwrap_or(f64::NAN), h.centre, h.most, h.bend, h.bend_limit, h.noise];
             for x in numbers {
                 let bits = x.to_bits();
                 lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);

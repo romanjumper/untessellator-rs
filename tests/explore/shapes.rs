@@ -66,7 +66,7 @@ impl Rng {
 type Tri = [V3; 3];
 
 /// An edge's key, the same from either facet: its ends' keys, the lower first.
-fn edge_key(a: V3, b: V3) -> [[u64; 3]; 2] {
+pub fn edge_key(a: V3, b: V3) -> [[u64; 3]; 2] {
     let (ka, kb) = (exact_key(a), exact_key(b));
     if ka <= kb { [ka, kb] } else { [kb, ka] }
 }

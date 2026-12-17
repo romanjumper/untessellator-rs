@@ -524,6 +524,7 @@ fn a_facet_left_out_of_a_bin_is_told_why_with_how_far_past_the_test() {
                             Missed::Corner(d) => d > limit,
                             Missed::Edge(d) => d > 1.0,
                             Missed::Facing(d) => d > 0.0,
+                            Missed::Bend { by, limit } => by > limit,
                         };
                         assert!(past, "{name}, from {seed}: facet {facet} out of hypothesis {id}'s bin by {why:?}, within its test");
                         corners += usize::from(matches!(why, Missed::Corner(_)));
@@ -582,20 +583,30 @@ fn the_tallies_carry_each_bin_and_its_counters_between_its_snapshots() {
 
 /// Every facet the walk takes into a bin is told why just before (ExploreAdmitted), and the measures it gives pass
 /// the test: its farthest corner within the limit, its edges within what they allow, its facing within what its edges
-/// allow or its centre within the most they allow.
+/// allow or its centre within the most they allow, its bend within what the hypothesis's noise allows.
 #[test]
 fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
     let mut told = 0;
     for (name, m, seeds) in cases() {
         for seed in seeds {
-            let mut last = None;
+            let (mut last, mut noises) = (None, HashMap::new());
             for e in recording(&m, seed) {
                 match e {
+                    Event::ExploreBin { id, noise, facets, .. } => {
+                        assert!(noise >= 0.0 && noise.is_finite(), "{name}, from {seed}: hypothesis {id}'s noise {noise}");
+                        // the seed alone has shown no edge yet
+                        assert!(facets.len() > 1 || noise == 5.0, "{name}, from {seed}: hypothesis {id} begins at {noise}");
+                        noises.insert(id, noise);
+                    }
                     Event::ExploreAdmitted { id, facet, weight, alike, cost, held, .. } => {
                         let h = held;
                         assert!(h.corner <= h.limit, "{name}, from {seed}: facet {facet} into {id}: corner {} past {}", h.corner, h.limit);
                         assert!(h.edge <= 1.0, "{name}, from {seed}: facet {facet} into {id}: edge {}", h.edge);
                         assert!(h.lean.is_none_or(|l| l <= 0.0 || h.centre <= h.most), "{name}, from {seed}: facet {facet} into {id}: {h:?}");
+                        assert!(h.bend <= h.bend_limit, "{name}, from {seed}: facet {facet} into {id}: {h:?}");
+                        // the mean moves towards the edge taken, never past it
+                        let was = noises.insert(id, h.noise).unwrap_or(5.0);
+                        assert!(h.noise <= was.max(h.bend) + 1e-12, "{name}, from {seed}: facet {facet} into {id}: noise {was}, then {h:?}");
                         assert!((0.0..=1.0).contains(&alike), "{name}, from {seed}: facet {facet}'s likeness {alike}");
                         let want = h.corner / h.limit + weight * (1.0 - alike);
                         assert!((cost - want).abs() < 1e-9, "{name}, from {seed}: facet {facet} into {id} costs {cost}, not {want}");

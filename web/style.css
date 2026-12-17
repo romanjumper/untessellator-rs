@@ -138,7 +138,7 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .sp-head #spWhere { flex: 1; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sp-head button { padding: 0 6px; line-height: 18px; }
 .sp-list { overflow: hidden auto; max-height: 40%; min-height: 64px; padding: 4px 0; flex: 0 1 auto; }
-.sp-row { display: grid; grid-template-columns: 16px 1fr 52px 44px 72px 56px 76px 38px 62px 62px 70px; font-variant-numeric: tabular-nums; align-items: center; gap: 4px; padding: 2px 8px; cursor: pointer; }
+.sp-row { display: grid; grid-template-columns: 16px 1fr 52px 44px 72px 56px 76px 38px 62px 62px 46px 70px; font-variant-numeric: tabular-nums; align-items: center; gap: 4px; padding: 2px 8px; cursor: pointer; }
 .sp-row:hover { background: var(--lab-bg); }
 .sp-th { cursor: default; color: var(--muted); font-size: 11px; position: sticky; top: 0; background: var(--float); }
 .sp-th:hover { background: var(--float); }

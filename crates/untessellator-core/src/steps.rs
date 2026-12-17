@@ -51,6 +51,8 @@ pub enum Missed {
     Edge(f64),
     /// It faces off the surface, its centre off it too: how far it leans past what its edges allow (degrees).
     Facing(f64),
+    /// It bends otherwise than the surface across the edge it was tested at: by how much, and the most it may (degrees).
+    Bend { by: f64, limit: f64 },
 }
 
 /// A step of the NG walk's choice among its open hypotheses, in the order it takes them: at a round's end (is there a
@@ -126,6 +128,11 @@ pub struct Held {
     pub centre: f64,
     /// The most any of its edges allows.
     pub most: f64,
+    /// How far it bends otherwise than the surface against the bin's facet beside it, and the most it may (degrees).
+    pub bend: f64,
+    pub bend_limit: f64,
+    /// The hypothesis's noise, this edge counted in (degrees).
+    pub noise: f64,
 }
 
 /// A facet as scouting took it: beside the region's `from`, how alike the two are, and what it cost
@@ -284,6 +291,8 @@ pub enum Event {
         facets: Vec<usize>,
         /// Their area, model units squared.
         area: f64,
+        /// How far its facets stray from how its surface bends, learned from their edges (degrees).
+        noise: f64,
         misses: usize,
         followed: usize,
         born_with: usize,

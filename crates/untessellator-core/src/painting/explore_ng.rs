@@ -8,6 +8,7 @@
 use super::super::certainty::{Certainty, Evidence, certainty, unlike_weight};
 use super::super::fit_ng::{Rejected, Seen, fit_region_why, seen_in};
 use super::super::steps::{By, Change, ClearTest, Deciding, Held, Missed, Scouted, Sought};
+use super::bend_ng::{Autonoise, Bend, bend};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::*;
 use std::cmp::Ordering;
@@ -76,6 +77,8 @@ struct Hypothesis {
     inside: HashSet<usize>,
     /// The area of the facets it holds (model units squared): told to the recorder, nothing decided by it.
     area: f64,
+    /// How far its facets stray from how its surface bends, learned from their edges (bend_ng).
+    noise: Autonoise,
     fitted_at: usize,
     /// Its bin's size when its last turn of following ended (as it was born, at first).
     turn_at: usize,
@@ -367,6 +370,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             ended: h.state == State::Ended,
             facets: h.bin.clone(),
             area: h.area,
+            noise: h.noise.degrees(),
             misses: h.failed.len(),
             followed: h.followed,
             born_with: h.born_with,
@@ -387,14 +391,26 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// Why facet `n` joins hypothesis `i`'s bin, for a full recording: its cost, the least of the candidates', and its
     /// hold test's measures.
-    fn admitted(&self, i: usize, n: &Near) {
+    fn admitted(&self, i: usize, n: &Near, bend: &Bend) {
         self.watch.record_step(|| {
             let h = &self.hyps[i];
             let u = n.facet;
             let (limit, tol) = (self.hold_limit(i), self.tol(h.kind()));
             let a = along(u, self.mesh, &h.surface, limit, self.face_tol);
-            let held =
-                Held { corner: corner_dist(u, self.mesh, &h.surface), limit, tol, edge: a.edge, lean: a.lean_past, centre: a.centre, most: a.most };
+            let mut noise = h.noise;
+            noise.take(bend);
+            let held = Held {
+                corner: corner_dist(u, self.mesh, &h.surface),
+                limit,
+                tol,
+                edge: a.edge,
+                lean: a.lean_past,
+                centre: a.centre,
+                most: a.most,
+                bend: bend.excess,
+                bend_limit: h.noise.limit(bend),
+                noise: noise.degrees(),
+            };
             Event::ExploreAdmitted {
                 id: h.id,
                 facet: u,
@@ -407,14 +423,15 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         });
     }
 
-    /// Facet `u`, `off` the surface, joins hypothesis `i`'s bin (from `f`).
-    fn join(&mut self, i: usize, n: &Near) {
-        self.admitted(i, n);
+    /// Facet `n` joins hypothesis `i`'s bin, across an edge bending by `bend`.
+    fn join(&mut self, i: usize, n: &Near, bend: &Bend) {
+        self.admitted(i, n, bend);
         let u = n.facet;
         let h = &mut self.hyps[i];
         h.inside.insert(u);
         h.bin.push(u);
         h.area += self.mesh.areas[u];
+        h.noise.take(bend);
         h.fresh += 1;
         h.followed += 1;
         let measured = self.measure(i);
@@ -633,8 +650,45 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.record_scout(None);
     }
 
-    /// A hypothesis born of `fitted` on `bin`.
-    fn born(&mut self, fitted: Fitted, bin: Vec<usize>) {
+    /// The noise of the facets `bin` on `s`: over every edge between two of them.
+    fn noise_of(&self, s: &Surface, bin: &[usize], inside: &HashSet<usize>) -> Autonoise {
+        let mut noise = Autonoise::new();
+        for &f in self.watch.watched(bin) {
+            for e in self.mesh.adjacency[f].iter().filter(|e| e.neighbor > f && inside.contains(&e.neighbor)) {
+                noise.take(&bend(f, e.neighbor, self.mesh, s));
+            }
+        }
+        noise
+    }
+
+    /// Of the facets `tris`, the seed first, a surface `s` was fitted on for a birth, those the seed reaches over edges that bend as
+    /// it does, in their order, and their noise; None where that is less than half of them: no surface of the seed's.
+    fn unbent(&self, s: &Surface, tris: &[usize]) -> Option<(Vec<usize>, Autonoise)> {
+        let all: HashSet<usize> = self.watch.watched(tris).copied().collect();
+        let noise = self.noise_of(s, tris, &all);
+        let (mut reached, mut next) = (HashSet::from([self.seed]), vec![self.seed]);
+        while let Some(f) = next.pop().filter(|_| !self.watch.ticks(1)) {
+            for e in &self.mesh.adjacency[f] {
+                let u = e.neighbor;
+                if all.contains(&u) && !reached.contains(&u) && noise.holds(&bend(f, u, self.mesh, s)) {
+                    reached.insert(u);
+                    next.push(u);
+                }
+            }
+        }
+        if 2 * reached.len() < tris.len() {
+            return None;
+        }
+        if reached.len() == tris.len() {
+            return Some((tris.to_vec(), noise));
+        }
+        let bin: Vec<usize> = self.watch.watched(tris).copied().filter(|t| reached.contains(t)).collect();
+        let noise = self.noise_of(s, &bin, &reached);
+        Some((bin, noise))
+    }
+
+    /// A hypothesis born of `fitted` on `bin`, its noise `noise`.
+    fn born(&mut self, fitted: Fitted, bin: Vec<usize>, noise: Autonoise) {
         let Fitted { surface, evidence, dev } = fitted;
         let (id, n) = (self.hyps.len(), bin.len());
         self.hyps.push(Hypothesis {
@@ -643,6 +697,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             evidence,
             inside: self.watch.watched(&bin).copied().collect(),
             area: self.watch.watched(&bin).map(|&u| self.mesh.areas[u]).sum(),
+            noise,
             bin,
             fitted_at: n,
             turn_at: n,
@@ -672,7 +727,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let (surface, bin) = (self.own_plane(), vec![self.seed]);
         let seen = seen_in(&surface, &bin, self.mesh, self.base_limit(Kind::Plane), self.watch);
         let dev = super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal;
-        self.born(Fitted { surface, evidence: Evidence { seen, proven: true }, dev }, bin);
+        self.born(Fitted { surface, evidence: Evidence { seen, proven: true }, dev }, bin, Autonoise::new());
         phase(self.watch, PHASES[0], false);
     }
 
@@ -724,9 +779,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         // one of its kind open and unsure: the new one in its place when likelier
         let old = self.hyps.iter().position(|h| h.open() && h.kind() == kind);
         let likelier = |f: &Fitted| old.and_then(|i| self.hyps.get(i)).is_none_or(|h| f.certainty() > h.certainty());
-        match found.filter(|(f, _)| likelier(f)) {
-            Some((fitted, tris)) => {
-                self.born(fitted, tris);
+        match found.filter(|(f, _)| likelier(f)).and_then(|(f, tris)| self.unbent(&f.surface, &tris).map(|(bin, noise)| (f, bin, noise))) {
+            Some((fitted, bin, noise)) => {
+                self.born(fitted, bin, noise);
                 if let (Some(i), Some(id)) = (old, self.hyps.last().map(|h| h.id)) {
                     self.end(i, Change::Dominated, Some(id));
                     self.trials[k].misfits = 0;
@@ -774,7 +829,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             self.record(i, Change::RefitRefused, None);
             return;
         };
+        let noise = self.noise_of(&f.surface, &self.hyps[i].bin, &self.hyps[i].inside);
         let h = &mut self.hyps[i];
+        h.noise = noise;
         let (n, was_proven) = (h.bin.len(), h.evidence.proven);
         (h.surface, h.evidence, h.dev, h.cap) = (f.surface, f.evidence, f.dev, cap);
         (h.measured_at, h.fitted_at, h.checked_at, h.fresh) = (n, n, n, 0);
@@ -802,6 +859,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             inside: h.inside.clone(),
             bin: h.bin.clone(),
             area: h.area,
+            noise: if fitted.is_some() { self.noise_of(&f.surface, &h.bin, &h.inside) } else { h.noise },
             fitted_at: if fitted.is_some() { n } else { h.fitted_at },
             turn_at: n,
             checked_at: n,
@@ -912,7 +970,12 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 continue;
             }
             let measured = h.measured_at;
-            self.join(i, &next);
+            // measured again: the noise has moved since it was offered
+            let bend = bend(next.from, next.facet, self.mesh, &h.surface);
+            if self.bent(i, next.facet, &bend) {
+                continue;
+            }
+            self.join(i, &next, &bend);
             self.near_of_into(i, next.facet, &mut near);
             if self.hyps[i].measured_at != measured {
                 self.reckon(i, &mut near);
@@ -967,11 +1030,28 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 continue;
             }
             let off = corner_dist(u, self.mesh, &h.surface);
-            if !self.missed(i, u) {
+            if self.missed(i, u) {
+                continue;
+            }
+            // across this edge only: it may join from another
+            let bend = bend(f, u, self.mesh, &self.hyps[i].surface);
+            if !self.bent(i, u, &bend) {
                 let alike = super::super::similarity::score(self.mesh, f, u).clamp(0.0, 1.0);
                 self.offer(i, Near { facet: u, from: f, alike, off }, near);
             }
         }
+    }
+
+    /// Whether facet `u` bends otherwise than hypothesis `i`'s surface against a facet of its bin (`bend`) by more than its noise
+    /// allows now: told why.
+    fn bent(&self, i: usize, u: usize, bend: &Bend) -> bool {
+        let h = &self.hyps[i];
+        if h.noise.holds(bend) {
+            return false;
+        }
+        let why = Missed::Bend { by: bend.excess, limit: h.noise.limit(bend) };
+        self.watch.record_step(|| Event::ExploreMissed { facet: u, id: h.id, why, limit: self.hold_limit_tols(i) });
+        true
     }
 
     /// Whether hypothesis `i`'s surface does not hold facet `u`, beside its bin, within its hold limit: told why, and
