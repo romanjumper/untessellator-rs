@@ -126,20 +126,23 @@ renderer.domElement.addEventListener('pointerup', endOrbit);
 renderer.domElement.addEventListener('pointercancel', endOrbit);
 // Zoom about the point of the part under the cursor (over empty space, the point under it at the part's
 // middle depth): camera and target move toward the point together, a wheel notch to their distance / ZOOM_STEP or back out to
-// x ZOOM_STEP, so the point stays under the cursor. OrbitControls' own zoom, about its target, is off. It never goes through
-// a body: in, it stops ZOOM_CLOSEST x the part's size short of the point, the near plane drawn in with it (ZOOM_NEAR
-// of the distance) so the surface is not cut open; out, it backs off no further than the first body behind the camera.
+// x ZOOM_STEP, so the point stays under the cursor. OrbitControls' own zoom, about its target, is off. In, it never
+// goes through a body: it stops ZOOM_CLOSEST x the part's size short of the point, the near plane drawn in with it (ZOOM_NEAR
+// of the distance) so the surface is not cut open. Out, nothing stops it: it backs through a wall behind the camera, still
+// about the point it began from (zoomedOut), not the wall now in front, whose small distance would make the steps tiny.
 controls.enableZoom = false;
 // a notch: the distance to the point under the cursor divided (in) or multiplied (out) by ZOOM_STEP
 const ZOOM_STEP = 1.3, ZOOM_NOTCH = 100, ZOOM_CLOSEST = 1e-6, ZOOM_NEAR = 0.05;
-const behind = new THREE.Raycaster();
+// the last notch out: the cursor, its point, and where it left the camera (moved since: the point is picked anew)
+let zoomedOut = null;
 renderer.domElement.addEventListener('wheel', (e) => {
   e.preventDefault();
   // a notch: 100 pixels, or 3 lines; a trackpad's smaller steps zoom as much less
   const delta = e.deltaY * (e.deltaMode === 1 ? ZOOM_NOTCH / 3 : e.deltaMode === 2 ? ZOOM_NOTCH * 10 : 1);
   if (!delta) return;
   const f = Math.min(ZOOM_STEP, Math.max(1 / ZOOM_STEP, Math.pow(ZOOM_STEP, delta / ZOOM_NOTCH)));
-  let at = pickPoint(e);
+  const on = f > 1 && zoomedOut?.x === e.clientX && zoomedOut.y === e.clientY && zoomedOut.camera.distanceTo(camera.position) <= 1e-6 * camera.position.distanceTo(zoomedOut.at);
+  let at = on ? zoomedOut.at : pickPoint(e);
   if (!at) {
     // over empty space: the point under the cursor at the part's middle depth (the plane facing the camera through
     // its box's centre, halfway between its nearest and farthest points along the view), so it stays under the
@@ -152,13 +155,6 @@ renderer.domElement.addEventListener('wheel', (e) => {
   const dist = camera.position.distanceTo(at);
   let to = dist * f;
   if (f < 1) to = Math.max(to, partSize * ZOOM_CLOSEST);
-  else {
-    // the first body behind the camera, on the line from the point through it
-    behind.set(camera.position, camera.position.clone().sub(at).normalize());
-    behind.near = 0; behind.far = to - dist;
-    const hit = behind.intersectObject(root, true).find((h) => h.object.isMesh);
-    if (hit) to = dist + hit.distance * 0.9;
-  }
   if (!(dist > 0) || Math.abs(to - dist) <= 1e-12 * partSize) return;
   const g = to / dist;
   for (const p of [camera.position, controls.target]) p.sub(at).multiplyScalar(g).add(at);
@@ -166,6 +162,7 @@ renderer.domElement.addEventListener('wheel', (e) => {
   camera.updateProjectionMatrix();
   camera.lookAt(controls.target);
   controls.update();
+  zoomedOut = f > 1 ? { x: e.clientX, y: e.clientY, at, camera: camera.position.clone() } : null;
 }, { passive: false });
 function clearRoot() {
   root.traverse((o) => { if (o.userData.wide) wideLines.delete(o.userData.wide); o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
