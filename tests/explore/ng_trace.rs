@@ -516,8 +516,8 @@ fn a_facet_left_out_of_a_bin_is_told_why_with_how_far_past_the_test() {
                         assert!(!bin.contains(&facet), "{name}, from {seed}: facet {facet} missed, in {id}'s bin");
                         let beside = m.adjacency[facet].iter().any(|e| bin.contains(&e.neighbor));
                         assert!(beside, "{name}, from {seed}: facet {facet} missed, not beside {id}'s bin");
-                        // the hypothesis's hold limit: never under SHORT_REACH (2.5) tolerances
-                        assert!(limit >= 2.5 && limit.is_finite(), "{name}, from {seed}: facet {facet} held to {limit} tolerances");
+                        // the hypothesis's hold limit: never under HOLD_TIMES (1.1) tolerances, to rounding
+                        assert!(limit >= 1.1 - 1e-9 && limit.is_finite(), "{name}, from {seed}: facet {facet} held to {limit} tolerances");
                         // each test's number past its limit: a corner past the limit, an edge past what it allows, a
                         // facing past its edges' lean
                         let past = match why {
@@ -613,25 +613,24 @@ fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
 }
 
 /// A hypothesis grows likelier as its bin grows by following, with no fit between: its surface the same from one
-/// snapshot to the next, its places more, its hold limit the tighter for it.
+/// snapshot to the next, its places more. (Fitted again on the same bin it may come out likelier too, its bin then no larger.)
 #[test]
 fn a_hypothesis_grows_likelier_as_it_is_followed_without_a_fit() {
-    let (mut rose, mut tightened) = (0, 0);
+    let mut rose = 0;
     for (name, m, seeds) in cases() {
         for seed in seeds {
-            let mut last: HashMap<usize, (untessellator::surface::Surface, usize, Certainty, f64)> = HashMap::new();
+            let mut last: HashMap<usize, (untessellator::surface::Surface, usize, Certainty)> = HashMap::new();
             for e in recording(&m, seed) {
-                let Event::ExploreBin { id, surface, certainty, limit, facets, .. } = e else { continue };
-                let Some((s, n, u, l)) = last.insert(id, (surface, facets.len(), certainty, limit)) else { continue };
+                let Event::ExploreBin { id, surface, certainty, facets, .. } = e else { continue };
+                let Some((s, n, u)) = last.insert(id, (surface, facets.len(), certainty)) else { continue };
                 if s == surface && certainty > u {
-                    assert!(facets.len() > n, "{name}, from {seed}: hypothesis {id} likelier, its bin no larger");
-                    rose += 1;
-                    tightened += usize::from(limit < l);
+                    assert!(facets.len() >= n, "{name}, from {seed}: hypothesis {id} likelier, its bin smaller");
+                    rose += usize::from(facets.len() > n);
                 }
             }
         }
     }
-    assert!(rose > 0 && tightened > 0, "none likelier without a fit ({rose}), or no limit tightened with it ({tightened})");
+    assert!(rose > 0, "none likelier without a fit");
 }
 
 /// A hypothesis's own hold limit never widens (a fork of it goes on with a wider one): its deviation is measured on the facets its limit let in, so a limit

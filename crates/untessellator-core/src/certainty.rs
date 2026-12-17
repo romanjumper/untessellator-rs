@@ -132,25 +132,6 @@ impl Bar {
 
 // ── What the walk makes of it ───────────────────────────────────────────────────────────────────────────────────────
 
-/// Whether what is seen of a surface of `kind` fixes its shape.
-fn fixed(kind: Kind, seen: &Seen) -> bool {
-    match kind {
-        // one facet fixes its plane: what is open on few is whether they are a plane's
-        Kind::Plane => matches!(seen, Seen::Plane { .. }),
-        Kind::Cylinder => CYLINDER.likely.met(seen),
-        Kind::Cone => CONE.likely.met(seen),
-        Kind::Sphere => SPHERE.likely.met(seen),
-        Kind::Torus => TORUS.likely.met(seen),
-    }
-}
-
-/// How many times its fit's deviation a surface of `kind` may hold a facet off it, by what is seen of it alone. One its
-/// facets fix holds little more than they show; one they leave open was fitted too close to few facets, the true one
-/// lying farther off them.
-pub fn hold_times(kind: Kind, seen: &Seen) -> f64 {
-    if fixed(kind, seen) { 1.5 } else { 30.0 }
-}
-
 /// How much a facet's unlikeness to its neighbour puts it off in following (Walk::cost), by how likely the surface is: one
 /// its facets barely fix is no reason alone to step onto another faceting, one they fix is.
 pub fn unlike_weight(level: Certainty) -> f64 {
@@ -163,7 +144,7 @@ pub fn unlike_weight(level: Certainty) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Certainty::*, Evidence, Kind, Places, Seen, certainty, hold_times};
+    use super::{Certainty::*, Evidence, Kind, Places, Seen, certainty};
 
     const KINDS: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus];
 
@@ -202,13 +183,12 @@ mod tests {
     }
 
     /// A cone whose radius hardly changes over its facets, against how far they lie off it, is possible at most, however
-    /// well they fix it round its axis, and holds them as near all the same.
+    /// well they fix it round its axis.
     #[test]
     fn a_cone_without_its_taper_is_only_possible() {
         let seen = |taper| Seen::Cone { round: Places { count: 40, n_eff: 40.0, arc: 360.0 }, taper };
         let at = |taper| certainty(Kind::Cone, &Evidence { seen: seen(taper), proven: true });
         assert_eq!([at(0.0), at(2.9), at(f64::NAN), at(3.0), at(1e3)], [Possible, Possible, Possible, HighlyLikely, HighlyLikely]);
-        assert_eq!(hold_times(Kind::Cone, &seen(0.0)), 1.5);
     }
 
     /// A plane by its facets, one with a right-angled corner worth two; off its corners never highly likely.
@@ -230,19 +210,5 @@ mod tests {
         for kind in [Kind::Cylinder, Kind::Sphere, Kind::Torus] {
             assert_eq!((at(kind, false), at(kind, true)), (VeryUnlikely, Possible), "{kind:?}");
         }
-    }
-
-    /// How far off a surface may hold a facet goes by what is seen of it: near where that fixes it, far where not.
-    #[test]
-    fn a_surface_its_facets_fix_holds_them_near() {
-        let on = |n_eff: f64, arc| Places { count: n_eff as usize, n_eff, arc };
-        for kind in [Kind::Cylinder, Kind::Cone, Kind::Sphere] {
-            let at = |n_eff, arc| hold_times(kind, &Seen::Curve(on(n_eff, arc)));
-            assert_eq!([at(5.0, 1.0), at(4.9, 90.0), at(40.0, 0.9)], [1.5, 30.0, 30.0], "{kind:?}");
-        }
-        let torus = |axis, tube| hold_times(Kind::Torus, &Seen::Torus { axis, tube });
-        assert_eq!([torus(on(5.0, 1.0), on(5.0, 1.0)), torus(on(4.9, 90.0), on(40.0, 90.0))], [1.5, 30.0]);
-        let plane = |facets| hold_times(Kind::Plane, &Seen::Plane { facets, right: false, off: true });
-        assert_eq!([plane(2), plane(1)], [1.5, 1.5]);
     }
 }

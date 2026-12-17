@@ -5,7 +5,7 @@
 //! picks it). Every decision is recorded (Event::ExploreCheckpoint, Event::ExploreHypothesis),
 //! so its order can be checked.
 
-use super::super::certainty::{Certainty, Evidence, certainty, hold_times, unlike_weight};
+use super::super::certainty::{Certainty, Evidence, certainty, unlike_weight};
 use super::super::fit_ng::{Rejected, Seen, fit_region_why, seen_in};
 use super::super::steps::{By, Change, ClearTest, Deciding, Held, Missed, Scouted, Sought};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
@@ -30,6 +30,9 @@ const FIT_ON_FACETS: usize = SCOUT_MOST;
 /// A hypothesis is fitted again each time its bin has grown this many times: a surface its few facets barely fix would
 /// take in the faces beside its own before its next fit.
 const REFIT_GROWTH: f64 = 2.0;
+/// How many times its fit's deviation a hypothesis holds a facet off it: hardly more than its own lie, so that it takes the
+/// few that nearly fit and is fitted again before it goes farther.
+const HOLD_TIMES: f64 = 1.1;
 /// The kinds in the order the walk tries and grows them, the cheapest to fit first (a torus's fit costs some forty times a
 /// plane's). Each has its turn whatever the others hold: the order decides no winner.
 const CHEAPEST: [Kind; KINDS.len()] = [Kind::Plane, Kind::Sphere, Kind::Cylinder, Kind::Cone, Kind::Torus];
@@ -145,8 +148,8 @@ impl Hypothesis {
 /// each of PASSES, until one of it is likely or it was a misfit BIRTH_TRIES times (on fewer than show enough of it, it only
 /// waits). The hypothesis born, on the most facets from the seed on that its surface holds, then grows a region of its
 /// own, its bin: by following alone, whatever scouting and the other hypotheses took. A facet joins within its hold
-/// limit (its fit's deviation x hold_times, by what its bin shows of it as it grows); each time its bin doubles
-/// (REFIT_GROWTH) it is fitted again. With nothing left beside it within the limit it is finished, and a fork of it goes
+/// limit (its fit's deviation x HOLD_TIMES, twice as much for each fork); each time its bin doubles
+/// (REFIT_GROWTH), or nothing is left beside it within the limit, it is fitted again. With nothing joined since, it is finished, and a fork of it goes
 /// on with a wider one (FORK_WIDER). Both stay open, to be compared. A bin is one piece, the seed in it.
 ///
 /// No limit is wider than the round's: ROUND_WIDER x the tolerance, then as many times wider in each round, up to
@@ -257,18 +260,17 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         along_miss(u, self.mesh, s, reach, self.face_tol)
     }
 
-    /// Hypothesis `i`'s hold limit (RFC 0003, model units): its fit's deviation (at least the kind's tolerance) x
-    /// hold_times (by what its bin shows of it now), at least SHORT_REACH x the tolerance and at most the round's; never wider than it has
-    /// been (Hypothesis::cap).
+    /// Hypothesis `i`'s hold limit (RFC 0003, model units): HOLD_TIMES its fit's deviation, twice as much for each fork,
+    /// at most the round's; never wider than it has been (Hypothesis::cap).
     fn hold_limit(&self, i: usize) -> f64 {
         let h = &self.hyps[i];
-        self.hold_limit_of(h.kind(), &h.evidence.seen, h.dev, h.wider).min(h.cap)
+        self.hold_limit_of(h.kind(), h.dev, h.wider).min(h.cap)
     }
 
-    /// The hold limit of a fit of `kind` its facets show so much of (`seen`) and with deviation `dev` (hold_limit).
-    fn hold_limit_of(&self, kind: Kind, seen: &Seen, dev: f64, wider: f64) -> f64 {
-        let (least, most) = (SHORT_REACH * self.tol(kind), self.most_limit(kind));
-        limit_between(wider * limit_between(hold_times(kind, seen) * dev.max(self.tol(kind)), least, most), least, most)
+    /// The hold limit of a fit of `kind` with deviation `dev`, `wider` for its forks (hold_limit). Nearer than the kind's
+    /// tolerance a deviation is the mesh's rounding, no measure of what it may hold: that tolerance then.
+    fn hold_limit_of(&self, kind: Kind, dev: f64, wider: f64) -> f64 {
+        (HOLD_TIMES * wider * dev.max(self.tol(kind))).min(self.most_limit(kind))
     }
 
     /// The widest any hold limit may be in any round (LIMIT_DIAG, model units).
@@ -569,9 +571,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             let checked = self.watch.step_clock();
             // a plane's deviation at least the diagonal's tolerance (PREFLIGHT_DEV x the diagonal): an exact plane's
             // facets lie on it to their rounding, a zero deviation no measure of what it may hold (its limit, x
-            // hold_times, from that bar, not from nothing)
+            // HOLD_TIMES, from that bar, not from nothing)
             let dev = if kind == Kind::Plane { off.max(super::super::measurements::PREFLIGHT_DEV * self.mesh.diagonal) } else { off };
-            let reach = again.map_or(self.base_limit(kind), |(limit, wider)| self.hold_limit_of(kind, &seen, dev, wider).min(limit));
+            let reach = again.map_or(self.base_limit(kind), |(limit, wider)| self.hold_limit_of(kind, dev, wider).min(limit));
             let holds = self.watch.watched(tris).all(|&u| self.miss(u, &surface, reach).is_none());
             let fitted = if holds {
                 Ok(Fitted { surface, evidence: Evidence { seen, proven: self.proven(&surface, tris) }, dev })
@@ -863,6 +865,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 return;
             }
             let Some(next) = near.order.pop().and_then(|n| near.all.get(n.0.2).copied()) else {
+                // grown since its last turn: fitted again first, its surface on the whole bin may hold more
+                if h.bin.len() > h.turn_at {
+                    self.hyps[i].turn_at = h.bin.len();
+                    return;
+                }
                 // what its whole bin shows of it, as it is compared
                 if h.measured_at != h.bin.len() {
                     self.measure_now(i);
@@ -1177,25 +1184,12 @@ fn best_candidate(cands: &[Candidate], watch: &Watch) -> Option<usize> {
     lead.map(|(k, _)| k)
 }
 
-/// A hold limit kept between `least` and `most`; `least` where the two cross (a tolerance large against the diagonal).
-fn limit_between(limit: f64, least: f64, most: f64) -> f64 {
-    limit.min(most).max(least)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, Certainty, Certainty::*, Kind, Watch, limit_between};
+    use super::{Candidate, Certainty, Certainty::*, Kind, Watch};
 
     fn best_candidate(cands: &[Candidate]) -> Option<usize> {
         super::best_candidate(cands, &Watch::none())
-    }
-
-    /// The hold limit between its least and its most, the least where the two cross.
-    #[test]
-    fn the_limit_stays_between_its_least_and_its_most() {
-        for (limit, least, most, want) in [(1.0, 2.0, 30.0, 2.0), (9.0, 2.0, 30.0, 9.0), (100.0, 2.0, 30.0, 30.0), (100.0, 50.0, 30.0, 50.0)] {
-            assert_eq!(limit_between(limit, least, most), want, "{limit} between {least} and {most}");
-        }
     }
 
     /// A candidate `off` (tolerances) its farthest corner on `facets` facets.

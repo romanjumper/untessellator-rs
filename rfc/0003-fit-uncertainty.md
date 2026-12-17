@@ -206,7 +206,7 @@ So a cone is possible at most unless its **taper** is at least 3: how much its r
 their farthest corner lies off it (the mesh's tolerance at least).
 
 The walk's first hypothesis is the seed's own plane, on the seed alone, before any other facet is scouted. A curve's facets are
-flat by twos, so a plane is only possible on fewer than 6 facets; it holds others as near as a likely one all the same.
+flat by twos, so a plane is only possible on fewer than 6 facets.
 
 Two uses of U itself were left. Of two births of a kind the likelier stays, on a tie the first. In following's order (4.3)
 U gave way to a weight by the level (`unlike_weight`). Measured with the NG pipeline on those parts:
@@ -229,15 +229,28 @@ A facet tested against a hypothesis (as it joins, in following, and as the bin i
 to the hypothesis's **hold limit**:
 
 ```
-limit = max(SHORT_REACH × tol, hold_times(level) × max(dev, tol))
-hold_times = 1.5 for a likely or highly likely one, 30 for one possible or very unlikely (3.5)
+limit = min(round's cap, HOLD_TIMES × 2^forks × max(dev, tol))        HOLD_TIMES = 1.1
 ```
+
+The same for every level: a hypothesis takes the few facets that nearly fit and is fitted again before it goes farther, and
+only a fork goes on with a wider limit. With nothing left within the limit it is fitted again if any joined since its last
+fit, and is finished only when that brings none.
 
 `dev` is the hypothesis's deviation: the farthest corner of the facets its fit was made on from its surface. It is
 at least the kind's tolerance, since an exact tessellation's corners lie on the surface to its rounding. A plane's
 is at least the diagonal's tolerance (`PREFLIGHT_DEV` × the diagonal, the flat face's bar elsewhere): an exact
 plane's facets lie on it to their rounding, and a zero deviation is no measure of what it may hold (the trace's
 `far` keeps the measured one).
+
+*Before 2026-12-17 the times went by the level (1.5 for a likely one, 30 for one only possible, never under `SHORT_REACH` × tol), and a
+hypothesis was finished without a last fit.* The NG pipeline on the 324 public parts, with both as they were, with the fit before finishing
+and 1.1 in the place of 1.5 and 30, and as it is:
+
+| | turns | perimeter / diagonal | misplaced borders | area on its surface | on its true kind (123 parts) | CPU |
+|---|---|---|---|---|---|---|
+| before | 5806 | 4547.5 | 8261 | 99.713% | 98.744% | |
+| 1.1, never under 2.5 × tol | 5746 | 4538.9 | 8312 | 99.793% | 98.706% | +10% |
+| **as it is** | 5318 | 4556.6 | 4582 | 99.685% | 98.904% | +20% |
 
 *Before 2026-12-16 the times followed U: 1.5 × e^(4.667 (U − 0.1)), from 1.5 at U = 0.1 to 9.7 at 0.5 and 100 at 1.* By level,
 measured with the NG pipeline on 39 parts (likely, possible):
@@ -257,8 +270,7 @@ widened 64 times in one refit). A hypothesis's limit is therefore at most the on
 (`Hypothesis::cap`), and a refit is taken only if the new surface holds the bin within that limit too. A fork
 ([RFC 0001](0001-explorer-ng.md) 4.13) is the one exception: twice its finished parent's, up to the round's.
 
-**Between a least and a most.** Never under today's `SHORT_REACH` × tol, never past `LIMIT_DIAG` (30) × the diagonal's
-tolerance, 3e-4 × the diagonal; the least where the two cross (a tolerance large against the diagonal). Without a most,
+**A most.** Never past `LIMIT_DIAG` (30) × the diagonal's tolerance, 3e-4 × the diagonal. Without a most,
 an unsure hypothesis (× 100 at U = 1) took in the faces beside its own. Measured: no limit, 300 and 100 give 25 misreads on
 the whole set and 637 of 1152 tori on generated fillets; 30, 10, 5 and 2.5 give 25 and 672. 30 is the loosest that
 gains, leaving rough faceting its room. A refit is taken only with every facet within the limit, so no fit deviates

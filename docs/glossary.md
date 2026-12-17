@@ -27,7 +27,7 @@ The surface holds the facet, never the other way round.
 |---|---|---|
 | hold test | whether a surface holds a facet within a limit: its corners, its edges' midpoints, how it faces | `miss` (why not), `holds` (at the base limit) |
 | base limit | `SHORT_REACH` x the kind's tolerance, the same for every hypothesis of a kind | `base_limit` |
-| hold limit | a hypothesis's own limit, from its fit's deviation, 30 × it while the hypothesis is only possible, 1.5 × once likely; never under the base limit, never past the round's cap, nor `LIMIT_DIAG` (30) × the diagonal's tolerance (3e-4 × the diagonal); it never widens but at a fork | `hold_limit` |
+| hold limit | a hypothesis's own limit, 1.1 × its fit's deviation (at least the kind's tolerance), twice as much for each fork; never past the round's cap, nor `LIMIT_DIAG` (30) × the diagonal's tolerance (3e-4 × the diagonal); it never widens but at a fork | `hold_limit` |
 
 ## Hypotheses
 
