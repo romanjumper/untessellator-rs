@@ -222,8 +222,8 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         }
         // sub: the kind + 256 proven + 512 starved + 1024 ended + 2048 x how likely it is (Certainty, 0 the least), a: the hypothesis, b, c: its bin
         // (lists), d: its numbers' offset in the lists (eight f64 as Surfaced's, then misses, followed, born_with,
-        // fitted_at, the arc its places span (degrees), n_eff, the places, the deviation, the hold limit and the facets gained since
-        // its last refit as f64)
+        // fitted_at, the arc its places span (degrees), n_eff, the places, the deviation, the hold limit and the new facets
+        // (ExploreBin::fresh) as f64)
         Event::ExploreBin {
             id,
             surface,
@@ -275,8 +275,8 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             };
             Rec(27, sub, n32(*id), n32(*facet), 0, 0, x as f32, *limit as f32)
         }
-        // sub: 1 joined its bin, a: the hypothesis, b: the facet, c: the facets gained since its last
-        // refit, d: its misses, x: its following
+        // sub: 1 joined its bin, a: the hypothesis, b: the facet, c: its new facets
+        // (ExploreBin::fresh), d: its misses, x: its following
         Event::ExploreTally { id, facet, joined, fresh, misses, followed } => {
             Rec(28, u16::from(*joined), n32(*id), n32(*facet), n32(*fresh), n32(*misses), *followed as f32, 0.0)
         }

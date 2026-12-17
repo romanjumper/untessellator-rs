@@ -519,7 +519,7 @@ export async function start(ctx) {
       case C.explore_checkpoint: return `Checkpoint at ${e.a} facets scouted: ${e.b} hypotheses open, ${e.c} of those facets in no bin.`;
       case C.explore_hypothesis: return `Hypothesis ${e.a}, a ${K[e.sub & 0xff]}: ${CHANGES[e.sub >> 8] ?? e.sub >> 8}${e.d !== NONE ? ` ${e.sub >> 8 === 13 ? 'from' : 'by'} hypothesis ${e.d}` : ''} (its bin ${e.b} facets, ${e.c} scouted).`;
       case C.explore_admitted: return admittedWords(e);
-      case C.explore_tally: return `Hypothesis ${e.a}: ${e.sub & 1 ? `facet ${e.b} into its bin, ` : ''}${e.c} facets gained since its last refit, ${e.d} misses, joined by following ${e.x}.`;
+      case C.explore_tally: return `Hypothesis ${e.a}: ${e.sub & 1 ? `facet ${e.b} into its bin, ` : ''}${e.c} new facets, ${e.d} misses, joined by following ${e.x}.`;
       case C.explore_missed: return `Facet ${e.b} not in hypothesis ${e.a}'s bin: ${missWords(e.sub, e.x)}; its hold limit ${e.y.toFixed(2)} × tolerance.`;
       case C.explore_bin: return `Hypothesis ${e.a} now: a ${K[e.sub & 0xff]} on ${e.c} facets${e.sub & 256 ? ', proven' : ''}${e.sub & 512 ? ', finished' : ''}${e.sub & 1024 ? ', ended' : ''}.`;
       case C.explore_scouted: { const q = scoutedOf(e); return `Scouting now: ${q.size} facets, ${q.waiting} neighbours waiting; ${scoutingWords(q)}.`; }
@@ -1273,7 +1273,7 @@ export async function start(ctx) {
       }).join('<br>');
       return `<b>${swatchOf(colorOf(h.id))}Hypothesis ${h.id}</b>, a ${h.kind}: ${stateOf(h)}, ${provenOf(h) ? 'proven' : 'not proven'}<br>
         bin ${sn.facets.length} facets${region ? ` (${((100 * sn.facets.length) / region).toFixed(1)}% of the region's ${region})` : ''}<br>
-        born at decision ${h.born.toLocaleString()} on ${sn.bornWith} facets; last fitted at ${sn.fittedAt}; ${sn.fresh} facets gained since (fitted again each time its bin doubles)<br>
+        born at decision ${h.born.toLocaleString()} on ${sn.bornWith} facets; last fitted at ${sn.fittedAt}; ${sn.facets.length - sn.fittedAt} facets gained since (fitted again each time its bin doubles)<br>
         <b>${LEVELS[sn.level]}</b>${['', ': its facets leave its shape open', '', ''][sn.level]}; ${seenOf(h)} (measured as its bin grows); its fit's deviation ${mm(sn.fitDev)}, a facet joining it held to ${mm(sn.limit)}<br>
         misses ${sn.misses} (facets beside its bin its surface does not hold), joined by following ${sn.followed}<br>
         ${h.admitted ? `the last facet into its bin: <a href="#" data-i="${rec.ev.findIndex((x) => x.seq === h.admitted.seq)}">facet ${h.admitted.facet}</a> (click: why it joined)` : 'no facet joined its bin by the walk yet'}<br>
@@ -1305,11 +1305,16 @@ export async function start(ctx) {
         <div class="sp-kinds" title="Tried at: the facets scouted when a birth of the kind was last tried; misfits: how many times no surface of the kind held them, ruled out at the last (or when a better surface took its facets). Fits: the last of each pass, on how many facets and how far the farthest corner lay; the others of the pass on hovering"><span>kind</span><span>state</span><span>tried at</span><span>misfits</span><span>fits for a birth, by pass</span>${rows}</div>`;
     }
     // the scouting's row, above the hypotheses': picked as they are
+    // hypothesis `h`'s bin: its facets, (old+new) once new ones joined since it was last refitted, finished or forked
+    function binOf(h) {
+      const n = h.snap?.facets.length ?? h.changes[h.changes.length - 1]?.bin ?? 0, fresh = h.snap?.fresh ?? 0;
+      return fresh ? `(${n - fresh}+${fresh})` : `${n}`;
+    }
     function scoutRow() {
       const s = st.scout?.now;
       if (!s) return '';
       const on = scoutingOn(s);
-      return `<div class="sp-row${picked === SCOUT ? ' on' : ''}" data-id="${SCOUT}" title="The region scouted (no surface to follow): click to see it alone">${swatchOf(COL.explore)}<span>scouting</span><span class="sp-state">${on ? 'live' : 'done'}</span><span></span><span>${s.size}</span><span>–</span><span>–</span><span>–</span><span>–</span><span>–</span><span></span></div>`;
+      return `<div class="sp-row${picked === SCOUT ? ' on' : ''}" data-id="${SCOUT}" title="The region scouted (no surface to follow): click to see it alone">${swatchOf(COL.explore)}<span>scouting</span><span class="sp-state">${on ? 'live' : 'done'}</span><span></span><span>${s.size}</span><span>–</span><span>–</span><span>–</span><span>–</span><span></span></div>`;
     }
     function scoutStats(c) {
       const grown = c.region.map((g, i) => `<a href="#" data-i="${firstAt(g.seq)}" title="${i ? `joined ${i + 1}.` : 'the seed'}">${g.facet}</a>`).join(' ');
@@ -1338,11 +1343,11 @@ export async function start(ctx) {
       const region = st.explore?.facets.size ?? 0;
       $('spWhere').textContent = st.explore ? ` · ${open.length} open of ${all.length} · region ${region}, ${Math.max(0, region - inBins.size)} in no bin` : ' · no walk now';
       scoutShown();
-      const header = '<div class="sp-row sp-th" title="State: live, finished (nothing left beside it within its limit; a fork goes on from it with a limit twice as wide, up to the cap of the round) or ended; proven: its shape shows in its facets (profile and arcs), apart from its state; likely: how likely it is what its facets are of, by the rule of its kind on its places, their arc and its proof (only a likely one wins, or with none a possible one); places: the effective places its points take along its curvature (a torus: round its axis or its tube, the fewer; a plane: its facets), measured as its bin grows (its hold limit is the deviation of its fit x 1.5 when likely or highly likely, x 30 when possible or very unlikely, at least 2.5 x the tolerance, at most the cap of the round, never wider than it was); new: facets its bin gained since its last refit; deviation: the deviation of its fit as the walk holds it (for a plane at least the tolerance of the diagonal); limit: its hold limit now, how far off it a facet joining it may lie (both model units, as the walk holds them)"><span></span><span>hypothesis</span><span>state</span><span>proven</span><span>bin</span><span>likely</span><span>places</span><span>new</span><span>deviation</span><span>limit</span><span>last change</span></div>';
+      const header = '<div class="sp-row sp-th" title="State: live, finished (nothing left beside it within its limit; a fork goes on from it with a limit twice as wide, up to the cap of the round) or ended; proven: its shape shows in its facets (profile and arcs), apart from its state; bin: the facets it holds, (old + new) when new ones joined since it was last born, refitted, finished or forked; likely: how likely it is what its facets are of, by the rule of its kind on its places, their arc and its proof (only a likely one wins, or with none a possible one); places: the effective places its points take along its curvature (a torus: round its axis or its tube, the fewer; a plane: its facets), measured as its bin grows (its hold limit is the deviation of its fit x 1.5 when likely or highly likely, x 30 when possible or very unlikely, at least 2.5 x the tolerance, at most the cap of the round, never wider than it was); deviation: the deviation of its fit as the walk holds it (for a plane at least the tolerance of the diagonal); limit: its hold limit now, how far off it a facet joining it may lie (both model units, as the walk holds them)"><span></span><span>hypothesis</span><span>state</span><span>proven</span><span>bin</span><span>likely</span><span>places</span><span>deviation</span><span>limit</span><span>last change</span></div>';
       const scouting = scoutRow();
       $('spList').innerHTML = scouting || list.length ? header + scouting + list.map((h) => {
         const last = h.changes[h.changes.length - 1], sn = h.snap;
-        return `<div class="sp-row${h.id === picked ? ' on' : ''}${stateOf(h) === 'ended' ? ' ended' : ''}" data-id="${h.id}">${swatchOf(colorOf(h.id))}<span>#${h.id} ${h.kind}${h.changes[0]?.change === 13 ? ` (fork of #${h.changes[0].other})` : ''}</span><span class="sp-state">${stateOf(h)}</span><span>${provenOf(h) ? '✓' : ''}</span><span>${h.snap?.facets.length ?? last?.bin ?? 0}</span><span>${h.snap ? LEVELS[h.snap.level] : '–'}</span><span>${h.snap ? h.snap.nEff.toFixed(1) : '–'}</span><span>${h.snap ? h.snap.fresh : '–'}</span><span>${sn ? mm(sn.fitDev) : '–'}</span><span>${sn ? mm(sn.limit) : '–'}</span><span class="small">${last ? CHANGES[last.change] ?? '' : ''}</span></div>`;
+        return `<div class="sp-row${h.id === picked ? ' on' : ''}${stateOf(h) === 'ended' ? ' ended' : ''}" data-id="${h.id}">${swatchOf(colorOf(h.id))}<span>#${h.id} ${h.kind}${h.changes[0]?.change === 13 ? ` (fork of #${h.changes[0].other})` : ''}</span><span class="sp-state">${stateOf(h)}</span><span>${provenOf(h) ? '✓' : ''}</span><span>${binOf(h)}</span><span>${h.snap ? LEVELS[h.snap.level] : '–'}</span><span>${h.snap ? h.snap.nEff.toFixed(1) : '–'}</span><span>${sn ? mm(sn.fitDev) : '–'}</span><span>${sn ? mm(sn.limit) : '–'}</span><span class="small">${last ? CHANGES[last.change] ?? '' : ''}</span></div>`;
       }).join('') : '<div class="small">No hypotheses now.</div>';
       for (const row of $('spList').querySelectorAll('.sp-row[data-id]')) row.onclick = () => { const id = row.dataset.id === SCOUT ? SCOUT : +row.dataset.id; picked = id === picked ? null : id; refresh(true); };
       const h = picked === null ? null : st.hyps.get(picked);

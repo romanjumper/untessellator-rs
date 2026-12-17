@@ -88,7 +88,8 @@ struct Hypothesis {
     followed: usize,
     /// The facets beside its bin its surface does not hold.
     failed: HashSet<usize>,
-    /// Facets its bin gained since its last refit.
+    /// Facets its bin gained since it was last refitted (or such a fit refused), finished or forked: told to the recorder,
+    /// nothing decided by it (whether its surface saw all of its bin: fitted_at).
     fresh: usize,
     state: State,
 }
@@ -736,6 +737,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             return;
         }
         let Some(f) = fitted else {
+            self.hyps[i].fresh = 0;
             self.record(i, Change::RefitRefused, None);
             return;
         };
@@ -756,7 +758,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let wider = FORK_WIDER * self.hyps[i].wider;
         let cap = (FORK_WIDER * self.hold_limit(i)).min(self.most_limit(self.hyps[i].kind()));
         // nothing joined since its fit: the same again
-        let fitted = if self.hyps[i].fresh > 0 { self.refitted(i, cap, wider) } else { None };
+        let fitted = if self.hyps[i].fitted_at < self.hyps[i].bin.len() { self.refitted(i, cap, wider) } else { None };
         let (id, h) = (self.hyps.len(), &self.hyps[i]);
         let (n, was_proven) = (h.bin.len(), h.evidence.proven);
         let f = fitted.unwrap_or(Fitted { surface: h.surface, evidence: h.evidence, dev: h.dev });
@@ -776,7 +778,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             wider,
             followed: h.followed,
             failed: HashSet::new(),
-            fresh: if fitted.is_some() { 0 } else { h.fresh },
+            fresh: 0,
             state: State::Live,
         };
         self.hyps.push(next);
@@ -847,7 +849,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 if h.measured_at != h.bin.len() {
                     self.measure_now(i);
                 }
-                self.hyps[i].state = State::Starved;
+                (self.hyps[i].state, self.hyps[i].fresh) = (State::Starved, 0);
                 self.record(i, Change::Starved, None);
                 return;
             };

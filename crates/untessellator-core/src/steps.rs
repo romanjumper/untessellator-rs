@@ -233,7 +233,7 @@ pub enum Event {
         places: usize,
         deviation: f64,
         limit: f64,
-        /// Facets its bin gained since its last refit.
+        /// Facets its bin gained since it was last refitted (or such a fit refused), finished or forked.
         fresh: usize,
     },
     /// Exploring with several hypotheses: facet `facet`, beside hypothesis `id`'s bin, not held by its
@@ -242,7 +242,7 @@ pub enum Event {
     /// (RFC 0003).
     ExploreMissed { facet: usize, id: usize, why: Missed, limit: f64 },
     /// Exploring with several hypotheses: hypothesis `id`'s counters as facet `facet` joined its bin
-    /// (`joined`), between its snapshots (ExploreBin): the facets gained since its last refit, its misses, its following. Fine-grained: in a full recording only.
+    /// (`joined`), between its snapshots (ExploreBin): the facets gained (ExploreBin's `fresh`), its misses, its following. Fine-grained: in a full recording only.
     ExploreTally { id: usize, facet: usize, joined: bool, fresh: usize, misses: usize, followed: usize },
     /// Exploring with several hypotheses: facet `facet`, beside the bin's `from`, joins hypothesis `id`'s bin, and why: its
     /// `cost`, the least of the bin's open neighbours held (its corner off in the hold limit, and how unlike `from` it is,
