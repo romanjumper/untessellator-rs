@@ -712,19 +712,21 @@ function borderOf(a, b) {
   meet.borders.set(key, chains);
   return chains;
 }
-// `n` points spread evenly along a chain, its ends kept (a closed one's `n` and its first again)
+// `n` of a chain's own vertices, those nearest to even spacing along it, its ends kept (a closed one's `n` and its first
+// again); all of them when it has no more. Never a point between two: on a chord it lies off the curve the vertices are on
 function spread(chain, n) {
-  const closed = chain.length > 2 && chain[0] === chain[chain.length - 1], steps = closed ? n : n - 1;
+  const last = chain.length - 1, closed = last > 1 && chain[0] === chain[last], steps = closed ? n : n - 1;
+  if (last <= steps) return chain;
   const far = [0];
-  for (let i = 1; i < chain.length; i++) far.push(far[i - 1] + Math.hypot(...chain[i].map((x, k) => x - chain[i - 1][k])));
+  for (let i = 1; i <= last; i++) far.push(far[i - 1] + Math.hypot(...chain[i].map((x, k) => x - chain[i - 1][k])));
   const out = [chain[0]];
-  for (let s = 1, i = 1; s < steps; s++) {
-    const d = (far[far.length - 1] * s) / steps;
-    while (i < chain.length - 1 && far[i] < d) i++;
-    const t = far[i] > far[i - 1] ? (d - far[i - 1]) / (far[i] - far[i - 1]) : 0;
-    out.push(chain[i].map((x, k) => chain[i - 1][k] + t * (x - chain[i - 1][k])));
+  for (let s = 1, i = 1; s < steps; s++, i++) {
+    const d = (far[last] * s) / steps, most = last - (steps - s);
+    // on to the nearest, leaving a vertex for each still to take
+    while (i < most && Math.abs(far[i + 1] - d) <= Math.abs(far[i] - d)) i++;
+    out.push(chain[i]);
   }
-  out.push(chain[chain.length - 1]);
+  out.push(chain[last]);
   return out;
 }
 // the pairs of the groups chosen that have surfaces: { a, b, key, lines (each a list of points), side (they share a border), picked }
