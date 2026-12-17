@@ -7,9 +7,10 @@
 
 use super::super::certainty::{Certainty, Evidence, certainty, hold_times, unlike_weight};
 use super::super::fit_ng::{Rejected, Seen, fit_region_why, seen_in};
-use super::super::steps::{Change, Held, Missed, Scouted, Sought};
+use super::super::steps::{By, Change, ClearTest, Deciding, Held, Missed, Scouted, Sought};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::*;
+use std::cmp::Ordering;
 
 /// The passes of the facets scouted: how many of the first of them births are tried on, pass by pass. Each twice the last: a kind with
 /// more to fix (a torus) is told on more facets, and the few a small face has are tried first.
@@ -799,7 +800,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// Hypothesis `i` as it is compared with others.
     fn candidate(&self, i: usize) -> Candidate {
         let h = &self.hyps[i];
-        Candidate { kind: h.kind(), proven: h.evidence.proven, certainty: h.certainty(), off: self.off(i), facets: h.bin.len() }
+        Candidate { id: h.id, kind: h.kind(), proven: h.evidence.proven, certainty: h.certainty(), off: self.off(i), facets: h.bin.len() }
     }
 
     /// The hypothesis of `kind` followed along its surface: grown on it as it is (grow), then fitted again in place, until
@@ -929,13 +930,23 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         true
     }
 
-    /// The hypotheses open as they are compared, each with its index, the unproven looked at again.
-    fn candidates(&mut self) -> Vec<(usize, Candidate)> {
+    /// Told to the recorder: a step of the choice among the hypotheses.
+    fn deciding(&self, step: impl FnOnce() -> Deciding) {
+        self.watch.record_step(|| Event::ExploreDeciding(step()));
+    }
+
+    /// The hypotheses open as they are compared, the unproven looked at again; `last`: at the walk's end.
+    fn candidates(&mut self, last: bool) -> Vec<Candidate> {
+        self.deciding(|| Deciding::Begun { open: self.open_count(), last, limit: self.round_cap * self.mesh.exact() });
         let mut cands = Vec::new();
         for i in 0..self.hyps.len() {
             self.prove(i);
             if self.hyps[i].open() {
-                cands.push((i, self.candidate(i)));
+                let c = self.candidate(i);
+                let (tol, score) = (self.tol(c.kind), c.per_facet());
+                let Candidate { id, kind, proven, certainty, off, facets } = c;
+                self.deciding(|| Deciding::Weighed { id, kind, certainty, proven, off, tol, facets, score });
+                cands.push(c);
             }
         }
         cands
@@ -946,11 +957,20 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// in its bin, and one so far off needing more than as many times the facets to beat it (Candidate::per_facet).
     fn clear(&mut self, least: f64) -> bool {
         phase(self.watch, PHASES[2], true);
-        let cands = self.candidates();
-        let ranked: Vec<Candidate> = cands.iter().map(|c| c.1).collect();
-        let best = best_candidate(&ranked).and_then(|k| cands.get(k));
-        let clear = best.is_some_and(|(i, c)| {
-            c.is_clear(least) && self.scout.region.iter().take(CLEAR_FACETS).all(|u| self.hyps.get(*i).is_some_and(|h| h.inside.contains(u)))
+        let cands = self.candidates(false);
+        let clear = best_candidate(&cands, self.watch).and_then(|k| cands.get(k)).is_some_and(|c| {
+            let first = || self.scout.region.iter().take(CLEAR_FACETS);
+            let missing = || first().copied().find(|u| !self.hyps.get(c.id).is_some_and(|h| h.inside.contains(u)));
+            let tests: [&dyn Fn() -> ClearTest; 4] =
+                [&|| ClearTest::Likely, &|| ClearTest::Proven, &|| ClearTest::Rivals { needs: least / c.per_facet(), least: CLEAR_FACETS }, &|| {
+                    ClearTest::Scouted { of: first().count(), missing: missing() }
+                }];
+            tests.into_iter().all(|test| {
+                let test = test();
+                let passed = c.passes(&test);
+                self.deciding(|| Deciding::Tested { id: c.id, test, passed });
+                passed
+            })
         });
         phase(self.watch, PHASES[2], false);
         clear
@@ -1006,10 +1026,14 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 }
             }
             let least = self.round_cap * tol;
-            if !(least < self.widest()) || self.clear(least) {
+            let widest = !(least < self.widest());
+            let clear = !widest && self.clear(least);
+            let wider = ROUND_WIDER * self.round_cap;
+            self.deciding(|| Deciding::RoundOver { clear, next: (!widest && !clear).then(|| (wider * tol).min(self.widest())) });
+            if widest || clear {
                 return;
             }
-            (self.round_cap, again) = (ROUND_WIDER * self.round_cap, true);
+            (self.round_cap, again) = (wider, true);
         }
     }
 
@@ -1035,15 +1059,14 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// The winner (see [`ExplorerNg`]): its surface, fitted once more on its bin, and its bin, sorted.
     fn winner(&mut self) -> (Surface, Vec<usize>) {
         let t0 = self.watch.step_clock();
-        let cands = self.candidates();
-        let ranked: Vec<Candidate> = cands.iter().map(|c| c.1).collect();
-        self.watch.worked("the hypotheses open at the end compared", ranked.len(), t0);
-        if let Some(&(i, _)) = best_candidate(&ranked).and_then(|k| cands.get(k)) {
+        let cands = self.candidates(true);
+        let best = best_candidate(&cands, self.watch).and_then(|k| cands.get(k));
+        self.watch.worked("the hypotheses open at the end compared", cands.len(), t0);
+        if let Some(&Candidate { id: i, .. }) = best {
             let mut facets = self.hyps[i].bin.clone();
-            let surface = match self.try_fit(self.hyps[i].kind(), &facets, None) {
-                Some(f) => f.surface,
-                None => self.hyps[i].surface,
-            };
+            let fitted = self.try_fit(self.hyps[i].kind(), &facets, None);
+            self.deciding(|| Deciding::LastFit { id: i, taken: fitted.is_some() });
+            let surface = fitted.map_or(self.hyps[i].surface, |f| f.surface);
             self.record(i, Change::Won, None);
             facets.sort_unstable();
             return (surface, facets);
@@ -1053,11 +1076,13 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         for n in (2..=n).rev() {
             let tris: Vec<usize> = self.scout.region[..n].to_vec();
             if let Some(f) = self.try_fit(Kind::Plane, &tris, None) {
+                self.deciding(|| Deciding::NoWinner { facets: n });
                 let mut facets = tris;
                 facets.sort_unstable();
                 return (f.surface, facets);
             }
         }
+        self.deciding(|| Deciding::NoWinner { facets: 1 });
         (self.own_plane(), vec![self.seed])
     }
 }
@@ -1066,6 +1091,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 /// on its bin), how likely it is, how far off its bin's facets it lies and how many they are.
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
+    /// The hypothesis's number, its index.
+    id: usize,
     kind: Kind,
     proven: bool,
     certainty: Certainty,
@@ -1081,19 +1108,53 @@ impl Candidate {
         self.off / self.facets.max(1) as f64
     }
 
-    /// Whether it is proven and likely, and another `least` off its facets, or farther, beats it only on CLEAR_FACETS or more.
-    fn is_clear(&self, least: f64) -> bool {
-        self.proven && self.certainty >= Certainty::Likely && least / self.per_facet() >= CLEAR_FACETS as f64
+    /// Whether it passes `test`, one of a clear winner's.
+    fn passes(&self, test: &ClearTest) -> bool {
+        match *test {
+            ClearTest::Likely => self.certainty >= Certainty::Likely,
+            ClearTest::Proven => self.proven,
+            ClearTest::Rivals { needs, least } => needs >= least as f64,
+            ClearTest::Scouted { missing, .. } => missing.is_none(),
+        }
+    }
+
+    /// Whether it beats `lead`, there before it, and by what: the least far off for each facet held, then the simpler
+    /// kind, then the one there first.
+    fn beats(&self, lead: &Candidate) -> (bool, By) {
+        match self.per_facet().total_cmp(&lead.per_facet()).then((self.kind as u8).cmp(&(lead.kind as u8))) {
+            Ordering::Equal => (false, By::Earlier),
+            order => {
+                (order == Ordering::Less, if self.per_facet().total_cmp(&lead.per_facet()) == Ordering::Equal { By::Simpler } else { By::Score })
+            }
+        }
     }
 }
 
-/// The winner among `cands`: of the likely ones, or where there is none of those possible, the least far off for each facet
-/// held (per_facet), then the simplest kind, then the first. None: all very unlikely.
-fn best_candidate(cands: &[Candidate]) -> Option<usize> {
-    let best = cands.iter().map(|c| c.certainty.min(Certainty::Likely)).max()?;
-    let fit = |c: &Candidate| best > Certainty::VeryUnlikely && c.certainty >= best;
-    let nearer = |a: &Candidate, b: &Candidate| a.per_facet().total_cmp(&b.per_facet()).then((a.kind as u8).cmp(&(b.kind as u8)));
-    cands.iter().enumerate().filter(|(_, c)| fit(c)).min_by(|(_, a), (_, b)| nearer(a, b)).map(|(i, _)| i)
+/// The winner among `cands`: of the likely ones, or where there is none of those possible, the one that beats every
+/// other (Candidate::beats). None: all very unlikely. Each step told to the recorder.
+fn best_candidate(cands: &[Candidate], watch: &Watch) -> Option<usize> {
+    let told = |step: Deciding| watch.record_step(|| Event::ExploreDeciding(step));
+    let level = cands.iter().map(|c| c.certainty.min(Certainty::Likely)).max().filter(|&l| l > Certainty::VeryUnlikely);
+    told(Deciding::Compete(level));
+    let mut lead: Option<(usize, &Candidate)> = None;
+    for (k, c) in cands.iter().enumerate() {
+        if level.is_none_or(|l| c.certainty < l) {
+            told(Deciding::Out { id: c.id, certainty: c.certainty });
+            continue;
+        }
+        let Some((_, best)) = lead else {
+            told(Deciding::First { id: c.id });
+            lead = Some((k, c));
+            continue;
+        };
+        let (takes, by) = c.beats(best);
+        told(Deciding::Against { id: c.id, score: c.per_facet(), lead: best.id, best: best.per_facet(), takes, by });
+        if takes {
+            lead = Some((k, c));
+        }
+    }
+    told(Deciding::Best(lead.map(|(_, c)| c.id)));
+    lead.map(|(k, _)| k)
 }
 
 /// A hold limit kept between `least` and `most`; `least` where the two cross (a tolerance large against the diagonal).
@@ -1103,7 +1164,11 @@ fn limit_between(limit: f64, least: f64, most: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, Certainty, Certainty::*, Kind, best_candidate, limit_between};
+    use super::{Candidate, Certainty, Certainty::*, Kind, Watch, limit_between};
+
+    fn best_candidate(cands: &[Candidate]) -> Option<usize> {
+        super::best_candidate(cands, &Watch::none())
+    }
 
     /// The hold limit between its least and its most, the least where the two cross.
     #[test]
@@ -1115,7 +1180,7 @@ mod tests {
 
     /// A candidate `off` (tolerances) its farthest corner on `facets` facets.
     fn c(kind: Kind, certainty: Certainty, off: f64, facets: usize) -> Candidate {
-        Candidate { kind, proven: true, certainty, off, facets }
+        Candidate { id: 0, kind, proven: true, certainty, off, facets }
     }
 
     /// One farther off its facets wins only where it holds more of them by a larger factor, whatever the kinds and

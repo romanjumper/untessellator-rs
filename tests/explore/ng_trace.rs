@@ -6,7 +6,7 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 use untessellator::certainty::Certainty;
 use untessellator::painting::{EXPLORER_NG_PHASES, ExplorerNg};
-use untessellator::steps::{Change, Event, Steps, Window};
+use untessellator::steps::{By, Change, Deciding, Event, Steps, Window};
 use untessellator::watch::Progress;
 
 /// The events of exploring `m` from `seed` with the NG walk, in order.
@@ -826,4 +826,88 @@ fn the_winner_lies_least_off_for_each_facet_it_holds_of_every_generation() {
         }
     }
     assert!(compared > 0 && older > 0, "{compared} compared, {older} won by one it was forked from");
+}
+
+/// The choice of the winner is told step by step, and the steps make it: each hypothesis weighed by its farthest corner
+/// over its facets, those less likely than the level that competes out, the lead passing to the one of the lower score
+/// (the simpler kind of two as good, then the one there first), and the one left leading the one that won.
+#[test]
+fn the_choice_of_the_winner_is_told_step_by_step_and_its_steps_make_it() {
+    let (mut choices, mut passed_on, mut clear) = (0, 0, 0);
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            let mut weighed: HashMap<usize, (Certainty, f64, u8)> = HashMap::new();
+            let (mut level, mut lead, mut best, mut last, mut over, mut won) = (None, None, None, false, None, None);
+            for e in recording(&m, seed) {
+                let step = match e {
+                    Event::ExploreDeciding(step) => step,
+                    Event::ExploreHypothesis { id, change: Change::Won, .. } => {
+                        won = Some(id);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                match step {
+                    Deciding::Begun { last: l, .. } => {
+                        assert!(!last, "{name}, from {seed}: a choice after the last");
+                        (level, lead, best, last) = (None, None, None, l);
+                        weighed.clear();
+                        choices += 1;
+                    }
+                    Deciding::Weighed { id, kind, certainty, off, tol, facets, score, .. } => {
+                        assert!(off >= tol && score == off / facets as f64, "{name}, from {seed}: {step:?}");
+                        weighed.insert(id, (certainty, score, kind as u8));
+                    }
+                    Deciding::Compete(l) => {
+                        let most = weighed.values().map(|w| w.0.min(Certainty::Likely)).max();
+                        assert_eq!(l, most.filter(|&l| l > Certainty::VeryUnlikely), "{name}, from {seed}");
+                        level = l;
+                    }
+                    Deciding::Out { id, certainty } => {
+                        assert!(weighed[&id].0 == certainty && level.is_none_or(|l| certainty < l), "{name}, from {seed}: {step:?}");
+                    }
+                    Deciding::First { id } => {
+                        assert!(lead.is_none(), "{name}, from {seed}: {step:?}");
+                        lead = Some(id);
+                    }
+                    Deciding::Against { id, score, lead: of, best, takes, by } => {
+                        let ((_, a, ka), (_, b, kb)) = (weighed[&id], weighed[&of]);
+                        assert_eq!((Some(of), score, best), (lead, a, b), "{name}, from {seed}: {step:?}");
+                        assert_eq!(takes, a < b || (a == b && ka < kb), "{name}, from {seed}: {step:?}");
+                        assert_eq!(
+                            by,
+                            if a != b {
+                                By::Score
+                            } else if ka != kb {
+                                By::Simpler
+                            } else {
+                                By::Earlier
+                            },
+                            "{name}, from {seed}"
+                        );
+                        if takes {
+                            lead = Some(id);
+                            passed_on += 1;
+                        }
+                    }
+                    Deciding::Best(id) => {
+                        assert_eq!(id, lead, "{name}, from {seed}");
+                        best = id;
+                    }
+                    Deciding::Tested { id, passed, .. } => {
+                        assert!(Some(id) == best && !last, "{name}, from {seed}: {step:?}");
+                        over = Some(passed);
+                    }
+                    Deciding::RoundOver { clear: c, next } => {
+                        assert!(!c || (over == Some(true) && next.is_none()), "{name}, from {seed}: {step:?}");
+                        clear += usize::from(c);
+                    }
+                    Deciding::LastFit { id, .. } => assert!(last && Some(id) == best, "{name}, from {seed}: {step:?}"),
+                    Deciding::NoWinner { .. } => assert!(last && best.is_none(), "{name}, from {seed}: {step:?}"),
+                }
+            }
+            assert!(last && won == best, "{name}, from {seed}: {won:?} won, the steps make {best:?}");
+        }
+    }
+    assert!(choices > 0 && passed_on > 0 && clear > 0, "{choices} choices, the lead passed on {passed_on} times, {clear} clear winners");
 }

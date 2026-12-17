@@ -13,12 +13,12 @@
 //!   numbers and names, verdicts), how many events there were and whether the window was cut short.
 
 use super::{asked, esc, page_clock, run_with_watch, state};
-use untessellator_core::steps::{CloudChange, Event, Given, Missed, Refused, Steps, Window};
+use untessellator_core::steps::{By, ClearTest, CloudChange, Deciding, Event, Given, Missed, Refused, Steps, Window};
 use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::{Progress, Watch};
 
 /// The events' names by code.
-pub const CODES: [&str; 32] = [
+pub const CODES: [&str; 33] = [
     "stage",
     "fill_begun",
     "region_added",
@@ -51,6 +51,7 @@ pub const CODES: [&str; 32] = [
     "explore_admitted",
     "worked",
     "explore_scouted",
+    "explore_deciding",
 ];
 const KINDS: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
 const REFUSED: [&str; 6] = ["taken", "degenerate", "bend", "crease", "off", "soft"];
@@ -261,7 +262,11 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 let bits = x.to_bits();
                 lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
             }
-            let sub = kind(surface.kind()) | (u16::from(*proven) << 8) | (u16::from(*starved) << 9) | (u16::from(*ended) << 10) | ((*certainty as u16) << 11);
+            let sub = kind(surface.kind())
+                | (u16::from(*proven) << 8)
+                | (u16::from(*starved) << 9)
+                | (u16::from(*ended) << 10)
+                | ((*certainty as u16) << 11);
             Rec(26, sub, n32(*id), at, n, p, 0.0, 0.0)
         }
         // sub: why (0 a corner off, x in tolerances of the kind; 1 an edge's midpoint off, x in what the edge allows;
@@ -314,7 +319,60 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             }
             Rec(31, KINDS.len() as u16, n32(*size), n32(*waiting), 0, p, 0.0, 0.0)
         }
+        Event::ExploreDeciding(step) => deciding(step, lists),
     }
+}
+
+/// A step of the choice among the hypotheses: sub: which (Deciding's order), a: the hypothesis (none: NONE), b, c: small
+/// numbers, d: its four numbers' offset in the lists (f64), each step's as listed here.
+fn deciding(step: &Deciding, lists: &mut Vec<u32>) -> Rec {
+    let flag = |b: bool| u32::from(b);
+    let (sub, a, b, c, numbers) = match *step {
+        // b: the walk's end, c: those open; the round's limit
+        Deciding::Begun { open, last, limit } => (0, NONE, flag(last), n32(open), [limit, 0.0, 0.0, 0.0]),
+        // b: how likely + 4 when proven + 8 x its kind, c: its facets; its corner off, the tolerance, the score
+        Deciding::Weighed { id, kind: k, certainty, proven, off, tol, facets, score } => {
+            (1, n32(id), certainty as u32 + 4 * flag(proven) + 8 * u32::from(kind(k)), n32(facets), [off, tol, score, 0.0])
+        }
+        // b: the least likely that compete (none: NONE)
+        Deciding::Compete(level) => (2, NONE, level.map_or(NONE, |l| l as u32), 0, [0.0; 4]),
+        // b: how likely
+        Deciding::Out { id, certainty } => (3, n32(id), certainty as u32, 0, [0.0; 4]),
+        Deciding::First { id } => (4, n32(id), 0, 0, [0.0; 4]),
+        // b: the lead, c: 1 when it takes it + 2 x by what (score, simpler, earlier); its score, the lead's
+        Deciding::Against { id, score, lead, best, takes, by } => {
+            let by = match by {
+                By::Score => 0,
+                By::Simpler => 1,
+                By::Earlier => 2,
+            };
+            (5, n32(id), n32(lead), flag(takes) + 2 * by, [score, best, 0.0, 0.0])
+        }
+        Deciding::Best(id) => (6, id.map_or(NONE, n32), 0, 0, [0.0; 4]),
+        // b: passed, c: the test (likely, proven, rivals, scouted); rivals: the facets needed, the least; scouted: how
+        // many, the first missing (NaN: none)
+        Deciding::Tested { id, test, passed } => {
+            let (which, x, y) = match test {
+                ClearTest::Likely => (0, 0.0, 0.0),
+                ClearTest::Proven => (1, 0.0, 0.0),
+                ClearTest::Rivals { needs, least } => (2, needs, least as f64),
+                ClearTest::Scouted { of, missing } => (3, of as f64, missing.map_or(f64::NAN, |u| u as f64)),
+            };
+            (7, n32(id), flag(passed), which, [x, y, 0.0, 0.0])
+        }
+        // b: a clear winner; the next round's limit (NaN: none)
+        Deciding::RoundOver { clear, next } => (8, NONE, flag(clear), 0, [next.unwrap_or(f64::NAN), 0.0, 0.0, 0.0]),
+        // b: the fit taken
+        Deciding::LastFit { id, taken } => (9, n32(id), flag(taken), 0, [0.0; 4]),
+        // c: the plane's facets
+        Deciding::NoWinner { facets } => (10, NONE, 0, n32(facets), [0.0; 4]),
+    };
+    let d = n32(lists.len());
+    for x in numbers {
+        let bits = x.to_bits();
+        lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
+    }
+    Rec(32, sub, a, b, c, d, 0.0, 0.0)
 }
 
 /// The recorded events as the page reads them: the records, the lists and the strings.

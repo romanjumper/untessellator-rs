@@ -122,14 +122,14 @@ export async function start(ctx) {
   // regions by key: a region of the fill by its number; `surf` each one's surface
   // now ({ kind, p: its numbers, on: the distance its corners are on it within }), `size` its facets
   const before = ctx.before;
-  const fresh = () => ({ owner: before ? Int32Array.from(before.owner) : new Int32Array(n).fill(-1), reached: new Int32Array(n).fill(-1), clouds: new Map(), explore: null, stages: [], surf: new Map(before?.surf ?? []), size: new Map(before?.size ?? []), hyps: new Map(), scout: null, phase: null });
+  const fresh = () => ({ owner: before ? Int32Array.from(before.owner) : new Int32Array(n).fill(-1), reached: new Int32Array(n).fill(-1), clouds: new Map(), explore: null, stages: [], surf: new Map(before?.surf ?? []), size: new Map(before?.size ?? []), hyps: new Map(), scout: null, phase: null, decided: [] });
   let st = fresh();
   let at = 0; // the next event to apply (rec.ev index): the state is after rec.ev[at - 1]
   const keys = []; // [index, state], every KEY events
   const list = (b, c) => rec.lists.subarray(b, b + c);
   const grow = (r, k) => { if (r >= 0) st.size.set(r, (st.size.get(r) ?? 0) + k); };
   // a surface's nine numbers (web/wasm/src/debug.rs: its eight, then `on`), at `at` in the lists
-  const numbersAt = (at) => { const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), p = new Float64Array(9); for (let i = 0; i < 9; i++) p[i] = dv.getFloat64(4 * (at + 2 * i), true); return p; };
+  const numbersAt = (at, n = 9) => { const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), p = new Float64Array(n); for (let i = 0; i < n; i++) p[i] = dv.getFloat64(4 * (at + 2 * i), true); return p; };
   // a scouting's snapshot (web/wasm/src/debug.rs, ExploreScouted)
   function scoutedOf(e) {
     const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = (i) => dv.getFloat64(4 * (e.d + 2 * i), true);
@@ -173,7 +173,7 @@ export async function start(ctx) {
         break;
       }
       case C.cloud_set: st.clouds.set(e.a, new Set(list(e.b, e.c))); break;
-      case C.explore_begun: st.explore = { seed: e.b, facets: new Set([e.b]), border: new Set(), held: new Set() }; st.hyps = new Map(); st.scout = { now: null, last: null, region: [{ facet: e.b, seq: e.seq }], shut: [0, 0, 0], tries: {} }; return true;
+      case C.explore_begun: st.explore = { seed: e.b, facets: new Set([e.b]), border: new Set(), held: new Set() }; st.hyps = new Map(); st.scout = { now: null, last: null, region: [{ facet: e.b, seq: e.seq }], shut: [0, 0, 0], tries: {} }; st.decided = []; return true;
       // the NG walk's hypotheses (each entry replaced, never changed: the snapshots share them)
       case C.explore_hypothesis: {
         const h = st.hyps.get(e.a) ?? { id: e.a, born: e.seq, snap: null, changes: [] };
@@ -212,6 +212,15 @@ export async function start(ctx) {
         if (h) st.hyps.set(e.a, { ...h, admitted: { seq: e.seq, facet: e.b } });
         break;
       }
+      // the choices among the hypotheses, each its steps in words (replaced, never changed, as the hypotheses)
+      case C.explore_deciding: {
+        const step = { seq: e.seq, words: decidingWords(e) }, all = st.decided, now = all[all.length - 1];
+        // a round's, up to its end (8; of the widest round all there is), then the walk's
+        const begins = e.sub === 0 || !now || now.over;
+        const choice = begins ? { name: e.sub === 0 && e.b ? 'The winner' : `Round ${all.length + 1}`, steps: [step] } : { ...now, steps: [...now.steps, step] };
+        st.decided = [...(begins ? all : all.slice(0, -1)), { ...choice, over: e.sub === 8 }];
+        break;
+      }
       case C.explore_joined: if (st.explore) { st.explore.facets.add(e.b); st.explore.border.delete(e.b); } break;
       case C.explore_reached: st.explore?.border.add(e.b); break;
       // the scouting (replaced, never changed, as the hypotheses): its last snapshot, its region in the order the facets
@@ -232,7 +241,7 @@ export async function start(ctx) {
     }
     return false;
   }
-  const cloneOf = (s) => ({ owner: s.owner.slice(), surf: new Map(s.surf), size: new Map(s.size), reached: s.reached.slice(), clouds: new Map([...s.clouds].map(([k, v]) => [k, new Set(v)])), explore: s.explore && { seed: s.explore.seed, facets: new Set(s.explore.facets), border: new Set(s.explore.border), held: new Set(s.explore.held) }, stages: s.stages, hyps: new Map(s.hyps), scout: s.scout, phase: s.phase });
+  const cloneOf = (s) => ({ owner: s.owner.slice(), surf: new Map(s.surf), size: new Map(s.size), reached: s.reached.slice(), clouds: new Map([...s.clouds].map(([k, v]) => [k, new Set(v)])), explore: s.explore && { seed: s.explore.seed, facets: new Set(s.explore.facets), border: new Set(s.explore.border), held: new Set(s.explore.held) }, stages: s.stages, hyps: new Map(s.hyps), scout: s.scout, phase: s.phase, decided: s.decided });
   // the state after the first `i` events: from the snapshot at or before, then forward
   function goTo(i) {
     i = Math.max(0, Math.min(i, rec.ev.length));
@@ -492,6 +501,46 @@ export async function start(ctx) {
         : `facing: leans ${lean.toFixed(2)}° past what its edges allow, its centre ${x(centre)} off within ${x(most)} — ${ok(centre <= most)}`;
     return `Facet ${e.b} joins hypothesis ${e.a}'s bin, beside its facet ${e.c}. Why it first: its cost ${cost.toFixed(3)} the least of the bin's open neighbours held: ${(corner / limit).toFixed(3)} (its corner off, in the limit) + ${(weight * (1 - alike)).toFixed(3)} (${weight}, by how likely the surface is, × 1 less its likeness ${alike.toFixed(3)} to facet ${e.c}). Its test: farthest corner ${x(corner)} off (${(corner / tol).toFixed(2)} × the kind's tolerance ${x(tol)}), the limit ${x(limit)} (${(limit / tol).toFixed(2)} ×) — ${ok(corner <= limit)}; farthest edge midpoint ${edge.toFixed(3)} × what it allows (up to 1) — ${ok(edge <= 1)}; ${leanW}.`;
   }
+  // a step of the choice among the hypotheses (web/wasm/src/debug.rs, deciding), in words: what it finds and why
+  function decidingWords(e) {
+    const [p, q, r] = numbersAt(e.d, 4), x = (v) => v.toExponential(3), yes = !!e.b;
+    const open = e.c === 1 ? 'one hypothesis open' : `${e.c} hypotheses open`;
+    const name = (id) => { const h = st.hyps.get(id); return `#${id}${h ? ` ${h.kind}` : ''}`; };
+    const times = (a, b) => (b > 0 && Number.isFinite(a / b) ? `, ${(a / b).toFixed(2)} times as good` : '');
+    switch (e.sub) {
+      case 0: return yes
+        ? `The walk is over: the winner is chosen among the ${open}.`
+        : `Every kind has had its turn with a hold limit of at most ${x(p)}: is there a clear winner among the ${open}?`;
+      case 1: return `#${e.a} ${K[e.b >> 3]}: ${LEVELS[e.b & 3]}, ${e.b & 4 ? 'proven' : 'not proven'}. Its farthest corner is ${p > q ? `${x(p)} off` : `within the tolerance, counted as that: ${x(q)}`}, over ${e.c} facets: score ${x(r)} (the lower the better).`;
+      case 2: return e.b === NONE ? 'All are very unlikely: none may win.'
+        : e.b >= 2 ? 'At least one is likely, so only the likely and the highly likely compete, as equals.'
+          : 'None is likely, so the possible ones compete.';
+      case 3: return `${name(e.a)} is out: ${e.b === 0 ? 'very unlikely, it never wins' : `only ${LEVELS[e.b]}, where a likelier one is open`}.`;
+      case 4: return `${name(e.a)} leads: the first to compete.`;
+      case 5: {
+        const takes = !!(e.c & 1), by = e.c >> 1, a = name(e.a), b = name(e.b);
+        if (by === 0) return takes ? `${a} takes the lead from ${b}: its score ${x(p)} is lower than ${x(q)}${times(q, p)}.` : `${b} keeps the lead over ${a}: its score ${x(q)} is lower than ${x(p)}${times(p, q)}.`;
+        if (by === 1) return takes ? `${a} takes the lead from ${b}: their scores are the same, ${x(p)}, and it is the simpler kind.` : `${b} keeps the lead over ${a}: their scores are the same, ${x(p)}, and it is the simpler kind.`;
+        return `${b} keeps the lead over ${a}: the same score, ${x(p)}, and the same kind; it was there first.`;
+      }
+      case 6: return e.a === NONE ? 'None competed: there is no best.' : `The best: ${name(e.a)}.`;
+      case 7: {
+        const mark = yes ? '✓' : '✗', so = yes ? '' : ' Not a clear winner.';
+        switch (e.c) {
+          case 0: return `${mark} Likely? ${yes ? 'Yes: its facets fix its shape.' : 'No: its facets leave its shape open.'}${so}`;
+          case 1: return `${mark} Proven? ${yes ? 'Yes: its shape shows in its facets.' : 'No: its shape does not show in its facets.'}${so}`;
+          case 2: return `${mark} Safe from the next round? A surface found only there lies farther off than this round's limit, so it would need ${p < 1e6 ? Math.ceil(p).toLocaleString() : x(p)} facets to score as well (safe from ${q} on).${so}`;
+          default: return `${mark} Holds the facets round the seed? ${yes ? `Yes, all of the first ${p} scouted.` : `No: facet ${q}, one of the first ${p} scouted, is not in its bin.`}${so}`;
+        }
+      }
+      case 8: return yes ? 'A clear winner: no further round.'
+        : Number.isNaN(p) ? 'This round had the widest hold limit there is: no further round.'
+          : `No clear winner: another round, with a hold limit of at most ${x(p)}.`;
+      case 9: return `${name(e.a)} wins. ${yes ? 'Fitted a last time on all of its facets, and that surface is taken.' : 'A last fit on all of its facets is not taken (none, or it does not hold them all closely enough): its surface stays as it was.'}`;
+      case 10: return e.c === 1 ? 'No winner: the seed on its own plane.' : `No winner: a plane on the first ${e.c} facets scouted.`;
+      default: return `step ${e.sub}`;
+    }
+  }
   function say(e, s = rec.strings) {
     if (!e) return 'The start: nothing decided yet.';
     switch (e.code) {
@@ -518,6 +567,7 @@ export async function start(ctx) {
       case C.phase: return `${e.sub ? 'Begins' : 'Ends'}: ${s[e.a]}.`;
       case C.explore_checkpoint: return `Checkpoint at ${e.a} facets scouted: ${e.b} hypotheses open, ${e.c} of those facets in no bin.`;
       case C.explore_hypothesis: return `Hypothesis ${e.a}, a ${K[e.sub & 0xff]}: ${CHANGES[e.sub >> 8] ?? e.sub >> 8}${e.d !== NONE ? ` ${e.sub >> 8 === 13 ? 'from' : 'by'} hypothesis ${e.d}` : ''} (its bin ${e.b} facets, ${e.c} scouted).`;
+      case C.explore_deciding: return decidingWords(e);
       case C.explore_admitted: return admittedWords(e);
       case C.explore_tally: return `Hypothesis ${e.a}: ${e.sub & 1 ? `facet ${e.b} into its bin, ` : ''}${e.c} new facets, ${e.d} misses, joined by following ${e.x}.`;
       case C.explore_missed: return `Facet ${e.b} not in hypothesis ${e.a}'s bin: ${missWords(e.sub, e.x)}; its hold limit ${e.y.toFixed(2)} × tolerance.`;
@@ -766,7 +816,7 @@ export async function start(ctx) {
     explore_level: ['#d99a00', 'explore'], explore_check: ['#c0392b', 'explore'],
     surfaced: ['#16a085', 'fill'], explore_checkpoint: ['#000', 'explore'], explore_bin: ['#5b9be6', 'explore'],
     explore_missed: ['#d65b5b', 'explore'], explore_tally: ['#9aa5b1', 'explore'], explore_admitted: ['#1a7f37', 'explore'],
-    explore_scouted: ['#ffb84d', 'explore'],
+    explore_scouted: ['#ffb84d', 'explore'], explore_deciding: ['#000', 'explore'],
   };
   // how many decisions each pixel column of the two decisions' rows holds, kept while the view stays as it is (the
   // pointer moving draws it again)
@@ -1211,7 +1261,7 @@ export async function start(ctx) {
     const win = document.createElement('div');
     win.className = 'sp-win';
     win.hidden = true;
-    win.innerHTML = `<div class="sp-head"><b>NG walk</b><span id="spWhere" class="small"></span><label class="small"><input type="checkbox" id="spEnded"> ended</label><button id="spClose" title="Close">×</button></div><details id="spScout" class="sp-scout small" open><summary></summary><div></div></details><div id="spList" class="sp-list"></div><div id="spStats" class="sp-stats small"></div>`;
+    win.innerHTML = `<div class="sp-head"><b>NG walk</b><span id="spWhere" class="small"></span><label class="small"><input type="checkbox" id="spEnded"> ended</label><button id="spClose" title="Close">×</button></div><details id="spScout" class="sp-scout small" open><summary></summary><div></div></details><div id="spList" class="sp-list"></div><details id="spWhy" class="sp-scout small" open><summary></summary><div></div></details><div id="spStats" class="sp-stats small"></div>`;
     ctx.stage.appendChild(win);
     const group = new THREE.Group();
     labRoot.add(group);
@@ -1320,6 +1370,16 @@ export async function start(ctx) {
       const grown = c.region.map((g, i) => `<a href="#" data-i="${firstAt(g.seq)}" title="${i ? `joined ${i + 1}.` : 'the seed'}">${g.facet}</a>`).join(' ');
       return `<b>${swatchOf(COL.explore)}Scouting</b>: ${c.region.length} facets, drawn whole; step through the decisions to see them join<div class="sp-hist"><b>Its facets in the order they joined</b> (the seed first; click to go there)<br>${grown}</div>`;
     }
+    // the choices among the hypotheses so far, step by step, the last one's end in view
+    function whyShown() {
+      const box = $('spWhy'), all = st.decided;
+      box.hidden = !all.length;
+      if (!all.length) return;
+      const now = rec.ev[at - 1]?.seq;
+      box.querySelector('summary').innerHTML = `<b>How the winner is chosen</b>, step by step (click one to go there)`;
+      box.querySelector('div').innerHTML = all.map((c) => `<b>${c.name}</b><ol>${c.steps.map((s) => `<li${s.seq === now ? ' class="on"' : ''}><a href="#" data-i="${firstAt(s.seq)}">${s.words}</a></li>`).join('')}</ol>`).join('');
+      box.scrollTop = box.scrollHeight;
+    }
     // the facets tested against it and left out of its bin, by why, the farthest of each; the last one a link
     function missedWords(h) {
       const m = h.missed;
@@ -1350,10 +1410,11 @@ export async function start(ctx) {
         return `<div class="sp-row${h.id === picked ? ' on' : ''}${stateOf(h) === 'ended' ? ' ended' : ''}" data-id="${h.id}">${swatchOf(colorOf(h.id))}<span>#${h.id} ${h.kind}${h.changes[0]?.change === 13 ? ` (fork of #${h.changes[0].other})` : ''}</span><span class="sp-state">${stateOf(h)}</span><span>${provenOf(h) ? '✓' : ''}</span><span>${binOf(h)}</span><span>${h.snap ? LEVELS[h.snap.level] : '–'}</span><span>${h.snap ? h.snap.nEff.toFixed(1) : '–'}</span><span>${sn ? mm(sn.fitDev) : '–'}</span><span>${sn ? mm(sn.limit) : '–'}</span><span class="small">${last ? CHANGES[last.change] ?? '' : ''}</span></div>`;
       }).join('') : '<div class="small">No hypotheses now.</div>';
       for (const row of $('spList').querySelectorAll('.sp-row[data-id]')) row.onclick = () => { const id = row.dataset.id === SCOUT ? SCOUT : +row.dataset.id; picked = id === picked ? null : id; refresh(true); };
+      whyShown();
       const h = picked === null ? null : st.hyps.get(picked);
       const scouted = picked === SCOUT && st.scout?.now ? st.scout : null;
       $('spStats').innerHTML = h ? stats(h) : scouted ? scoutStats(scouted) : '<span class="small">Click a hypothesis, or the scouting, for its statistics; it is drawn whole, the rest faded.</span>';
-      for (const a of win.querySelectorAll('#spStats a[data-i], #spScout a[data-i]')) a.onclick = (ev) => { ev.preventDefault(); const i = +a.dataset.i; if (i >= 0) { pause(); goTo(i + 1); } };
+      for (const a of win.querySelectorAll('#spStats a[data-i], #spScout a[data-i], #spWhy a[data-i]')) a.onclick = (ev) => { ev.preventDefault(); const i = +a.dataset.i; if (i >= 0) { pause(); goTo(i + 1); } };
       // the preview
       clearGroup();
       fade(!!h || !!scouted);

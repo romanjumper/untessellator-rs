@@ -53,6 +53,62 @@ pub enum Missed {
     Facing(f64),
 }
 
+/// A step of the NG walk's choice among its open hypotheses, in the order it takes them: at a round's end (is there a
+/// clear winner, or another round to go?) and at the walk's (which wins). Distances in model units; a score: how far the
+/// farthest corner lies off, for each facet held, the least the best.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Deciding {
+    /// It begins, on `open` hypotheses, the round's hold limit at most `limit`; `last`: the walk is over.
+    Begun { open: usize, last: bool, limit: f64 },
+    /// Hypothesis `id` as it is compared: its farthest corner `off` it (at least `tol`, its kind's tolerance) on `facets`
+    /// facets, which make its `score`.
+    Weighed { id: usize, kind: Kind, certainty: Certainty, proven: bool, off: f64, tol: f64, facets: usize, score: f64 },
+    /// Those at least so likely compete, the likeliest there are; None: all very unlikely, none may win.
+    Compete(Option<Certainty>),
+    /// Hypothesis `id`, only so likely, does not.
+    Out { id: usize, certainty: Certainty },
+    /// Hypothesis `id`, the first to compete, leads.
+    First { id: usize },
+    /// Hypothesis `id` (its `score`) against the `lead` (its score `best`): it `takes` the lead or not, and by what.
+    Against { id: usize, score: f64, lead: usize, best: f64, takes: bool, by: By },
+    /// The best of them; None: none competed.
+    Best(Option<usize>),
+    /// A round's end: whether the best, `id`, is clear of what the next round could find, a test at a time up to the first
+    /// not `passed`.
+    Tested { id: usize, test: ClearTest, passed: bool },
+    /// The round is over: a `clear` winner, or none and the hold limit at most `next` in another (None: it was the widest).
+    RoundOver { clear: bool, next: Option<f64> },
+    /// The winner `id` fitted a last time on its bin: `taken`, or its surface stays as it was.
+    LastFit { id: usize, taken: bool },
+    /// No winner: a plane on the first `facets` facets scouted (1: the seed on its own).
+    NoWinner { facets: usize },
+}
+
+/// What tells two hypotheses apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    /// The lower score.
+    Score,
+    /// As good a score: the simpler kind.
+    Simpler,
+    /// And the same kind: the one there first.
+    Earlier,
+}
+
+/// What a clear winner passes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ClearTest {
+    /// It is at least likely.
+    Likely,
+    /// It is proven.
+    Proven,
+    /// A surface the next round would find, lying past this round's limit, would need `needs` facets to score as well:
+    /// `least` or more.
+    Rivals { needs: f64, least: usize },
+    /// It holds the first `of` facets scouted; `missing`: the first it does not.
+    Scouted { of: usize, missing: Option<usize> },
+}
+
 /// A facet's measures against a hypothesis's surface, as its test took them (model units unless said).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Held {
@@ -255,6 +311,8 @@ pub enum Event {
     /// distance from the seed (`reach`, between centres, model units), and what is known of each kind (`kinds`; one is ruled out at `tries` misfits).
     /// Fine-grained: in a full recording only.
     ExploreScouted { size: usize, most: usize, last: Option<Scouted>, waiting: usize, reach: f64, tries: usize, kinds: Vec<Sought> },
+    /// Exploring with several hypotheses: a step of the choice among them. Fine-grained: in a full recording only.
+    ExploreDeciding(Deciding),
     /// A phase of a stage begun or ended (a pass's merges, its seeding, its scoring): finer than the stages, told to
     /// the recorder only.
     Phase { name: &'static str, begun: bool },
