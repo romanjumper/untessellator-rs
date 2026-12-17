@@ -224,7 +224,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         // sub: the kind + 256 proven + 512 starved + 1024 ended + 2048 x how likely it is (Certainty, 0 the least), a: the hypothesis, b, c: its bin
         // (lists), d: its numbers' offset in the lists (eight f64 as Surfaced's, then misses, followed, born_with,
         // fitted_at, the arc its places span (degrees), n_eff, the places, the deviation, the hold limit, the new facets
-        // (ExploreBin::fresh) and the taper (NaN: no cone) as f64)
+        // (ExploreBin::fresh), the taper (NaN: no cone) and the facets' area as f64)
         Event::ExploreBin {
             id,
             surface,
@@ -244,6 +244,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             deviation,
             limit,
             fresh,
+            area,
         } => {
             let (at, n) = list(facets);
             let p = n32(lists.len());
@@ -259,6 +260,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 *limit,
                 *fresh as f64,
                 taper.unwrap_or(f64::NAN),
+                *area,
             ];
             for x in numbers(surface).into_iter().chain(counts) {
                 let bits = x.to_bits();
@@ -283,9 +285,9 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             Rec(27, sub, n32(*id), n32(*facet), 0, 0, x as f32, *limit as f32)
         }
         // sub: 1 joined its bin, a: the hypothesis, b: the facet, c: its new facets
-        // (ExploreBin::fresh), d: its misses, x: its following
-        Event::ExploreTally { id, facet, joined, fresh, misses, followed } => {
-            Rec(28, u16::from(*joined), n32(*id), n32(*facet), n32(*fresh), n32(*misses), *followed as f32, 0.0)
+        // (ExploreBin::fresh), d: its misses, x: its following, y: its area
+        Event::ExploreTally { id, facet, joined, fresh, misses, followed, area } => {
+            Rec(28, u16::from(*joined), n32(*id), n32(*facet), n32(*fresh), n32(*misses), *followed as f32, *area as f32)
         }
         // a: the hypothesis, b: the facet, c: the bin's facet beside it, d: its numbers' offset in the lists (ten f64:
         // the weight of their unlikeness, how alike the two facets are, its cost, the farthest corner off, the hold limit,
@@ -306,7 +308,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         // none), the one beside it, how alike they are, what it cost; then each kind's four: the
         // facets scouted when last tried, its misfits, 1 while still to be decided, its open hypothesis (NaN: none)), sub: the
         // kinds told, in KINDS' order
-        Event::ExploreScouted { size, most, last, waiting, reach, tries, kinds } => {
+        Event::ExploreScouted { size, area, most, last, waiting, reach, tries, kinds } => {
             let p = n32(lists.len());
             let l = last.map_or([f64::NAN; 4], |l| [l.facet as f64, l.from as f64, l.alike, l.cost]);
             let mut told = [[0.0, 0.0, 0.0, f64::NAN]; KINDS.len()];
@@ -315,7 +317,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                     [s.at as f64, s.misfits as f64, f64::from(u8::from(s.pending)), s.by.map_or(f64::NAN, |id| id as f64)];
             }
             let head = [*most as f64, *tries as f64, *reach];
-            for x in head.into_iter().chain(l).chain(told.into_iter().flatten()) {
+            for x in head.into_iter().chain(l).chain(told.into_iter().flatten()).chain([*area]) {
                 let bits = x.to_bits();
                 lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
             }

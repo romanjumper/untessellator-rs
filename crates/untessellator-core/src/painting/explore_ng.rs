@@ -74,6 +74,8 @@ struct Hypothesis {
     /// The facets it holds, in the order they joined it: one piece, the seed first.
     bin: Vec<usize>,
     inside: HashSet<usize>,
+    /// The area of the facets it holds (model units squared): told to the recorder, nothing decided by it.
+    area: f64,
     fitted_at: usize,
     /// Its bin's size when its last turn of following ended (as it was born, at first).
     turn_at: usize,
@@ -201,6 +203,8 @@ struct Scout {
     /// In join order, the seed first.
     region: Vec<usize>,
     inside: HashSet<usize>,
+    /// The region's area (model units squared), as a hypothesis's.
+    area: f64,
     /// The open neighbours: the cost (scout_cost, bits), the facet, the region's facet beside it, the bend
     /// between them (bits).
     frontier: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize, usize, u64)>>,
@@ -322,6 +326,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             let waiting: HashSet<usize> = self.watch.watched(&s.frontier).map(|n| n.0.1).filter(|u| !s.inside.contains(u)).collect();
             Event::ExploreScouted {
                 size: s.region.len(),
+                area: s.area,
                 most: SCOUT_MOST,
                 last: last.map(|(facet, from)| Scouted {
                     facet,
@@ -358,6 +363,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             starved: h.state == State::Starved,
             ended: h.state == State::Ended,
             facets: h.bin.clone(),
+            area: h.area,
             misses: h.failed.len(),
             followed: h.followed,
             born_with: h.born_with,
@@ -405,12 +411,13 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let h = &mut self.hyps[i];
         h.inside.insert(u);
         h.bin.push(u);
+        h.area += self.mesh.areas[u];
         h.fresh += 1;
         h.followed += 1;
         let measured = self.measure(i);
         let h = &self.hyps[i];
-        let (id, fresh, misses, followed) = (h.id, h.fresh, h.failed.len(), h.followed);
-        self.watch.record_step(|| Event::ExploreTally { id, facet: u, joined: true, fresh, misses, followed });
+        let (id, fresh, misses, followed, area) = (h.id, h.fresh, h.failed.len(), h.followed, h.area);
+        self.watch.record_step(|| Event::ExploreTally { id, facet: u, joined: true, fresh, misses, followed, area });
         if measured {
             self.record_bin(i);
         }
@@ -444,6 +451,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     fn scouted(&mut self, u: usize) {
         self.scout.inside.insert(u);
         self.scout.region.push(u);
+        self.scout.area += self.mesh.areas[u];
         for k in 0..self.mesh.adjacency[u].len() {
             let e = &self.mesh.adjacency[u][k];
             let v = e.neighbor;
@@ -631,6 +639,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             surface,
             evidence,
             inside: self.watch.watched(&bin).copied().collect(),
+            area: self.watch.watched(&bin).map(|&u| self.mesh.areas[u]).sum(),
             bin,
             fitted_at: n,
             turn_at: n,
@@ -788,6 +797,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             evidence: f.evidence,
             inside: h.inside.clone(),
             bin: h.bin.clone(),
+            area: h.area,
             fitted_at: if fitted.is_some() { n } else { h.fitted_at },
             turn_at: n,
             checked_at: n,

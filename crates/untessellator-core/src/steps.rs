@@ -279,6 +279,8 @@ pub enum Event {
         starved: bool,
         ended: bool,
         facets: Vec<usize>,
+        /// Their area, model units squared.
+        area: f64,
         misses: usize,
         followed: usize,
         born_with: usize,
@@ -300,19 +302,19 @@ pub enum Event {
     /// (RFC 0003).
     ExploreMissed { facet: usize, id: usize, why: Missed, limit: f64 },
     /// Exploring with several hypotheses: hypothesis `id`'s counters as facet `facet` joined its bin
-    /// (`joined`), between its snapshots (ExploreBin): the facets gained (ExploreBin's `fresh`), its misses, its following. Fine-grained: in a full recording only.
-    ExploreTally { id: usize, facet: usize, joined: bool, fresh: usize, misses: usize, followed: usize },
+    /// (`joined`), between its snapshots (ExploreBin): the facets gained (ExploreBin's `fresh`), its misses, its following, its bin's area. Fine-grained: in a full recording only.
+    ExploreTally { id: usize, facet: usize, joined: bool, fresh: usize, misses: usize, followed: usize, area: f64 },
     /// Exploring with several hypotheses: facet `facet`, beside the bin's `from`, joins hypothesis `id`'s bin, and why: its
     /// `cost`, the least of the bin's open neighbours held (its corner off in the hold limit, and how unlike `from` it is,
     /// 1 less `alike`, x `weight`, by how likely the hypothesis is), and its test's measures (`held`). Fine-grained: in a full
     /// recording only.
     ExploreAdmitted { id: usize, facet: usize, from: usize, weight: f64, alike: f64, cost: f64, held: Held },
     /// Exploring with several hypotheses: scouting as it is now (after each facet scouted, each change of a hypothesis and
-    /// each kind's births): the facets scouted (`size`, `most` at most), the last of them as it joined (`last`; None: no
+    /// each kind's births): the facets scouted (`size`, `most` at most) and their area, the last of them as it joined (`last`; None: no
     /// facet joined since the last one told), the open neighbours not taken yet (`waiting`), the farthest facet's
     /// distance from the seed (`reach`, between centres, model units), and what is known of each kind (`kinds`; one is ruled out at `tries` misfits).
     /// Fine-grained: in a full recording only.
-    ExploreScouted { size: usize, most: usize, last: Option<Scouted>, waiting: usize, reach: f64, tries: usize, kinds: Vec<Sought> },
+    ExploreScouted { size: usize, area: f64, most: usize, last: Option<Scouted>, waiting: usize, reach: f64, tries: usize, kinds: Vec<Sought> },
     /// Exploring with several hypotheses: a step of the choice among them. Fine-grained: in a full recording only.
     ExploreDeciding(Deciding),
     /// A phase of a stage begun or ended (a pass's merges, its seeding, its scoring): finer than the stages, told to

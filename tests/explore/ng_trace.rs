@@ -550,7 +550,7 @@ fn the_tallies_carry_each_bin_and_its_counters_between_its_snapshots() {
             let mut rebuilt: HashSet<usize> = HashSet::new();
             for e in recording(&m, seed) {
                 match e {
-                    Event::ExploreTally { id, facet, joined, fresh, misses, followed } => {
+                    Event::ExploreTally { id, facet, joined, fresh, misses, followed, .. } => {
                         if let Some(h) = held.get_mut(&id) {
                             if joined {
                                 h.0.push(facet);
@@ -561,7 +561,9 @@ fn the_tallies_carry_each_bin_and_its_counters_between_its_snapshots() {
                     Event::ExploreHypothesis { id, .. } => {
                         rebuilt.insert(id);
                     }
-                    Event::ExploreBin { id, facets, fresh, misses, followed, .. } => {
+                    Event::ExploreBin { id, facets, fresh, misses, followed, area, .. } => {
+                        let want: f64 = facets.iter().map(|&t| m.areas[t]).sum();
+                        assert!((area - want).abs() <= 1e-9 * want, "{name}, from {seed}: hypothesis {id}'s area {area}, its facets' {want}");
                         if let Some(h) = held.get(&id).filter(|_| !rebuilt.contains(&id)) {
                             assert_eq!(h.0, facets, "{name}, from {seed}: hypothesis {id}'s bin");
                             assert_eq!((h.1, h.2, h.3), (fresh, misses, followed), "{name}, from {seed}: hypothesis {id}'s counters");
