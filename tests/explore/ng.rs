@@ -150,7 +150,7 @@ fn ng_reads_joined_faces_face_by_face_from_every_seed() {
 }
 
 /// On faces joined the regions overlap where the surfaces of both hold a facet; each facet is painted once all the same, the
-/// largest region's that holds it. Kept apart, no two regions share one.
+/// largest region's that holds it. Kept apart, no two regions share one but where one is weak (a later walk may take its facets).
 #[test]
 fn regions_overlap_and_are_painted_each_facet_once() {
     use untessellator::painting::{painted, surfaces_ng};
@@ -160,7 +160,8 @@ fn regions_overlap_and_are_painted_each_facet_once() {
         for overlap in [true, false] {
             let regions = surfaces_ng(&m, FaceTol::Chord, ExplorerNg { overlap }, &Watch::none()).unwrap();
             let held: usize = regions.iter().map(|v| v.support.len()).sum();
-            assert!(held >= m.count && (overlap || held == m.count), "{name}, overlap {overlap}: {held} held of {}", m.count);
+            let strong: usize = regions.iter().filter(|v| !v.weak).map(|v| v.support.len()).sum();
+            assert!(held >= m.count && (overlap || strong <= m.count), "{name}, overlap {overlap}: {held} held of {}", m.count);
             shared += held - m.count;
             let p = painted(&m, &regions, &Watch::none()).unwrap();
             assert_eq!(p.groups.iter().map(|g| g.tris.len()).sum::<usize>(), m.count, "{name}, overlap {overlap}");

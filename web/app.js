@@ -1322,7 +1322,7 @@ async function manualClick(e) {
   const rec = out.steps ? { steps: out.steps, lists: out.lists, times: out.times ?? new ArrayBuffer(0), info: { ...out.info, facets: manual.owner.length } } : null;
   manual.regions[region] = { ...out.info, trace, rec, before, s: { kind: out.info.kind, p, on: manual.opened.tol, cos: Math.cos(p[6]), sin: Math.sin(p[6]) } };
   manualRepaint();
-  labStatus(`Manual: region ${region + 1}, ${out.info.kind} on ${facets.length} facets from facet ${seed} (${out.info.explorer}), ${out.info.seconds.toFixed(3)} s${trace ? `, ${trace.length} events` : ''}.`);
+  labStatus(`Manual: region ${region + 1}, ${out.info.weak ? 'weak ' : ''}${out.info.kind} on ${facets.length} facets from facet ${seed} (${out.info.explorer}), ${out.info.seconds.toFixed(3)} s${trace ? `, ${trace.length} events` : ''}.`);
   manualPanel();
 }
 // the signed distance of (x, y, z) from surface s ({ kind, p, cos, sin }: surface.rs's Surface::distance, as the

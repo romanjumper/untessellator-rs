@@ -41,6 +41,9 @@ pub struct Region {
     /// Its sparse cloud (cloud.rs): a few of its facets spread evenly over it, kept as it filled (Fill); empty for a
     /// region that never filled.
     pub cloud: Vec<usize>,
+    /// Whether it is weak: its surface possible at most (possible or very unlikely) when it won its walk (certainty.rs). No seed
+    /// is taken on its facets, but a later walk may still spread into them.
+    pub weak: bool,
 }
 
 /// Facets between two progress reports.
@@ -90,6 +93,8 @@ pub struct Explored {
     pub surface: Surface,
     pub facets: Vec<usize>,
     pub cloud: Cloud,
+    /// Whether its surface was possible at most when it won (a weak region, [`Region::weak`]).
+    pub weak: bool,
 }
 
 /// Which [`Explorer`] the game seeds its regions with ([`Settings::explorer`]).
@@ -400,7 +405,7 @@ impl Taken<'_> {
         for &f in watch.watched(&support) {
             self.held[f] = true;
         }
-        let v = Region { surface, support, tol: own, kept, cloud: Vec::new() };
+        let v = Region { surface, support, tol: own, kept, cloud: Vec::new(), weak: false };
         self.regions_held += region_bytes(&v);
         watch.hold(Holder::Regions, self.regions_held)?;
         watch.hold(Holder::Mesh, self.mesh.bytes())?;
@@ -1198,7 +1203,7 @@ impl Game {
         if self.fill.owner.get(t) != Some(&usize::MAX) || mesh.degenerate.get(t) != Some(&false) {
             return None;
         }
-        let Explored { surface, facets: seed, cloud } =
+        let Explored { surface, facets: seed, cloud, .. } =
             self.explorer.explore(t, mesh, &self.fill.owner, self.fill.face_tol, self.fill.plane_tol, watch);
         // a plane's tolerance the planes' (Fill::plane_tol), any other kind's the mesh's
         let tol = if surface.kind() == Kind::Plane { self.fill.plane_tol } else { mesh.exact() };
@@ -1206,7 +1211,7 @@ impl Game {
         let far = watch.watched(&seed).map(|&u| corner_dist(u, mesh, &surface)).fold(0.0, f64::max);
         let start = (WIDEN_MARGIN * far).clamp(tol, SHORT_REACH * tol);
         // the surface as explored, not fitted again: refitted as claims and merges change its facets
-        let v = Region { surface, support: Vec::new(), tol: start, kept: false, cloud: Vec::new() };
+        let v = Region { surface, support: Vec::new(), tol: start, kept: false, cloud: Vec::new(), weak: false };
         Some(self.fill.add_still(v, &seed, seed.len(), Some(cloud).filter(|c| !c.facets.is_empty()), mesh, watch))
     }
 
@@ -1465,7 +1470,7 @@ impl Game {
             } else {
                 let tol = mesh.exact();
                 let surface = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
-                let v = Region { surface, support: Vec::new(), tol, kept: false, cloud: Vec::new() };
+                let v = Region { surface, support: Vec::new(), tol, kept: false, cloud: Vec::new(), weak: false };
                 self.fill.add(v, &[t], 1, mesh, watch);
             }
             self.run(mesh, charge, watch);

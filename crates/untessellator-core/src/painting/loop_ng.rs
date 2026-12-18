@@ -2,7 +2,8 @@
 //! flow's seeding order, the most curved first; each no region has yet is explored from by the NG walk ([`ExplorerNg`]),
 //! and what the walk wins is a region as it stands: no planes found first, no passes, nothing merged, claimed or fitted
 //! again after. The regions may overlap if asked ([`ExplorerNg::overlap`]): a walk is still seeded only where nothing is painted,
-//! but takes what its surface holds, painted or not. The painting gives a facet of several to one of them (painting::painted).
+//! but takes what its surface holds, painted or not. A region whose surface was possible at most when it won is weak
+//! (painting::Region::weak): no seed is taken on its facets, but the walks after may spread into them. The painting gives a facet of several to one of them (painting::painted).
 
 use super::*;
 
@@ -19,9 +20,12 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: 
 
     let step = watch.begin("4.2", "the loop: a walk from each facet no region has");
     let mut charge = watch.charge("the NG loop: each facet's region");
-    charge.set(mesh.count * std::mem::size_of::<usize>());
+    charge.set(2 * mesh.count * std::mem::size_of::<usize>());
     watch.check()?;
+    // the region each facet is painted by first, which no seed is taken on; and the one a walk stops at: none where only weak
+    // regions hold it
     let mut owner = vec![usize::MAX; mesh.count];
+    let mut walls = vec![usize::MAX; mesh.count];
     let mut regions: Vec<Region> = Vec::new();
     // the facets painted, and the regions' facets in all: more, where they overlap
     let (mut done, mut held) = (0, 0);
@@ -31,17 +35,17 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: 
             continue;
         }
         watch.progress(Stage::Painting, done, order.len());
-        let Explored { surface, facets, .. } = explorer.explore(seed, mesh, &owner, face_tol, mesh.exact(), watch);
+        let Explored { surface, facets, weak, .. } = explorer.explore(seed, mesh, &walls, face_tol, mesh.exact(), watch);
         // a walk stopped: its result is none
         watch.check()?;
         let region = regions.len();
-        let mut support: Vec<usize> = watch.watched(facets).filter(|&t| owner.get(t).is_some_and(|&o| explorer.overlap || o == usize::MAX)).collect();
+        let mut support: Vec<usize> = watch.watched(facets).filter(|&t| walls.get(t).is_some_and(|&o| explorer.overlap || o == usize::MAX)).collect();
         // a walk holds its seed; were one not to, the seed on its own plane, so the loop ends
-        let surface = if support.contains(&seed) {
-            surface
+        let (surface, weak) = if support.contains(&seed) {
+            (surface, weak)
         } else {
             support = vec![seed];
-            Surface::Plane { origin: mesh.centroids[seed], normal: mesh.normals[seed] }
+            (Surface::Plane { origin: mesh.centroids[seed], normal: mesh.normals[seed] }, false)
         };
         support.sort_unstable();
         for &t in watch.watched(&support) {
@@ -49,13 +53,17 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: 
                 owner[t] = region;
                 done += 1;
             }
+            // a weak region's facets stay open to the walks after; any other's close
+            if !weak && walls[t] == usize::MAX {
+                walls[t] = region;
+            }
         }
         held += support.len();
         let far = worst_distance(&support, mesh, &surface, f64::INFINITY, watch);
         // as the classic flow's regions: the measurement counts a facet farther off than this as off its surface, however
         // wide the walk's own limit was
         let tol = (WIDEN_MARGIN * far).clamp(mesh.exact(), SHORT_REACH * mesh.exact());
-        let v = Region { surface, support, tol, kept: false, cloud: Vec::new() };
+        let v = Region { surface, support, tol, kept: false, cloud: Vec::new(), weak };
         watch.record_coarse(|| Event::RegionAdded { region, kind: v.surface.kind(), facets: v.support.clone() });
         surfaced(watch, Some(region), &v, mesh);
         regions.push(v);

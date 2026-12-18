@@ -525,6 +525,7 @@ mod tests {
             tol: 0.01,
             kept: false,
             cloud: Vec::new(),
+            weak: false,
         };
         // two squares each, the second shared: six edges round each region; the fourth square's region shares none
         let regions = [region(vec![0, 1, 2, 3]), region(vec![2, 3, 4, 5]), region(vec![6, 7])];

@@ -180,8 +180,8 @@ pub struct ExplorerNg {
 impl Explorer for ExplorerNg {
     fn explore(&self, seed: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plane_tol: f64, watch: &Watch) -> Explored {
         let mut walk = Walk::new(seed, mesh, (!self.overlap).then_some(owner), face_tol, plane_tol, watch);
-        let (surface, facets) = walk.run();
-        Explored { surface, facets, cloud: Cloud::default() }
+        let (surface, facets, weak) = walk.run();
+        Explored { surface, facets, cloud: Cloud::default(), weak }
     }
 }
 
@@ -1186,7 +1186,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// The walk, then the winner.
-    fn run(&mut self) -> (Surface, Vec<usize>) {
+    /// The walk: its winner's surface and facets, and whether that was possible at most (a weak region).
+    fn run(&mut self) -> (Surface, Vec<usize>, bool) {
         let t = self.seed;
         self.watch.record_coarse(|| Event::ExploreBegun { seed: t });
         self.scouted(t);
@@ -1194,10 +1195,10 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.born_flat();
         self.scouting(SCOUT_MOST);
         self.rounds();
-        let (surface, facets) = if self.watch.stopped() { (self.own_plane(), vec![t]) } else { self.winner() };
+        let (surface, facets, weak) = if self.watch.stopped() { (self.own_plane(), vec![t], false) } else { self.winner() };
         let grown = self.scout.region.len();
         self.watch.record_coarse(|| Event::ExploreEnded { seed: t, kind: surface.kind(), facets: facets.len(), grown });
-        (surface, facets)
+        (surface, facets, weak)
     }
 
     fn own_plane(&self) -> Surface {
@@ -1205,20 +1206,21 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         Surface::Plane { origin: self.mesh.centroids[t], normal: self.mesh.normals[t] }
     }
 
-    /// The winner (see [`ExplorerNg`]): its surface, fitted once more on its bin, and its bin, sorted.
-    fn winner(&mut self) -> (Surface, Vec<usize>) {
+    /// The winner (see [`ExplorerNg`]): its surface, fitted once more on its bin, its bin, sorted, and whether it was possible
+    /// at most. None won: a plane on the first facets scouted, not weak.
+    fn winner(&mut self) -> (Surface, Vec<usize>, bool) {
         let t0 = self.watch.step_clock();
         let cands = self.candidates(true);
         let best = best_candidate(&cands, self.watch).and_then(|k| cands.get(k));
         self.watch.worked("the hypotheses open at the end compared", cands.len(), t0);
-        if let Some(&Candidate { id: i, .. }) = best {
+        if let Some(&Candidate { id: i, certainty, .. }) = best {
             let mut facets = self.hyps[i].bin.clone();
             let fitted = self.try_fit(self.hyps[i].kind(), &facets, None);
             self.deciding(|| Deciding::LastFit { id: i, taken: fitted.is_some() });
             let surface = fitted.map_or(self.hyps[i].surface, |f| f.surface);
             self.record(i, Change::Won, None);
             facets.sort_unstable();
-            return (surface, facets);
+            return (surface, facets, certainty <= Certainty::Possible);
         }
         // none: a plane on fewer facets, down to the facet's own
         let n = CURVED_SEED.min(self.scout.region.len());
@@ -1228,11 +1230,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 self.deciding(|| Deciding::NoWinner { facets: n });
                 let mut facets = tris;
                 facets.sort_unstable();
-                return (f.surface, facets);
+                return (f.surface, facets, false);
             }
         }
         self.deciding(|| Deciding::NoWinner { facets: 1 });
-        (self.own_plane(), vec![self.seed])
+        (self.own_plane(), vec![self.seed], false)
     }
 }
 

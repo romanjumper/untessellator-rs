@@ -121,14 +121,19 @@ fn the_ng_loop_stops_when_told_and_its_progress_goes_forward() {
             }
         };
         let regions = painting::surfaces_ng(&m, FaceTol::Chord, painting::ExplorerNg::default(), &Watch::new(&count, &tell)).unwrap();
-        // every facet in one region, and where they may overlap in one at least
+        // every facet in one region at least, in one only of those not weak (a later walk may take a weak one's), and where
+        // they may overlap the same facets
         let over = painting::surfaces_ng(&m, FaceTol::Chord, painting::ExplorerNg { overlap: true }, &Watch::none()).unwrap();
         let facets = |regions: &[painting::Region]| {
             let mut held: Vec<usize> = regions.iter().flat_map(|v| v.support.iter().copied()).collect();
             held.sort_unstable();
             held
         };
-        let (held, mut shared) = (facets(&regions), facets(&over));
+        let strong: Vec<painting::Region> = regions.iter().filter(|v| !v.weak).cloned().collect();
+        let once = facets(&strong);
+        assert!(once.windows(2).all(|w| w[0] < w[1]), "{name}: a facet in two regions not weak");
+        let (mut held, mut shared) = (facets(&regions), facets(&over));
+        held.dedup();
         shared.dedup();
         assert_eq!(held, shared, "{name}");
         assert_eq!(held, (0..m.count).filter(|&t| !m.degenerate[t]).collect::<Vec<_>>(), "{name}");
