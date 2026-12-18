@@ -134,7 +134,12 @@ pub fn untessellate(mut mesh: Mesh, options: &Options, watch: &Watch) -> Result<
     let step = watch.begin("4", "regions");
     let regions = match options.flow {
         Flow::Classic => painting::surfaces_set(&mesh, watch, &settings)?,
-        Flow::Ng => painting::surfaces_ng(&mesh, settings.face_tol(), painting::ExplorerNg { overlap: settings.overlap }, watch)?,
+        Flow::Ng => painting::surfaces_ng(
+            &mesh,
+            settings.face_tol(),
+            painting::ExplorerNg { overlap: settings.overlap, weak_fences: settings.weak_fences },
+            watch,
+        )?,
     };
     step.done(|| format!("{} regions", regions.len()));
 

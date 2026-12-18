@@ -89,8 +89,8 @@ fn open(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result<(Manual, Str
 }
 
 /// Explores from facet `seed` with explorer `which` (0: the classic walk, 1: the NG walk, 2: the NG walk
-/// taking the facets of earlier walks too), the facets earlier walks took left out but for 2 (and but those only weak regions
-/// took: open to later walks, though no seed is taken on them); its facets a new region. `record` (the debug build
+/// taking the facets of earlier walks too; with 4 added, weak regions leave their facets open, else they fence as the others), the facets earlier walks took left
+/// out but for 2 (and but those only weak regions took, with 4: open to later walks, though no seed is taken on them); its facets a new region. `record` (the debug build
 /// only; 0: not): the walk recorded event by event (steps, step_lists, step_times; the info's fields as `steps`'s).
 /// 0 when explored (manual and info set: the region, the kind, the surface and its numbers `p`, the facets, the
 /// seconds), 1 on an error
@@ -113,9 +113,11 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
     if m.owner[t] != usize::MAX {
         return fail(format!("facet {t} is region {}'s already", m.owner[t]));
     }
+    let fences = which & 4 == 0;
+    let which = which & 3;
     let explorer: &dyn Explorer = match which {
-        1 => &ExplorerNg { overlap: false },
-        2 => &ExplorerNg { overlap: true },
+        1 => &ExplorerNg { overlap: false, weak_fences: fences },
+        2 => &ExplorerNg { overlap: true, weak_fences: fences },
         _ => &Classic,
     };
     let name = if matches!(which, 1 | 2) { "ng" } else { "classic" };
@@ -131,7 +133,7 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
         if *o == usize::MAX {
             *o = region;
         }
-        if open && !got.weak {
+        if open && (!got.weak || fences) {
             *w = region;
         }
         if open || which == 2 {

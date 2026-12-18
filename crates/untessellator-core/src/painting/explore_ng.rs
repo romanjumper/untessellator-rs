@@ -179,11 +179,20 @@ impl Hypothesis {
 /// the one holding the most facets for how far off it they lie, and a tenth as much how unevenly (the highest score)
 /// (Candidate::score); fitted once more on them. None: a plane on fewer facets, as the classic walk's. No cloud
 /// returned: a region seeded with it builds its own.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct ExplorerNg {
     /// Whether a walk takes the facets other regions hold as it finds them: what is painted says nothing of the surface
     /// beside it, and a walk kept off it reads its own on what is left. Off, the default: it stops at them, as the classic walk.
     pub overlap: bool,
+    /// Whether a weak region's facets (painting::Region::weak) stop the walks after it as any other region's do, the
+    /// default. Off: they stay open to them, though no seed is taken on them. For the loop that seeds the walks (surfaces_ng).
+    pub weak_fences: bool,
+}
+
+impl Default for ExplorerNg {
+    fn default() -> Self {
+        ExplorerNg { overlap: false, weak_fences: true }
+    }
 }
 
 impl Explorer for ExplorerNg {

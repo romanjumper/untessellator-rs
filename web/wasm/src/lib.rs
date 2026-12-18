@@ -113,8 +113,8 @@ pub extern "C" fn input(len: usize) -> usize {
 /// What the page asks of the flow: the tolerances, each where given, and the flow by its number (1: the NG flow; 2: the same,
 /// its regions free to overlap, painting::ExplorerNg::overlap).
 fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options {
-    let settings = painting::Settings { face_tol: face, overlap: flow == 2, ..painting::Settings::default() };
-    Options { tol, settings, solid: false, flow: if matches!(flow, 1 | 2) { Flow::Ng } else { Flow::Classic } }
+    let settings = painting::Settings { face_tol: face, overlap: flow & 3 == 2, weak_fences: flow & 4 == 0, ..painting::Settings::default() };
+    Options { tol, settings, solid: false, flow: if matches!(flow & 3, 1 | 2) { Flow::Ng } else { Flow::Classic } }
 }
 
 /// Paints the input: `tol` the point tolerance (mm; 0 or less: read from the mesh's bends, then the tolerance game),

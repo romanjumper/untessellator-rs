@@ -56,7 +56,7 @@ fn ng_reads_a_strip_into_a_fillet_and_coaxial_cones_face_by_face() {
 fn ng_leaves_facets_others_own_unless_they_may_overlap_and_stops_when_told() {
     let m = shapes::cylinder(5.0, 4.0, 3, 0.0, 90.0, 12).mesh();
     let owner: Vec<usize> = (0..m.count).map(|f| if f < m.count / 2 { 0 } else { usize::MAX }).collect();
-    let over = ExplorerNg { overlap: true }.explore(m.count - 1, &m, &owner, FaceTol::Chord, m.exact(), &Watch::none());
+    let over = ExplorerNg { overlap: true, ..ExplorerNg::default() }.explore(m.count - 1, &m, &owner, FaceTol::Chord, m.exact(), &Watch::none());
     assert_eq!((over.surface.kind(), over.facets.len()), (Kind::Cylinder, m.count));
     let got = ExplorerNg::default().explore(m.count - 1, &m, &owner, FaceTol::Chord, m.exact(), &Watch::none());
     assert!(got.facets.iter().all(|&f| f >= m.count / 2), "{:?}", got.facets);
@@ -158,7 +158,7 @@ fn regions_overlap_and_are_painted_each_facet_once() {
     for (name, swept) in joined() {
         let m = swept.soup.mesh();
         for overlap in [true, false] {
-            let regions = surfaces_ng(&m, FaceTol::Chord, ExplorerNg { overlap }, &Watch::none()).unwrap();
+            let regions = surfaces_ng(&m, FaceTol::Chord, ExplorerNg { overlap, ..ExplorerNg::default() }, &Watch::none()).unwrap();
             let held: usize = regions.iter().map(|v| v.support.len()).sum();
             let strong: usize = regions.iter().filter(|v| !v.weak).map(|v| v.support.len()).sum();
             assert!(held >= m.count && (overlap || strong <= m.count), "{name}, overlap {overlap}: {held} held of {}", m.count);

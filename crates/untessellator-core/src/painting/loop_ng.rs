@@ -4,7 +4,8 @@
 //! and what the walk wins is a region as it stands: no planes found first, no passes, nothing merged, claimed or fitted
 //! again after. The regions may overlap if asked ([`ExplorerNg::overlap`]): a walk is still seeded only where nothing is painted,
 //! but takes what its surface holds, painted or not. A region whose surface was possible at most when it won is weak
-//! (painting::Region::weak): no seed is taken on its facets, but the walks after may spread into them. Last, a region another holds every facet of is dropped (cover_ng.rs). The painting gives a facet of several to one of them (painting::painted).
+//! (painting::Region::weak): no seed is taken on its facets; by default its facets stop the walks after it as any other
+//! region's, else they may spread into them ([`ExplorerNg::weak_fences`]). Last, a region another holds every facet of is dropped (cover_ng.rs). The painting gives a facet of several to one of them (painting::painted).
 
 use super::cover_ng::uncovered;
 use super::likeness_ng::best_first;
@@ -40,7 +41,7 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: 
     charge.set(2 * mesh.count * std::mem::size_of::<usize>());
     watch.check()?;
     // the region each facet is painted by first, which no seed is taken on; and the one a walk stops at: none where only weak
-    // regions hold it
+    // regions hold it, unless they fence
     let mut owner = vec![usize::MAX; mesh.count];
     let mut walls = vec![usize::MAX; mesh.count];
     let mut regions: Vec<Region> = Vec::new();
@@ -70,8 +71,8 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: 
                 owner[t] = region;
                 done += 1;
             }
-            // a weak region's facets stay open to the walks after; any other's close
-            if !weak && walls[t] == usize::MAX {
+            // a weak region's facets stay open to the walks after, unless weak regions fence; any other's close
+            if (!weak || explorer.weak_fences) && walls[t] == usize::MAX {
                 walls[t] = region;
             }
         }

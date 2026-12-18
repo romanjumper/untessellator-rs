@@ -142,6 +142,8 @@ pub struct Settings {
     pub explorer: Exploring,
     /// Whether the NG flow's regions may overlap ([`ExplorerNg::overlap`]; by default not). The classic flow's never do.
     pub overlap: bool,
+    /// Whether the NG flow's weak regions fence the walks after them ([`ExplorerNg::weak_fences`]; by default they do).
+    pub weak_fences: bool,
 }
 
 impl Settings {
@@ -170,6 +172,7 @@ impl Default for Settings {
             planes: true,
             explorer: Exploring::Classic,
             overlap: false,
+            weak_fences: true,
         }
     }
 }

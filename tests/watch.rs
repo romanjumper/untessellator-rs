@@ -123,7 +123,9 @@ fn the_ng_loop_stops_when_told_and_its_progress_goes_forward() {
         let regions = painting::surfaces_ng(&m, FaceTol::Chord, painting::ExplorerNg::default(), &Watch::new(&count, &tell)).unwrap();
         // every facet in one region at least, in one only of those not weak (a later walk may take a weak one's), and where
         // they may overlap the same facets
-        let over = painting::surfaces_ng(&m, FaceTol::Chord, painting::ExplorerNg { overlap: true }, &Watch::none()).unwrap();
+        let over =
+            painting::surfaces_ng(&m, FaceTol::Chord, painting::ExplorerNg { overlap: true, ..painting::ExplorerNg::default() }, &Watch::none())
+                .unwrap();
         let facets = |regions: &[painting::Region]| {
             let mut held: Vec<usize> = regions.iter().flat_map(|v| v.support.iter().copied()).collect();
             held.sort_unstable();

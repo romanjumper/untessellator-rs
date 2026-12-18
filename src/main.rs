@@ -17,7 +17,7 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--classic | --ng [--overlap]] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--classic | --ng [--overlap] [--weak-open]] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol, by the NG
@@ -61,6 +61,8 @@ Options:
   --overlap         not with --classic: a walk takes the facets painted already too, so regions may overlap (a walk still
                     begins only at a facet not painted); a facet of several regions is painted as the largest
                     one's. By default a walk stops at them
+  --weak-open       not with --classic: a weak region's facets (its surface possible at most when it won) stay open
+                    to the walks after it (no seed taken on them). By default they stop them, as any other region's
   -q, --quiet       no progress or summary on stderr
 ";
 
@@ -126,6 +128,10 @@ fn main() -> ExitCode {
             "--classic" => flow = pipeline::Flow::Classic,
             "--overlap" => {
                 settings.overlap = true;
+                ng_only = Some(args[i].clone());
+            }
+            "--weak-open" => {
+                settings.weak_fences = false;
                 ng_only = Some(args[i].clone());
             }
             "--passes" => {

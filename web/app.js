@@ -1279,10 +1279,12 @@ function showLikeBorders({ info, secs, ...out }) {
 $('labClear').addEventListener('click', labClear);
 
 // the pipeline asked for, as the module numbers it (web/wasm/src/lib.rs, asked): 0 the classic, 1 NG, 2 NG with regions
-// that may overlap (the experimental bar's choice, off while the bar is hidden)
+// that may overlap; 4 added: NG's weak regions leave their facets open to the walks after them, else they fence them (the
+// experimental bar's choices, the defaults while the bar is hidden)
 function flowAsked() {
-  const flow = Number($('flow').value);
-  return flow === 1 && !$('lab').hidden && $('labOverlap').checked ? 2 : flow;
+  const flow = Number($('flow').value), lab = !$('lab').hidden;
+  if (flow !== 1 || !lab) return flow;
+  return ($('labOverlap').checked ? 2 : 1) + ($('labWeakFence').checked ? 0 : 4);
 }
 
 // Manual painting (experimental): the mesh opened once in a worker of its own (its tolerances found as the flow finds
