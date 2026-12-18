@@ -155,31 +155,82 @@ fn a_rough_primitive_takes_a_facet_as_rough_as_its_own() {
     }
 }
 
-/// Each primitive, finely and coarsely faceted, its corners rounded to single precision as an STL file stores them, at
-/// the mesh's own tolerance and at a rough export's (TOL x the diagonal): read whole, as its own kind, from any seed.
-/// Rounded, the surfaces a kind with more parameters fits as well lie off the corners by the rounding alone.
-#[test]
-fn each_primitive_its_corners_rounded_to_single_precision_is_read_whole_as_its_kind() {
-    let mut misread = Vec::new();
+/// Each primitive, finely and coarsely faceted, its corners as `make` gives them (from the primitive and its diagonal),
+/// explored from 12 seeds at the mesh's own tolerance and at TOL x the diagonal: how many of these 240 walks read it
+/// whole as its own kind, and for each shape read so short of 12, what it was read as.
+fn readings(make: &dyn Fn(&Soup, f64) -> Soup) -> (usize, Vec<String>) {
+    let (mut whole, mut short) = (0, Vec::new());
     for (name, soup, kind, _) in fine().into_iter().chain(primitives()) {
-        let rounded = soup.map(|p| p.map(|c| f64::from(c as f32)));
+        let s = make(&soup, soup.mesh().diagonal);
         for tol in [None, Some(TOL)] {
-            let mut m = rounded.mesh();
+            let mut m = s.mesh();
             if let Some(t) = tol {
                 m.set_tolerance(t * m.diagonal).unwrap();
             }
             let n = m.count;
             let mut r = Rng::new(5);
+            let mut got = std::collections::BTreeMap::new();
             for _ in 0..12 {
                 let seed = (r.next() % n as u64) as usize;
                 let (read, facets) = explored_by(&ExplorerNg::default(), &m, seed);
-                if (read, facets.len()) != (kind, n) {
-                    misread.push(format!("{name} ({n} facets), tolerance {tol:?}, from {seed}: {read:?} on {}", facets.len()));
-                }
+                let what = format!("{read:?} {}", if facets.len() == n { "whole" } else { "part" });
+                *got.entry(what).or_insert(0usize) += 1;
+            }
+            let ok = got.get(&format!("{kind:?} whole")).copied().unwrap_or(0);
+            whole += ok;
+            if ok < 12 {
+                short.push(format!("    {name} ({n} facets), tolerance {tol:?}: {ok}/12 {got:?}"));
             }
         }
     }
-    assert!(misread.is_empty(), "{} misread:\n{}", misread.len(), misread.join("\n"));
+    (whole, short)
+}
+
+/// The corners rounded to single precision, as an STL file stores them, after moving the primitive by `at` x its
+/// diagonal.
+fn single_precision(at: [f64; 3]) -> impl Fn(&Soup, f64) -> Soup {
+    move |s, d| {
+        let moved = if at == [0.0; 3] { s.clone() } else { s.clone().moved(at.map(|k| k * d)) };
+        moved.map(|p| p.map(|c| f64::from(c as f32)))
+    }
+}
+
+/// Each corner moved by noise of up to `most` x the diagonal.
+fn noise(most: f64) -> impl Fn(&Soup, f64) -> Soup {
+    move |s, d| s.clone().noisy(3, most * d)
+}
+
+/// [`readings`] of every walk whole, or which were not.
+fn all_whole(make: &dyn Fn(&Soup, f64) -> Soup) {
+    let (whole, short) = readings(make);
+    assert!(whole == 240, "{whole}/240 read whole as their kind:\n{}", short.join("\n"));
+}
+
+/// Each primitive, finely and coarsely faceted, its corners rounded to single precision as an STL file stores them, at
+/// the mesh's own tolerance and at a rough export's (TOL x the diagonal): read whole, as its own kind, from any seed.
+/// Rounded, the surfaces a kind with more parameters fits as well lie off the corners by the rounding alone.
+#[test]
+fn each_primitive_its_corners_rounded_to_single_precision_is_read_whole_as_its_kind() {
+    all_whole(&single_precision([0.0; 3]));
+}
+
+/// As there, the primitive 100 diagonals from the origin: rounded to single precision its corners lie off it by about
+/// a millionth of the diagonal, up and down at random.
+#[test]
+fn each_primitive_rounded_to_single_precision_far_from_the_origin_is_read_whole_as_its_kind() {
+    all_whole(&single_precision([100.0, -60.0, 80.0]));
+}
+
+/// As there, each corner moved off the primitive by noise of up to a millionth of the diagonal.
+#[test]
+fn each_primitive_its_corners_off_by_a_millionth_of_the_diagonal_is_read_whole_as_its_kind() {
+    all_whole(&noise(1e-6));
+}
+
+/// As there, each corner moved off the primitive by noise of up to three millionths of the diagonal.
+#[test]
+fn each_primitive_its_corners_off_by_three_millionths_of_the_diagonal_is_read_whole_as_its_kind() {
+    all_whole(&noise(3e-6));
 }
 
 /// How often each primitive, finely and coarsely faceted, is read whole as its own kind (from 12 seeds, at the mesh's own
@@ -190,43 +241,20 @@ fn each_primitive_its_corners_rounded_to_single_precision_is_read_whole_as_its_k
 #[test]
 #[ignore = "a measurement: prints the table"]
 fn readings_under_rounding_and_noise() {
-    let all: Vec<Primitive> = fine().into_iter().chain(primitives()).collect();
-    let f32d = |s: Soup| s.map(|p| p.map(|c| f64::from(c as f32)));
     let inputs: [(&str, Box<dyn Fn(&Soup, f64) -> Soup>); 6] = [
-        ("f32, at the origin", Box::new(|s, _| f32d(s.clone()))),
-        ("f32, 100 diagonals from the origin", Box::new(|s, d| f32d(s.clone().moved([100.0 * d, -60.0 * d, 80.0 * d])))),
-        ("f32, 1000 diagonals from the origin", Box::new(|s, d| f32d(s.clone().moved([1000.0 * d, -600.0 * d, 800.0 * d])))),
-        ("noise up to 1e-6 x diagonal", Box::new(|s, d| s.clone().noisy(3, 1e-6 * d))),
-        ("noise up to 3e-6 x diagonal", Box::new(|s, d| s.clone().noisy(3, 3e-6 * d))),
-        ("noise up to 1e-5 x diagonal", Box::new(|s, d| s.clone().noisy(3, 1e-5 * d))),
+        ("f32, at the origin", Box::new(single_precision([0.0; 3]))),
+        ("f32, 100 diagonals from the origin", Box::new(single_precision([100.0, -60.0, 80.0]))),
+        ("f32, 1000 diagonals from the origin", Box::new(single_precision([1000.0, -600.0, 800.0]))),
+        ("noise up to 1e-6 x diagonal", Box::new(noise(1e-6))),
+        ("noise up to 3e-6 x diagonal", Box::new(noise(3e-6))),
+        ("noise up to 1e-5 x diagonal", Box::new(noise(1e-5))),
     ];
-    let mut table = Vec::new();
-    for (input, make) in &inputs {
-        let (mut whole, mut short) = (0, Vec::new());
-        for (name, soup, kind, _) in &all {
-            let s = make(soup, soup.mesh().diagonal);
-            for tol in [None, Some(TOL)] {
-                let mut m = s.mesh();
-                if let Some(t) = tol {
-                    m.set_tolerance(t * m.diagonal).unwrap();
-                }
-                let n = m.count;
-                let mut r = Rng::new(5);
-                let mut got = std::collections::BTreeMap::new();
-                for _ in 0..12 {
-                    let seed = (r.next() % n as u64) as usize;
-                    let (read, facets) = explored_by(&ExplorerNg::default(), &m, seed);
-                    let what = format!("{read:?} {}", if facets.len() == n { "whole" } else { "part" });
-                    *got.entry(what).or_insert(0usize) += 1;
-                }
-                let ok = got.get(&format!("{kind:?} whole")).copied().unwrap_or(0);
-                whole += ok;
-                if ok < 12 {
-                    short.push(format!("    {name} ({n} facets), tolerance {tol:?}: {ok}/12 {got:?}"));
-                }
-            }
-        }
-        table.push(format!("{input:<40} {whole:>3}/240\n{}", short.join("\n")));
-    }
+    let table: Vec<String> = inputs
+        .iter()
+        .map(|(input, make)| {
+            let (whole, short) = readings(make.as_ref());
+            format!("{input:<40} {whole:>3}/240\n{}", short.join("\n"))
+        })
+        .collect();
     println!("{}", table.join("\n"));
 }
