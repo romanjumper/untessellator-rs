@@ -779,7 +779,7 @@ export async function start(ctx) {
   bar.className = 'dbg-bar';
   bar.innerHTML = `<canvas tabindex="0"></canvas><div class="dbg-axis">
     <label><input type="checkbox" id="dbgByTime" checked> by time</label>
-    <button id="dbgZoomOut" title="Zoom out (−)">−</button><button id="dbgZoomIn" title="Zoom in round the decision selected (+)">+</button><button id="dbgZoomAll" title="All of it (0)">all</button>
+    <button id="dbgZoomOut" title="Zoom out (−)">−</button><button id="dbgZoomIn" title="Zoom in round the decision selected (+)">+</button><button id="dbgZoomAll" title="All of it (0)">all</button><button id="dbgCopy" title="Copy every decision recorded, each in full words as the panel tells it, to the clipboard (records them all first)">copy</button>
     <span id="dbgSpan" class="small"></span><span id="dbgHover" class="small dbg-hover"></span></div>`;
   ctx.stage.appendChild(bar);
   // a stale debugger's timeline (its panel another's) takes no event: it retires instead
@@ -1266,6 +1266,39 @@ export async function start(ctx) {
   $('dbgZoomIn').onclick = () => zoom(0.25, selectedU());
   $('dbgZoomOut').onclick = () => zoom(4, selectedU());
   $('dbgZoomAll').onclick = () => { v0 = 0; v1 = 1; drawTimeline(); };
+  $('dbgCopy').onclick = () => copyAll();
+  // every decision, one line each: its number, time, kind and words, as the panel tells it when it is the one selected
+  // (the words read the state then: played again from the start in a state of its own, the one shown kept)
+  async function copyAll() {
+    pause();
+    if (rec.loaded < count && !rec.truncated) {
+      const here = at;
+      if (!(await load(count))) return;
+      st = fresh(); at = 0; goTo(here);
+    }
+    labStatus(`Debugger: writing ${rec.ev.length.toLocaleString()} decisions…`, 'busy');
+    await new Promise((r) => setTimeout(r));
+    const kept = st, lines = [`${S.file?.name ?? 'part'}: ${rec.ev.length.toLocaleString()} decisions of ${count.toLocaleString()}${rec.truncated ? ' (cut short: too many)' : ''}`];
+    st = fresh();
+    try {
+      for (const e of rec.ev) {
+        apply(e);
+        lines.push(`${e.seq}\t${timeOf(e.seq).toFixed(6)} s\t${kindOf(e)}\t${say(e)}`);
+      }
+    } finally { st = kept; }
+    const text = lines.join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // no clipboard API (a page not served securely): the old way, through a text area selected
+      const t = Object.assign(document.createElement('textarea'), { value: text });
+      document.body.appendChild(t); t.select();
+      const ok = document.execCommand('copy');
+      t.remove();
+      if (!ok) { labStatus('Debugger: the clipboard refused the copy.', 'error'); return; }
+    }
+    labStatus(`Debugger: ${(lines.length - 1).toLocaleString()} decisions copied (${(text.length / 1e6).toFixed(1)} MB of text).`);
+  }
   $('dbgByTime').onchange = () => { v0 = 0; v1 = 1; drawTimeline(); };
 
   // ── the NG window: the walk's hypotheses at the decision selected ───────
