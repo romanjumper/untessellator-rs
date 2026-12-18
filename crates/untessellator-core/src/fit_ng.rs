@@ -12,7 +12,7 @@ use super::geom::*;
 use super::mesh::{Mesh, exact_key};
 use super::surface::{Kind, Surface};
 use super::watch::Watch;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A fitted surface. `residual` is the weighted RMS distance of the region's vertices.
 #[derive(Clone, Copy, Debug)]
@@ -1804,8 +1804,11 @@ pub enum Seen {
     /// already tells its face's edges); whether a corner lies `off` it past the diagonal's tolerance (PREFLIGHT_DEV x the
     /// diagonal: no exact plane, its facets a near-flat curve's or a rough face's).
     Plane { facets: usize, right: bool, off: bool },
-    /// A cylinder's places round its axis, a sphere's along its patch's longest direction.
+    /// A cylinder's places round its axis.
     Curve(Places),
+    /// A sphere's places along its patch's longest direction; `strip`: its facets one strip, every corner of theirs on their
+    /// outline (a band between two rings of corners lies on some sphere whatever it is of).
+    Sphere { along: Places, strip: bool },
     /// A cone's places round its axis; its `taper`: how much its radius changes over the facets, in how far their farthest
     /// corner lies off it (at least the mesh's tolerance). Small, they lie as near a cylinder.
     Cone { round: Places, taper: f64 },
@@ -1819,7 +1822,7 @@ impl Seen {
         match *self {
             Seen::Nothing => Places { count: 0, n_eff: 0.0, arc: 0.0 },
             Seen::Plane { facets, .. } => Places { count: facets, n_eff: facets as f64, arc: 0.0 },
-            Seen::Curve(p) | Seen::Cone { round: p, .. } => p,
+            Seen::Curve(p) | Seen::Cone { round: p, .. } | Seen::Sphere { along: p, .. } => p,
             Seen::Torus { axis, tube } => {
                 if tube.n_eff <= axis.n_eff {
                     tube
@@ -1880,7 +1883,7 @@ pub fn seen_in(s: &Surface, tris: &[usize], mesh: &Mesh, reach: f64, watch: &Wat
             // the longest direction: square to the thinner
             let e = add(scale(t1, -s), scale(t2, c));
             let along: Vec<(f64, f64)> = watch.map_indices(dirs.len(), |i| (dot(dirs[i], e).atan2(dot(dirs[i], m)), radius));
-            Seen::Curve(places_of(along, reach, watch))
+            Seen::Sphere { along: places_of(along, reach, watch), strip: one_strip(tris, mesh, watch) }
         }
         Surface::Torus { axis, center, minor, major } => {
             let a = normalize(axis);
@@ -1895,6 +1898,27 @@ pub fn seen_in(s: &Surface, tris: &[usize], mesh: &Mesh, reach: f64, watch: &Wat
         }
     };
     if watch.stopped() { Seen::Nothing } else { out }
+}
+
+/// Whether the facets `tris` are one strip: every corner of theirs on their outline, on a side only one of them has (none inside,
+/// where they close round it). A side's corners keyed by their exact position.
+fn one_strip(tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool {
+    let mut charge = watch.charge("whether the facets are one strip: their sides");
+    charge.set(tris.len() * 3 * (std::mem::size_of::<([[u64; 3]; 2], usize)>() + std::mem::size_of::<[u64; 3]>()) * 2);
+    let key = |t: usize, k: usize| exact_key(mesh.corner(t, k % 3));
+    let side = |t: usize, k: usize| {
+        let (a, b) = (key(t, k), key(t, k + 1));
+        if a <= b { [a, b] } else { [b, a] }
+    };
+    let mut sides: HashMap<[[u64; 3]; 2], usize> = HashMap::new();
+    for &t in watch.watched(tris) {
+        for k in 0..3 {
+            *sides.entry(side(t, k)).or_default() += 1;
+        }
+    }
+    let outline: HashSet<[u64; 3]> = watch.watched(&sides).filter(|s| *s.1 == 1).flat_map(|s| *s.0).collect();
+    let all = watch.watched(tris).all(|&t| (0..3).all(|k| outline.contains(&key(t, k))));
+    !watch.stopped() && all
 }
 
 /// What a plane's facets show of it, by their corners (three each, in order).

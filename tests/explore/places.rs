@@ -143,6 +143,20 @@ fn a_spheres_places_are_its_rows_along_its_longest_direction() {
     assert!((turned.places().n_eff - at.places().n_eff).abs() < 1e-5, "a band at 40 degrees, turned: {turned:?} against {at:?}");
 }
 
+/// A sphere's facets are one strip where every corner of theirs is on their outline: one row of them, whichever way it runs and
+/// however long, not two.
+#[test]
+fn a_spheres_facets_are_one_strip_on_one_row() {
+    let s = Surface::Sphere { center: [0.0, 0.0, 0.0], radius: 5.0 };
+    let strip = |soup: &Soup| matches!(of(&s, soup), Seen::Sphere { strip: true, .. });
+    for deg in [0.0, 37.0] {
+        assert!(strip(&sphere(5.0, 30.0, 40.0, 1, 0.0, 360.0, 40).turned(deg)), "a ring's band, turned {deg}");
+        assert!(strip(&sphere(5.0, -30.0, 30.0, 6, 0.0, 10.0, 1).turned(deg)), "along a meridian, turned {deg}");
+        assert!(!strip(&sphere(5.0, 30.0, 50.0, 2, 0.0, 360.0, 40).turned(deg)), "two rows, turned {deg}");
+        assert!(!strip(&sphere(5.0, -10.0, 10.0, 2, 0.0, 30.0, 3).turned(deg)), "a dozen facets, turned {deg}");
+    }
+}
+
 /// The arc the places span is told, however many they are and however large the radius.
 #[test]
 fn the_arc_is_the_one_the_places_span() {

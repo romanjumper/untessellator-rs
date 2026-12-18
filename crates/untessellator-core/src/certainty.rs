@@ -69,8 +69,13 @@ pub fn certainty(kind: Kind, e: &Evidence) -> Certainty {
         Kind::Cylinder => CYLINDER.level(e, e.proven || not_three_uneven(&e.seen)),
         // facets that taper in a row, turning one way: the half angle is open, hardly the kind. Without the taper, the kind
         Kind::Cone => CONE.level(e, true).min(if tapers(&e.seen) { Certainty::HighlyLikely } else { Certainty::Possible }),
-        // a sphere passes close to any small patch curved one way: possible only with its shape seen
-        Kind::Sphere => SPHERE.level(e, e.proven),
+        // a sphere passes close to any small patch curved one way: possible only with its shape seen; through any band between two
+        // rings of corners, however many its places round it: at most possible on one strip
+        Kind::Sphere => SPHERE.level(e, e.proven).min(if matches!(e.seen, Seen::Sphere { strip: true, .. }) {
+            Certainty::Possible
+        } else {
+            Certainty::HighlyLikely
+        }),
         // a torus has the most freedom, and holds any few facets: possible only with its shape seen
         Kind::Torus => TORUS.level(e, e.proven),
     }
@@ -124,7 +129,7 @@ impl Bar {
         let on = |p: &Places| p.n_eff >= self.places && p.arc >= self.arc;
         match seen {
             Seen::Nothing | Seen::Plane { .. } => false,
-            Seen::Curve(p) | Seen::Cone { round: p, .. } => on(p),
+            Seen::Curve(p) | Seen::Cone { round: p, .. } | Seen::Sphere { along: p, .. } => on(p),
             Seen::Torus { axis, tube } => on(axis) && on(tube),
         }
     }
@@ -180,6 +185,14 @@ mod tests {
                 assert!(at(4.9, 90.0) < Likely && at(40.0, 0.9) < Likely, "{kind:?}");
             }
         }
+    }
+
+    /// A sphere on one strip of facets is possible at most, however many its places along it; on more, by its places as before.
+    #[test]
+    fn a_sphere_on_one_strip_is_possible_at_most() {
+        let along = Places { count: 112, n_eff: 112.0, arc: 95.0 };
+        let at = |strip, proven| certainty(Kind::Sphere, &Evidence { seen: Seen::Sphere { along, strip }, proven });
+        assert_eq!([at(true, true), at(true, false), at(false, true), at(false, false)], [Possible, Possible, HighlyLikely, HighlyLikely]);
     }
 
     /// A cone whose radius hardly changes over its facets, against how far they lie off it, is possible at most, however
