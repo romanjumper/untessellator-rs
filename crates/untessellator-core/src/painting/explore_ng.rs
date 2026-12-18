@@ -6,7 +6,7 @@
 //! so its order can be checked.
 
 use super::super::certainty::{Certainty, Evidence, certainty, unlike_weight};
-use super::super::fit_ng::{Rejected, Seen, fit_region_why, seen_in};
+use super::super::fit_ng::{Rejected, Seen, fit_region_why, refit_region_why, seen_in};
 use super::super::measurements::chord_sag;
 use super::super::steps::{Among, By, Change, ClearTest, Deciding, Held, Missed, Scouted, Sought};
 use super::bend_ng::{Autonoise, Bend, bend};
@@ -95,7 +95,8 @@ struct Hypothesis {
     born_with: usize,
     /// Its bin's size when its places were last measured.
     measured_at: usize,
-    /// Its last fit's deviation (the farthest corner of the facets it was fitted on).
+    /// Its last fit's deviation: the farthest corner of its bin's facets off it as fitted, every one of them, not only
+    /// those it was fitted on (a cloud sampled over them past FIT_ON_FACETS).
     dev: f64,
     /// The most its hold limit may be: the least it has been (at birth none, infinite). A limit that followed the
     /// deviation up would feed itself: the facets it lets in, farther off, raise the deviation.
@@ -115,7 +116,7 @@ struct Hypothesis {
 }
 
 /// A fit the walk takes (Walk::try_fit): its surface, what its facets show of it (RFC 0003) and its deviation
-/// (the farthest corner of the facets it was fitted on, model units).
+/// (the farthest corner of its facets, every one, not only those it was fitted on; model units).
 #[derive(Clone, Copy, Debug)]
 struct Fitted {
     surface: Surface,
@@ -124,7 +125,7 @@ struct Fitted {
 }
 
 /// A surface as the facets it was fitted on give it, whatever limit they are then held to (Walk::shaped): how far off it
-/// their farthest corner lies (`off`, model units).
+/// the farthest corner of all the facets given lies (`off`, model units).
 #[derive(Clone, Copy, Debug)]
 struct Shaped {
     surface: Surface,
@@ -578,16 +579,52 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// Kind `kind` fitted on `tris` (as fit_on gives them): the surface, whether it is proven (its profile and its
-    /// largest arc seen), what the facets show of it (every one given) and deviation (on those fitted on), when the facets
-    /// show enough of the kind, it is plausible, it cuts no facet (shaped) and holds every facet (held): within the base reach
-    /// (SHORT_REACH x the tolerance), or for a bin fitted again (`again`: its hypothesis's hold limit now) within the
-    /// new fit's own hold limit, no wider than that (a bin takes its facets within its hypothesis's limit, past the
-    /// base reach where it is not likely: held to the base reach its refit would never be taken).
+    /// Kind `kind` fitted on `tris` (on those fit_on gives, its starts searched for): the surface, whether it is proven
+    /// (its profile and its largest arc seen), what the facets show of it and its deviation (both on every facet given,
+    /// not only on those fitted on), when the facets show enough of the kind, it is plausible, it cuts no facet (shaped)
+    /// and holds every facet (held): within the base reach (SHORT_REACH x the tolerance), or for a bin fitted again
+    /// (`again`: its hypothesis's hold limit now) within the new fit's own hold limit, no wider than that (a bin takes
+    /// its facets within its hypothesis's limit, past the base reach where it is not likely: held to the base reach its
+    /// refit would never be taken).
     fn try_fit(&self, kind: Kind, tris: &[usize], again: Option<(f64, f64)>) -> Option<Fitted> {
+        self.fit_tried(kind, tris, again, None, &|_| true)
+    }
+
+    /// try_fit, and for a bin grown round a surface `from` (its hypothesis's) that surface refined first, no search for
+    /// starts: the bin's facets lie near it, and a search may settle on another surface than the one they grew on. The
+    /// starts are searched for only where the refined surface does not hold the bin, or `keeps` refuses it. What does not
+    /// depend on the surface (the facets fitted on, what they show of the kind) is found once for both.
+    fn fit_tried(
+        &self,
+        kind: Kind,
+        tris: &[usize],
+        again: Option<(f64, f64)>,
+        from: Option<&Surface>,
+        keeps: &dyn Fn(&Fitted) -> bool,
+    ) -> Option<Fitted> {
         let t0 = self.watch.step_clock();
         let on = self.fit_on(tris);
-        self.held(kind, tris, on.len(), self.shaped(kind, tris, &on), again, t0)
+        if !self.enough(kind, tris) {
+            return self.held(kind, tris, on.len(), Err(Rejected::TooFew), again, false, t0);
+        }
+        if let Some(s) = from {
+            let refined = self.held(kind, tris, on.len(), self.shaped(kind, tris, &on, Some(s)), again, true, t0).filter(|f| keeps(f));
+            if refined.is_some() || self.watch.stopped() {
+                return refined;
+            }
+        }
+        let t1 = self.watch.step_clock();
+        self.held(kind, tris, on.len(), self.shaped(kind, tris, &on, None), again, false, t1).filter(|f| keeps(f))
+    }
+
+    /// Whether the facets `tris` show enough of `kind` to tell it, whatever surface of it is fitted; on all of them: a
+    /// cloud sampled over them (past FIT_ON_FACETS) is scattered facets sharing no corner, no patch, and shows none of
+    /// any curved kind's.
+    fn enough(&self, kind: Kind, tris: &[usize]) -> bool {
+        let t0 = self.watch.step_clock();
+        let enough = enough_for(kind, tris, Shown::Patch, self.mesh, self.watch);
+        self.watch.worked("what the facets show of the kind", tris.len(), t0);
+        enough
     }
 
     /// try_fit for a birth, of kind `k` (KINDS' index) on the first `n` facets scouted. A wider round asks for the same
@@ -597,32 +634,30 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let tris = &self.scout.region[..n];
         let known = self.births.get(k).and_then(|b| b.iter().find(|b| b.0 == n)).map(|b| b.1);
         // all of them fitted on: no more are scouted than a fit is made on (FIT_ON_FACETS)
-        let shaped = known.unwrap_or_else(|| self.shaped(kind, tris, tris));
-        let fitted = self.held(kind, tris, n, shaped, again, t0);
+        let shaped = known.unwrap_or_else(|| if self.enough(kind, tris) { self.shaped(kind, tris, tris, None) } else { Err(Rejected::TooFew) });
+        let fitted = self.held(kind, tris, n, shaped, again, false, t0);
         if let (None, Some(births)) = (known, self.births.get_mut(k)) {
             births.push((n, shaped));
         }
         fitted
     }
 
-    /// The surface of `kind` the facets `tris` give by themselves, fitted on those of them in `on`, whatever limit they
-    /// are then held to; or why none is taken.
-    fn shaped(&self, kind: Kind, tris: &[usize], on: &[usize]) -> Result<Shaped, Rejected> {
-        let t0 = self.watch.step_clock();
+    /// The surface of `kind` the facets `tris` give by themselves, fitted on those of them in `on` (refined from `from`
+    /// alone when given, fit_tried), whatever limit they are then held to; or why none is taken. The facets show enough
+    /// of the kind (Walk::enough, asked first).
+    fn shaped(&self, kind: Kind, tris: &[usize], on: &[usize], from: Option<&Surface>) -> Result<Shaped, Rejected> {
         let reach = self.base_limit(kind);
-        // what the facets show of the kind, on all of them: a cloud sampled over them (past FIT_ON_FACETS) is scattered
-        // facets sharing no corner, no patch, and shows none of any curved kind's
-        let enough = enough_for(kind, tris, Shown::Patch, self.mesh, self.watch);
-        self.watch.worked("what the facets show of the kind", tris.len(), t0);
-        if !enough {
-            return Err(Rejected::TooFew);
-        }
         // what is seen of it on every facet given, not only on those fitted on (a cloud of them past FIT_ON_FACETS)
         let begun = self.watch.step_clock();
-        let fitted = fit_region_why(kind, on, self.mesh, reach, self.watch);
-        let (ok, why) = match &fitted {
-            Ok(_) => (true, "fitted"),
-            Err(r) => (false, r.why()),
+        let fitted = match from {
+            Some(s) => refit_region_why(kind, on, self.mesh, reach, s, self.watch),
+            None => fit_region_why(kind, on, self.mesh, reach, self.watch),
+        };
+        let (ok, why) = match (&fitted, from.is_some()) {
+            (Ok(_), false) => (true, "fitted"),
+            (Ok(_), true) => (true, "refined from its surface"),
+            (Err(r), false) => (false, r.why()),
+            (Err(r), true) => (false, r.why_refined()),
         };
         self.watch.record_coarse(|| Event::Fitted { kind, on: on.len(), ok, why, took: (self.watch.step_clock() - begun).max(0.0) });
         let f = fitted?;
@@ -633,7 +668,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         } else if !uncut(&f.surface, tris, self.mesh, self.watch) {
             Err(Rejected::CutsFacet)
         } else {
-            let off = self.watch.watched(on).map(|&u| corner_dist(u, self.mesh, &f.surface)).fold(0.0, f64::max);
+            // on every facet given, not only on those fitted on: the hold test (Walk::held) asks all of them to lie
+            // within a few times this, which a cloud's deviation would understate
+            let off = self.watch.watched(tris).map(|&u| corner_dist(u, self.mesh, &f.surface)).fold(0.0, f64::max);
             Ok(Shaped { surface: f.surface, seen, off })
         };
         self.watch.worked("the fit checked on its facets", tris.len(), checked);
@@ -641,8 +678,18 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// The surface `shaped` of the facets `tris` (fitted on `on` of them) as the walk takes it, when it holds every one of
-    /// them (try_fit, `again` as there); begun at `t0`.
-    fn held(&self, kind: Kind, tris: &[usize], on: usize, shaped: Result<Shaped, Rejected>, again: Option<(f64, f64)>, t0: f64) -> Option<Fitted> {
+    /// them (try_fit, `again` as there); `refined` from its hypothesis's surface (fit_tried), as its record tells; begun
+    /// at `t0`.
+    fn held(
+        &self,
+        kind: Kind,
+        tris: &[usize],
+        on: usize,
+        shaped: Result<Shaped, Rejected>,
+        again: Option<(f64, f64)>,
+        refined: bool,
+        t0: f64,
+    ) -> Option<Fitted> {
         let out = shaped.and_then(|Shaped { surface, seen, off }| {
             let checked = self.watch.step_clock();
             // a plane's deviation at least the diagonal's tolerance (PREFLIGHT_DEV x the diagonal): an exact plane's
@@ -667,10 +714,13 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             far: shaped.map_or(0.0, |s| s.off / self.tol(kind)),
             away: 0,
             alive: out.is_ok(),
-            why: match &out {
-                Ok(f) if f.evidence.proven => "held, proven",
-                Ok(_) => "held, not proven",
-                Err(r) => r.why(),
+            why: match (&out, refined) {
+                (Ok(f), false) if f.evidence.proven => "held, proven",
+                (Ok(_), false) => "held, not proven",
+                (Ok(f), true) if f.evidence.proven => "refined from its surface: held, proven",
+                (Ok(_), true) => "refined from its surface: held, not proven",
+                (Err(r), false) => r.why(),
+                (Err(r), true) => r.why_refined(),
             },
             took: (self.watch.step_clock() - t0).max(0.0),
         });
@@ -864,10 +914,12 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Hypothesis `i` fitted again on its bin, its hold limit at most `limit` and `wider` times what the fit gives: None where
-    /// no surface holds the bin, or it was proven and is no longer.
+    /// no surface holds the bin, or it was proven and is no longer. Refined from its surface first, its bin grown round
+    /// it; searched afresh only where that is not taken (fit_tried).
     fn refitted(&self, i: usize, limit: f64, wider: f64) -> Option<Fitted> {
         let h = &self.hyps[i];
-        self.try_fit(h.kind(), &h.bin, Some((limit, wider))).filter(|f| f.evidence.proven || !h.evidence.proven)
+        let keeps = |f: &Fitted| f.evidence.proven || !h.evidence.proven;
+        self.fit_tried(h.kind(), &h.bin, Some((limit, wider)), Some(&h.surface), &keeps)
     }
 
     /// Hypothesis `i`, grown and with facets left to take, fitted again in place, its limit tighter or as it was; no such
@@ -955,7 +1007,13 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// rounded by over the mesh's diagonal, so that an exact surface is told from one merely within the tolerance. No more
     /// facets than the kind has free parameters tell nothing of it, one of them passing evenly by almost any: the tolerance.
     fn least_spread(&self, kind: Kind, facets: usize) -> f64 {
-        if facets > free_parameters(kind) { f64::from(f32::EPSILON) * self.mesh.diagonal } else { self.tol(kind) }
+        if facets > free_parameters(kind) { self.rounding() } else { self.tol(kind) }
+    }
+
+    /// How closely a corner is known (model units): to single precision (an STL file stores corners as f32), f32::EPSILON
+    /// of its coordinates, which the diagonal bounds. No distance measured from the corners is known closer.
+    fn rounding(&self) -> f64 {
+        f64::from(f32::EPSILON) * self.mesh.diagonal
     }
 
     /// The face distances (measurements::face_distance: each facet's farthest corner or edge midpoint) of hypothesis `i`'s
@@ -1000,7 +1058,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         let far = self.watch.watched(&h.bin).map(|&u| corner_dist(u, self.mesh, &h.surface)).fold(0.0, f64::max);
         let (spread, deviation, face) = (h.spread.deviation().max(least), far.max(least), self.faces_of(i).0.max(least));
         let (kind, facets, unit) = (h.kind(), h.bin.len(), self.mesh.exact());
-        Candidate { id: h.id, kind, proven: h.evidence.proven, certainty: h.certainty(), deviation, spread, face, facets, unit }
+        let rounding = self.rounding();
+        Candidate { id: h.id, kind, proven: h.evidence.proven, certainty: h.certainty(), deviation, spread, face, facets, unit, rounding }
     }
 
     /// The hypothesis of `kind` followed along its surface: grown on it as it is (grow), then fitted again in place, until
@@ -1360,6 +1419,8 @@ struct Candidate {
     facets: usize,
     /// What both are measured in for the score: the mesh's tolerance, the same for every kind.
     unit: f64,
+    /// How closely its measures are known: the corners' rounding (Walk::rounding, model units).
+    rounding: f64,
 }
 
 impl Candidate {
@@ -1393,48 +1454,76 @@ impl Candidate {
         }
     }
 
-    /// Whether it beats `lead`, there before it, and by what: the higher score (the most facets for how far and unevenly they lie), then the simpler
-    /// kind, then the one there first.
-    fn beats(&self, lead: &Candidate, among: Among) -> (bool, By) {
-        let (mine, theirs) = (self.score_in(among), lead.score_in(among));
-        match theirs.total_cmp(&mine).then((self.kind as u8).cmp(&(lead.kind as u8))) {
-            Ordering::Equal => (false, By::Earlier),
-            order => (order == Ordering::Less, if mine.total_cmp(&theirs) == Ordering::Equal { By::Simpler } else { By::Score }),
-        }
+    /// Whether it is as good as `other` among `among`: the same score there, or on as many facets each measure the score
+    /// counts there (the deviation; between curves the face distance and the spread too) within the corners' rounding of
+    /// the other's. The corners known no closer, measures that near tell the two surfaces nothing apart: their scores
+    /// differ by how the fitter rounded, not by how the facets lie.
+    fn as_good(&self, other: &Candidate, among: Among) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() <= self.rounding.max(other.rounding);
+        self.score_in(among).total_cmp(&other.score_in(among)) == Ordering::Equal
+            || (self.facets == other.facets
+                && near(self.deviation, other.deviation)
+                && (among != Among::Curves || (near(self.face, other.face) && near(self.spread, other.spread))))
     }
 }
 
+/// The best of `group` (indices into `cands`, in their order) among `among`, whatever that order: of those as good as the
+/// highest score (Candidate::as_good with any of that score), the simplest kind, then the one there first. With each
+/// other one of the group, what it lost by.
+fn best_of(cands: &[Candidate], group: &[usize], among: Among) -> Option<(usize, Vec<(usize, By)>)> {
+    let score = |k: usize| cands[k].score_in(among);
+    let high = group.iter().map(|&k| score(k)).max_by(f64::total_cmp)?;
+    let tops: Vec<usize> = group.iter().copied().filter(|&k| score(k).total_cmp(&high) == Ordering::Equal).collect();
+    let as_good = |k: usize| tops.iter().any(|&t| cands[k].as_good(&cands[t], among));
+    let best = group.iter().copied().filter(|&k| as_good(k)).min_by_key(|&k| (cands[k].kind as u8, k))?;
+    let lost = group
+        .iter()
+        .filter(|&&k| k != best)
+        .map(|&k| {
+            (
+                k,
+                if !as_good(k) {
+                    By::Score
+                } else if cands[k].kind != cands[best].kind {
+                    By::Simpler
+                } else {
+                    By::Earlier
+                },
+            )
+        })
+        .collect();
+    Some((best, lost))
+}
+
 /// The winner among `cands`, however likely each is: the best plane (by their score without the face distance) against the
-/// best curve (by their score with it), by the score without it (Candidate::beats). None: there are none.
+/// best curve (by their score with it), by the score without it (best_of each time). None: there are none.
 /// Each step told to the recorder.
 fn best_candidate(cands: &[Candidate], watch: &Watch) -> Option<usize> {
     let told = |step: Deciding| watch.record_step(|| Event::ExploreDeciding(step));
-    let against = |c: &Candidate, lead: &Candidate, among: Among| {
-        let (takes, by) = c.beats(lead, among);
-        told(Deciding::Against { id: c.id, score: c.score_in(among), lead: lead.id, best: lead.score_in(among), takes, by, among });
-        takes
+    let against = |k: usize, lead: usize, takes: bool, by: By, among: Among| {
+        let (c, l) = (&cands[k], &cands[lead]);
+        told(Deciding::Against { id: c.id, score: c.score_in(among), lead: l.id, best: l.score_in(among), takes, by, among });
     };
-    // the planes' lead and the curves'
+    // the planes' best and the curves'
     let mut leads: [Option<usize>; 2] = [None, None];
-    for (k, c) in cands.iter().enumerate() {
-        let (group, among) = if c.kind.curved() { (1, Among::Curves) } else { (0, Among::Planes) };
-        match leads[group].and_then(|l| cands.get(l)) {
-            None => {
-                told(Deciding::First { id: c.id });
-                leads[group] = Some(k);
+    for (group, among) in [(0, Among::Planes), (1, Among::Curves)] {
+        let members: Vec<usize> = (0..cands.len()).filter(|&k| usize::from(cands[k].kind.curved()) == group).collect();
+        if let Some((best, lost)) = best_of(cands, &members, among) {
+            told(Deciding::First { id: cands[best].id });
+            for (k, by) in lost {
+                against(k, best, false, by, among);
             }
-            Some(lead) => {
-                if against(c, lead, among) {
-                    leads[group] = Some(k);
-                }
-            }
+            leads[group] = Some(best);
         }
     }
-    // the two leads against each other, the later against the one there first
+    // the two against each other, the later against the one there first
     let best = match leads {
         [Some(p), Some(q)] => {
             let (first, then) = (p.min(q), p.max(q));
-            Some(if against(&cands[then], &cands[first], Among::Both) { then } else { first })
+            let (best, lost) = best_of(cands, &[first, then], Among::Both).unwrap_or((first, vec![(then, By::Score)]));
+            let by = lost.first().map_or(By::Score, |l| l.1);
+            against(then, first, best == then, by, Among::Both);
+            Some(best)
         }
         [p, q] => p.or(q),
     };
@@ -1450,9 +1539,12 @@ mod tests {
         super::best_candidate(cands, &Watch::none())
     }
 
+    /// How closely the candidates' measures are known in these tests (Candidate::rounding).
+    const ROUNDING: f64 = 1e-6;
+
     /// A candidate whose `facets` facets lie as far as `deviation` off it, as evenly as any.
     fn c(kind: Kind, certainty: Certainty, deviation: f64, facets: usize) -> Candidate {
-        Candidate { id: 0, kind, proven: true, certainty, deviation, spread: 1.0, face: 1.0, facets, unit: 1.0 }
+        Candidate { id: 0, kind, proven: true, certainty, deviation, spread: 1.0, face: 1.0, facets, unit: 1.0, rounding: ROUNDING }
     }
 
     /// One farther off wins only where it holds more facets by a larger factor, whatever the kinds and the order; as far for
@@ -1523,10 +1615,95 @@ mod tests {
         assert_eq!(best_candidate(&[curve, near]), Some(1));
     }
 
+    /// Two whose measures differ by no more than the corners' rounding are as good: the simpler kind's, whatever the
+    /// order, however their scores differ by it; a measure 1% apart still decides by score.
+    #[test]
+    fn as_good_as_the_corners_tell_goes_to_the_simpler_kind() {
+        let sphere = c(Kind::Sphere, HighlyLikely, 1.0, 1000);
+        for off in [1e-13, 1e-9, 0.5 * ROUNDING, 0.99 * ROUNDING] {
+            for torus in [
+                Candidate { face: 1.0 - off, ..c(Kind::Torus, HighlyLikely, 1.0, 1000) },
+                Candidate { spread: 1.0 - off, ..c(Kind::Torus, HighlyLikely, 1.0, 1000) },
+                Candidate { deviation: 1.0 - off, ..c(Kind::Torus, HighlyLikely, 1.0, 1000) },
+            ] {
+                assert!(torus.score() > sphere.score(), "{off:e}: the torus higher, by the rounding");
+                assert_eq!(best_candidate(&[sphere, torus]), Some(0), "{off:e}, the sphere first: {torus:?}");
+                assert_eq!(best_candidate(&[torus, sphere]), Some(1), "{off:e}, the torus first: {torus:?}");
+            }
+        }
+        for face in [0.99, 1.01] {
+            let torus = Candidate { face, ..c(Kind::Torus, HighlyLikely, 1.0, 1000) };
+            let torus_wins = face < 1.0;
+            assert_eq!(best_candidate(&[sphere, torus]), Some(usize::from(torus_wins)), "face {face}, the sphere first");
+            assert_eq!(best_candidate(&[torus, sphere]), Some(usize::from(!torus_wins)), "face {face}, the torus first");
+        }
+        // as near, on a facet more: the more facets
+        let more = c(Kind::Torus, HighlyLikely, 1.0, 1001);
+        assert_eq!(best_candidate(&[sphere, more]), Some(1));
+        assert_eq!(best_candidate(&[more, sphere]), Some(0));
+    }
+
+    /// Three in a chain, each as good as the next but the ends not as good as each other: the simplest of those as good as
+    /// the highest score, whatever their order; the simplest of all, not as good as the highest, loses.
+    #[test]
+    fn the_choice_is_the_same_in_every_order() {
+        // the torus the highest score; the sphere within the rounding of it, the cylinder within the rounding of the sphere
+        let chain = [
+            Candidate { id: 0, face: 1.0, ..c(Kind::Cylinder, Likely, 1.0, 500) },
+            Candidate { id: 1, face: 1.0 - 0.8 * ROUNDING, ..c(Kind::Sphere, Likely, 1.0, 500) },
+            Candidate { id: 2, face: 1.0 - 1.6 * ROUNDING, ..c(Kind::Torus, Likely, 1.0, 500) },
+        ];
+        assert!(chain[0].score() < chain[1].score() && chain[1].score() < chain[2].score());
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let cands = order.map(|k| chain[k]);
+            let best = best_candidate(&cands).map(|k| cands[k].id);
+            assert_eq!(best, Some(1), "{order:?}");
+        }
+        // as good and of one kind: the first given
+        let twin = [c(Kind::Cone, Likely, 1.0, 50), Candidate { id: 1, face: 1.0 - 0.5 * ROUNDING, ..c(Kind::Cone, Likely, 1.0, 50) }];
+        assert_eq!(best_candidate(&twin), Some(0));
+        assert_eq!(best_candidate(&[twin[1], twin[0]]), Some(0));
+    }
+
     /// Their facets as even, the one holding the most wins, though simpler kinds hold fewer.
     #[test]
     fn as_even_the_most_facets_win_whatever_the_kind() {
         let cands = [c(Kind::Cone, Likely, 1.0, 90), c(Kind::Cylinder, Likely, 1.0, 40), c(Kind::Cylinder, Likely, 1.0, 60)];
         assert_eq!(best_candidate(&cands), Some(0));
+    }
+
+    /// A bin whose hypothesis's surface is given far off it: refined from that surface alone, the fit does not hold the
+    /// bin; the starts are searched for then, and the surface the facets lie on is taken.
+    #[test]
+    fn the_search_is_taken_where_the_refinement_does_not_hold() {
+        use super::super::super::geom::{normalize, sub};
+        use super::super::super::mesh::Mesh;
+        use super::super::super::surface::Surface;
+        use super::{FaceTol, Walk};
+        // a quarter cylinder about z, radius 5, height 4: 8 x 8 cells, each split in two
+        let at = |i: usize, j: usize| {
+            let a = (90.0 * i as f64 / 8.0).to_radians();
+            [5.0 * a.cos(), 5.0 * a.sin(), 4.0 * j as f64 / 8.0]
+        };
+        let mut p = Vec::new();
+        for i in 0..8 {
+            for j in 0..8 {
+                let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+                p.extend([a, b, c, a, c, d].iter().flatten());
+            }
+        }
+        let m = Mesh::new(p).unwrap();
+        let tris: Vec<usize> = (0..m.count).collect();
+        let watch = Watch::none();
+        let walk = Walk::new(0, &m, None, FaceTol::Chord, m.exact(), &watch);
+        // its axis across the cylinder's, ten times as wide
+        let far = Surface::Cylinder { axis: normalize([1.0, 0.0, 0.2]), point: [0.0, -40.0, 2.0], radius: 50.0 };
+        let refined = walk.shaped(Kind::Cylinder, &tris, &tris, Some(&far));
+        let t0 = watch.step_clock();
+        assert!(walk.held(Kind::Cylinder, &tris, tris.len(), refined, None, true, t0).is_none(), "refined from far off, it holds the bin");
+        let fit = walk.fit_tried(Kind::Cylinder, &tris, None, Some(&far), &|_| true).expect("the search's fit taken");
+        let Surface::Cylinder { axis, point, radius } = fit.surface else { panic!("{:?}", fit.surface) };
+        assert!((radius - 5.0).abs() < 1e-6 && axis[2].abs() > 1.0 - 1e-9, "{:?}", fit.surface);
+        assert!(sub(point, [0.0, 0.0, point[2]]).iter().all(|c| c.abs() < 1e-6), "{:?}", fit.surface);
     }
 }

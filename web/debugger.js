@@ -527,13 +527,13 @@ export async function start(ctx) {
         ? `The walk is over: the winner is chosen among the ${open}.`
         : `Every kind has had its turn with a hold limit of at most ${x(p)}: is there a clear winner among the ${open}?`;
       case 1: { const [, , , dev, face, base] = numbersAt(e.d, 6), curved = K[e.b >> 3] !== 'plane', least = `the least for so many facets (${e.c <= FREE[K[e.b >> 3]] ? 'the tolerance: too few to tell' : 'the rounding of the mesh'})`, as = (v) => (v > q ? x(v) : `counted as ${x(q)}, ${least}`); return `#${e.a} ${K[e.b >> 3]}: ${LEVELS[e.b & 3]}, ${e.b & 4 ? 'proven' : 'not proven'}. Its facets' farthest corner lies ${as(dev)} off it, their average face distance is ${as(face)}, their spread ${as(p)}; its score against planes${curved ? '' : ' and among them'}: its ${e.c} facets over the farthest corner off, in the mesh's tolerance: ${base.toPrecision(4)}${curved ? `; among curves, over the average face distance × the spread to the power ${SPREAD_WEIGHT} too (in the tolerance): ${r.toPrecision(4)}` : ''} (the higher the better).`; }
-      case 4: return `${name(e.a)} leads: the first to compete.`;
+      case 4: return `${name(e.a)} is the best of its group: of those as good as the highest score, the simplest kind, then the first.`;
       case 5: {
         const takes = !!(e.c & 1), by = (e.c >> 1) & 3, among = e.c >> 3, a = name(e.a), b = name(e.b);
         const which = ['Among planes (no face distance, no spread)', 'Among curves (with the face distance and the spread)', 'The best plane against the best curve (no face distance, no spread)'][among] ?? '';
         if (by === 0) return takes ? `${which}: ${a} takes the lead from ${b}: its score ${p.toPrecision(4)} is higher than ${q.toPrecision(4)}${times(p, q)}.` : `${which}: ${b} keeps the lead over ${a}: its score ${q.toPrecision(4)} is higher than ${p.toPrecision(4)}${times(q, p)}.`;
-        if (by === 1) return takes ? `${which}: ${a} takes the lead from ${b}: their scores are the same, ${x(p)}, and it is the simpler kind.` : `${which}: ${b} keeps the lead over ${a}: their scores are the same, ${x(p)}, and it is the simpler kind.`;
-        return `${which}: ${b} keeps the lead over ${a}: the same score, ${x(p)}, and the same kind; it was there first.`;
+        if (by === 1) return takes ? `${which}: ${a} takes the lead from ${b}: as good (the same score, or each measure within the corners' rounding: ${x(p)} against ${x(q)}), and it is the simpler kind.` : `${which}: ${b} keeps the lead over ${a}: as good (the same score, or each measure within the corners' rounding: ${x(q)} against ${x(p)}), and it is the simpler kind.`;
+        return `${which}: ${b} keeps the lead over ${a}: as good (${x(q)} against ${x(p)}), and the same kind; it was there first.`;
       }
       case 6: return e.a === NONE ? 'None competed: there is no best.' : `The best: ${name(e.a)}.`;
       case 7: {

@@ -1734,6 +1734,17 @@ impl Rejected {
             Rejected::OffFacet => "misfit: off a facet it was fitted on",
         }
     }
+
+    /// [`Rejected::why`], of a fit refined from a surface given ([`refit_region_why`]).
+    pub fn why_refined(self) -> &'static str {
+        match self {
+            Rejected::TooFew => "refined from its surface: too few to tell: the facets show too little of the kind",
+            Rejected::Undetermined => "refined from its surface: too few to tell: the fitter found none",
+            Rejected::TooLarge => "refined from its surface: misfit: too large for the part",
+            Rejected::CutsFacet => "refined from its surface: misfit: it cuts through a facet",
+            Rejected::OffFacet => "refined from its surface: misfit: off a facet it was fitted on",
+        }
+    }
 }
 
 /// Fit `tris` as `kind`; None when the region cannot be fitted as one, or the work is to stop (`watch`, watch.rs).
@@ -1747,28 +1758,46 @@ pub fn fit_region_as(kind: Kind, tris: &[usize], mesh: &Mesh, reach: f64, watch:
 /// determine one, Rejected::Undetermined (and once the work is to stop, the result to be discarded). The fit carries
 /// what `tris` show of it ([`seen_in`], `reach` as there).
 pub fn fit_region_why(kind: Kind, tris: &[usize], mesh: &Mesh, reach: f64, watch: &Watch) -> Result<Fit, Rejected> {
-    let fit = fit_uncached(kind, tris, mesh, watch).map(|f| Fit { seen: seen_in(&f.surface, tris, mesh, reach, watch), ..f });
+    fit_seen(kind, tris, mesh, reach, None, watch)
+}
+
+/// [`fit_region_why`] refined from `start` alone, no search for starts: a region grown round the facets `start` was
+/// fitted on fitted again near it, where it lies near it still (the caller judges whether it does; where not, it searches
+/// with fit_region_why). Rejected::Undetermined also where `start` is of another kind than `kind`.
+pub fn refit_region_why(kind: Kind, tris: &[usize], mesh: &Mesh, reach: f64, start: &Surface, watch: &Watch) -> Result<Fit, Rejected> {
+    if start.kind() != kind {
+        return Err(Rejected::Undetermined);
+    }
+    fit_seen(kind, tris, mesh, reach, Some(start), watch)
+}
+
+/// The fit of `tris` as `kind` (from `start` alone when given), carrying what they show of it.
+fn fit_seen(kind: Kind, tris: &[usize], mesh: &Mesh, reach: f64, start: Option<&Surface>, watch: &Watch) -> Result<Fit, Rejected> {
+    let fit = fit_uncached(kind, tris, mesh, start, watch).map(|f| Fit { seen: seen_in(&f.surface, tris, mesh, reach, watch), ..f });
     if watch.stopped() { Err(Rejected::Undetermined) } else { fit }
 }
 
-fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, watch: &Watch) -> Result<Fit, Rejected> {
+fn fit_uncached(kind: Kind, tris: &[usize], mesh: &Mesh, start: Option<&Surface>, watch: &Watch) -> Result<Fit, Rejected> {
     let g = gather(tris, mesh, watch);
     if g.n < (if kind == Kind::Plane { 1 } else { 3 }) || g.wsum <= 0.0 {
         return Err(Rejected::Undetermined);
     }
     match kind {
-        Kind::Plane => fit_as::<3, PlaneShape>(&g),
-        Kind::Cylinder => fit_as::<5, CylinderShape>(&g),
-        Kind::Cone => fit_as::<6, ConeShape>(&g),
-        Kind::Sphere => fit_as::<4, SphereShape>(&g),
-        Kind::Torus => fit_as::<7, TorusShape>(&g),
+        Kind::Plane => fit_as::<3, PlaneShape>(&g, start),
+        Kind::Cylinder => fit_as::<5, CylinderShape>(&g, start),
+        Kind::Cone => fit_as::<6, ConeShape>(&g, start),
+        Kind::Sphere => fit_as::<4, SphereShape>(&g, start),
+        Kind::Torus => fit_as::<7, TorusShape>(&g, start),
     }
     // none: the equations singular or no start found (the points too few or spread too little for the kind)
     .ok_or(Rejected::Undetermined)
 }
 
-/// A region fitted as kind `P`: its starts found, then refined.
-fn fit_as<const K: usize, P: Primitive<K>>(g: &Gather) -> Option<Fit> {
+/// A region fitted as kind `P`: its starts found, then refined; given a `start`, that one alone refined.
+fn fit_as<const K: usize, P: Primitive<K>>(g: &Gather, start: Option<&Surface>) -> Option<Fit> {
+    if let Some(s) = start {
+        return refine_best::<K, P>(g, vec![Fit::start(*s)], false);
+    }
     let Search { best, starts, dedupe } = P::search(g)?;
     refine_best::<K, P>(g, starts, dedupe).or(best)
 }
@@ -2082,5 +2111,83 @@ mod tests {
         slopes_are_the_distances("cone narrowing", &ConeShape(frame()), [-0.1, 0.2, 0.12, 0.09, 0.4, -0.6]);
         slopes_are_the_distances("sphere", &SphereShape(frame()), [0.1, -0.2, 0.3, 0.8]);
         slopes_are_the_distances("torus", &TorusShape(frame()), [0.1, -0.2, 0.3, 0.08, -0.11, 0.9, 0.3]);
+    }
+
+    /// A patch of a surface: a grid of `n` x `n` cells of the parameters (u, v), each from 0 to 1, onto it by `at`, each
+    /// cell split in two.
+    fn patch(n: usize, at: impl Fn(f64, f64) -> V3) -> Mesh {
+        let mut p = Vec::new();
+        let q = |i: usize, j: usize| at(i as f64 / n as f64, j as f64 / n as f64);
+        for i in 0..n {
+            for j in 0..n {
+                let (a, b, c, d) = (q(i, j), q(i + 1, j), q(i + 1, j + 1), q(i, j + 1));
+                for t in [[a, b, c], [a, c, d]] {
+                    p.extend(t.iter().flatten());
+                }
+            }
+        }
+        Mesh::new(p).unwrap()
+    }
+
+    /// From a start a little off an exact primitive, its refinement alone finds the primitive again, for each kind; a start
+    /// of another kind than asked is refused.
+    #[test]
+    fn refit_from_a_start_off_an_exact_primitive_finds_it() {
+        let (z, deg) = ([0.0, 0.0, 1.0], |d: f64| d.to_radians());
+        let round = |r: f64, a: f64, h: f64| [r * a.cos(), r * a.sin(), h];
+        let tilted = normalize([0.02, -0.015, 1.0]);
+        let cases: Vec<(Mesh, Surface, Surface)> = vec![
+            (
+                patch(8, |u, v| [4.0 * u, 3.0 * v, 1.0 + 0.1 * 4.0 * u + 0.2 * 3.0 * v]),
+                Surface::Plane { origin: [0.0, 0.0, 1.0], normal: normalize([-0.1, -0.2, 1.0]) },
+                Surface::Plane { origin: [0.05, -0.03, 1.04], normal: normalize([-0.12, -0.17, 1.0]) },
+            ),
+            (
+                patch(8, |u, v| round(5.0, deg(90.0 * u), 4.0 * v)),
+                Surface::Cylinder { axis: z, point: [0.0; 3], radius: 5.0 },
+                Surface::Cylinder { axis: tilted, point: [0.06, -0.04, 0.0], radius: 5.08 },
+            ),
+            (
+                patch(8, |u, v| {
+                    let h = 2.0 + 3.0 * v;
+                    round(h * deg(30.0).tan(), deg(120.0 * u), h)
+                }),
+                Surface::Cone { axis: z, apex: [0.0; 3], half_angle: deg(30.0) },
+                Surface::Cone { axis: tilted, apex: [0.05, 0.04, -0.06], half_angle: deg(31.0) },
+            ),
+            (
+                patch(8, |u, v| {
+                    let lat = deg(-30.0 + 60.0 * v);
+                    round(5.0 * lat.cos(), deg(90.0 * u), 5.0 * lat.sin())
+                }),
+                Surface::Sphere { center: [0.0; 3], radius: 5.0 },
+                Surface::Sphere { center: [0.06, -0.05, 0.04], radius: 4.92 },
+            ),
+            (
+                patch(8, |u, v| {
+                    let t = deg(-45.0 + 90.0 * v);
+                    round(10.0 + 2.0 * t.cos(), deg(60.0 * u), 2.0 * t.sin())
+                }),
+                Surface::Torus { axis: z, center: [0.0; 3], major: 10.0, minor: 2.0 },
+                Surface::Torus { axis: tilted, center: [0.05, -0.06, 0.04], major: 10.1, minor: 1.95 },
+            ),
+        ];
+        for (m, exact, start) in cases {
+            let kind = exact.kind();
+            let tris: Vec<usize> = (0..m.count).collect();
+            let watch = Watch::none();
+            let reach = 1e-3 * m.diagonal;
+            let fit = refit_region_why(kind, &tris, &m, reach, &start, &watch).unwrap_or_else(|e| panic!("{kind:?}: {}", e.why()));
+            assert_eq!(fit.surface.kind(), kind);
+            // every corner on the surface found, to the coordinates' rounding, as on the exact one
+            let farthest = |s: &Surface| m.positions.as_chunks::<3>().0.iter().map(|q| s.distance(*q).abs()).fold(0.0, f64::max);
+            assert!(farthest(&exact) < 1e-9 * m.diagonal, "{kind:?}: the patch off its own surface");
+            let far = farthest(&fit.surface);
+            assert!(far < 1e-6 * m.diagonal, "{kind:?}: a corner {far:e} off the refit, from {start:?}: {:?}", fit.surface);
+            assert!(start.distance(m.positions[..3].try_into().unwrap()).abs() > 1e-3 * m.diagonal, "{kind:?}: the start not off");
+            // a start of another kind than asked: refused, nothing refined
+            let other = if kind == Kind::Plane { Kind::Cylinder } else { Kind::Plane };
+            assert_eq!(refit_region_why(other, &tris, &m, reach, &start, &watch).err(), Some(Rejected::Undetermined), "{kind:?} as {other:?}");
+        }
     }
 }

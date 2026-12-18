@@ -81,10 +81,13 @@ pub enum Deciding {
         /// Its score without the face distance: against planes, and a plane's among planes.
         base: f64,
     },
-    /// Hypothesis `id`, the first to compete, leads.
+    /// Hypothesis `id` is the best of its group (the planes, or the curves): of those as good as the highest score, the
+    /// simplest kind, then the first; each other one of the group is told against it next.
     First { id: usize },
     /// Hypothesis `id` (its `score`) against the `lead` (its score `best`): it `takes` the lead or not, and by what.
-    /// `among`: which they are, and so which score: with the face distance between curves alone.
+    /// Within a group it never takes it (the lead is its best, First); the planes' best and the curves' are compared
+    /// the later against the one there first. `among`: which they are, and so which score: with the face distance
+    /// between curves alone.
     Against { id: usize, score: f64, lead: usize, best: f64, takes: bool, by: By, among: Among },
     /// The best of them; None: none competed.
     Best(Option<usize>),
@@ -116,9 +119,9 @@ pub enum Among {
 /// What tells two hypotheses apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
-    /// The higher score.
+    /// The higher score: the one not as good as the highest.
     Score,
-    /// As good a score: the simpler kind.
+    /// As good as the highest (the same score, or each measure within the corners' rounding): the simpler kind.
     Simpler,
     /// And the same kind: the one there first.
     Earlier,
@@ -310,7 +313,7 @@ pub enum Event {
     /// its bin's size when it was born (`born_with`) and last fitted (`fitted_at`);
     /// how likely it is now (`certainty`); what its bin shows of it now (RFC 0003: `n_eff` effective places of `places` along its curvature, a
     /// torus's where they are fewer, spanning `arc` degrees; a plane's facets, no arc) and its
-    /// last fit's `deviation` (the farthest corner of the facets it was fitted on), the hold limit a facet joining it is
+    /// last fit's `deviation` (the farthest corner of its bin's facets, every one, not only those it was fitted on), the hold limit a facet joining it is
     /// held to (`limit`, model units).
     /// Fine-grained: in a full recording only.
     ExploreBin {
