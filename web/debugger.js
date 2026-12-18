@@ -531,9 +531,16 @@ export async function start(ctx) {
       case 5: {
         const takes = !!(e.c & 1), by = (e.c >> 1) & 3, among = e.c >> 3, a = name(e.a), b = name(e.b);
         const which = ['Among planes (no face distance, no spread)', 'Among curves (with the face distance and the spread)', 'The best plane against the best curve (no face distance, no spread)'][among] ?? '';
-        if (by === 0) return takes ? `${which}: ${a} takes the lead from ${b}: its score ${p.toPrecision(4)} is higher than ${q.toPrecision(4)}${times(p, q)}.` : `${which}: ${b} keeps the lead over ${a}: its score ${q.toPrecision(4)} is higher than ${p.toPrecision(4)}${times(q, p)}.`;
-        if (by === 1) return takes ? `${which}: ${a} takes the lead from ${b}: as good (the same score, or each measure within the corners' rounding: ${x(p)} against ${x(q)}), and it is the simpler kind.` : `${which}: ${b} keeps the lead over ${a}: as good (the same score, or each measure within the corners' rounding: ${x(q)} against ${x(p)}), and it is the simpler kind.`;
-        return `${which}: ${b} keeps the lead over ${a}: as good (${x(q)} against ${x(p)}), and the same kind; it was there first.`;
+        // as good as the highest score: the same score, or each measure the score counts within the noise of that one's (the
+        // smaller deviation of the two, at least the corners' rounding)
+        const asGood = 'as good as the highest score (the same score, or each measure within the noise of that one\'s)';
+        if (by === 0) {
+          if (takes) return `${which}: ${a} takes the lead from ${b}: its score ${p.toPrecision(4)} is higher than ${q.toPrecision(4)}${times(p, q)}.`;
+          if (q >= p) return `${which}: ${b} keeps the lead over ${a}: its score ${q.toPrecision(4)} is higher than ${p.toPrecision(4)}${times(q, p)}.`;
+          return `${which}: ${b} keeps the lead over ${a}: ${b} is ${asGood} and ${a} is not, though ${a}'s score ${p.toPrecision(4)} is higher than ${b}'s ${q.toPrecision(4)}.`;
+        }
+        if (by === 1) return takes ? `${which}: ${a} takes the lead from ${b}: both are ${asGood} (${x(p)} against ${x(q)}), and it is the simpler kind.` : `${which}: ${b} keeps the lead over ${a}: both are ${asGood} (${x(q)} against ${x(p)}), and it is the simpler kind.`;
+        return `${which}: ${b} keeps the lead over ${a}: both are ${asGood} (${x(q)} against ${x(p)}), and of the same kind; it was there first.`;
       }
       case 6: return e.a === NONE ? 'None competed: there is no best.' : `The best: ${name(e.a)}.`;
       case 7: {

@@ -121,7 +121,8 @@ pub enum Among {
 pub enum By {
     /// The higher score: the one not as good as the highest.
     Score,
-    /// As good as the highest (the same score, or each measure within the corners' rounding): the simpler kind.
+    /// As good as the highest (the same score, or each measure within the noise: the smaller deviation of the two, at least
+    /// the corners' rounding): the simpler kind.
     Simpler,
     /// And the same kind: the one there first.
     Earlier,

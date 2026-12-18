@@ -28,6 +28,10 @@ pub struct Mesh {
     pub curvature: Curvature,
     /// Bounding-box diagonal.
     pub diagonal: f64,
+    /// How closely a corner is known (model units), stored to single precision as an STL file stores it: f32::EPSILON of
+    /// its coordinates, so of the largest of any corner's, however far from the origin the part lies (its size, the
+    /// diagonal, bounds it only for a part at the origin). No distance measured from the corners is known closer.
+    pub rounding: f64,
     /// Median of sqrt(area): the growth's distance scale.
     pub median_size: f64,
     /// Median dihedral of the mesh's bending edges (1-60 degrees): a coarse mesh has a large one.
@@ -88,6 +92,9 @@ impl Mesh {
         }
         let (lo, hi) = bounds(&positions, watch);
         let diagonal = hypot3(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+        // no corner (no facet): its bounds infinite, nothing to round
+        let largest = lo.iter().chain(&hi).fold(0.0, |m: f64, c| m.max(c.abs()));
+        let rounding = if largest.is_finite() { f64::from(f32::EPSILON) * largest } else { 0.0 };
         let mut sizes: Vec<f64> = watch.watched(&areas).map(|a| a.max(0.0).sqrt()).collect();
         watch.check()?;
         // the median: the middle element as a sort would place it (a ±0 tie is rejected either way)
@@ -104,6 +111,7 @@ impl Mesh {
             adjacency: Vec::new(),
             curvature: Curvature { k1: vec![], valid: vec![] },
             diagonal,
+            rounding,
             median_size,
             step_angle: 0.0,
             fits: Default::default(),

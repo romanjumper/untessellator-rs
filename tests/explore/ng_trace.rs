@@ -657,10 +657,10 @@ fn a_hypothesis_s_spread_is_that_of_its_facets_centroids() {
                         assert!((spread - want).abs() < near, "{name}, from {seed}: {id}'s spread {spread}, not {want}");
                         assert!((span - wide).abs() < near, "{name}, from {seed}: {id}'s span {span}, not {wide}");
                         // its score: its facets over its farthest corner off and the tenth power of the spread, in the mesh's tolerance; past
-                        // its kind's free parameters each at least the mesh's rounding
+                        // its kind's free parameters each at least the mesh's rounding (Mesh::rounding)
                         let n = facets.len() as f64;
                         if facets.len() > 7 {
-                            let least = f64::from(f32::EPSILON) * m.diagonal;
+                            let least = m.rounding;
                             let far = facets
                                 .iter()
                                 .flat_map(|&f| (0..3).map(|k| surface.distance(m.corner(f, k)).abs()).collect::<Vec<_>>())
@@ -910,7 +910,7 @@ fn the_winner_scores_highest_of_every_generation() {
                     Kind::Cone => 6,
                     Kind::Torus => 7,
                 };
-                let least = if facets.len() > free { f64::from(f32::EPSILON) * m.diagonal } else { m.exact() };
+                let least = if facets.len() > free { m.rounding } else { m.exact() };
                 let spread = (off.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / n).sqrt().max(least);
                 let face = (facets.iter().map(|&f| face_distance(f, &m, s)).sum::<f64>() / n).max(least);
                 let base = n / (dev.max(least) / m.exact());
@@ -961,14 +961,16 @@ struct Weighed {
 
 /// The best of `group` (ids, in the order weighed) among `among`, as the walk chooses it: of those as good as the highest
 /// score, the simplest kind, then the first; as good: the same score, or on as many facets each measure the score counts
-/// there within `rounding` (the corners' f32 rounding) of the other's. With what each other one lost by.
+/// there within the noise of the other's (the smaller deviation, at least `rounding`, the corners' f32 rounding). With
+/// what each other one lost by.
 fn best_of(weighed: &HashMap<usize, Weighed>, group: &[usize], among: Among, rounding: f64) -> (usize, HashMap<usize, By>) {
     let score = |id: usize| if among == Among::Curves { weighed[&id].score } else { weighed[&id].base };
     let high = group.iter().map(|&id| score(id)).fold(f64::NEG_INFINITY, f64::max);
     let as_good_as = |a: usize, b: usize| {
         let (x, y) = (weighed[&a], weighed[&b]);
         let counted = if among == Among::Curves { 3 } else { 1 };
-        score(a) == score(b) || (x.facets == y.facets && (0..counted).all(|k| (x.measures[k] - y.measures[k]).abs() <= rounding))
+        let noise = x.measures[0].min(y.measures[0]).max(rounding);
+        score(a) == score(b) || (x.facets == y.facets && (0..counted).all(|k| (x.measures[k] - y.measures[k]).abs() <= noise))
     };
     let as_good = |id: usize| group.iter().any(|&t| score(t) == high && as_good_as(id, t));
     let best = *group.iter().filter(|&&id| as_good(id)).min_by_key(|&&id| weighed[&id].kind).unwrap();
@@ -986,14 +988,14 @@ fn best_of(weighed: &HashMap<usize, Weighed>, group: &[usize], among: Among, rou
 
 /// The choice of the winner is told step by step, and the steps make it: each hypothesis weighed, however likely, those a
 /// facet of which lies past the face tolerance left out; the planes' best by the score without the face distance, the
-/// curves' by the score with it (of those as good as the highest, measures within the corners' rounding, the simplest
+/// curves' by the score with it (of those as good as the highest, measures within the noise, the simplest
 /// kind, then the one there first), each other one of its group told against it; then the two compared without it; the
 /// one left the one that won.
 #[test]
 fn the_choice_of_the_winner_is_told_step_by_step_and_its_steps_make_it() {
     let (mut choices, mut passed_on, mut clear) = (0, 0, 0);
     for (name, m, seeds) in cases() {
-        let rounding = f64::from(f32::EPSILON) * m.diagonal;
+        let rounding = m.rounding;
         for seed in seeds {
             // each one as weighed, in the order weighed; each group's best and what each other one lost by
             let (mut weighed, mut order): (HashMap<usize, Weighed>, Vec<usize>) = (HashMap::new(), Vec::new());

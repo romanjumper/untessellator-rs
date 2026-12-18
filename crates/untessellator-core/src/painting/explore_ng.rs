@@ -1004,16 +1004,16 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// The least the spread of `facets` facets on a surface of `kind` counts as (model units): what single-precision corners are
-    /// rounded by over the mesh's diagonal, so that an exact surface is told from one merely within the tolerance. No more
+    /// rounded by (Walk::rounding), so that an exact surface is told from one merely within the tolerance. No more
     /// facets than the kind has free parameters tell nothing of it, one of them passing evenly by almost any: the tolerance.
     fn least_spread(&self, kind: Kind, facets: usize) -> f64 {
         if facets > free_parameters(kind) { self.rounding() } else { self.tol(kind) }
     }
 
-    /// How closely a corner is known (model units): to single precision (an STL file stores corners as f32), f32::EPSILON
-    /// of its coordinates, which the diagonal bounds. No distance measured from the corners is known closer.
+    /// How closely a corner is known (model units, Mesh::rounding): f32::EPSILON of the largest coordinate. No distance
+    /// measured from the corners is known closer.
     fn rounding(&self) -> f64 {
-        f64::from(f32::EPSILON) * self.mesh.diagonal
+        self.mesh.rounding
     }
 
     /// The face distances (measurements::face_distance: each facet's farthest corner or edge midpoint) of hypothesis `i`'s
@@ -1455,11 +1455,14 @@ impl Candidate {
     }
 
     /// Whether it is as good as `other` among `among`: the same score there, or on as many facets each measure the score
-    /// counts there (the deviation; between curves the face distance and the spread too) within the corners' rounding of
-    /// the other's. The corners known no closer, measures that near tell the two surfaces nothing apart: their scores
-    /// differ by how the fitter rounded, not by how the facets lie.
+    /// counts there (the deviation; between curves the face distance and the spread too) within the noise of the other's.
+    /// The noise: how far the facets lie off even the nearer of the two surfaces (the smaller deviation), at least the
+    /// corners' rounding, as no distance from them is known closer. Measures that near tell the two surfaces apart no
+    /// better than the facets' own scatter does: a surface with more parameters to follow the scatter comes that much
+    /// nearer without being the surface the facets were made on.
     fn as_good(&self, other: &Candidate, among: Among) -> bool {
-        let near = |a: f64, b: f64| (a - b).abs() <= self.rounding.max(other.rounding);
+        let noise = self.deviation.min(other.deviation).max(self.rounding).max(other.rounding);
+        let near = |a: f64, b: f64| (a - b).abs() <= noise;
         self.score_in(among).total_cmp(&other.score_in(among)) == Ordering::Equal
             || (self.facets == other.facets
                 && near(self.deviation, other.deviation)
@@ -1615,16 +1618,18 @@ mod tests {
         assert_eq!(best_candidate(&[curve, near]), Some(1));
     }
 
-    /// Two whose measures differ by no more than the corners' rounding are as good: the simpler kind's, whatever the
-    /// order, however their scores differ by it; a measure 1% apart still decides by score.
+    /// On exact input (the facets' farthest corner within the rounding of both surfaces): two whose measures differ by no
+    /// more than the rounding are as good, the simpler kind's whatever the order, however their scores differ by it; a
+    /// measure 1% apart still decides by score; as near on a facet more, the more facets.
     #[test]
-    fn as_good_as_the_corners_tell_goes_to_the_simpler_kind() {
-        let sphere = c(Kind::Sphere, HighlyLikely, 1.0, 1000);
+    fn on_exact_input_as_good_as_the_corners_tell_goes_to_the_simpler_kind() {
+        let exact = |kind: Kind, facets: usize| c(kind, HighlyLikely, ROUNDING, facets);
+        let sphere = exact(Kind::Sphere, 1000);
         for off in [1e-13, 1e-9, 0.5 * ROUNDING, 0.99 * ROUNDING] {
             for torus in [
-                Candidate { face: 1.0 - off, ..c(Kind::Torus, HighlyLikely, 1.0, 1000) },
-                Candidate { spread: 1.0 - off, ..c(Kind::Torus, HighlyLikely, 1.0, 1000) },
-                Candidate { deviation: 1.0 - off, ..c(Kind::Torus, HighlyLikely, 1.0, 1000) },
+                Candidate { face: 1.0 - off, ..exact(Kind::Torus, 1000) },
+                Candidate { spread: 1.0 - off, ..exact(Kind::Torus, 1000) },
+                Candidate { deviation: ROUNDING * (1.0 - off), ..exact(Kind::Torus, 1000) },
             ] {
                 assert!(torus.score() > sphere.score(), "{off:e}: the torus higher, by the rounding");
                 assert_eq!(best_candidate(&[sphere, torus]), Some(0), "{off:e}, the sphere first: {torus:?}");
@@ -1632,26 +1637,50 @@ mod tests {
             }
         }
         for face in [0.99, 1.01] {
-            let torus = Candidate { face, ..c(Kind::Torus, HighlyLikely, 1.0, 1000) };
+            let torus = Candidate { face, ..exact(Kind::Torus, 1000) };
             let torus_wins = face < 1.0;
             assert_eq!(best_candidate(&[sphere, torus]), Some(usize::from(torus_wins)), "face {face}, the sphere first");
             assert_eq!(best_candidate(&[torus, sphere]), Some(usize::from(!torus_wins)), "face {face}, the torus first");
         }
-        // as near, on a facet more: the more facets
-        let more = c(Kind::Torus, HighlyLikely, 1.0, 1001);
+        let more = exact(Kind::Torus, 1001);
         assert_eq!(best_candidate(&[sphere, more]), Some(1));
         assert_eq!(best_candidate(&[more, sphere]), Some(0));
     }
 
-    /// Three in a chain, each as good as the next but the ends not as good as each other: the simplest of those as good as
+    /// Under noise (the facets as far off the nearer surface as its deviation): a torus a little nearer than a sphere, in
+    /// each measure, is as good, the sphere's in either order; past the noise in one measure the torus wins by score; a
+    /// cylinder five times nearer than a plane on the same facets still wins by score.
+    #[test]
+    fn under_noise_a_little_nearer_is_as_good() {
+        let sphere = Candidate { face: 2.0, spread: 0.5, ..c(Kind::Sphere, Likely, 1.0, 400) };
+        for torus in [
+            Candidate { deviation: 0.9, ..sphere },
+            Candidate { face: 1.6, ..sphere },
+            Candidate { spread: 0.4, ..sphere },
+            Candidate { deviation: 0.9, face: 1.4, spread: 0.3, ..sphere },
+        ] {
+            let torus = Candidate { kind: Kind::Torus, ..torus };
+            assert!(torus.score() > sphere.score(), "{torus:?}");
+            assert_eq!(best_candidate(&[sphere, torus]), Some(0), "the sphere first: {torus:?}");
+            assert_eq!(best_candidate(&[torus, sphere]), Some(1), "the torus first: {torus:?}");
+        }
+        let far = Candidate { kind: Kind::Torus, face: 0.9, ..sphere };
+        assert_eq!(best_candidate(&[sphere, far]), Some(1));
+        assert_eq!(best_candidate(&[far, sphere]), Some(0));
+        let (plane, cylinder) = (c(Kind::Plane, Likely, 5.0, 300), c(Kind::Cylinder, Likely, 1.0, 300));
+        assert_eq!(best_candidate(&[plane, cylinder]), Some(1));
+        assert_eq!(best_candidate(&[cylinder, plane]), Some(0));
+    }
+
+    /// On exact input (the deviations at the rounding), three in a chain, each as good as the next but the ends not as good as each other: the simplest of those as good as
     /// the highest score, whatever their order; the simplest of all, not as good as the highest, loses.
     #[test]
     fn the_choice_is_the_same_in_every_order() {
         // the torus the highest score; the sphere within the rounding of it, the cylinder within the rounding of the sphere
         let chain = [
-            Candidate { id: 0, face: 1.0, ..c(Kind::Cylinder, Likely, 1.0, 500) },
-            Candidate { id: 1, face: 1.0 - 0.8 * ROUNDING, ..c(Kind::Sphere, Likely, 1.0, 500) },
-            Candidate { id: 2, face: 1.0 - 1.6 * ROUNDING, ..c(Kind::Torus, Likely, 1.0, 500) },
+            Candidate { id: 0, face: 1.0, ..c(Kind::Cylinder, Likely, ROUNDING, 500) },
+            Candidate { id: 1, face: 1.0 - 0.8 * ROUNDING, ..c(Kind::Sphere, Likely, ROUNDING, 500) },
+            Candidate { id: 2, face: 1.0 - 1.6 * ROUNDING, ..c(Kind::Torus, Likely, ROUNDING, 500) },
         ];
         assert!(chain[0].score() < chain[1].score() && chain[1].score() < chain[2].score());
         for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
@@ -1660,7 +1689,7 @@ mod tests {
             assert_eq!(best, Some(1), "{order:?}");
         }
         // as good and of one kind: the first given
-        let twin = [c(Kind::Cone, Likely, 1.0, 50), Candidate { id: 1, face: 1.0 - 0.5 * ROUNDING, ..c(Kind::Cone, Likely, 1.0, 50) }];
+        let twin = [c(Kind::Cone, Likely, ROUNDING, 50), Candidate { id: 1, face: 1.0 - 0.5 * ROUNDING, ..c(Kind::Cone, Likely, ROUNDING, 50) }];
         assert_eq!(best_candidate(&twin), Some(0));
         assert_eq!(best_candidate(&[twin[1], twin[0]]), Some(0));
     }
