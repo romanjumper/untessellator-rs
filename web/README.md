@@ -31,6 +31,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     at the point tolerance given, else the bends'. Each plane found its own colour, the facets on none grey; the
     panel lists the planes, largest first, with their normals and facets, and the time. The module's `planes(tol)`
     (each facet's plane in `planes_ptr`/`planes_len`, a u32 each). An STL only for now.
+  - **Likeness**: how alike each two facets side by side are (`similarity.rs`, 0 unlike to 1 the same, as the walks read
+    it), over the whole part, no painting: each facet split in three from its centre, each third coloured by the
+    likeness across its side. The module's `likeness()` (three f32 a facet in `likeness_ptr`/`likeness_len`).
+  - **Likeness borders**: the NG pipeline's first stage alone (`painting::likeness`, the same call): the facets
+    joined where more than 0.5 alike, each group filled by the average likeness of its facets side by side x their number / the roughness of its longest closed perimeter
+    (the turning beyond one full turn, degrees a corner, at least 1): green the part's highest, red 0, on a logarithmic scale.
 
 The painting runs on one thread, as the CLI's does; WebAssembly makes it somewhat slower.
 

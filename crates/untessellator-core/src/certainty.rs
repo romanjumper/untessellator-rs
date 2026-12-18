@@ -77,7 +77,7 @@ pub fn certainty(kind: Kind, e: &Evidence) -> Certainty {
             Certainty::HighlyLikely
         }),
         // a torus has the most freedom, and holds any few facets: possible only with its shape seen
-        Kind::Torus => TORUS.level(e, e.proven),
+        Kind::Torus => torus(e),
     }
 }
 
@@ -93,6 +93,15 @@ fn plane(seen: &Seen) -> Certainty {
     } else {
         Certainty::Likely
     }
+}
+
+/// A torus's tube is cut in few steps where it is a small rounding, its places there never many. Its proof stands for them: three
+/// rings alone prove one only in even steps, over a quarter turn at most, where no simpler kind passes through them
+/// (proof_ng::profile_seen). So proven, and fixed round its axis by its places, it is likely.
+fn torus(e: &Evidence) -> Certainty {
+    let level = TORUS.level(e, e.proven);
+    let round = matches!(&e.seen, Seen::Torus { axis, .. } if TORUS.likely.by(axis));
+    if e.proven && round { level.max(Certainty::Likely) } else { level }
 }
 
 /// Three rulings lie on some cylinder whatever they are of. Evenly spaced they are a curve cut in two, its radius open,
@@ -126,12 +135,16 @@ impl Rules {
 impl Bar {
     /// Whether what is seen comes to it: both ways for a torus, or its shape is open.
     fn met(&self, seen: &Seen) -> bool {
-        let on = |p: &Places| p.n_eff >= self.places && p.arc >= self.arc;
         match seen {
             Seen::Nothing | Seen::Plane { .. } => false,
-            Seen::Curve(p) | Seen::Cone { round: p, .. } | Seen::Sphere { along: p, .. } => on(p),
-            Seen::Torus { axis, tube } => on(axis) && on(tube),
+            Seen::Curve(p) | Seen::Cone { round: p, .. } | Seen::Sphere { along: p, .. } => self.by(p),
+            Seen::Torus { axis, tube } => self.by(axis) && self.by(tube),
         }
+    }
+
+    /// Whether the places `p` along one curvature come to it.
+    fn by(&self, p: &Places) -> bool {
+        p.n_eff >= self.places && p.arc >= self.arc
     }
 }
 
@@ -162,7 +175,8 @@ mod tests {
         assert_eq!([at(2.5, 4, false), at(2.5, 3, true)], [Possible, Possible]);
     }
 
-    /// Places enough, on an arc long enough: likely, or highly, proven or not; a torus by the worse of its two ways.
+    /// Places enough, on an arc long enough: likely, or highly, proven or not; a torus by the worse of its two ways
+    /// (a proven one's tube apart: a_proven_torus_is_likely_on_few_places_of_its_tube).
     #[test]
     fn enough_places_make_any_curved_kind_likely_proven_or_not() {
         let on = |n_eff: f64, arc| Places { count: n_eff as usize, n_eff, arc };
@@ -178,13 +192,25 @@ mod tests {
                         return level(Seen::Curve(p));
                     }
                     let (axis, tube) = (level(Seen::Torus { axis: p, tube: full }), level(Seen::Torus { axis: full, tube: p }));
-                    assert_eq!(axis, tube);
+                    assert_eq!(axis, if proven { tube.min(axis) } else { tube });
                     axis
                 };
                 assert_eq!([at(13.0, 10.0), at(12.9, 10.0), at(13.0, 9.9), at(5.0, 1.0)], [HighlyLikely, Likely, Likely, Likely], "{kind:?}");
                 assert!(at(4.9, 90.0) < Likely && at(40.0, 0.9) < Likely, "{kind:?}");
             }
         }
+    }
+
+    /// A small rounding's torus, its tube cut in two steps: likely once proven, where its places fix it round its axis, and never
+    /// highly; not proven, or on a short arc or few places round its axis, as before.
+    #[test]
+    fn a_proven_torus_is_likely_on_few_places_of_its_tube() {
+        let at = |round: (f64, f64), proven| {
+            let on = |(n_eff, arc): (f64, f64)| Places { count: n_eff as usize, n_eff, arc };
+            certainty(Kind::Torus, &Evidence { seen: Seen::Torus { axis: on(round), tube: on((2.0, 90.0)) }, proven })
+        };
+        assert_eq!([at((112.0, 360.0), true), at((5.0, 1.0), true)], [Likely, Likely]);
+        assert_eq!([at((112.0, 360.0), false), at((4.9, 90.0), true), at((40.0, 0.9), true)], [VeryUnlikely, Possible, Possible]);
     }
 
     /// A sphere on one strip of facets is possible at most, however many its places along it; on more, by its places as before.

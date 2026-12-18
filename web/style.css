@@ -132,13 +132,13 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .dbg-hover { overflow: hidden; text-overflow: ellipsis; flex: 1; color: var(--text); }
 .dbg-axis .small { color: var(--text); }
 /* the debugger's NG window: the walk's hypotheses at the decision selected */
-.sp-win { position: absolute; left: 12px; top: 12px; width: 740px; max-height: 80%; overflow: hidden; display: flex; flex-direction: column; background: var(--float); color: var(--text); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); z-index: 5; font-size: 12px; }
+.sp-win { position: absolute; left: 12px; top: 12px; width: 1200px; max-width: calc(100% - 24px); max-height: 80%; overflow: hidden; display: flex; flex-direction: column; background: var(--float); color: var(--text); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); z-index: 5; font-size: 12px; }
 .sp-win[hidden] { display: none; }
 .sp-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); cursor: move; user-select: none; }
 .sp-head #spWhere { flex: 1; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sp-head button { padding: 0 6px; line-height: 18px; }
 .sp-list { overflow: hidden auto; max-height: 40%; min-height: 64px; padding: 4px 0; flex: 0 1 auto; }
-.sp-row { display: grid; grid-template-columns: 16px 1fr 52px 44px 72px 56px 76px 38px 62px 62px 46px 70px; font-variant-numeric: tabular-nums; align-items: center; gap: 4px; padding: 2px 8px; cursor: pointer; }
+.sp-row { display: grid; grid-template-columns: 16px 1fr 52px 44px 72px 56px 76px 38px 62px 62px 46px 124px 72px 124px 110px 70px; font-variant-numeric: tabular-nums; align-items: center; gap: 4px; padding: 2px 8px; cursor: pointer; }
 .sp-row:hover { background: var(--lab-bg); }
 .sp-th { cursor: default; color: var(--muted); font-size: 11px; position: sticky; top: 0; background: var(--float); }
 .sp-th:hover { background: var(--float); }

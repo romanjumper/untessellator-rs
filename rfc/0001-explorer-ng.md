@@ -398,7 +398,7 @@ explore(seed):
   | every kind tried and grown (as it is) | 89 s | 32 | 99.4% | 1175 | 6505 | 8 | 737 |
 
   Trying alone is worse than neither: one just born, not grown, was the clear winner and kept the few facets it had.
-- **The winner** (2026-12-16): of the likely ones, or with none of those possible (a level by each kind's own rule: RFC 0003, 3.5), the least *off per facet*: the farthest corner of the bin off the
+- **The winner** (2026-12-16; since 2026-12-17 of all the open ones, however likely): of the likely ones, or with none of those possible (a level by each kind's own rule: RFC 0003, 3.5), the least *off per facet*: the farthest corner of the bin off the
   surface, at least the kind's tolerance, ÷ the facets in the bin. So of two, one `k` times farther off wins only with more
   than `k` times the facets. It replaces "the simplest kind, then the largest", domination (4.8) and the choice in a line
   of forks, all of which dropped a nearer surface before it was compared. Measured by the NG pipeline on 39 parts:

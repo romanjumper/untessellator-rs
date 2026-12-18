@@ -24,10 +24,15 @@ use std::collections::{HashMap, HashSet};
 mod explore_classic;
 pub use explore_classic::Classic;
 mod bend_ng;
+mod cover_ng;
 mod explore_ng;
+mod likeness_ng;
 mod loop_ng;
+mod outline_ng;
 mod proof_ng;
+mod spread_ng;
 pub use explore_ng::{ExplorerNg, PHASES as EXPLORER_NG_PHASES};
+pub use likeness_ng::{Across, LIKE_LEAST, LikeGroup, Likeness, Perimeter, ROUGH_LEAST, across, likeness};
 pub use loop_ng::surfaces_ng;
 
 /// A painted region: its surface, the facets it holds (sorted), the tolerance (model units) it holds them within, and
@@ -41,8 +46,8 @@ pub struct Region {
     /// Its sparse cloud (cloud.rs): a few of its facets spread evenly over it, kept as it filled (Fill); empty for a
     /// region that never filled.
     pub cloud: Vec<usize>,
-    /// Whether it is weak: its surface possible at most (possible or very unlikely) when it won its walk (certainty.rs). No seed
-    /// is taken on its facets, but a later walk may still spread into them.
+    /// Whether it is weak: its surface possible at most (possible or very unlikely) when it won its walk (certainty.rs). No seed is taken on its facets, but a
+    /// later walk may still spread into them.
     pub weak: bool,
 }
 

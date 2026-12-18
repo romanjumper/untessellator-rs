@@ -92,8 +92,11 @@ joined or smoothed after the regions.
 ### The NG pipeline
 
 `pipeline::Flow::Ng`, experimental: the same steps, but no tolerance game, and the regions read by one loop
-(`painting::surfaces_ng`, `painting/loop_ng.rs`). The facets are taken in the classic seeding order, the most curved
-first; from each no region has yet the NG walk explores, and what it wins is a region as it stands. No plane
+(`painting::surfaces_ng`, `painting/loop_ng.rs`). First the facets are grouped by likeness
+(`painting::likeness`, `painting/likeness_ng.rs`): those side by side more than 0.5 alike (`similarity.rs`) are of one
+group, its value the average likeness of its facets side by side x their number / the roughness of its outline. Then
+the facets are taken from the best group down, each group's in the classic seeding order, the most curved first; from
+each no region has yet the NG walk explores, and what it wins is a region as it stands. No plane
 detection, no passes: nothing is merged, claimed or fitted again after a walk, and no border is settled. The solid and the
 measurement are the classic flow's.
 

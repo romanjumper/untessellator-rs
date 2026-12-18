@@ -1079,6 +1079,8 @@ function labOpened() {
   if (lab.view) labClear();
   labStop();
   $('labPlanes').disabled = false;
+  $('labLikeness').disabled = false;
+  $('labLikeBorders').disabled = false;
   $('labManual').disabled = false;
   // the debugger's module is not in the one-file page
   $('labDebug').disabled = !!ONE;
@@ -1176,6 +1178,103 @@ function showPlanes(owner, info, secs) {
     Detection ${info.seconds == null ? '' : info.seconds.toFixed(2) + ' s'}${info.tolSeconds ? `, the tolerance ${info.tolSeconds.toFixed(2)} s` : ''}; ${secs.toFixed(2)} s in all.</div>
     <div class="key">${top}</div>${info.list.length > 15 ? `<div class="small">and ${info.list.length - 15} more</div>` : ''}`);
   labStatus(`Planes (PD): ${info.planes} planes, ${pct(info.held, info.free)} of the facets, in ${secs.toFixed(2)} s.`);
+}
+// Likeness: how alike each two facets side by side are (similarity::score, as the walks read it), and the groups they make, as
+// the NG flow seeds its walks by (painting::likeness); no painting
+$('labLikeness').addEventListener('click', () => readLikeness('labLikeness', showLikeness));
+$('labLikeBorders').addEventListener('click', () => readLikeness('labLikeBorders', showLikeBorders));
+async function readLikeness(button, show) {
+  if (!S.bytes) return;
+  $(button).disabled = true;
+  labStatus(`Reading the facets' likeness on ${S.file.name}…`, 'busy');
+  let out;
+  try { out = await labRun('likeness', {}); } catch (err) { out = { error: err.message ?? String(err) }; }
+  $(button).disabled = false;
+  if (out.error) { labStatus(`Likeness failed: ${out.error}`, 'error'); return; }
+  show(out);
+}
+// each facet split in three from its centre, each third the colour of its likeness to the facet across that side: two facets
+// side by side show one colour round the edge they share
+function showLikeness({ likeness, info, secs }) {
+  const sides = new Float32Array(likeness);
+  if (!labMesh(null, 'Likeness')) return;
+  lab.view = 'likeness';
+  const mesh = labRoot.children[0], from = mesh.geometry.getAttribute('position').array, n = from.length / 9;
+  if (n !== info.facets) { labClear(); labStatus(`Likeness: the preview has ${n} facets, the reading ${info.facets}: not shown.`, 'error'); return; }
+  const pos = new Float32Array(27 * n), col = new Float32Array(27 * n), c = new THREE.Color();
+  for (let f = 0; f < n; f++) {
+    const mid = [0, 1, 2].map((i) => (from[9 * f + i] + from[9 * f + 3 + i] + from[9 * f + 6 + i]) / 3);
+    for (let k = 0; k < 3; k++) {
+      const at = 27 * f + 9 * k, a = 9 * f + 3 * k, b = 9 * f + 3 * ((k + 1) % 3), s = sides[3 * f + k];
+      pos.set([from[a], from[a + 1], from[a + 2], from[b], from[b + 1], from[b + 2], ...mid], at);
+      if (Number.isNaN(s)) c.copy(PREVIEW); else heatAt((1 - s) * (HEAT_STOPS.length - 1), 0, c);
+      for (let v = 0; v < 3; v++) col.set([c.r, c.g, c.b], at + 3 * v);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.computeVertexNormals();
+  mesh.geometry.dispose();
+  mesh.geometry = geo;
+  const stops = [...HEAT_STOPS].reverse();
+  labPanel('Likeness', `<div class="small">How alike each two facets side by side are, by their sides and areas, shown round the edge they share:
+    ${info.pairs} pairs of ${info.facets} facets. How far they bend apart is not in it.</div>
+    <div class="ramp" style="background:linear-gradient(90deg,${stops.join(',')})"></div>
+    <div class="ramp-labels">${stops.map((_, i) => `<span>${(i / (stops.length - 1)).toFixed(1)}</span>`).join('')}</div>
+    <div class="small">0 unlike, 1 the same</div>`);
+  labStatus(`Likeness: ${info.pairs} pairs of facets, in ${secs.toFixed(2)} s.`);
+}
+// the groups of facets alike, as the NG flow's first stage makes them, the best first: each filled by its value, and its closed
+// perimeters each by the value its own roughness gives
+// from good to bad
+const ROUGH_STOPS = ['#2ca02c', '#f2d43a', '#d62728'], ROUGH_RGB = ROUGH_STOPS.map((h) => new THREE.Color(h));
+// `share`: 0 good to 1 bad
+function roughColor(share, out) {
+  const x = Math.min(1, share) * (ROUGH_RGB.length - 1), i = Math.min(ROUGH_RGB.length - 2, Math.floor(x));
+  return out.copy(ROUGH_RGB[i]).lerp(ROUGH_RGB[i + 1], x - i);
+}
+function showLikeBorders({ info, secs, ...out }) {
+  const owner = new Uint32Array(out.owner), outlines = new Uint32Array(out.outlines), { groups, perimeters } = info;
+  if (!labMesh(owner, 'Likeness borders')) return;
+  lab.view = 'likeness';
+  const geo = labRoot.children[0].geometry, col = geo.getAttribute('color'), from = geo.getAttribute('position').array, c = new THREE.Color();
+  // green the part's highest, red 0; by the logarithm, as the values run over several powers of ten
+  const most = groups[0]?.[3] || 1;
+  const colorOf = (x, out) => roughColor(1 - Math.min(1, Math.log1p(x) / Math.log1p(most)), out);
+  for (let v = 0; v < col.count; v++) { colorOf(groups[owner[Math.floor(v / 3)]][3], c); col.setXYZ(v, c.r, c.g, c.b); }
+  const pos = new Float32Array(6 * outlines.length), cols = new Float32Array(6 * outlines.length);
+  let at = 0;
+  for (const [, n, value] of perimeters) {
+    colorOf(value, c);
+    for (const end = at + n; at < end; at++) {
+      const i = outlines[at], a = 3 * i, b = 9 * Math.floor(i / 3) + 3 * ((i + 1) % 3);
+      pos.set([from[a], from[a + 1], from[a + 2], from[b], from[b + 1], from[b + 2]], 6 * at);
+      cols.set([c.r, c.g, c.b, c.r, c.g, c.b], 6 * at);
+    }
+  }
+  if (pos.length) {
+    const lines = wideSegments(pos, cols, 5, 2);
+    // only the half on the group's own side (a facet's lies left of its sides): along an edge between two groups, both show
+    const flip = 'if ( position.x < 0.0 ) offset *= - 1.0;';
+    lines.material.onBeforeCompile = (sh) => { sh.vertexShader = sh.vertexShader.replace(flip, `${flip} else offset = vec2( 0.0 );`); };
+    // no depth written, or the bands would hide parts of the line drawn over them
+    lines.material.depthWrite = false;
+    // a thin dark line between the groups: two beside each other may be one colour
+    labRoot.add(lines, wideSegments(pos, new THREE.Color(0x111111), 1.2, 3));
+  }
+  const alone = groups.filter(([n]) => n === 1).length;
+  const num = (x) => Number(x.toPrecision(3)).toLocaleString('en-US', { maximumSignificantDigits: 3 });
+  const row = ([n, alike, rough, value]) => `${swatch(colorOf(value, new THREE.Color()))}<span>${alike.toFixed(2)} × ${n} / ${num(Math.max(info.roughLeast, rough))}°</span><span>${num(value)}</span>`;
+  labPanel('Likeness borders', `<div class="small">Facets side by side joined where more than ${info.least} alike; how far they bend apart is not in it.
+    ${groups.length} groups, ${alone} of them one facet.<br>
+    Each is filled by the average likeness of its facets side by side × their number / its roughness (at least ${info.roughLeast}°); the roughness is its longest perimeter's, a hole's own shows along its edge. ${perimeters.length} closed perimeters.
+    Roughness: how far one turns beyond the one full turn any closed line makes, degrees a corner. 0: a circle, a rectangle; a zigzag, high.</div>
+    <div class="ramp" style="background:linear-gradient(90deg,${ROUGH_STOPS.join(',')})"></div>
+    <div class="ramp-labels">${ROUGH_STOPS.map((_, i) => `<span>${num(Math.expm1((1 - i / (ROUGH_STOPS.length - 1)) * Math.log1p(most)))}</span>`).join('')}</div>
+    <div class="small">The NG flow seeds its walks from the highest down (likeness × facets / roughness):</div>
+    <div class="key">${groups.slice(0, 15).map(row).join('')}</div>`);
+  labStatus(`Likeness borders: ${groups.length} groups, ${perimeters.length} perimeters, in ${secs.toFixed(2)} s.`);
 }
 $('labClear').addEventListener('click', labClear);
 

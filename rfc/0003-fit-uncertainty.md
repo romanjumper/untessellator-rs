@@ -175,14 +175,14 @@ watch, nothing panics, and it builds for WebAssembly.
 U says how many places fix the curve, the same for every kind; what few places mean is each kind's own. One limit on U for
 all (0.5, unless proven) refused the hypothesis least off per facet in 733 of 6830 walks, most of them a cylinder on two or
 three rows of facets, left to planes. So `certainty.rs` turns the evidence into a level, by a function for each kind, and the
-walk decides by the level: who wins (likely ones, else possible ones, never a very unlikely one), whether the kind is
-settled, whether the winner is clear, and the hold limit (4.1).
+walk decides by the level whether the kind is settled, and the hold limit (4.1); until 2026-12-17 also who wins (likely ones,
+else possible ones, never a very unlikely one) and whether the winner is clear: since, all compete alike, by their score.
 
 | on too few places (U over 0.5) | level |
 |---|---|
 | plane, cone | possible |
 | cylinder | possible; on three places unevenly spaced and not proven, very unlikely: any three rulings lie on one |
-| sphere, torus | possible if proven, else very unlikely |
+| sphere, torus | possible if proven, else very unlikely; a proven torus whose places fix it round its axis, likely (2026-12-17): its tube is cut in few steps where it is a small rounding |
 
 U at most 0.1 is highly likely and at most 0.5 likely, for every kind. Measured on the 39 parts: 6833 groups before, 6256 with the
 levels, 6510 with the cylinder's rule on three places, without which a narrow strip and the first of a fillet beside it read

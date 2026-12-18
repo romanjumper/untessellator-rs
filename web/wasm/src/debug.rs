@@ -13,7 +13,7 @@
 //!   numbers and names, verdicts), how many events there were and whether the window was cut short.
 
 use super::{asked, esc, page_clock, run_with_watch, state};
-use untessellator_core::steps::{By, ClearTest, CloudChange, Deciding, Event, Given, Missed, Refused, Steps, Window};
+use untessellator_core::steps::{Among, By, ClearTest, CloudChange, Deciding, Event, Given, Missed, Refused, Steps, Window};
 use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::{Progress, Watch};
 
@@ -224,7 +224,9 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         // sub: the kind + 256 proven + 512 starved + 1024 ended + 2048 x how likely it is (Certainty, 0 the least), a: the hypothesis, b, c: its bin
         // (lists), d: its numbers' offset in the lists (eight f64 as Surfaced's, then misses, followed, born_with,
         // fitted_at, the arc its places span (degrees), n_eff, the places, the deviation, the hold limit, the new facets
-        // (ExploreBin::fresh), the taper (NaN: no cone), the facets' area and their noise (degrees) as f64)
+        // (ExploreBin::fresh), the taper (NaN: no cone), the facets' area, their noise (degrees), and their
+        // centroids' distances from the surface: the standard deviation, the largest less the least, its perimeters'
+        // roughness (degrees) and how many they are, as f64, and its score as hypotheses are compared)
         Event::ExploreBin {
             id,
             surface,
@@ -246,6 +248,14 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
             fresh,
             area,
             noise,
+            spread,
+            span,
+            rough,
+            perimeters,
+            score,
+            base,
+            face_avg,
+            face_max,
         } => {
             let (at, n) = list(facets);
             let p = n32(lists.len());
@@ -263,6 +273,14 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 taper.unwrap_or(f64::NAN),
                 *area,
                 *noise,
+                *spread,
+                *span,
+                *rough,
+                *perimeters as f64,
+                *score,
+                *face_avg,
+                *face_max,
+                *base,
             ];
             for x in numbers(surface).into_iter().chain(counts) {
                 let bits = x.to_bits();
@@ -278,30 +296,54 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
         // sub: why (0 a corner off, x in tolerances of the kind; 1 an edge's midpoint off, x in what the edge allows;
         // 2 facing off, x degrees past what its edges allow; 3 bent otherwise than the surface across an edge, x degrees, c the
         // most it may, in thousandths of one), a: the hypothesis, b: the facet, y: the hold limit
-        // it was held to (tolerances of the kind)
-        Event::ExploreMissed { facet, id, why, limit } => {
+        // it was held to (tolerances of the kind), d: its numbers' offset in the lists (two f64: its centroid's distance from the
+        // surface, with its side, and the kind's tolerance)
+        Event::ExploreMissed { facet, id, why, limit, centroid, tol } => {
+            let p = n32(lists.len());
+            for x in [*centroid, *tol] {
+                let bits = x.to_bits();
+                lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
+            }
             let (sub, x, most) = match *why {
                 Missed::Corner(d) => (0, d, 0.0),
                 Missed::Edge(d) => (1, d, 0.0),
                 Missed::Facing(d) => (2, d, 0.0),
                 Missed::Bend { by, limit } => (3, by, limit),
             };
-            Rec(27, sub, n32(*id), n32(*facet), (1e3 * most).round() as u32, 0, x as f32, *limit as f32)
+            Rec(27, sub, n32(*id), n32(*facet), (1e3 * most).round() as u32, p, x as f32, *limit as f32)
         }
         // sub: 1 joined its bin, a: the hypothesis, b: the facet, c: its new facets
         // (ExploreBin::fresh), d: its misses, x: its following, y: its area
         Event::ExploreTally { id, facet, joined, fresh, misses, followed, area } => {
             Rec(28, u16::from(*joined), n32(*id), n32(*facet), n32(*fresh), n32(*misses), *followed as f32, *area as f32)
         }
-        // a: the hypothesis, b: the facet, c: the bin's facet beside it, d: its numbers' offset in the lists (thirteen f64:
+        // a: the hypothesis, b: the facet, c: the bin's facet beside it, d: its numbers' offset in the lists (sixteen f64:
         // the weight of their unlikeness, how alike the two facets are, its cost, the farthest corner off, the hold limit,
         // the kind's tolerance, the farthest edge off in what it allows, the lean past what its edges allow in degrees
         // (NaN: not asked), the centre off, the most an edge allows, how far it bends otherwise than the
-        // surface, the most it may, the hypothesis's noise with it, in degrees)
+        // surface, the most it may, the hypothesis's noise with it, in degrees; its centroids' distances' standard deviation and
+        // span with it, and its own centroid's, with its side)
         Event::ExploreAdmitted { id, facet, from, weight, alike, cost, held } => {
             let p = n32(lists.len());
             let h = held;
-            let numbers = [*weight, *alike, *cost, h.corner, h.limit, h.tol, h.edge, h.lean.unwrap_or(f64::NAN), h.centre, h.most, h.bend, h.bend_limit, h.noise];
+            let numbers = [
+                *weight,
+                *alike,
+                *cost,
+                h.corner,
+                h.limit,
+                h.tol,
+                h.edge,
+                h.lean.unwrap_or(f64::NAN),
+                h.centre,
+                h.most,
+                h.bend,
+                h.bend_limit,
+                h.noise,
+                h.spread,
+                h.span,
+                h.centroid,
+            ];
             for x in numbers {
                 let bits = x.to_bits();
                 lists.extend([(bits & 0xffff_ffff) as u32, (bits >> 32) as u32]);
@@ -332,49 +374,50 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
     }
 }
 
-/// A step of the choice among the hypotheses: sub: which (Deciding's order), a: the hypothesis (none: NONE), b, c: small
-/// numbers, d: its four numbers' offset in the lists (f64), each step's as listed here.
+/// A step of the choice among the hypotheses: sub: which (as listed here), a: the hypothesis (none: NONE), b, c: small
+/// numbers, d: its six numbers' offset in the lists (f64), each step's as listed here.
 fn deciding(step: &Deciding, lists: &mut Vec<u32>) -> Rec {
     let flag = |b: bool| u32::from(b);
     let (sub, a, b, c, numbers) = match *step {
         // b: the walk's end, c: those open; the round's limit
-        Deciding::Begun { open, last, limit } => (0, NONE, flag(last), n32(open), [limit, 0.0, 0.0, 0.0]),
-        // b: how likely + 4 when proven + 8 x its kind, c: its facets; its corner off, the tolerance, the score
-        Deciding::Weighed { id, kind: k, certainty, proven, off, tol, facets, score } => {
-            (1, n32(id), certainty as u32 + 4 * flag(proven) + 8 * u32::from(kind(k)), n32(facets), [off, tol, score, 0.0])
+        Deciding::Begun { open, last, limit } => (0, NONE, flag(last), n32(open), [limit, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        // b: how likely + 4 when proven + 8 x its kind, c: its facets; its spread, the least it counts as, the score
+        Deciding::Weighed { id, kind: k, certainty, proven, deviation, spread, face, least, facets, score, base } => {
+            (1, n32(id), certainty as u32 + 4 * flag(proven) + 8 * u32::from(kind(k)), n32(facets), [spread, least, score, deviation, face, base])
         }
-        // b: the least likely that compete (none: NONE)
-        Deciding::Compete(level) => (2, NONE, level.map_or(NONE, |l| l as u32), 0, [0.0; 4]),
-        // b: how likely
-        Deciding::Out { id, certainty } => (3, n32(id), certainty as u32, 0, [0.0; 4]),
-        Deciding::First { id } => (4, n32(id), 0, 0, [0.0; 4]),
-        // b: the lead, c: 1 when it takes it + 2 x by what (score, simpler, earlier); its score, the lead's
-        Deciding::Against { id, score, lead, best, takes, by } => {
+        Deciding::First { id } => (4, n32(id), 0, 0, [0.0; 6]),
+        // b: the lead, c: 1 when it takes it + 2 x by what (score, simpler, earlier) + 8 x among which (planes, curves, both);
+        // its score, the lead's (with the face distance between curves alone)
+        Deciding::Against { id, score, lead, best, takes, by, among } => {
+            let among = match among {
+                Among::Planes => 0,
+                Among::Curves => 1,
+                Among::Both => 2,
+            };
             let by = match by {
                 By::Score => 0,
                 By::Simpler => 1,
                 By::Earlier => 2,
             };
-            (5, n32(id), n32(lead), flag(takes) + 2 * by, [score, best, 0.0, 0.0])
+            (5, n32(id), n32(lead), flag(takes) + 2 * by + 8 * among, [score, best, 0.0, 0.0, 0.0, 0.0])
         }
-        Deciding::Best(id) => (6, id.map_or(NONE, n32), 0, 0, [0.0; 4]),
-        // b: passed, c: the test (likely, proven, rivals, scouted); rivals: the facets needed, the least; scouted: how
+        Deciding::Best(id) => (6, id.map_or(NONE, n32), 0, 0, [0.0; 6]),
+        // b: passed, c: the test (1 proven, 2 rivals, 3 scouted); rivals: the facets needed, the least; scouted: how
         // many, the first missing (NaN: none)
         Deciding::Tested { id, test, passed } => {
             let (which, x, y) = match test {
-                ClearTest::Likely => (0, 0.0, 0.0),
                 ClearTest::Proven => (1, 0.0, 0.0),
                 ClearTest::Rivals { needs, least } => (2, needs, least as f64),
                 ClearTest::Scouted { of, missing } => (3, of as f64, missing.map_or(f64::NAN, |u| u as f64)),
             };
-            (7, n32(id), flag(passed), which, [x, y, 0.0, 0.0])
+            (7, n32(id), flag(passed), which, [x, y, 0.0, 0.0, 0.0, 0.0])
         }
         // b: a clear winner; the next round's limit (NaN: none)
-        Deciding::RoundOver { clear, next } => (8, NONE, flag(clear), 0, [next.unwrap_or(f64::NAN), 0.0, 0.0, 0.0]),
+        Deciding::RoundOver { clear, next } => (8, NONE, flag(clear), 0, [next.unwrap_or(f64::NAN), 0.0, 0.0, 0.0, 0.0, 0.0]),
         // b: the fit taken
-        Deciding::LastFit { id, taken } => (9, n32(id), flag(taken), 0, [0.0; 4]),
+        Deciding::LastFit { id, taken } => (9, n32(id), flag(taken), 0, [0.0; 6]),
         // c: the plane's facets
-        Deciding::NoWinner { facets } => (10, NONE, 0, n32(facets), [0.0; 4]),
+        Deciding::NoWinner { facets } => (10, NONE, 0, n32(facets), [0.0; 6]),
     };
     let d = n32(lists.len());
     for x in numbers {

@@ -56,23 +56,36 @@ pub enum Missed {
 }
 
 /// A step of the NG walk's choice among its open hypotheses, in the order it takes them: at a round's end (is there a
-/// clear winner, or another round to go?) and at the walk's (which wins). Distances in model units; a score: how far the
-/// farthest corner lies off, for each facet held, the least the best.
+/// clear winner, or another round to go?) and at the walk's (which wins). Distances in model units; a score: the
+/// facets held over its deviation, their average face distance and the tenth power of the standard deviation of the distances of their centroids from it,
+/// both in the mesh's tolerance, the highest the best.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Deciding {
     /// It begins, on `open` hypotheses, the round's hold limit at most `limit`; `last`: the walk is over.
     Begun { open: usize, last: bool, limit: f64 },
-    /// Hypothesis `id` as it is compared: its farthest corner `off` it (at least `tol`, its kind's tolerance) on `facets`
-    /// facets, which make its `score`.
-    Weighed { id: usize, kind: Kind, certainty: Certainty, proven: bool, off: f64, tol: f64, facets: usize, score: f64 },
-    /// Those at least so likely compete, the likeliest there are; None: all very unlikely, none may win.
-    Compete(Option<Certainty>),
-    /// Hypothesis `id`, only so likely, does not.
-    Out { id: usize, certainty: Certainty },
+    /// Hypothesis `id` as it is compared: its `deviation` (how far off it the farthest corner of its facets lies) and the `spread` of its facets' centroids' distances from it
+    /// (their standard deviation), each at least `least` (the mesh's rounding, or the tolerance on no more facets than its kind
+    /// has free parameters), on `facets` facets, which make its `score`.
+    /// `face`: its facets' average face distance from it (measurements::face_distance), at least `least` too.
+    Weighed {
+        id: usize,
+        kind: Kind,
+        certainty: Certainty,
+        proven: bool,
+        deviation: f64,
+        spread: f64,
+        face: f64,
+        least: f64,
+        facets: usize,
+        score: f64,
+        /// Its score without the face distance: against planes, and a plane's among planes.
+        base: f64,
+    },
     /// Hypothesis `id`, the first to compete, leads.
     First { id: usize },
     /// Hypothesis `id` (its `score`) against the `lead` (its score `best`): it `takes` the lead or not, and by what.
-    Against { id: usize, score: f64, lead: usize, best: f64, takes: bool, by: By },
+    /// `among`: which they are, and so which score: with the face distance between curves alone.
+    Against { id: usize, score: f64, lead: usize, best: f64, takes: bool, by: By, among: Among },
     /// The best of them; None: none competed.
     Best(Option<usize>),
     /// A round's end: whether the best, `id`, is clear of what the next round could find, a test at a time up to the first
@@ -86,10 +99,21 @@ pub enum Deciding {
     NoWinner { facets: usize },
 }
 
+/// Which two hypotheses are compared, and so by which score (painting::explore_ng's Candidate::score_in).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Among {
+    /// Two planes: the score without the face distance.
+    Planes,
+    /// Two curved surfaces: the score with the face distance.
+    Curves,
+    /// The planes' best against the curves': without it.
+    Both,
+}
+
 /// What tells two hypotheses apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
-    /// The lower score.
+    /// The higher score.
     Score,
     /// As good a score: the simpler kind.
     Simpler,
@@ -100,12 +124,10 @@ pub enum By {
 /// What a clear winner passes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ClearTest {
-    /// It is at least likely.
-    Likely,
     /// It is proven.
     Proven,
-    /// A surface the next round would find, lying past this round's limit, would need `needs` facets to score as well:
-    /// `least` or more.
+    /// A surface the next round would find, lying past this round's limit, would need `needs` facets to lie as near
+    /// for each (the farthest corner, not the score): `least` or more.
     Rivals { needs: f64, least: usize },
     /// It holds the first `of` facets scouted; `missing`: the first it does not.
     Scouted { of: usize, missing: Option<usize> },
@@ -126,6 +148,8 @@ pub struct Held {
     pub lean: Option<f64>,
     /// Its centre off the surface; a facet leaning past passes with its centre within `most`.
     pub centre: f64,
+    /// Its centroid's distance from the surface, with its side (negative: inside a curved one): what the spread is of.
+    pub centroid: f64,
     /// The most any of its edges allows.
     pub most: f64,
     /// How far it bends otherwise than the surface against the bin's facet beside it, and the most it may (degrees).
@@ -133,6 +157,10 @@ pub struct Held {
     pub bend_limit: f64,
     /// The hypothesis's noise, this edge counted in (degrees).
     pub noise: f64,
+    /// How its facets' centroids lie off its surface, this one's counted in: the standard deviation of their distances, with
+    /// their side, and the largest less the least.
+    pub spread: f64,
+    pub span: f64,
 }
 
 /// A facet as scouting took it: beside the region's `from`, how alike the two are, and what it cost
@@ -293,6 +321,22 @@ pub enum Event {
         area: f64,
         /// How far its facets stray from how its surface bends, learned from their edges (degrees).
         noise: f64,
+        /// Their centroids' distances from its surface, with their side: the standard deviation, and the largest less the least
+        /// (model units).
+        spread: f64,
+        span: f64,
+        /// How rough its facets' closed perimeters are (painting::outline_ng): the root of the sum of the squares of their turns at
+        /// every corner, as the facets lie (degrees); and how many there are.
+        rough: f64,
+        perimeters: usize,
+        /// Its score as hypotheses are compared (the highest wins): its facets over its deviation and the tenth power of its
+        /// spread, in the mesh's tolerance, each at least the least its kind may claim on that many facets (Walk::least_spread).
+        score: f64,
+        /// Its score without the face distance (against planes, and a plane's among planes).
+        base: f64,
+        /// Its facets' face distances from its surface (measurements::face_distance): their average and the largest (model units).
+        face_avg: f64,
+        face_max: f64,
         misses: usize,
         followed: usize,
         born_with: usize,
@@ -311,8 +355,9 @@ pub enum Event {
     /// Exploring with several hypotheses: facet `facet`, beside hypothesis `id`'s bin, not held by its
     /// surface (tested once for each surface it takes), and why. Fine-grained:
     /// in a full recording only. `limit`: the hypothesis's hold limit it was held to, in tolerances of the kind
-    /// (RFC 0003).
-    ExploreMissed { facet: usize, id: usize, why: Missed, limit: f64 },
+    /// (RFC 0003); `centroid`: its centroid's distance from the surface, with its side (negative: inside a curved one), and
+    /// `tol` the kind's tolerance (model units).
+    ExploreMissed { facet: usize, id: usize, why: Missed, limit: f64, centroid: f64, tol: f64 },
     /// Exploring with several hypotheses: hypothesis `id`'s counters as facet `facet` joined its bin
     /// (`joined`), between its snapshots (ExploreBin): the facets gained (ExploreBin's `fresh`), its misses, its following, its bin's area. Fine-grained: in a full recording only.
     ExploreTally { id: usize, facet: usize, joined: bool, fresh: usize, misses: usize, followed: usize, area: f64 },

@@ -7,9 +7,11 @@
 
 use super::super::certainty::{Certainty, Evidence, certainty, unlike_weight};
 use super::super::fit_ng::{Rejected, Seen, fit_region_why, seen_in};
-use super::super::steps::{By, Change, ClearTest, Deciding, Held, Missed, Scouted, Sought};
+use super::super::steps::{Among, By, Change, ClearTest, Deciding, Held, Missed, Scouted, Sought};
 use super::bend_ng::{Autonoise, Bend, bend};
+use super::outline_ng::{Roughness, roughness};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
+use super::spread_ng::{Spread, free_parameters};
 use super::*;
 use std::cmp::Ordering;
 
@@ -42,6 +44,9 @@ const ROUND_WIDER: f64 = 10.0;
 /// The clear winner holds this many facets scouted first, every one of them: fewer may be a patch of another kind's
 /// face, which a simpler kind holds as well.
 const CLEAR_FACETS: usize = 48;
+/// How much a hypothesis's spread counts in its score against its deviation, as a power (Candidate::score): doubling it
+/// lowers the score by 2^SPREAD_WEIGHT, a tenth as much as doubling the deviation does on a log scale.
+const SPREAD_WEIGHT: f64 = 0.1;
 /// A hypothesis with nothing left beside it within its hold limit is finished, and a fork of it goes on with a limit
 /// this many times as wide, while the round lets it be wider.
 const FORK_WIDER: f64 = 2.0;
@@ -79,6 +84,9 @@ struct Hypothesis {
     area: f64,
     /// How far its facets stray from how its surface bends, learned from their edges (bend_ng).
     noise: Autonoise,
+    /// How its facets' centroids lie off its surface (spread_ng): the hypotheses are
+    /// compared by it (Candidate::score).
+    spread: Spread,
     fitted_at: usize,
     /// Its bin's size when its last turn of following ended (as it was born, at first).
     turn_at: usize,
@@ -166,9 +174,9 @@ impl Hypothesis {
 /// hold the same facets as near, or more. In a wider round each hypothesis goes on from where it was, and the kinds with
 /// none are tried again, held to the wider limit.
 ///
-/// The winner: of the likely ones (Certainty, by a rule of each kind's own), else of those possible, forks and forked alike,
-/// the least far off its facets for each it holds
-/// (Candidate::per_facet); fitted once more on them. None: a plane on fewer facets, as the classic walk's. No cloud
+/// The winner: of all the open ones, however likely (Certainty), forks and forked alike,
+/// the one holding the most facets for how far off it they lie, and a tenth as much how unevenly (the highest score)
+/// (Candidate::score); fitted once more on them. None: a plane on fewer facets, as the classic walk's. No cloud
 /// returned: a region seeded with it builds its own.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ExplorerNg {
@@ -375,30 +383,43 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// Hypothesis `i` as it is now, for a full recording (its bin's facets copied only when one is made).
     fn record_bin(&self, i: usize) {
         let Some(h) = self.hyps.get(i) else { return };
-        self.watch.record_step(|| Event::ExploreBin {
-            id: h.id,
-            surface: h.surface,
-            proven: h.evidence.proven,
-            starved: h.state == State::Starved,
-            ended: h.state == State::Ended,
-            facets: h.bin.clone(),
-            area: h.area,
-            noise: h.noise.degrees(),
-            misses: h.failed.len(),
-            followed: h.followed,
-            born_with: h.born_with,
-            fitted_at: h.fitted_at,
-            certainty: h.certainty(),
-            arc: h.evidence.seen.places().arc,
-            taper: match h.evidence.seen {
-                Seen::Cone { taper, .. } => Some(taper),
-                _ => None,
-            },
-            n_eff: h.evidence.seen.places().n_eff,
-            places: h.evidence.seen.places().count,
-            deviation: h.dev,
-            limit: self.hold_limit(i),
-            fresh: h.fresh,
+        self.watch.record_step(|| {
+            let Roughness { degrees: rough, perimeters } = roughness(self.mesh, &h.bin, self.watch);
+            let (score, base) = (self.candidate(i).score(), self.candidate(i).base());
+            let (face_avg, face_max) = self.faces_of(i);
+            Event::ExploreBin {
+                id: h.id,
+                surface: h.surface,
+                proven: h.evidence.proven,
+                starved: h.state == State::Starved,
+                ended: h.state == State::Ended,
+                facets: h.bin.clone(),
+                area: h.area,
+                noise: h.noise.degrees(),
+                spread: h.spread.deviation(),
+                span: h.spread.span(),
+                rough,
+                perimeters,
+                score,
+                base,
+                face_avg,
+                face_max,
+                misses: h.failed.len(),
+                followed: h.followed,
+                born_with: h.born_with,
+                fitted_at: h.fitted_at,
+                certainty: h.certainty(),
+                arc: h.evidence.seen.places().arc,
+                taper: match h.evidence.seen {
+                    Seen::Cone { taper, .. } => Some(taper),
+                    _ => None,
+                },
+                n_eff: h.evidence.seen.places().n_eff,
+                places: h.evidence.seen.places().count,
+                deviation: h.dev,
+                limit: self.hold_limit(i),
+                fresh: h.fresh,
+            }
         });
     }
 
@@ -412,6 +433,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             let a = along(u, self.mesh, &h.surface, limit, self.face_tol);
             let mut noise = h.noise;
             noise.take(bend);
+            let spread = h.spread.with(u, self.mesh, &h.surface);
             let held = Held {
                 corner: corner_dist(u, self.mesh, &h.surface),
                 limit,
@@ -419,10 +441,13 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 edge: a.edge,
                 lean: a.lean_past,
                 centre: a.centre,
+                centroid: h.surface.distance(self.mesh.centroids[u]),
                 most: a.most,
                 bend: bend.excess,
                 bend_limit: h.noise.limit(bend),
                 noise: noise.degrees(),
+                spread: spread.deviation(),
+                span: spread.span(),
             };
             Event::ExploreAdmitted {
                 id: h.id,
@@ -445,6 +470,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         h.bin.push(u);
         h.area += self.mesh.areas[u];
         h.noise.take(bend);
+        h.spread = h.spread.with(u, self.mesh, &h.surface);
         h.fresh += 1;
         h.followed += 1;
         let measured = self.measure(i);
@@ -662,6 +688,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.record_scout(None);
     }
 
+    /// How the centroids of the facets `bin` lie off `s`.
+    fn spread_of(&self, s: &Surface, bin: &[usize]) -> Spread {
+        self.watch.watched(bin).fold(Spread::default(), |all, &t| all.with(t, self.mesh, s))
+    }
+
     /// The noise of the facets `bin` on `s`: over every edge between two of them.
     fn noise_of(&self, s: &Surface, bin: &[usize], inside: &HashSet<usize>) -> Autonoise {
         let mut noise = Autonoise::new();
@@ -710,6 +741,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             inside: self.watch.watched(&bin).copied().collect(),
             area: self.watch.watched(&bin).map(|&u| self.mesh.areas[u]).sum(),
             noise,
+            spread: self.spread_of(&surface, &bin),
             bin,
             fitted_at: n,
             turn_at: n,
@@ -842,8 +874,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             return;
         };
         let noise = self.noise_of(&f.surface, &self.hyps[i].bin, &self.hyps[i].inside);
+        let spread = self.spread_of(&f.surface, &self.hyps[i].bin);
         let h = &mut self.hyps[i];
-        h.noise = noise;
+        (h.noise, h.spread) = (noise, spread);
         let (n, was_proven) = (h.bin.len(), h.evidence.proven);
         (h.surface, h.evidence, h.dev, h.cap) = (f.surface, f.evidence, f.dev, cap);
         (h.measured_at, h.fitted_at, h.checked_at, h.fresh) = (n, n, n, 0);
@@ -872,6 +905,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             bin: h.bin.clone(),
             area: h.area,
             noise: if fitted.is_some() { self.noise_of(&f.surface, &h.bin, &h.inside) } else { h.noise },
+            spread: if fitted.is_some() { self.spread_of(&f.surface, &h.bin) } else { h.spread },
             fitted_at: if fitted.is_some() { n } else { h.fitted_at },
             turn_at: n,
             checked_at: n,
@@ -907,10 +941,32 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         self.watch.watched(&h.bin).map(|&u| corner_dist(u, self.mesh, &h.surface)).fold(self.tol(h.kind()), f64::max)
     }
 
+    /// The least the spread of `facets` facets on a surface of `kind` counts as (model units): what single-precision corners are
+    /// rounded by over the mesh's diagonal, so that an exact surface is told from one merely within the tolerance. No more
+    /// facets than the kind has free parameters tell nothing of it, one of them passing evenly by almost any: the tolerance.
+    fn least_spread(&self, kind: Kind, facets: usize) -> f64 {
+        if facets > free_parameters(kind) { f64::from(f32::EPSILON) * self.mesh.diagonal } else { self.tol(kind) }
+    }
+
+    /// The face distances (measurements::face_distance: each facet's farthest corner or edge midpoint) of hypothesis `i`'s
+    /// facets from its surface: their average and the largest (model units; none held: nothing).
+    fn faces_of(&self, i: usize) -> (f64, f64) {
+        let Some(h) = self.hyps.get(i) else { return (0.0, 0.0) };
+        let (sum, most) =
+            self.watch.watched(&h.bin).map(|&u| face_distance(u, self.mesh, &h.surface)).fold((0.0, 0.0), |(s, m), d| (s + d, f64::max(m, d)));
+        (sum / h.bin.len().max(1) as f64, most)
+    }
+
     /// Hypothesis `i` as it is compared with others.
     fn candidate(&self, i: usize) -> Candidate {
         let h = &self.hyps[i];
-        Candidate { id: h.id, kind: h.kind(), proven: h.evidence.proven, certainty: h.certainty(), off: self.off(i), facets: h.bin.len() }
+        let least = self.least_spread(h.kind(), h.bin.len());
+        // how far off it the farthest corner of the facets it holds now lies: its fit's deviation was measured on those it
+        // was fitted on, and a plane's is never less than the diagonal's tolerance
+        let far = self.watch.watched(&h.bin).map(|&u| corner_dist(u, self.mesh, &h.surface)).fold(0.0, f64::max);
+        let (spread, deviation, face) = (h.spread.deviation().max(least), far.max(least), self.faces_of(i).0.max(least));
+        let (kind, facets, unit) = (h.kind(), h.bin.len(), self.mesh.exact());
+        Candidate { id: h.id, kind, proven: h.evidence.proven, certainty: h.certainty(), deviation, spread, face, facets, unit }
     }
 
     /// The hypothesis of `kind` followed along its surface: grown on it as it is (grow), then fitted again in place, until
@@ -1062,7 +1118,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             return false;
         }
         let why = Missed::Bend { by: bend.excess, limit: h.noise.limit(bend) };
-        self.watch.record_step(|| Event::ExploreMissed { facet: u, id: h.id, why, limit: self.hold_limit_tols(i) });
+        self.told_missed(i, u, why);
         true
     }
 
@@ -1070,10 +1126,18 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// remembered until it takes another surface (Hypothesis::failed; its limit only tightens).
     fn missed(&mut self, i: usize, u: usize) -> bool {
         let Some(why) = self.miss(u, &self.hyps[i].surface, self.hold_limit(i)) else { return false };
-        let (id, limit) = (self.hyps[i].id, self.hold_limit_tols(i));
-        self.watch.record_step(|| Event::ExploreMissed { facet: u, id, why, limit });
+        self.told_missed(i, u, why);
         self.hyps[i].failed.insert(u);
         true
+    }
+
+    /// Told to the recorder: facet `u` is not held by hypothesis `i`, and why.
+    fn told_missed(&self, i: usize, u: usize, why: Missed) {
+        self.watch.record_step(|| {
+            let h = &self.hyps[i];
+            let centroid = h.surface.distance(self.mesh.centroids[u]);
+            Event::ExploreMissed { facet: u, id: h.id, why, limit: self.hold_limit_tols(i), centroid, tol: self.tol(h.kind()) }
+        });
     }
 
     /// Told to the recorder: a step of the choice among the hypotheses.
@@ -1089,9 +1153,9 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             self.prove(i);
             if self.hyps[i].open() {
                 let c = self.candidate(i);
-                let (tol, score) = (self.tol(c.kind), c.per_facet());
-                let Candidate { id, kind, proven, certainty, off, facets } = c;
-                self.deciding(|| Deciding::Weighed { id, kind, certainty, proven, off, tol, facets, score });
+                let (least, score, base) = (self.least_spread(c.kind, c.facets), c.score(), c.base());
+                let Candidate { id, kind, proven, certainty, deviation, spread, face, facets, .. } = c;
+                self.deciding(|| Deciding::Weighed { id, kind, certainty, proven, deviation, spread, face, least, facets, score, base });
                 cands.push(c);
             }
         }
@@ -1099,16 +1163,17 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Whether the best hypothesis, every kind having had its turn, is the clear winner, those of the next round lying at
-    /// least `least` off their facets (model units): proven and likely, every one of the first CLEAR_FACETS facets scouted
-    /// in its bin, and one so far off needing more than as many times the facets to beat it (Candidate::per_facet).
+    /// least `least` off their facets (model units): proven, every one of the first CLEAR_FACETS facets scouted
+    /// in its bin, and one so far off needing that many facets to lie as near for each (Walk::off: how evenly its facets would
+    /// lie is not known of a surface not found yet, how far off they would is).
     fn clear(&mut self, least: f64) -> bool {
         phase(self.watch, PHASES[2], true);
         let cands = self.candidates(false);
         let clear = best_candidate(&cands, self.watch).and_then(|k| cands.get(k)).is_some_and(|c| {
             let first = || self.scout.region.iter().take(CLEAR_FACETS);
             let missing = || first().copied().find(|u| !self.hyps.get(c.id).is_some_and(|h| h.inside.contains(u)));
-            let tests: [&dyn Fn() -> ClearTest; 4] =
-                [&|| ClearTest::Likely, &|| ClearTest::Proven, &|| ClearTest::Rivals { needs: least / c.per_facet(), least: CLEAR_FACETS }, &|| {
+            let tests: [&dyn Fn() -> ClearTest; 3] =
+                [&|| ClearTest::Proven, &|| ClearTest::Rivals { needs: least * c.facets as f64 / self.off(c.id), least: CLEAR_FACETS }, &|| {
                     ClearTest::Scouted { of: first().count(), missing: missing() }
                 }];
             tests.into_iter().all(|test| {
@@ -1239,7 +1304,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 }
 
 /// A hypothesis open at the walk's end, as the winner is chosen among them: its kind, whether it is proven (or proves
-/// on its bin), how likely it is, how far off its bin's facets it lies and how many they are.
+/// on its bin), how likely it is, how unevenly its bin's facets lie off it and how many they are.
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
     /// The hypothesis's number, its index.
@@ -1247,65 +1312,95 @@ struct Candidate {
     kind: Kind,
     proven: bool,
     certainty: Certainty,
-    /// Its farthest corner off its surface, at least its kind's tolerance (Walk::off).
-    off: f64,
+    /// How far off it the farthest corner of the facets it holds lies, at least Walk::least_spread.
+    deviation: f64,
+    /// The standard deviation of its facets' centroids' distances from its surface (spread_ng), at least Walk::least_spread.
+    spread: f64,
+    /// The average of its facets' face distances from its surface (Walk::faces_of), at least Walk::least_spread.
+    face: f64,
     facets: usize,
+    /// What both are measured in for the score: the mesh's tolerance, the same for every kind.
+    unit: f64,
 }
 
 impl Candidate {
-    /// How far off its facets it lies for each it holds: the least wins. So of two, the one farther off wins only where it
-    /// holds more facets by a larger factor than it lies farther off.
-    fn per_facet(&self) -> f64 {
-        self.off / self.facets.max(1) as f64
+    /// Its score among curves, the highest wins: the facets it holds over its deviation, over the average face distance of its
+    /// facets, and over its spread to the power SPREAD_WEIGHT, all in the mesh's tolerance (never nothing: Walk::least_spread). So of two as even, the one twice as far off wins only on
+    /// more than twice the facets; a spread a million times as wide costs about four times the facets. Neither measured: nothing.
+    fn score(&self) -> f64 {
+        self.base() * self.unit / self.face / (self.spread / self.unit).powf(SPREAD_WEIGHT)
+    }
+
+    /// Its score against planes, and of planes among themselves: the facets it holds over its deviation (in the mesh's
+    /// tolerance) alone; the face distance (on a curved surface at least its chords' sag, where a plane's flat facets lie on
+    /// it) and the spread count only between curves.
+    fn base(&self) -> f64 {
+        let score = self.facets as f64 / (self.deviation / self.unit);
+        if score.is_finite() { score } else { 0.0 }
+    }
+
+    /// Its score among `among`: with the face distance between curves alone.
+    fn score_in(&self, among: Among) -> f64 {
+        let s = if among == Among::Curves { self.score() } else { self.base() };
+        if s.is_finite() { s } else { 0.0 }
     }
 
     /// Whether it passes `test`, one of a clear winner's.
     fn passes(&self, test: &ClearTest) -> bool {
         match *test {
-            ClearTest::Likely => self.certainty >= Certainty::Likely,
             ClearTest::Proven => self.proven,
             ClearTest::Rivals { needs, least } => needs >= least as f64,
             ClearTest::Scouted { missing, .. } => missing.is_none(),
         }
     }
 
-    /// Whether it beats `lead`, there before it, and by what: the least far off for each facet held, then the simpler
+    /// Whether it beats `lead`, there before it, and by what: the higher score (the most facets for how far and unevenly they lie), then the simpler
     /// kind, then the one there first.
-    fn beats(&self, lead: &Candidate) -> (bool, By) {
-        match self.per_facet().total_cmp(&lead.per_facet()).then((self.kind as u8).cmp(&(lead.kind as u8))) {
+    fn beats(&self, lead: &Candidate, among: Among) -> (bool, By) {
+        let (mine, theirs) = (self.score_in(among), lead.score_in(among));
+        match theirs.total_cmp(&mine).then((self.kind as u8).cmp(&(lead.kind as u8))) {
             Ordering::Equal => (false, By::Earlier),
-            order => {
-                (order == Ordering::Less, if self.per_facet().total_cmp(&lead.per_facet()) == Ordering::Equal { By::Simpler } else { By::Score })
-            }
+            order => (order == Ordering::Less, if mine.total_cmp(&theirs) == Ordering::Equal { By::Simpler } else { By::Score }),
         }
     }
 }
 
-/// The winner among `cands`: of the likely ones, or where there is none of those possible, the one that beats every
-/// other (Candidate::beats). None: all very unlikely. Each step told to the recorder.
+/// The winner among `cands`, however likely each is: the best plane (by their score without the face distance) against the
+/// best curve (by their score with it), by the score without it (Candidate::beats). None: there are none.
+/// Each step told to the recorder.
 fn best_candidate(cands: &[Candidate], watch: &Watch) -> Option<usize> {
     let told = |step: Deciding| watch.record_step(|| Event::ExploreDeciding(step));
-    let level = cands.iter().map(|c| c.certainty.min(Certainty::Likely)).max().filter(|&l| l > Certainty::VeryUnlikely);
-    told(Deciding::Compete(level));
-    let mut lead: Option<(usize, &Candidate)> = None;
+    let against = |c: &Candidate, lead: &Candidate, among: Among| {
+        let (takes, by) = c.beats(lead, among);
+        told(Deciding::Against { id: c.id, score: c.score_in(among), lead: lead.id, best: lead.score_in(among), takes, by, among });
+        takes
+    };
+    // the planes' lead and the curves'
+    let mut leads: [Option<usize>; 2] = [None, None];
     for (k, c) in cands.iter().enumerate() {
-        if level.is_none_or(|l| c.certainty < l) {
-            told(Deciding::Out { id: c.id, certainty: c.certainty });
-            continue;
-        }
-        let Some((_, best)) = lead else {
-            told(Deciding::First { id: c.id });
-            lead = Some((k, c));
-            continue;
-        };
-        let (takes, by) = c.beats(best);
-        told(Deciding::Against { id: c.id, score: c.per_facet(), lead: best.id, best: best.per_facet(), takes, by });
-        if takes {
-            lead = Some((k, c));
+        let (group, among) = if c.kind.curved() { (1, Among::Curves) } else { (0, Among::Planes) };
+        match leads[group].and_then(|l| cands.get(l)) {
+            None => {
+                told(Deciding::First { id: c.id });
+                leads[group] = Some(k);
+            }
+            Some(lead) => {
+                if against(c, lead, among) {
+                    leads[group] = Some(k);
+                }
+            }
         }
     }
-    told(Deciding::Best(lead.map(|(_, c)| c.id)));
-    lead.map(|(k, _)| k)
+    // the two leads against each other, the later against the one there first
+    let best = match leads {
+        [Some(p), Some(q)] => {
+            let (first, then) = (p.min(q), p.max(q));
+            Some(if against(&cands[then], &cands[first], Among::Both) { then } else { first })
+        }
+        [p, q] => p.or(q),
+    };
+    told(Deciding::Best(best.and_then(|k| cands.get(k)).map(|c| c.id)));
+    best
 }
 
 #[cfg(test)]
@@ -1316,47 +1411,82 @@ mod tests {
         super::best_candidate(cands, &Watch::none())
     }
 
-    /// A candidate `off` (tolerances) its farthest corner on `facets` facets.
-    fn c(kind: Kind, certainty: Certainty, off: f64, facets: usize) -> Candidate {
-        Candidate { id: 0, kind, proven: true, certainty, off, facets }
+    /// A candidate whose `facets` facets lie as far as `deviation` off it, as evenly as any.
+    fn c(kind: Kind, certainty: Certainty, deviation: f64, facets: usize) -> Candidate {
+        Candidate { id: 0, kind, proven: true, certainty, deviation, spread: 1.0, face: 1.0, facets, unit: 1.0 }
     }
 
-    /// One farther off its facets wins only where it holds more of them by a larger factor, whatever the kinds and
-    /// the order; as near for each facet, the simpler kind.
+    /// One farther off wins only where it holds more facets by a larger factor, whatever the kinds and the order; as far for
+    /// each facet, the simpler kind.
     #[test]
-    fn the_least_far_off_for_each_facet_wins() {
+    fn the_most_facets_for_how_far_they_lie_win() {
         let a = c(Kind::Cylinder, Likely, 0.01, 50);
         for (facets, b_wins) in [(105, true), (101, true), (100, false), (99, false), (50, false), (20, false)] {
             let b = c(Kind::Torus, Likely, 0.02, facets);
-            assert_eq!(best_candidate(&[a, b]), Some(usize::from(b_wins)), "{facets} facets twice as far off");
-            assert_eq!(best_candidate(&[b, a]), Some(usize::from(!b_wins)), "{facets} facets twice as far off, first");
+            assert_eq!(best_candidate(&[a, b]), Some(usize::from(b_wins)), "{facets} facets, twice as far");
+            assert_eq!(best_candidate(&[b, a]), Some(usize::from(!b_wins)), "{facets} facets, twice as far, first");
         }
-        // a plane on a strip, as near its few facets as a cone its many: the cone, no longer the simpler kind
+        // a plane on a strip, its few facets as even as a cone's many: the cone, no longer the simpler kind
         assert_eq!(best_candidate(&[c(Kind::Plane, Likely, 1.0, 5), c(Kind::Cone, Likely, 1.0, 48)]), Some(1));
-        // both on the same facets, as near: the simpler
+        // both on the same facets, as even: the simpler
         assert_eq!(best_candidate(&[c(Kind::Torus, Likely, 1.0, 48), c(Kind::Sphere, Likely, 1.0, 48)]), Some(1));
     }
 
-    /// A likely one wins over any only possible, however many facets that one holds; as likely and highly likely, by their
-    /// facets.
+    /// However likely each is, the score alone decides; alone, one very unlikely wins.
     #[test]
-    fn a_likely_one_beats_any_only_possible() {
-        assert_eq!(best_candidate(&[c(Kind::Sphere, Possible, 1.0, 100), c(Kind::Cylinder, Likely, 1.0, 10)]), Some(1));
-        assert_eq!(best_candidate(&[c(Kind::Plane, HighlyLikely, 1.0, 10), c(Kind::Torus, Likely, 1.0, 20)]), Some(1));
-    }
-
-    /// With none likely the best of those possible wins; one very unlikely never does, alone or not.
-    #[test]
-    fn with_none_likely_a_possible_one_wins_and_a_very_unlikely_one_never() {
-        assert_eq!(best_candidate(&[c(Kind::Cylinder, Possible, 2.0, 600)]), Some(0));
-        assert_eq!(best_candidate(&[c(Kind::Torus, VeryUnlikely, 1.0, 900), c(Kind::Cylinder, Possible, 2.0, 600)]), Some(1));
-        assert_eq!(best_candidate(&[c(Kind::Torus, VeryUnlikely, 1.0, 900)]), None);
+    fn how_likely_they_are_decides_nothing() {
+        let levels = [VeryUnlikely, Possible, Likely, HighlyLikely];
+        for (a, b) in levels.into_iter().flat_map(|a| levels.map(|b| (a, b))) {
+            assert_eq!(best_candidate(&[c(Kind::Sphere, a, 1.0, 100), c(Kind::Cylinder, b, 1.0, 10)]), Some(0), "{a:?}, {b:?}");
+            assert_eq!(best_candidate(&[c(Kind::Plane, a, 1.0, 10), c(Kind::Torus, b, 1.0, 20)]), Some(1), "{a:?}, {b:?}");
+        }
+        assert_eq!(best_candidate(&[c(Kind::Torus, VeryUnlikely, 1.0, 900)]), Some(0));
         assert_eq!(best_candidate(&[]), None);
     }
 
-    /// As near their facets, the one holding the most wins, though simpler kinds hold fewer.
+    /// Between curves the spread counts a tenth as much as the deviation on a log scale: a million times as wide, as far off,
+    /// wins only on about four times the facets (10^0.6). Against a plane, and among planes, it counts for nothing.
     #[test]
-    fn as_near_the_most_facets_win_whatever_the_kind() {
+    fn the_spread_counts_a_tenth_as_much_between_curves_alone() {
+        let even = c(Kind::Cone, Likely, 1.0, 100);
+        for (facets, uneven_wins) in [(390, false), (400, true)] {
+            let uneven = Candidate { spread: 1e6, ..c(Kind::Cylinder, Likely, 1.0, facets) };
+            assert_eq!(best_candidate(&[even, uneven]), Some(usize::from(uneven_wins)), "{facets} facets");
+        }
+        assert!((even.score() / Candidate { spread: 1e6, ..even }.score() - 10f64.powf(0.6)).abs() < 1e-9);
+        let plane = c(Kind::Plane, Likely, 1.0, 100);
+        assert_eq!(best_candidate(&[plane, Candidate { spread: 1e6, ..c(Kind::Cylinder, Likely, 1.0, 101) }]), Some(1));
+        assert_eq!(best_candidate(&[Candidate { spread: 1e6, ..plane }, c(Kind::Plane, Likely, 1.0, 99)]), Some(0));
+    }
+
+    /// Between curves the average face distance counts as the deviation does: twice as far, the score halves.
+    #[test]
+    fn twice_the_face_distance_halves_a_curve_s_score() {
+        let near = c(Kind::Cone, Likely, 1.0, 100);
+        assert!((near.score() / Candidate { face: 2.0, ..near }.score() - 2.0).abs() < 1e-12);
+        assert_eq!(best_candidate(&[Candidate { face: 2.0, ..near }, c(Kind::Cone, Likely, 1.0, 60)]), Some(1));
+        assert_eq!(best_candidate(&[Candidate { face: 2.0, ..near }, c(Kind::Torus, Likely, 1.0, 60)]), Some(1));
+    }
+
+    /// Against a plane, and among planes, the face distance counts for nothing: a curve whose chords lie far off by their sag
+    /// still beats a plane on fewer facets, however the two are listed; the curve the face distance chose among the curves is the
+    /// one that meets the plane.
+    #[test]
+    fn against_planes_the_face_distance_counts_for_nothing() {
+        let curve = Candidate { face: 1e4, ..c(Kind::Cylinder, Likely, 1.0, 24) };
+        let plane = c(Kind::Plane, Likely, 1.0, 4);
+        assert_eq!(best_candidate(&[plane, curve]), Some(1));
+        assert_eq!(best_candidate(&[curve, plane]), Some(0));
+        assert_eq!(best_candidate(&[Candidate { face: 1e4, ..plane }, c(Kind::Plane, Likely, 1.0, 3)]), Some(0));
+        // among the curves the nearer chords win; that one, on fewer facets than the plane, then loses to it
+        let near = c(Kind::Sphere, Likely, 1.0, 10);
+        assert_eq!(best_candidate(&[curve, near, Candidate { facets: 20, ..plane }]), Some(2));
+        assert_eq!(best_candidate(&[curve, near]), Some(1));
+    }
+
+    /// Their facets as even, the one holding the most wins, though simpler kinds hold fewer.
+    #[test]
+    fn as_even_the_most_facets_win_whatever_the_kind() {
         let cands = [c(Kind::Cone, Likely, 1.0, 90), c(Kind::Cylinder, Likely, 1.0, 40), c(Kind::Cylinder, Likely, 1.0, 60)];
         assert_eq!(best_candidate(&cands), Some(0));
     }

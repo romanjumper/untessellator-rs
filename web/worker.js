@@ -62,6 +62,22 @@ async function planesWith(module, bytes, tol) {
   return { owner: take(w.planes_ptr(), w.planes_len()).buffer, info, secs };
 }
 
+// experimental: the facets grouped by likeness (the NG flow's first stage), on an instance of `module`: { likeness (three f32 a facet, one a side,
+// 0 unlike to 1 the same; NaN no facet across), owner (each facet's group, u32), outlines (the groups' perimeters' sides, u32), info, secs } or { error }
+async function likenessWith(module, bytes) {
+  const env = { now: () => performance.now() / 1000, tell: () => {} };
+  const w = (await WebAssembly.instantiate(module, { env })).exports;
+  const at = w.input(bytes.length);
+  new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+  const t0 = performance.now();
+  const failed = w.likeness();
+  const secs = (performance.now() - t0) / 1000;
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the likeness could not be read' };
+  return { likeness: take(w.likeness_ptr(), w.likeness_len()).buffer, owner: take(w.like_owner_ptr(), w.like_owner_len()).buffer, outlines: take(w.like_outlines_ptr(), w.like_outlines_len()).buffer, info, secs };
+}
+
 // the debug module (pkg/untessellator_web_debug.wasm: the steps feature), fetched once when the page first debugs
 let compiledDebug = null;
 async function debugModule() {
@@ -157,6 +173,7 @@ async function labWith(kind, module, bytes, a) {
   if (kind.startsWith('manual')) return manualWith(module, bytes, { ...a, kind });
   if (kind === 'triangles') { const out = await trianglesWith(module, bytes); return [out, out.triangles ? [out.triangles] : []]; }
   if (kind === 'steps') { const out = await stepsWith(bytes, a); return [out, [out.steps, out.lists, out.times].filter(Boolean)]; }
+  if (kind === 'likeness') { const out = await likenessWith(module, bytes); return [out, [out.likeness, out.owner, out.outlines].filter(Boolean)]; }
   const out = await planesWith(module, bytes, a.tol);
   return [out, [out.owner].filter(Boolean)];
 }

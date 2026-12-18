@@ -12,7 +12,7 @@
 //! 6. The measurement: each group's deviation from its surface (measurements::measure).
 //!
 //! The NG flow ([`Flow::Ng`]) keeps the steps and their numbers but plays no tolerance game (2) and reads its regions (4)
-//! by the NG loop alone (painting::surfaces_ng): no planes found first, no passes.
+//! by the NG loop alone (painting::surfaces_ng), seeded from the facets grouped by likeness: no planes found first, no passes.
 //!
 //! [`Progress::Step`]: super::watch::Progress::Step
 
@@ -29,7 +29,7 @@ pub enum Flow {
     /// The tolerance game, plane detection, then the game's passes (painting::surfaces_set).
     #[default]
     Classic,
-    /// The NG walk from each facet no region has, the most curved first (painting::surfaces_ng). Experimental. Of the
+    /// The NG walk from each facet no region has, the best group of facets alike first (painting::surfaces_ng). Experimental. Of the
     /// settings only the face tolerance and `overlap` count.
     Ng,
 }
@@ -231,7 +231,7 @@ mod tests {
         assert_eq!(done.painted.unpainted, 0);
         let said = said.into_inner().unwrap();
         let top: Vec<&str> = said.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(top, ["1", "2", "3", "4.1", "4.2", "4", "5", "6"]);
+        assert_eq!(top, ["1", "2", "3", "4.1", "4.2", "4.3", "4.4", "4", "5", "6"]);
         assert!(said[1].1.starts_with("not played (the NG flow)"), "{}", said[1].1);
     }
 

@@ -5,8 +5,9 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 use untessellator::certainty::Certainty;
+use untessellator::measurements::face_distance;
 use untessellator::painting::{EXPLORER_NG_PHASES, ExplorerNg};
-use untessellator::steps::{By, Change, Deciding, Event, Steps, Window};
+use untessellator::steps::{Among, By, Change, Deciding, Event, Steps, Window};
 use untessellator::watch::Progress;
 
 /// The events of exploring `m` from `seed` with the NG walk, in order.
@@ -511,7 +512,7 @@ fn a_facet_left_out_of_a_bin_is_told_why_with_how_far_past_the_test() {
                     Event::ExploreTally { id, facet, joined: true, .. } => {
                         bins.entry(id).or_default().insert(facet);
                     }
-                    Event::ExploreMissed { facet, id, why, limit } => {
+                    Event::ExploreMissed { facet, id, why, limit, .. } => {
                         let bin = bins.get(&id).unwrap_or_else(|| panic!("{name}, from {seed}: hypothesis {id} missed before it was born"));
                         assert!(!bin.contains(&facet), "{name}, from {seed}: facet {facet} missed, in {id}'s bin");
                         let beside = m.adjacency[facet].iter().any(|e| bin.contains(&e.neighbor));
@@ -623,6 +624,72 @@ fn a_facet_joining_a_bin_is_told_why_with_measures_that_pass() {
         }
     }
     assert!(told > 0, "no join told");
+}
+
+/// A hypothesis's spread is its facets' centroids' distances from its surface, as counted anew at each snapshot, however many
+/// facets joined one by one since its fit; and the last facet's join told the same. Each facet tested is told with its own.
+#[test]
+fn a_hypothesis_s_spread_is_that_of_its_facets_centroids() {
+    let (mut counted, mut followed, mut missed) = (0, 0, 0);
+    for (name, m, seeds) in cases() {
+        for seed in seeds {
+            // what the last facet to join was told with, until a change of the hypothesis's surface
+            let mut joined: HashMap<usize, (Surface, f64, f64)> = HashMap::new();
+            let mut surfaces: HashMap<usize, Surface> = HashMap::new();
+            for e in recording(&m, seed) {
+                match e {
+                    Event::ExploreMissed { facet, id, centroid, .. } => {
+                        assert_eq!(centroid, surfaces[&id].distance(m.centroids[facet]), "{name}, from {seed}: {facet} off {id}");
+                        missed += 1;
+                    }
+                    Event::ExploreAdmitted { id, facet, held, .. } => {
+                        assert_eq!(held.centroid, surfaces[&id].distance(m.centroids[facet]), "{name}, from {seed}: {facet} into {id}");
+                        joined.insert(id, (surfaces[&id], held.spread, held.span));
+                    }
+                    Event::ExploreBin { id, surface, facets, spread, span, score, base, face_avg, face_max, .. } => {
+                        let off: Vec<f64> = facets.iter().map(|&t| surface.distance(m.centroids[t])).collect();
+                        let mean = off.iter().sum::<f64>() / off.len() as f64;
+                        let want = (off.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / off.len() as f64).sqrt();
+                        let wide = off.iter().copied().fold(f64::MIN, f64::max) - off.iter().copied().fold(f64::MAX, f64::min);
+                        let near = 1e-9 * m.diagonal;
+                        assert!((spread - want).abs() < near, "{name}, from {seed}: {id}'s spread {spread}, not {want}");
+                        assert!((span - wide).abs() < near, "{name}, from {seed}: {id}'s span {span}, not {wide}");
+                        // its score: its facets over its farthest corner off and the tenth power of the spread, in the mesh's tolerance; past
+                        // its kind's free parameters each at least the mesh's rounding
+                        let n = facets.len() as f64;
+                        if facets.len() > 7 {
+                            let least = f64::from(f32::EPSILON) * m.diagonal;
+                            let far = facets
+                                .iter()
+                                .flat_map(|&f| (0..3).map(|k| surface.distance(m.corner(f, k)).abs()).collect::<Vec<_>>())
+                                .fold(0.0, f64::max);
+                            let faces: Vec<f64> = facets.iter().map(|&f| face_distance(f, &m, &surface)).collect();
+                            let avg = faces.iter().sum::<f64>() / n;
+                            assert!(
+                                face_avg == avg && face_max == faces.iter().copied().fold(0.0, f64::max),
+                                "{name}, from {seed}: {id}'s face distances"
+                            );
+                            let want = n / ((far.max(least) / m.exact()) * (avg.max(least) / m.exact()) * (spread.max(least) / m.exact()).powf(0.1));
+                            let without = n / (far.max(least) / m.exact());
+                            assert!(
+                                (base - without).abs() <= 1e-12 * without,
+                                "{name}, from {seed}: {id}'s score without the face distance {base}, not {without}"
+                            );
+                            assert!((score - want).abs() <= 1e-12 * want, "{name}, from {seed}: {id}'s score {score}, not {want}");
+                        }
+                        if let Some((_, s, w)) = joined.remove(&id).filter(|(s, ..)| *s == surface) {
+                            assert_eq!((s, w), (spread, span), "{name}, from {seed}: {id}'s last facet told otherwise");
+                            followed += 1;
+                        }
+                        surfaces.insert(id, surface);
+                        counted += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(counted > 0 && followed > 0 && missed > 0, "{counted} counted, {followed} after a facet joined, {missed} not held");
 }
 
 /// A hypothesis grows likelier as its bin grows by following, with no fit between: its surface the same from one
@@ -800,56 +867,97 @@ fn a_seed_fenced_in_by_sharp_bends_is_explored() {
     }
 }
 
-/// The winner is, of the hypotheses open at the end and at least likely, the one whose farthest corner lies least off
-/// its surface (at least the tolerance) for each facet it holds: the forks and those they began from all count.
+/// The winner is, of the hypotheses open at the end, however likely, the best plane (by the score without the face distance) or
+/// the best curve (with it), whichever scores higher without it: the facets it holds over
+/// how far off it its farthest corner lies and the tenth power of the spread of their centroids' distances from it, in the mesh's tolerance (each
+/// at least the mesh's rounding, or on no more facets than its kind has free parameters the tolerance): the forks and those
+/// they began from all count.
 #[test]
-fn the_winner_lies_least_off_for_each_facet_it_holds_of_every_generation() {
+fn the_winner_scores_highest_of_every_generation() {
     let (mut compared, mut older) = (0, 0);
     for (name, m, seeds) in cases() {
         for seed in seeds {
-            // the open ones as last told: the surface, the level and the bin; and those forked from
-            let mut now: HashMap<usize, (untessellator::surface::Surface, Certainty, Vec<usize>)> = HashMap::new();
+            // the open ones as last told: the surface and the bin; and those forked from
+            let mut now: HashMap<usize, (untessellator::surface::Surface, Vec<usize>)> = HashMap::new();
             let (mut won, mut parents) = (None, HashSet::new());
             for e in recording(&m, seed) {
                 match e {
                     Event::ExploreBin { id, ended: true, .. } => {
                         now.remove(&id);
                     }
-                    Event::ExploreBin { id, surface, certainty, facets, .. } => {
-                        now.insert(id, (surface, certainty, facets));
+                    Event::ExploreBin { id, surface, facets, .. } => {
+                        now.insert(id, (surface, facets));
                     }
                     Event::ExploreHypothesis { change: Change::Forked, other, .. } => parents.extend(other),
                     Event::ExploreHypothesis { id, change: Change::Won, .. } => won = Some(id),
                     _ => {}
                 }
             }
-            let Some(won) = won.filter(|w| now[w].1 >= Certainty::Likely) else { continue };
-            let per_facet = |id: usize| {
-                let (s, _, facets) = &now[&id];
-                let corners = facets.iter().flat_map(|&f| (0..3).map(move |k| (f, k)));
-                corners.map(|(f, k)| s.distance(m.corner(f, k)).abs()).fold(m.exact(), f64::max) / facets.len() as f64
+            let Some(won) = won else { continue };
+            // its score with the face distance and without
+            let scores = |id: usize| {
+                let (s, facets) = &now[&id];
+                let dev = facets.iter().flat_map(|&f| (0..3).map(|k| s.distance(m.corner(f, k)).abs()).collect::<Vec<_>>()).fold(0.0, f64::max);
+                let n = facets.len() as f64;
+                let off: Vec<f64> = facets.iter().map(|&f| s.distance(m.centroids[f])).collect();
+                let mean = off.iter().sum::<f64>() / n;
+                let free = match s.kind() {
+                    Kind::Plane => 3,
+                    Kind::Sphere => 4,
+                    Kind::Cylinder => 5,
+                    Kind::Cone => 6,
+                    Kind::Torus => 7,
+                };
+                let least = if facets.len() > free { f64::from(f32::EPSILON) * m.diagonal } else { m.exact() };
+                let spread = (off.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / n).sqrt().max(least);
+                let face = (facets.iter().map(|&f| face_distance(f, &m, s)).sum::<f64>() / n).max(least);
+                let base = n / (dev.max(least) / m.exact());
+                (base * m.exact() / face / (spread / m.exact()).powf(0.1), base, s.kind() != Kind::Plane)
             };
             older += usize::from(parents.contains(&won));
-            let least = per_facet(won) * (1.0 + 1e-9);
-            for &id in now.keys().filter(|id| now[id].1 >= Certainty::Likely) {
+            // the best of its own kind by its own score (curves with the face distance, planes without), and the best of the
+            // others' too without it
+            let (score, base, curved) = scores(won);
+            let near = |a: f64, b: f64| a >= b * (1.0 - 2e-9);
+            let others_lead = now.keys().copied().filter(|&id| scores(id).2 != curved).max_by(|&a, &b| {
+                let (x, y) = (scores(a), scores(b));
+                if curved { x.1.total_cmp(&y.1) } else { x.0.total_cmp(&y.0) }
+            });
+            for &id in now.keys() {
                 compared += 1;
-                assert!(least <= per_facet(id) * (1.0 + 2e-9), "{name}, from {seed}: {won} won at {least:.3e}, {id} at {:.3e}", per_facet(id));
+                let (s, b, c) = scores(id);
+                if c == curved {
+                    let (mine, theirs) = if curved { (score, s) } else { (base, b) };
+                    assert!(near(mine, theirs), "{name}, from {seed}: {won} won at {mine:.3e}, {id} of its sort at {theirs:.3e}");
+                }
+            }
+            if let Some(o) = others_lead {
+                // a curve against the best plane, or a plane against the best curve (the curves' best by theirs): without
+                let theirs =
+                    if curved { now.keys().copied().filter(|&id| !scores(id).2).map(|id| scores(id).1).fold(0.0, f64::max) } else { scores(o).1 };
+                assert!(
+                    near(base, theirs),
+                    "{name}, from {seed}: {won} won at {base:.3e} without the face distance, the others' best at {theirs:.3e}"
+                );
             }
         }
     }
     assert!(compared > 0 && older > 0, "{compared} compared, {older} won by one it was forked from");
 }
 
-/// The choice of the winner is told step by step, and the steps make it: each hypothesis weighed by its farthest corner
-/// over its facets, those less likely than the level that competes out, the lead passing to the one of the lower score
-/// (the simpler kind of two as good, then the one there first), and the one left leading the one that won.
+/// The choice of the winner is told step by step, and the steps make it: each hypothesis weighed, however likely, the planes'
+/// lead passing to the one of the higher score without the face distance, the curves' to the one of the higher score with
+/// it (the simpler kind of two as good, then the one there first), then the two leads compared without it; the one left the
+/// one that won.
 #[test]
 fn the_choice_of_the_winner_is_told_step_by_step_and_its_steps_make_it() {
     let (mut choices, mut passed_on, mut clear) = (0, 0, 0);
     for (name, m, seeds) in cases() {
         for seed in seeds {
-            let mut weighed: HashMap<usize, (Certainty, f64, u8)> = HashMap::new();
-            let (mut level, mut lead, mut best, mut last, mut over, mut won) = (None, None, None, false, None, None);
+            // each one's scores (with the face distance, without), kind and whether curved; the planes' lead and the curves'
+            let mut weighed: HashMap<usize, (f64, f64, u8, bool)> = HashMap::new();
+            let (mut leads, mut best, mut last, mut over, mut won) = ([None, None], None, false, None, None);
+            let mut overall = None;
             for e in recording(&m, seed) {
                 let step = match e {
                     Event::ExploreDeciding(step) => step,
@@ -862,30 +970,40 @@ fn the_choice_of_the_winner_is_told_step_by_step_and_its_steps_make_it() {
                 match step {
                     Deciding::Begun { last: l, .. } => {
                         assert!(!last, "{name}, from {seed}: a choice after the last");
-                        (level, lead, best, last) = (None, None, None, l);
+                        (leads, overall, best, last) = ([None, None], None, None, l);
                         weighed.clear();
                         choices += 1;
                     }
-                    Deciding::Weighed { id, kind, certainty, off, tol, facets, score, .. } => {
-                        assert!(off >= tol && score == off / facets as f64, "{name}, from {seed}: {step:?}");
-                        weighed.insert(id, (certainty, score, kind as u8));
-                    }
-                    Deciding::Compete(l) => {
-                        let most = weighed.values().map(|w| w.0.min(Certainty::Likely)).max();
-                        assert_eq!(l, most.filter(|&l| l > Certainty::VeryUnlikely), "{name}, from {seed}");
-                        level = l;
-                    }
-                    Deciding::Out { id, certainty } => {
-                        assert!(weighed[&id].0 == certainty && level.is_none_or(|l| certainty < l), "{name}, from {seed}: {step:?}");
+                    Deciding::Weighed { id, kind, deviation, spread, face, least, facets, score, base, .. } => {
+                        let without = facets as f64 / (deviation / m.exact());
+                        let want = without * m.exact() / face / (spread / m.exact()).powf(0.1);
+                        assert!(spread >= least && deviation >= least && face >= least, "{name}, from {seed}: {step:?}");
+                        assert!(base == without && (score - want).abs() <= 1e-12 * want, "{name}, from {seed}: {step:?}");
+                        weighed.insert(id, (score, base, kind as u8, kind != Kind::Plane));
                     }
                     Deciding::First { id } => {
-                        assert!(lead.is_none(), "{name}, from {seed}: {step:?}");
-                        lead = Some(id);
+                        let g = usize::from(weighed[&id].3);
+                        assert!(leads[g].is_none(), "{name}, from {seed}: {step:?}");
+                        leads[g] = Some(id);
                     }
-                    Deciding::Against { id, score, lead: of, best, takes, by } => {
-                        let ((_, a, ka), (_, b, kb)) = (weighed[&id], weighed[&of]);
-                        assert_eq!((Some(of), score, best), (lead, a, b), "{name}, from {seed}: {step:?}");
-                        assert_eq!(takes, a < b || (a == b && ka < kb), "{name}, from {seed}: {step:?}");
+                    Deciding::Against { id, score, lead: of, best, takes, by, among } => {
+                        let ((sa, ba, ka, ca), (sb, bb, kb, cb)) = (weighed[&id], weighed[&of]);
+                        let (a, b) = match among {
+                            Among::Curves => {
+                                assert!(ca && cb && leads[1] == Some(of), "{name}, from {seed}: {step:?}");
+                                (sa, sb)
+                            }
+                            Among::Planes => {
+                                assert!(!ca && !cb && leads[0] == Some(of), "{name}, from {seed}: {step:?}");
+                                (ba, bb)
+                            }
+                            Among::Both => {
+                                assert!(ca != cb && leads.contains(&Some(id)) && leads.contains(&Some(of)), "{name}, from {seed}: {step:?}");
+                                (ba, bb)
+                            }
+                        };
+                        assert_eq!((score, best), (a, b), "{name}, from {seed}: {step:?}");
+                        assert_eq!(takes, a > b || (a == b && ka < kb), "{name}, from {seed}: {step:?}");
                         assert_eq!(
                             by,
                             if a != b {
@@ -897,13 +1015,17 @@ fn the_choice_of_the_winner_is_told_step_by_step_and_its_steps_make_it() {
                             },
                             "{name}, from {seed}"
                         );
-                        if takes {
-                            lead = Some(id);
-                            passed_on += 1;
+                        match among {
+                            Among::Both => overall = Some(if takes { id } else { of }),
+                            _ if takes => leads[usize::from(ca)] = Some(id),
+                            _ => {}
                         }
+                        passed_on += usize::from(takes);
                     }
                     Deciding::Best(id) => {
-                        assert_eq!(id, lead, "{name}, from {seed}");
+                        let want = overall.or(leads[0]).or(leads[1]);
+                        assert!(overall.is_some() || leads.iter().flatten().count() < 2, "{name}, from {seed}: two leads never compared");
+                        assert_eq!(id, want, "{name}, from {seed}");
                         best = id;
                     }
                     Deciding::Tested { id, passed, .. } => {

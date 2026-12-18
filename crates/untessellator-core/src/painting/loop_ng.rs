@@ -1,10 +1,13 @@
-//! THE NG LOOP: the regions of the NG flow (pipeline::Flow::Ng; rfc/0001-explorer-ng.md). The facets in the classic
-//! flow's seeding order, the most curved first; each no region has yet is explored from by the NG walk ([`ExplorerNg`]),
+//! THE NG LOOP: the regions of the NG flow (pipeline::Flow::Ng; rfc/0001-explorer-ng.md). The facets are grouped
+//! by likeness first (likeness_ng.rs), and taken from the best group down, each group's in the classic flow's seeding order, the
+//! most curved first; each no region has yet is explored from by the NG walk ([`ExplorerNg`]),
 //! and what the walk wins is a region as it stands: no planes found first, no passes, nothing merged, claimed or fitted
 //! again after. The regions may overlap if asked ([`ExplorerNg::overlap`]): a walk is still seeded only where nothing is painted,
 //! but takes what its surface holds, painted or not. A region whose surface was possible at most when it won is weak
-//! (painting::Region::weak): no seed is taken on its facets, but the walks after may spread into them. The painting gives a facet of several to one of them (painting::painted).
+//! (painting::Region::weak): no seed is taken on its facets, but the walks after may spread into them. Last, a region another holds every facet of is dropped (cover_ng.rs). The painting gives a facet of several to one of them (painting::painted).
 
+use super::cover_ng::uncovered;
+use super::likeness_ng::best_first;
 use super::*;
 
 /// The regions of `mesh` as `explorer` walks them, the largest first, every facet but the degenerate ones in one (at least,
@@ -14,11 +17,25 @@ use super::*;
 /// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota.
 pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: &Watch) -> Result<Vec<Region>, Error> {
     watch.hold(Holder::Mesh, mesh.bytes())?;
-    let step = watch.begin("4.1", "the seeds, the most curved facet first");
-    let order = seeds_curved_first(mesh, watch)?;
+    let step = watch.begin("4.1", "the facets grouped by likeness");
+    let like = likeness(mesh, watch)?;
+    step.done(|| match like.groups.first() {
+        Some(g) => format!(
+            "{} groups; the best: {} facets, {:.2} alike, its outline's roughness {:.1} degrees a corner",
+            like.groups.len(),
+            g.facets,
+            g.alike,
+            g.rough
+        ),
+        None => "no facets".to_string(),
+    });
+
+    let step = watch.begin("4.2", "the seeds, the best group first, in each the most curved facet");
+    let order = best_first(&seeds_curved_first(mesh, watch)?, &like, watch)?;
+    drop(like);
     step.done(|| format!("{} facets", order.len()));
 
-    let step = watch.begin("4.2", "the loop: a walk from each facet no region has");
+    let step = watch.begin("4.3", "the loop: a walk from each facet no region has");
     let mut charge = watch.charge("the NG loop: each facet's region");
     charge.set(2 * mesh.count * std::mem::size_of::<usize>());
     watch.check()?;
@@ -74,6 +91,12 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: 
     watch.check()?;
     watch.progress(Stage::Painting, order.len(), order.len());
     step.done(|| format!("{} regions", regions.len()));
+    drop(charge);
+
+    let step = watch.begin("4.4", "the cleanup: a region another holds every facet of dropped");
+    let found = regions.len();
+    let mut regions = uncovered(regions, mesh.count, watch)?;
+    step.done(|| format!("{} of {found} regions dropped, {} left", found - regions.len(), regions.len()));
     regions.sort_by(by_size);
     Ok(regions)
 }

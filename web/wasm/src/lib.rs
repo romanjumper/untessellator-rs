@@ -20,6 +20,12 @@
 //! input, as the CI's plane check does: at the tolerance given, else the bends'. Its outputs: `planes_ptr`/
 //! `planes_len` (each facet's plane, a little-endian u32; u32::MAX for none) and the info (JSON).
 //!
+//! Experimental: `likeness()` runs the NG flow's first stage alone, the facets grouped by likeness (painting::likeness):
+//! `likeness_ptr`/`likeness_len`, how alike the facets side by side are (similarity::score), three little-endian f32 a facet,
+//! one a side (from corner 0 to 1, 1 to 2, 2 to 0), each 0 (unlike) to 1 (the same), NaN where no facet is across;
+//! `like_owner_ptr`/`like_owner_len`, each facet's group (u32), the best first; `like_outlines_ptr`/`like_outlines_len`, the
+//! sides of the groups' perimeters (u32: 3 x the facet + which of its sides), one perimeter's after the other.
+//!
 //! Experimental: manual painting (manual.rs): `manual_open(tol, face)`, then `manual_explore(facet, explorer,
 //! record)` for each facet clicked (`manual_ptr`/`manual_len`: its walk's facets), `manual_reset()`.
 //! `meet(tol, reach)`: the curve two surfaces meet in (see meet.rs).
@@ -55,6 +61,9 @@ struct State {
     clouds: Vec<u8>,
     overlaps: Vec<u8>,
     sharing: Vec<u8>,
+    likeness: Vec<u8>,
+    like_owner: Vec<u8>,
+    like_outlines: Vec<u8>,
     // the last manual walk's facets (manual.rs)
     manual: Vec<u8>,
     // the debug build's recording (debug.rs)
@@ -76,6 +85,9 @@ static STATE: Mutex<State> = Mutex::new(State {
     clouds: Vec::new(),
     overlaps: Vec::new(),
     sharing: Vec::new(),
+    likeness: Vec::new(),
+    like_owner: Vec::new(),
+    like_outlines: Vec::new(),
     manual: Vec::new(),
     #[cfg(feature = "steps")]
     steps: Vec::new(),
@@ -183,6 +195,33 @@ pub extern "C" fn planes(tol: f64) -> u32 {
     }
 }
 
+/// Experimental: the input's facets grouped by likeness ([`likeness_of`]): 0 when read (likeness, like_owner, like_outlines
+/// and info set), 1 on an error (info: {"error": ...}).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn likeness() -> u32 {
+    let data = std::mem::take(&mut state().input);
+    let out = mesh_of(&data).and_then(|mesh| likeness_of(&mesh));
+    let u32s = |v: &[usize]| v.iter().flat_map(|&x| u32::try_from(x).unwrap_or(u32::MAX).to_le_bytes()).collect();
+    let mut st = state();
+    match out {
+        Ok((sides, like, info)) => {
+            st.likeness = sides.iter().flatten().flat_map(|s| s.to_le_bytes()).collect();
+            st.like_owner = u32s(&like.owner);
+            st.like_outlines = u32s(&like.outlines);
+            st.info = info.into_bytes();
+            0
+        }
+        Err(e) => {
+            st.likeness = Vec::new();
+            st.like_owner = Vec::new();
+            st.like_outlines = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
+            1
+        }
+    }
+}
+
 macro_rules! getters {
     ($($ptr:ident, $len:ident, $field:ident;)*) => {$(
         #[doc = concat!("The address of the last painting's ", stringify!($field), ".")]
@@ -208,6 +247,9 @@ getters! {
     clouds_ptr, clouds_len, clouds;
     overlaps_ptr, overlaps_len, overlaps;
     sharing_ptr, sharing_len, sharing;
+    likeness_ptr, likeness_len, likeness;
+    like_owner_ptr, like_owner_len, like_owner;
+    like_outlines_ptr, like_outlines_len, like_outlines;
     manual_ptr, manual_len, manual;
 }
 // the debug build's recording (debug.rs)
@@ -238,6 +280,30 @@ pub fn triangles_of(data: &[u8]) -> Result<Vec<f64>, String> {
 /// The mesh of the file's bytes (STL or OpenCTM).
 fn mesh_of(data: &[u8]) -> Result<Mesh, String> {
     Mesh::new_watched(triangles_of(data)?, &Watch::none()).map_err(|e| e.to_string())
+}
+
+/// How alike each facet of `mesh` is to the one across each of its sides (NaN where none is), the facets grouped by it as the
+/// NG flow groups them (painting::likeness), and the info (JSON: the facets, the pairs side by side, the least likeness and
+/// roughness that count, each group's facets, likeness, roughness and value, each perimeter's group, sides and value).
+fn likeness_of(mesh: &Mesh) -> Result<(Vec<[f32; 3]>, painting::Likeness, String), String> {
+    let watch = Watch::none();
+    let sides: Vec<[f32; 3]> = painting::across(mesh, &watch).iter().map(|s| s.map(|side| side.map_or(f32::NAN, |a| a.alike as f32))).collect();
+    let like = painting::likeness(mesh, &watch).map_err(|e| e.to_string())?;
+    // each pair is met from both its facets
+    let met = sides.iter().flatten().filter(|s| !s.is_nan()).count();
+    let groups: Vec<String> = like.groups.iter().map(|g| format!("[{},{:.4},{:.4},{:.6}]", g.facets, g.alike, g.rough, g.value())).collect();
+    let perimeters: Vec<String> =
+        like.perimeters.iter().map(|p| format!("[{},{},{:.6}]", p.group, p.sides, like.groups[p.group].value_at(p.rough))).collect();
+    let info = format!(
+        "{{\"facets\":{},\"pairs\":{},\"least\":{},\"roughLeast\":{},\"groups\":[{}],\"perimeters\":[{}]}}",
+        mesh.count,
+        met / 2,
+        painting::LIKE_LEAST,
+        painting::ROUGH_LEAST,
+        groups.join(","),
+        perimeters.join(",")
+    );
+    Ok((sides, like, info))
 }
 
 /// [`detect_planes`] on `mesh`: the mesh at its tolerance, the planes (the largest first), each facet's plane, the info.
@@ -543,6 +609,31 @@ mod tests {
         let planes = owner.iter().filter(|&&o| o != u32::MAX).map(|&o| o as usize).max().map_or(0, |m| m + 1);
         assert!(planes > 0, "{info}");
         assert!(info.contains(&format!("\"planes\":{planes},")), "{info}");
+    }
+
+    #[test]
+    fn reads_how_alike_facets_side_by_side_are() {
+        // two squares along x, the second twice as long, two facets each
+        let strip = [[0.0, 1.0], [1.0, 3.0]].iter().flat_map(|&[x, y]| [x, 0., 0., y, 0., 0., y, 1., 0., x, 0., 0., y, 1., 0., x, 1., 0.]).collect();
+        let mesh = super::Mesh::new(strip).unwrap();
+        let (sides, ..) = super::likeness_of(&mesh).unwrap();
+        // a square's halves are the same; across the squares' shared side, the facets' own score; none at the border
+        assert_eq!((sides[0][2], sides[1][0]), (1.0, 1.0));
+        let across = untessellator_core::similarity::score(&mesh, 0, 3) as f32;
+        assert!(across < 1.0);
+        assert_eq!((sides[0][1], sides[3][2]), (across, across));
+        assert!([sides[0][0], sides[1][1], sides[2][1]].iter().all(|s| s.is_nan()));
+        // every neighbour of a real part is met across a side
+        let bracket = super::mesh_of(include_bytes!("../../../testdata/SampleBracket.stl")).unwrap();
+        let (sides, like, info) = super::likeness_of(&bracket).unwrap();
+        for (s, beside) in sides.iter().zip(&bracket.adjacency) {
+            assert_eq!(s.iter().filter(|s| (0.0..=1.0).contains(*s)).count(), beside.len());
+        }
+        // the groups the page draws: each facet in one, the best first, their perimeters' sides all given
+        assert_eq!(like.groups.iter().map(|g| g.facets).sum::<usize>(), bracket.count);
+        assert!(like.groups.windows(2).all(|g| g[0].value() >= g[1].value()));
+        assert_eq!(like.perimeters.iter().map(|p| p.sides).sum::<usize>(), like.outlines.len());
+        assert!(info.starts_with(&format!("{{\"facets\":{},", bracket.count)), "{info}");
     }
 
     #[test]

@@ -186,10 +186,10 @@ export async function start(ctx) {
       }
       case C.explore_bin: {
         const h = st.hyps.get(e.a) ?? { id: e.a, born: e.seq, snap: null, changes: [] };
-        const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = new Float64Array(21);
-        for (let i = 0; i < 21; i++) q[i] = dv.getFloat64(4 * (e.d + 2 * i), true);
+        const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = new Float64Array(29);
+        for (let i = 0; i < 29; i++) q[i] = dv.getFloat64(4 * (e.d + 2 * i), true);
         const kind = K[e.sub & 0xff], p = q.slice(0, 8);
-        st.hyps.set(e.a, { ...h, kind, snap: { seq: e.seq, facets: list(e.b, e.c), s: { kind, p, cos: Math.cos(p[6]), sin: Math.sin(p[6]) }, proven: !!(e.sub & 256), starved: !!(e.sub & 512), ended: !!(e.sub & 1024), level: (e.sub >> 11) & 3, misses: q[8], followed: q[9], bornWith: q[10], fittedAt: q[11], arc: q[12], nEff: q[13], places: q[14], fitDev: q[15], limit: q[16], fresh: q[17], taper: q[18], area: q[19], noise: q[20] } });
+        st.hyps.set(e.a, { ...h, kind, snap: { seq: e.seq, facets: list(e.b, e.c), s: { kind, p, cos: Math.cos(p[6]), sin: Math.sin(p[6]) }, proven: !!(e.sub & 256), starved: !!(e.sub & 512), ended: !!(e.sub & 1024), level: (e.sub >> 11) & 3, misses: q[8], followed: q[9], bornWith: q[10], fittedAt: q[11], arc: q[12], nEff: q[13], places: q[14], fitDev: q[15], limit: q[16], fresh: q[17], taper: q[18], area: q[19], noise: q[20], spread: q[21], span: q[22], rough: q[23], perimeters: q[24], score: q[25], faceAvg: q[26], faceMax: q[27], base: q[28] } });
         break;
       }
       // a facet not in a hypothesis's bin: counted by why, the farthest of each, the last kept
@@ -213,7 +213,8 @@ export async function start(ctx) {
       // why the last facet joined a hypothesis's bin: the decision, for the details' link
       case C.explore_admitted: {
         const h = st.hyps.get(e.a);
-        if (h) st.hyps.set(e.a, { ...h, snap: h.snap && { ...h.snap, noise: numbersAt(e.d, 13)[12] }, admitted: { seq: e.seq, facet: e.b } });
+        const [noise, spread, span] = numbersAt(e.d, 15).slice(12);
+        if (h) st.hyps.set(e.a, { ...h, snap: h.snap && { ...h.snap, noise, spread, span }, admitted: { seq: e.seq, facet: e.b } });
         break;
       }
       // the choices among the hypotheses, each its steps in words (replaced, never changed, as the hypotheses)
@@ -493,20 +494,29 @@ export async function start(ctx) {
     `it faces ${x.toFixed(1)}° past what its edges allow, its centre off it too`,
     `across the edge it was tested at it bends ${x.toFixed(2)}° otherwise than the surface does (the hypothesis's noise allows ${most?.toFixed(2)}°)`,
   ][sub] ?? `why ${sub}`;
+  // how far a facet's centroid lies from hypothesis `id`'s surface, and on which side (Event::ExploreMissed, ExploreAdmitted)
+  function centroidWords(id, d, tol) {
+    const side = d === 0 || (st.hyps.get(id)?.kind ?? 'plane') === 'plane' ? '' : d > 0 ? ', outside it' : ', inside it';
+    return `Its centroid lies ${d.toExponential(3)} from the surface (${Math.abs(d / tol).toFixed(2)} × the tolerance${side})`;
+  }
   // why a facet joined a hypothesis's bin (explore_admitted), in words: its cost, and its test's measures against their limits
   function admittedWords(e) {
     const dv = new DataView(rec.lists.buffer, rec.lists.byteOffset), q = [];
-    for (let i = 0; i < 13; i++) q.push(dv.getFloat64(4 * (e.d + 2 * i), true));
-    const [weight, alike, cost, corner, limit, tol, edge, lean, centre, most, bend, bendMost, noise] = q;
+    for (let i = 0; i < 16; i++) q.push(dv.getFloat64(4 * (e.d + 2 * i), true));
+    const [weight, alike, cost, corner, limit, tol, edge, lean, centre, most, bend, bendMost, noise, spread, span, centroid] = q;
     const x = (v) => v.toExponential(3), ok = (pass) => (pass ? 'passes' : 'FAILS');
     const leanW = Number.isNaN(lean)
       ? 'facing not asked (its edges tested within a fixed distance)'
       : lean <= 0
         ? `facing: within what its edges allow (${lean.toFixed(2)}°) — ${ok(true)}`
         : `facing: leans ${lean.toFixed(2)}° past what its edges allow, its centre ${x(centre)} off within ${x(most)} — ${ok(centre <= most)}`;
-    return `Facet ${e.b} joins hypothesis ${e.a}'s bin, beside its facet ${e.c}. Why it first: its cost ${cost.toFixed(3)} the least of the bin's open neighbours held: ${(corner / limit).toFixed(3)} (its corner off, in the limit) + ${(weight * (1 - alike)).toFixed(3)} (${weight}, by how likely the surface is, × 1 less its likeness ${alike.toFixed(3)} to facet ${e.c}). Its test: farthest corner ${x(corner)} off (${(corner / tol).toFixed(2)} × the kind's tolerance ${x(tol)}), the limit ${x(limit)} (${(limit / tol).toFixed(2)} ×) — ${ok(corner <= limit)}; farthest edge midpoint ${edge.toFixed(3)} × what it allows (up to 1) — ${ok(edge <= 1)}; ${leanW}; across the edge to facet ${e.c} it bends ${bend.toFixed(2)}° otherwise than the surface does, the hypothesis's noise allowing ${bendMost.toFixed(2)}° — ${ok(bend <= bendMost)} (the noise with it: ${noise.toFixed(2)}°).`;
+    return `Facet ${e.b} joins hypothesis ${e.a}'s bin, beside its facet ${e.c}. Why it first: its cost ${cost.toFixed(3)} the least of the bin's open neighbours held: ${(corner / limit).toFixed(3)} (its corner off, in the limit) + ${(weight * (1 - alike)).toFixed(3)} (${weight}, by how likely the surface is, × 1 less its likeness ${alike.toFixed(3)} to facet ${e.c}). Its test: farthest corner ${x(corner)} off (${(corner / tol).toFixed(2)} × the kind's tolerance ${x(tol)}), the limit ${x(limit)} (${(limit / tol).toFixed(2)} ×) — ${ok(corner <= limit)}; farthest edge midpoint ${edge.toFixed(3)} × what it allows (up to 1) — ${ok(edge <= 1)}; ${leanW}; across the edge to facet ${e.c} it bends ${bend.toFixed(2)}° otherwise than the surface does, the hypothesis's noise allowing ${bendMost.toFixed(2)}° — ${ok(bend <= bendMost)} (the noise with it: ${noise.toFixed(2)}°). ${centroidWords(e.a, centroid, tol)}; the spread (span) with it: ${x(spread)} (${x(span)}).`;
   }
   // a step of the choice among the hypotheses (web/wasm/src/debug.rs, deciding), in words: what it finds and why
+  // how many numbers fix a surface of each kind: no more facets tell nothing of it (spread_ng::free_parameters)
+  const FREE = { plane: 3, sphere: 4, cylinder: 5, cone: 6, torus: 7 };
+  // how much the spread counts in a score against the deviation, as a power (explore_ng.rs's SPREAD_WEIGHT)
+  const SPREAD_WEIGHT = 0.1;
   function decidingWords(e) {
     const [p, q, r] = numbersAt(e.d, 4), x = (v) => v.toExponential(3), yes = !!e.b;
     const open = e.c === 1 ? 'one hypothesis open' : `${e.c} hypotheses open`;
@@ -516,25 +526,21 @@ export async function start(ctx) {
       case 0: return yes
         ? `The walk is over: the winner is chosen among the ${open}.`
         : `Every kind has had its turn with a hold limit of at most ${x(p)}: is there a clear winner among the ${open}?`;
-      case 1: return `#${e.a} ${K[e.b >> 3]}: ${LEVELS[e.b & 3]}, ${e.b & 4 ? 'proven' : 'not proven'}. Its farthest corner is ${p > q ? `${x(p)} off` : `within the tolerance, counted as that: ${x(q)}`}, over ${e.c} facets: score ${x(r)} (the lower the better).`;
-      case 2: return e.b === NONE ? 'All are very unlikely: none may win.'
-        : e.b >= 2 ? 'At least one is likely, so only the likely and the highly likely compete, as equals.'
-          : 'None is likely, so the possible ones compete.';
-      case 3: return `${name(e.a)} is out: ${e.b === 0 ? 'very unlikely, it never wins' : `only ${LEVELS[e.b]}, where a likelier one is open`}.`;
+      case 1: { const [, , , dev, face, base] = numbersAt(e.d, 6), curved = K[e.b >> 3] !== 'plane', least = `the least for so many facets (${e.c <= FREE[K[e.b >> 3]] ? 'the tolerance: too few to tell' : 'the rounding of the mesh'})`, as = (v) => (v > q ? x(v) : `counted as ${x(q)}, ${least}`); return `#${e.a} ${K[e.b >> 3]}: ${LEVELS[e.b & 3]}, ${e.b & 4 ? 'proven' : 'not proven'}. Its facets' farthest corner lies ${as(dev)} off it, their average face distance is ${as(face)}, their spread ${as(p)}; its score against planes${curved ? '' : ' and among them'}: its ${e.c} facets over the farthest corner off, in the mesh's tolerance: ${base.toPrecision(4)}${curved ? `; among curves, over the average face distance × the spread to the power ${SPREAD_WEIGHT} too (in the tolerance): ${r.toPrecision(4)}` : ''} (the higher the better).`; }
       case 4: return `${name(e.a)} leads: the first to compete.`;
       case 5: {
-        const takes = !!(e.c & 1), by = e.c >> 1, a = name(e.a), b = name(e.b);
-        if (by === 0) return takes ? `${a} takes the lead from ${b}: its score ${x(p)} is lower than ${x(q)}${times(q, p)}.` : `${b} keeps the lead over ${a}: its score ${x(q)} is lower than ${x(p)}${times(p, q)}.`;
-        if (by === 1) return takes ? `${a} takes the lead from ${b}: their scores are the same, ${x(p)}, and it is the simpler kind.` : `${b} keeps the lead over ${a}: their scores are the same, ${x(p)}, and it is the simpler kind.`;
-        return `${b} keeps the lead over ${a}: the same score, ${x(p)}, and the same kind; it was there first.`;
+        const takes = !!(e.c & 1), by = (e.c >> 1) & 3, among = e.c >> 3, a = name(e.a), b = name(e.b);
+        const which = ['Among planes (no face distance, no spread)', 'Among curves (with the face distance and the spread)', 'The best plane against the best curve (no face distance, no spread)'][among] ?? '';
+        if (by === 0) return takes ? `${which}: ${a} takes the lead from ${b}: its score ${p.toPrecision(4)} is higher than ${q.toPrecision(4)}${times(p, q)}.` : `${which}: ${b} keeps the lead over ${a}: its score ${q.toPrecision(4)} is higher than ${p.toPrecision(4)}${times(q, p)}.`;
+        if (by === 1) return takes ? `${which}: ${a} takes the lead from ${b}: their scores are the same, ${x(p)}, and it is the simpler kind.` : `${which}: ${b} keeps the lead over ${a}: their scores are the same, ${x(p)}, and it is the simpler kind.`;
+        return `${which}: ${b} keeps the lead over ${a}: the same score, ${x(p)}, and the same kind; it was there first.`;
       }
       case 6: return e.a === NONE ? 'None competed: there is no best.' : `The best: ${name(e.a)}.`;
       case 7: {
         const mark = yes ? '✓' : '✗', so = yes ? '' : ' Not a clear winner.';
         switch (e.c) {
-          case 0: return `${mark} Likely? ${yes ? 'Yes: its facets fix its shape.' : 'No: its facets leave its shape open.'}${so}`;
           case 1: return `${mark} Proven? ${yes ? 'Yes: its shape shows in its facets.' : 'No: its shape does not show in its facets.'}${so}`;
-          case 2: return `${mark} Safe from the next round? A surface found only there lies farther off than this round's limit, so it would need ${p < 1e6 ? Math.ceil(p).toLocaleString() : x(p)} facets to score as well (safe from ${q} on).${so}`;
+          case 2: return `${mark} Safe from the next round? A surface found only there lies farther off than this round's limit, so it would need ${p < 1e6 ? Math.ceil(p).toLocaleString() : x(p)} facets to lie as near for each (safe from ${q} on).${so}`;
           default: return `${mark} Holds the facets round the seed? ${yes ? `Yes, all of the first ${p} scouted.` : `No: facet ${q}, one of the first ${p} scouted, is not in its bin.`}${so}`;
         }
       }
@@ -575,7 +581,7 @@ export async function start(ctx) {
       case C.explore_deciding: return decidingWords(e);
       case C.explore_admitted: return admittedWords(e);
       case C.explore_tally: return `Hypothesis ${e.a}: ${e.sub & 1 ? `facet ${e.b} into its bin, ` : ''}${e.c} new facets, ${e.d} misses, joined by following ${e.x}.`;
-      case C.explore_missed: return `Facet ${e.b} not in hypothesis ${e.a}'s bin: ${missWords(e.sub, e.x, e.c / 1e3)}; its hold limit ${e.y.toFixed(2)} × tolerance.`;
+      case C.explore_missed: return `Facet ${e.b} not in hypothesis ${e.a}'s bin: ${missWords(e.sub, e.x, e.c / 1e3)}; its hold limit ${e.y.toFixed(2)} × tolerance. ${centroidWords(e.a, ...numbersAt(e.d, 2))}.`;
       case C.explore_bin: return `Hypothesis ${e.a} now: a ${K[e.sub & 0xff]} on ${e.c} facets${e.sub & 256 ? ', proven' : ''}${e.sub & 512 ? ', finished' : ''}${e.sub & 1024 ? ', ended' : ''}.`;
       case C.explore_scouted: { const q = scoutedOf(e); return `Scouting now: ${q.size} facets, ${q.waiting} neighbours waiting; ${scoutingWords(q)}.`; }
       case C.fitted: return `${fitWords(e, s)} (on ${e.a} facets; ${ms(e.y)}).`;
@@ -1372,7 +1378,7 @@ export async function start(ctx) {
       const s = st.scout?.now;
       if (!s) return '';
       const on = scoutingOn(s);
-      return `<div class="sp-row${picked === SCOUT ? ' on' : ''}" data-id="${SCOUT}" title="The region scouted (no surface to follow): click to see it alone">${swatchOf(COL.explore)}<span>scouting</span><span class="sp-state">${on ? 'live' : 'done'}</span><span></span><span>${s.size}</span><span>${mm2(s.area)}</span><span>–</span><span>–</span><span>–</span><span>–</span><span>–</span><span></span></div>`;
+      return `<div class="sp-row${picked === SCOUT ? ' on' : ''}" data-id="${SCOUT}" title="The region scouted (no surface to follow): click to see it alone">${swatchOf(COL.explore)}<span>scouting</span><span class="sp-state">${on ? 'live' : 'done'}</span><span></span><span>${s.size}</span><span>${mm2(s.area)}</span><span>–</span><span>–</span><span>–</span><span>–</span><span>–</span><span>–</span><span>–</span><span>–</span><span>–</span><span></span></div>`;
     }
     function scoutStats(c) {
       const grown = c.region.map((g, i) => `<a href="#" data-i="${firstAt(g.seq)}" title="${i ? `joined ${i + 1}.` : 'the seed'}">${g.facet}</a>`).join(' ');
@@ -1411,11 +1417,11 @@ export async function start(ctx) {
       const region = st.explore?.facets.size ?? 0;
       $('spWhere').textContent = st.explore ? ` · ${open.length} open of ${all.length} · region ${region}, ${Math.max(0, region - inBins.size)} in no bin` : ' · no walk now';
       scoutShown();
-      const header = '<div class="sp-row sp-th" title="State: live, finished (nothing left beside it within its limit; a fork goes on from it with a limit twice as wide, up to the cap of the round) or ended; proven: its shape shows in its facets (profile and arcs), apart from its state; bin: the facets it holds, (old + new) when new ones joined since it was last born, refitted, finished or forked; area: that of the facets it holds (model units squared); likely: how likely it is what its facets are of, by the rule of its kind on its places, their arc, its proof and a cone by its taper (only a likely one wins, or with none a possible one); places: the effective places its points take along its curvature (a torus: round its axis or its tube, the fewer; a plane: its facets), measured as its bin grows; deviation: the deviation of its fit as the walk holds it (for a plane at least the tolerance of the diagonal); limit: its hold limit now, how far off it a facet joining it may lie: the deviation of its fit (at least the tolerance) x 1.1, twice as much for each fork, at most the cap of the round, never wider than it was (both model units, as the walk holds them); noise: how far, in degrees, its facets bend otherwise than its surface across their edges, the mean, begun at 5 as if one edge had shown it (a facet bending by more than 4 x as much, and at least 4, does not join)"><span></span><span>hypothesis</span><span>state</span><span>proven</span><span>bin</span><span>area</span><span>likely</span><span>places</span><span>deviation</span><span>limit</span><span>noise</span><span>last change</span></div>';
+      const header = '<div class="sp-row sp-th" title="State: live, finished (nothing left beside it within its limit; a fork goes on from it with a limit twice as wide, up to the cap of the round) or ended; proven: its shape shows in its facets (profile and arcs), apart from its state; bin: the facets it holds, (old + new) when new ones joined since it was last born, refitted, finished or forked; area: that of the facets it holds (model units squared); likely: how likely it is what its facets are of, by the rule of its kind on its places, their arc, its proof and a cone by its taper (it decides nothing of which wins); places: the effective places its points take along its curvature (a torus: round its axis or its tube, the fewer; a plane: its facets), measured as its bin grows; deviation: the deviation of its fit as the walk holds it (for a plane at least the tolerance of the diagonal); limit: its hold limit now, how far off it a facet joining it may lie: the deviation of its fit (at least the tolerance) x 1.1, twice as much for each fork, at most the cap of the round, never wider than it was (both model units, as the walk holds them); noise: how far, in degrees, its facets bend otherwise than its surface across their edges, the mean, begun at 5 as if one edge had shown it (a facet bending by more than 4 x as much, and at least 4, does not join); spread (span): how evenly its facets lie off its surface, by the distances of their centroids from it, each with its side: their standard deviation, and in brackets the largest less the least (model units); next to nothing for an even mesh on its own surface; the standard deviation (at least the rounding of the mesh, or the tolerance on no more facets than its kind has free parameters: 3 for a plane, 4 a sphere, 5 a cylinder, 6 a cone, 7 a torus) counts in the score the winner is chosen by, to the power 0.1; roughness: how rough the closed perimeters of its facets are, and in brackets how many there are: at each corner the perimeter turns by 180° less the angles of the facets held there, whatever that comes to, and these turns are squared, summed and the root taken (a closed tube 0, a patch with sharp corners or a ragged edge more); as of its last snapshot, not each facet; nothing is decided by it; face distance avg (max): how far off it its facets lie, each by the farthest of its corners and edge midpoints (on a curve a chord lies off it by its sag there): the average over its facets, and in brackets the largest (model units), as of its last snapshot; score (vs planes): what hypotheses are compared by, the highest the best; the best plane is chosen by its facets over how far off the farthest of their corners lies alone, the best curve by the score with the face distance and the spread too, and the two by the first (in brackets for a curve; a plane shows that one alone): the facets held over how far off the farthest of their corners lies (not the deviation column: that one is of its fit), over the average face distance and the spread as above to the power 0.1, both in the tolerance of the mesh (each at least its least), as of its last snapshot"><span></span><span>hypothesis</span><span>state</span><span>proven</span><span>bin</span><span>area</span><span>likely</span><span>places</span><span>deviation</span><span>limit</span><span>noise</span><span>spread (span)</span><span>roughness</span><span>face distance avg (max)</span><span>score (vs planes)</span><span>last change</span></div>';
       const scouting = scoutRow();
       $('spList').innerHTML = scouting || list.length ? header + scouting + list.map((h) => {
         const last = h.changes[h.changes.length - 1], sn = h.snap;
-        return `<div class="sp-row${h.id === picked ? ' on' : ''}${stateOf(h) === 'ended' ? ' ended' : ''}" data-id="${h.id}">${swatchOf(colorOf(h.id))}<span>#${h.id} ${h.kind}${h.changes[0]?.change === 13 ? ` (fork of #${h.changes[0].other})` : ''}</span><span class="sp-state">${stateOf(h)}</span><span>${provenOf(h) ? '✓' : ''}</span><span>${binOf(h)}</span><span>${sn ? mm2(sn.area) : '–'}</span><span>${h.snap ? LEVELS[h.snap.level] : '–'}</span><span>${h.snap ? h.snap.nEff.toFixed(1) : '–'}</span><span>${sn ? mm(sn.fitDev) : '–'}</span><span>${sn ? mm(sn.limit) : '–'}</span><span>${sn ? `${sn.noise.toFixed(2)}°` : '–'}</span><span class="small">${last ? CHANGES[last.change] ?? '' : ''}</span></div>`;
+        return `<div class="sp-row${h.id === picked ? ' on' : ''}${stateOf(h) === 'ended' ? ' ended' : ''}" data-id="${h.id}">${swatchOf(colorOf(h.id))}<span>#${h.id} ${h.kind}${h.changes[0]?.change === 13 ? ` (fork of #${h.changes[0].other})` : ''}</span><span class="sp-state">${stateOf(h)}</span><span>${provenOf(h) ? '✓' : ''}</span><span>${binOf(h)}</span><span>${sn ? mm2(sn.area) : '–'}</span><span>${h.snap ? LEVELS[h.snap.level] : '–'}</span><span>${h.snap ? h.snap.nEff.toFixed(1) : '–'}</span><span>${sn ? mm(sn.fitDev) : '–'}</span><span>${sn ? mm(sn.limit) : '–'}</span><span>${sn ? `${sn.noise.toFixed(2)}°` : '–'}</span><span>${sn ? `${mm(sn.spread)} (${mm(sn.span)})` : '–'}</span><span>${sn ? `${sn.rough.toFixed(sn.rough < 9.95 ? 1 : 0)}° (${sn.perimeters})` : '–'}</span><span>${sn ? `${mm(sn.faceAvg)} (${mm(sn.faceMax)})` : '–'}</span><span>${sn ? (h.kind === 'plane' ? sn.base.toPrecision(3) : `${sn.score.toPrecision(3)} (${sn.base.toPrecision(3)})`) : '–'}</span><span class="small">${last ? CHANGES[last.change] ?? '' : ''}</span></div>`;
       }).join('') : '<div class="small">No hypotheses now.</div>';
       for (const row of $('spList').querySelectorAll('.sp-row[data-id]')) row.onclick = () => { const id = row.dataset.id === SCOUT ? SCOUT : +row.dataset.id; picked = id === picked ? null : id; refresh(true); };
       whyShown();
