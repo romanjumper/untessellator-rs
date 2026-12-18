@@ -17,11 +17,11 @@ const CANCELLED: u8 = 130;
 const OVER_QUOTA: u8 = 3;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--ng [--overlap]] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--classic | --ng [--overlap]] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
-the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol,
-and writes:
+the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol, by the NG
+pipeline (--classic: the classic one), and writes:
   <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
   <dir>/<name>.json   every group's type, surface parameters and fit quality
 
@@ -42,21 +42,23 @@ Options:
                     solidcraft-cli is found (on the PATH, or $SOLIDCRAFT_CLI), build it there into <dir>/<name>.sc
                     and report the solid. A mesh that is no solid (open, not manifold, a body enclosing no
                     volume) is refused first, before painting, its defects counted, and nothing is written
-  --passes <n>      at most n regions passes: the first fill, then passes reclaiming neighbours while one makes
+  --classic         the classic pipeline: the tolerance game, plane detection, then the regions passes (the one the
+                    CI gate and the tests run). --passes, --tol-rounds and --no-planes are its alone
+  --passes <n>      with --classic: at most n regions passes: the first fill, then passes reclaiming neighbours while one makes
                     the outlines shorter or the deviation lower (default 8; 1: the fill alone)
-  --tol-rounds <n>  at most n rounds of the tolerance game, before the painting: trial regions seeded at the
+  --tol-rounds <n>  with --classic: at most n rounds of the tolerance game, before the painting: trial regions seeded at the
                     tolerances and at 1.5x both, both kept 1.5x wider while that lets most of them hold 10% more
                     area (default 20; 0: no game, the tolerances as given; none with --tol)
-  --no-planes       no planes among the facets first (by default: the planes plane detection finds, each a
+  --no-planes       with --classic: no planes among the facets first (by default: the planes plane detection finds, each a
                     region, before the first pass explores and fills the rest); every region explored and filled
   --face-tol <mm>   the face tolerance: how far a facet's edges' midpoints may lie from the surface holding it
                     (default: each edge by its own sag as a chord of the surface, 1.5x, past the region's tolerance;
                     never under a region's own tolerance); a chord of a curved surface sags
                     off it at its midpoints. A region with a facet past it is taken apart and repainted
-  --ng              the NG pipeline (experimental): no tolerance game, no planes first, no passes; a walk following
-                    several surfaces at once from each facet not painted yet, the most curved first. Not with
-                    --passes, --tol-rounds or --no-planes, which it has no use for
-  --overlap         with --ng: a walk takes the facets painted already too, so regions may overlap (a walk still
+  --ng              the NG pipeline, the default (experimental): no tolerance game, no planes first, no passes; the
+                    facets grouped by likeness, then a walk following several surfaces at once from each facet not
+                    painted yet, the best group's first
+  --overlap         not with --classic: a walk takes the facets painted already too, so regions may overlap (a walk still
                     begins only at a facet not painted); a facet of several regions is painted as the largest
                     one's. By default a walk stops at them
   -q, --quiet       no progress or summary on stderr
@@ -75,7 +77,8 @@ fn main() -> ExitCode {
     let mut tol: Option<f64> = None;
     let mut memory: Option<usize> = None;
     let mut settings = painting::Settings::default();
-    let mut flow = pipeline::Flow::Classic;
+    // the NG pipeline unless --classic is given
+    let mut flow = pipeline::Flow::Ng;
     // the last option given that only the classic pipeline has, and that only the NG one has
     let mut classic_only: Option<String> = None;
     let mut ng_only: Option<String> = None;
@@ -120,6 +123,7 @@ fn main() -> ExitCode {
             "--solid" => solid = true,
             "--no-planes" => settings.planes = false,
             "--ng" => flow = pipeline::Flow::Ng,
+            "--classic" => flow = pipeline::Flow::Classic,
             "--overlap" => {
                 settings.overlap = true;
                 ng_only = Some(args[i].clone());
@@ -170,11 +174,11 @@ fn main() -> ExitCode {
         i += 1;
     }
     if let (pipeline::Flow::Ng, Some(option)) = (flow, &classic_only) {
-        eprint!("{option} does nothing with --ng: give one or the other\n\n{USAGE}");
+        eprint!("{option} needs --classic: the NG pipeline has no use for it\n\n{USAGE}");
         return ExitCode::from(2);
     }
     if let (pipeline::Flow::Classic, Some(option)) = (flow, &ng_only) {
-        eprint!("{option} does nothing without --ng\n\n{USAGE}");
+        eprint!("{option} does nothing with --classic\n\n{USAGE}");
         return ExitCode::from(2);
     }
     let Some(input) = input else {

@@ -21,7 +21,8 @@ A workspace (see README, Crates); keep each to its part:
   The CLI and the web page call it. Each step is told to the watch as it begins and ends (`watch.begin(..)`:
   `Progress::Begun`; `done(|| ..)`: `Progress::Step`), timed only by a clock the caller gives (`Watch::with_clock`): the core reads none. A new stage
   of the flow gets a step of its own.
-- `pipeline::Flow` picks how the regions are read: `Classic` (the default, the gate's) or `Ng` (experimental, the CLI's `--ng`):
+- `pipeline::Flow` picks how the regions are read: `Classic` (the core's default, the gate's and the tests'; the CLI's `--classic`) or `Ng`
+  (experimental; the CLI's and the web page's default):
   `painting::surfaces_ng` (`painting/loop_ng.rs`), the facets grouped by likeness (`painting/likeness_ng.rs`), then one NG walk from each facet no
   region has, the best group's first; no game, planes or passes.
 - The painter is `painting.rs` in the core, the only one: it reads surfaces straight from the facets (a patch
@@ -38,7 +39,7 @@ A workspace (see README, Crates); keep each to its part:
 A refactor across them changes no output: run every part through the CLI before and after and compare the files;
 only the report's `seconds` may differ. `ci/equivalence.sh <commit>` does it (the working tree against that commit,
 every test, extended and gallery part, and the CPU each build took), and so checks a speed-up meant to change
-nothing. For a change to the NG pipeline give it `EQUIV_FLAGS=--ng` (without it only the classic flow runs), for one
+nothing. For a change to the NG pipeline give it `EQUIV_FLAGS=--ng` (without it only the classic flow runs: it gives `--classic`), for one
 to the solid `EQUIV_FLAGS=--solid` as well.
 
 ## No panics in the core

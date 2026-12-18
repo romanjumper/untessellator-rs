@@ -49,7 +49,7 @@ This writes two files to `out/` (the web page, `web/`, shows a part painted):
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`) and memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle). |
 
 Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`,
-`--ng`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
+`--classic`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
 first Ctrl-C stops the painting, a second ends the program).
 
 `--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
@@ -67,8 +67,9 @@ facets it was read on, up to 2.5 times this one, and its group is judged against
 see [Solid output](#solid-output). It checks the mesh first (`brep::check`) and refuses one that is no solid before
 painting it, writing nothing.
 
-`--ng` paints by the NG pipeline instead (experimental; on the web page, the list beside Paint): see
-[The NG pipeline](#the-ng-pipeline). `--passes`, `--tol-rounds` and `--no-planes` are refused with it.
+The CLI and the web page paint by the NG pipeline (experimental): see [The NG pipeline](#the-ng-pipeline). `--classic`
+(on the web page, the list beside Paint) paints by the classic one, which the CI gate and the tests run; `--passes`,
+`--tol-rounds` and `--no-planes` are its alone, refused without it.
 
 ## The painting
 

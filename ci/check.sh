@@ -198,7 +198,7 @@ cli() {
   echo 0 >"$out.count"
   printf '%s\0' "${files[@]}" | OUT="$out" COUNT="$out.count" TOTAL="${#files[@]}" timeout 600 xargs -0 -n1 -P "$(nproc)" bash -c \
     'started=$SECONDS
-     ./target/release/untessellator "$1" -o "$OUT" -q || { echo "CLI failed on $1"; exit 1; }
+     ./target/release/untessellator "$1" -o "$OUT" -q --classic || { echo "CLI failed on $1"; exit 1; }
      n=$(flock "$COUNT" bash -c "read k <\"\$0\"; echo \$((k + 1)) >\"\$0\"; echo \$((k + 1))" "$COUNT")
      printf "[%3d/%d] %s  %d s\n" "$n" "$TOTAL" "$(basename "$1")" $((SECONDS - started))' _ \
     || { rm -f "$out.count"; fail "CLI (see above)"; }

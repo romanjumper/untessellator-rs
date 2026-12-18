@@ -10,6 +10,9 @@
 #   EQUIV_ONLY=00000620,gear ci/equivalence.sh HEAD    only parts whose name contains one of these
 #   EQUIV_FLAGS=--ng ci/equivalence.sh HEAD            the CLI given these flags too (the NG pipeline; --solid)
 #
+# Without --ng the classic pipeline runs: --classic given to each build that knows it (the CLI's default is NG since it
+# does; a build from before paints the classic one by default).
+#
 # Ends with "Equivalent" when every file matches; exits 1 listing the parts that differ.
 set -euo pipefail
 export LC_ALL=C
@@ -61,15 +64,17 @@ echo "$(wc -l < "$list") parts$([[ -d target/gallery ]] || echo ' (no target/gal
 
 step "paint each with both builds${EQUIV_FLAGS:+ (with $EQUIV_FLAGS)}"
 run() { # <binary name>
-  local dir="$out/$1"
+  local dir="$out/$1" flow=""
   rm -rf "$dir"
   mkdir -p "$dir"
+  # the classic pipeline unless --ng is asked: --classic to a build that knows it
+  if [[ " ${EQUIV_FLAGS:-} " != *" --ng "* ]] && "$out/bin/$1" --help | grep -q -- '--classic'; then flow="--classic"; fi
   # shellcheck disable=SC2016
   xargs -P "$(nproc)" -I{} sh -c 'IFS="|" read -r f n a <<EOF
 {}
 EOF
-/usr/bin/time -f "%U" -o "$1/$n.cpu" "$2" "$f" -o "$1/$n" -q $a >/dev/null 2>"$1/$n.err" || echo "$n: exit $?" >> "$1/failed"' \
-    _ "$dir" "$out/bin/$1" < "$list"
+/usr/bin/time -f "%U" -o "$1/$n.cpu" "$2" "$f" -o "$1/$n" -q $a $3 >/dev/null 2>"$1/$n.err" || echo "$n: exit $?" >> "$1/failed"' \
+    _ "$dir" "$out/bin/$1" "$flow" < "$list"
 }
 run base
 run work
