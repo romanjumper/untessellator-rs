@@ -12,4 +12,8 @@ to review (11):
   00008335_005     clean 100.0%  whole   5/5   groups   9  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000909_002     clean 100.0%  whole 314/314 groups 314  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00004002_001     clean 100.0%  whole  30/30  groups  30  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-wrote ci/gallery-baseline.tsv
+
+1 change(s), not worse:
+  gallery: total 22 s -> 24 s (+9%)
+
+no regression
