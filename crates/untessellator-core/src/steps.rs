@@ -97,6 +97,9 @@ pub enum Deciding {
     LastFit { id: usize, taken: bool },
     /// No winner: a plane on the first `facets` facets scouted (1: the seed on its own).
     NoWinner { facets: usize },
+    /// Hypothesis `id`, weighed, competes not: a facet of it strays `most` off it, past the face tolerance, `limit`. By
+    /// its farthest point (measurements::face_distance), or (`past_sag`) by an edge's midpoint past its chord's own sag.
+    FaceOff { id: usize, most: f64, limit: f64, past_sag: bool },
 }
 
 /// Which two hypotheses are compared, and so by which score (painting::explore_ng's Candidate::score_in).

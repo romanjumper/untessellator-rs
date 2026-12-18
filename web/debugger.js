@@ -549,6 +549,9 @@ export async function start(ctx) {
           : `No clear winner: another round, with a hold limit of at most ${x(p)}.`;
       case 9: return `${name(e.a)} wins. ${yes ? 'Fitted a last time on all of its facets, and that surface is taken.' : 'A last fit on all of its facets is not taken (none, or it does not hold them all closely enough): its surface stays as it was.'}`;
       case 10: return e.c === 1 ? 'No winner: the seed on its own plane.' : `No winner: a plane on the first ${e.c} facets scouted.`;
+      case 11: return yes
+        ? `${name(e.a)} competes not: an edge midpoint of a facet of it lies ${x(p)} off it past the sag its chord has on it, more than the face tolerance read from the bends, ${x(q)}.`
+        : `${name(e.a)} competes not: a facet of it lies ${x(p)} off it at its farthest point (a corner or an edge midpoint), past the face tolerance ${x(q)}.`;
       default: return `step ${e.sub}`;
     }
   }

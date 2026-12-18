@@ -7,6 +7,7 @@
 
 use super::super::certainty::{Certainty, Evidence, certainty, unlike_weight};
 use super::super::fit_ng::{Rejected, Seen, fit_region_why, seen_in};
+use super::super::measurements::chord_sag;
 use super::super::steps::{Among, By, Change, ClearTest, Deciding, Held, Missed, Scouted, Sought};
 use super::bend_ng::{Autonoise, Bend, bend};
 use super::outline_ng::{Roughness, roughness};
@@ -957,6 +958,30 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         (sum / h.bin.len().max(1) as f64, most)
     }
 
+    /// How far hypothesis `i`'s facets stray from it past what the face tolerance lets a chord sag, and that tolerance
+    /// (painting::Settings::face_tol): with one given, a facet's farthest point (measurements::face_distance) against
+    /// it, at least the point tolerance; with the least read from the bends, an edge's midpoint past its chord's own sag
+    /// on the surface (measurements::chord_sag: a curve cut coarsely sags far, as it should) against that least (`true`:
+    /// so). None where each chord is held to its own sag alone.
+    fn face_off(&self, i: usize) -> Option<(f64, f64, bool)> {
+        let h = self.hyps.get(i)?;
+        match self.face_tol {
+            FaceTol::Within(f) => Some((self.faces_of(i).1, f.max(self.mesh.exact()), false)),
+            FaceTol::ChordAtLeast(f) => {
+                let past = self.watch.watched(&h.bin).fold(0.0f64, |most, &u| {
+                    let p = [self.mesh.corner(u, 0), self.mesh.corner(u, 1), self.mesh.corner(u, 2)];
+                    (0..3).fold(most, |most, k| {
+                        let (a, b) = (p[k], p[(k + 1) % 3]);
+                        let mid = h.surface.distance(scale(add(a, b), 0.5)).abs();
+                        most.max(mid - chord_sag(&h.surface, a, b))
+                    })
+                });
+                Some((past, f, true))
+            }
+            FaceTol::Chord => None,
+        }
+    }
+
     /// Hypothesis `i` as it is compared with others.
     fn candidate(&self, i: usize) -> Candidate {
         let h = &self.hyps[i];
@@ -1156,6 +1181,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 let (least, score, base) = (self.least_spread(c.kind, c.facets), c.score(), c.base());
                 let Candidate { id, kind, proven, certainty, deviation, spread, face, facets, .. } = c;
                 self.deciding(|| Deciding::Weighed { id, kind, certainty, proven, deviation, spread, face, least, facets, score, base });
+                // a facet straying farther off it than the face tolerance lets it anywhere: no competitor
+                if let Some((most, limit, past_sag)) = self.face_off(i).filter(|&(most, limit, _)| most > limit) {
+                    self.deciding(|| Deciding::FaceOff { id, most, limit, past_sag });
+                    continue;
+                }
                 cands.push(c);
             }
         }

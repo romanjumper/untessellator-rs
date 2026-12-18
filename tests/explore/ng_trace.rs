@@ -945,7 +945,8 @@ fn the_winner_scores_highest_of_every_generation() {
     assert!(compared > 0 && older > 0, "{compared} compared, {older} won by one it was forked from");
 }
 
-/// The choice of the winner is told step by step, and the steps make it: each hypothesis weighed, however likely, the planes'
+/// The choice of the winner is told step by step, and the steps make it: each hypothesis weighed, however likely, those a
+/// facet of which lies past the face tolerance left out, the planes'
 /// lead passing to the one of the higher score without the face distance, the curves' to the one of the higher score with
 /// it (the simpler kind of two as good, then the one there first), then the two leads compared without it; the one left the
 /// one that won.
@@ -980,6 +981,10 @@ fn the_choice_of_the_winner_is_told_step_by_step_and_its_steps_make_it() {
                         assert!(spread >= least && deviation >= least && face >= least, "{name}, from {seed}: {step:?}");
                         assert!(base == without && (score - want).abs() <= 1e-12 * want, "{name}, from {seed}: {step:?}");
                         weighed.insert(id, (score, base, kind as u8, kind != Kind::Plane));
+                    }
+                    // weighed, then left out: past the face tolerance at a facet's farthest point; it competes no more
+                    Deciding::FaceOff { id, most, limit, .. } => {
+                        assert!(most > limit && weighed.remove(&id).is_some(), "{name}, from {seed}: {step:?}");
                     }
                     Deciding::First { id } => {
                         let g = usize::from(weighed[&id].3);
