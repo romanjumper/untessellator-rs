@@ -1058,7 +1058,7 @@ fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<
     held.set(vec_bytes(&plain));
     let (parts, _) = turn_outward(verts, tv, &plain, &[], watch);
     // each void's facets: a facet of the shell just outside it (NONE: no void); empty when there is none
-    let outside = voids(verts, tv, &parts, watch);
+    let outside = voids(verts, tv, &parts, tol, watch);
     drop(parts);
     if watch.stopped() {
         return Err(String::from("stopped"));
@@ -1114,9 +1114,10 @@ fn bodies_of(shell: Vec<usize>, twin: Vec<usize>, outside: &[usize], watch: &Wat
 /// For each facet of a void, a facet of the shell just outside it, NONE for the others: empty when no shell is a
 /// void. `part`: each facet's shell, every shell closed and turned outward. A shell inside an odd number of others
 /// bounds a cavity (one inside an even number is an island in a cavity, a body); the one just outside it is the
-/// deepest of those it is inside. One shell is inside another when its box is within the other's and every point
-/// of it the other's winding number tells about is inside ([`within`]): a shell only partly inside is not.
-fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], watch: &Watch) -> Vec<usize> {
+/// deepest of those it is inside. One shell is inside another when its box is within the other's and a point of it
+/// is inside the other ([`within`]). The pairs whose boxes nest are found by a sweep along the axis the boxes
+/// overlap least on, each shell weighed only against those whose span on it holds the start of its own.
+fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], tol: f64, watch: &Watch) -> Vec<usize> {
     let n = watch.watched(part).max().map_or(0, |s| s + 1);
     if n < 2 {
         return Vec::new();
@@ -1139,14 +1140,38 @@ fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], watch: &Watch) -> Vec<us
         return Vec::new();
     }
     let holds = |a: usize, b: usize| (0..3).all(|k| boxes[b].0[k] <= boxes[a].0[k] && boxes[a].1[k] <= boxes[b].1[k]);
+    // the axis the boxes overlap least on: the least sum of their spans on it over the span of them all
+    let crowd = |k: usize| {
+        let (lo, hi) = watch.watched(&boxes).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), b| (lo.min(b.0[k]), hi.max(b.1[k])));
+        watch.watched(&boxes).map(|b| b.1[k] - b.0[k]).sum::<f64>() / (hi - lo)
+    };
+    let axis = (0..3).map(|k| (crowd(k), k)).min_by(|p, q| p.0.total_cmp(&q.0)).map_or(0, |(_, k)| k);
+    // the shells by where their boxes start on it; those begun and not yet ended there, the only ones that can hold
+    // the next (a box ended before one starts holds neither it nor any after it)
+    let mut order: Vec<usize> = watch.indices(n).collect();
+    order.sort_by(|&p, &q| cmp_f64(boxes[p].0[axis], boxes[q].0[axis]).then(p.cmp(&q)));
+    let (mut active, mut begun): (Vec<usize>, usize) = (Vec::new(), 0);
     // (inner, outer): which shells are inside which
     let mut inside: Vec<(usize, usize)> = Vec::new();
-    for i in watch.indices(n * n) {
-        let (a, b) = (i / n, i % n);
-        if a != b && holds(a, b) && within(verts, tv, &members[a], &members[b], watch) {
-            inside.push((a, b));
+    for (i, &a) in watch.watched(order.iter().enumerate()) {
+        let start = boxes[a].0[axis];
+        while begun < n && boxes[order[begun]].0[axis] <= start && !watch.ticks(1) {
+            active.push(order[begun]);
+            begun += 1;
         }
+        if watch.ticks(active.len()) {
+            break;
+        }
+        active.retain(|&b| boxes[b].1[axis] >= start);
+        for &b in watch.watched(&active) {
+            if a != b && holds(a, b) && within(verts, tv, &members[a], &members[b], tol, watch) {
+                inside.push((a, b));
+            }
+        }
+        held.at(i, || vec_bytes(&members) + size_of_val(part) + vec_bytes(&boxes) + vec_bytes(&order) + vec_bytes(&active) + vec_bytes(&inside));
     }
+    // in the order of (inner, outer), so that of two shells as deep outside one the first is just outside it
+    inside.sort_unstable();
     let mut depth = vec![0usize; n];
     for &(a, _) in watch.watched(&inside) {
         depth[a] += 1;
@@ -1172,41 +1197,72 @@ fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], watch: &Watch) -> Vec<us
     if watch.stopped() { Vec::new() } else { outside }
 }
 
-/// Whether the closed shell of facets `inner` is inside the closed, outward shell `outer`: at each of some points
-/// spread over `inner` (facets' centres), `outer`'s winding number is whole (a point on `outer`, where the shells
-/// touch, winds by a fraction and tells nothing): inside when every whole one is 1, and there is one.
-fn within(verts: &[V3], tv: &[[u32; 3]], inner: &[usize], outer: &[usize], watch: &Watch) -> bool {
+/// Whether the closed shell of facets `inner` is inside the closed, outward shell `outer`. Closed shells that do
+/// not cross lie each wholly on one side of the other but where they touch, so one point of `inner` off `outer`
+/// tells: farther than `tol` from it, `outer`'s winding number there is whole, 1 inside and 0 outside. A point on
+/// `outer` (where the shells touch) winds by any fraction (a half on a face, less or more on an edge or at a
+/// corner) and tells nothing: then the next of some points spread over `inner` (facets' centres) is taken. Not
+/// inside when none tells.
+fn within(verts: &[V3], tv: &[[u32; 3]], inner: &[usize], outer: &[usize], tol: f64, watch: &Watch) -> bool {
     const POINTS: usize = 16;
-    let mut told = false;
     for &t in inner.iter().step_by((inner.len() / POINTS).max(1)).take(POINTS + 1) {
         let [a, b, c] = tv[t].map(|i| verts[i as usize]);
-        let w = winding(verts, tv, outer, scale(add(add(a, b), c), 1.0 / 3.0), watch);
+        let (w, gap) = winding(verts, tv, outer, scale(add(add(a, b), c), 1.0 / 3.0), watch);
         if watch.stopped() {
             return false;
         }
-        if (w - w.round()).abs() <= 0.25 {
-            if (w - 1.0).abs() > 0.25 {
-                return false;
-            }
-            told = true;
+        if gap > tol && (w - w.round()).abs() <= 0.25 {
+            return (w - 1.0).abs() <= 0.25;
         }
     }
-    told
+    false
 }
 
-/// The number of times the closed facets `tris` wind round `p`: their solid angles seen from it over 4 pi (each by
-/// Van Oosterom and Strackee's formula).
-fn winding(verts: &[V3], tv: &[[u32; 3]], tris: &[usize], p: V3, watch: &Watch) -> f64 {
-    let angle: f64 = watch
-        .watched(tris)
-        .map(|&t| {
-            let [a, b, c] = tv[t].map(|i| sub(verts[i as usize], p));
-            let (la, lb, lc) = (norm(a), norm(b), norm(c));
-            let den = la * lb * lc + dot(a, b) * lc + dot(a, c) * lb + dot(b, c) * la;
-            2.0 * dot(a, cross(b, c)).atan2(den)
-        })
-        .sum();
-    angle / (4.0 * std::f64::consts::PI)
+/// The number of times the closed facets `tris` wind round `p` (their solid angles seen from it over 4 pi, each by
+/// Van Oosterom and Strackee's formula), and how near p comes to them.
+fn winding(verts: &[V3], tv: &[[u32; 3]], tris: &[usize], p: V3, watch: &Watch) -> (f64, f64) {
+    let (angle, gap) = watch.watched(tris).fold((0.0, f64::INFINITY), |(angle, gap), &t| {
+        let [a, b, c] = tv[t].map(|i| sub(verts[i as usize], p));
+        let (la, lb, lc) = (norm(a), norm(b), norm(c));
+        let den = la * lb * lc + dot(a, b) * lc + dot(a, c) * lb + dot(b, c) * la;
+        (angle + 2.0 * dot(a, cross(b, c)).atan2(den), gap.min(norm(nearest_on_triangle([a, b, c]))))
+    });
+    (angle / (4.0 * std::f64::consts::PI), gap)
+}
+
+/// The point of the triangle `[a, b, c]` nearest the origin (by the region of the triangle the origin faces: a
+/// corner, an edge or the inside).
+fn nearest_on_triangle([a, b, c]: [V3; 3]) -> V3 {
+    let (ab, ac) = (sub(b, a), sub(c, a));
+    let (d1, d2) = (-dot(ab, a), -dot(ac, a));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let (d3, d4) = (-dot(ab, b), -dot(ac, b));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return add(a, scale(ab, d1 / (d1 - d3)));
+    }
+    let (d5, d6) = (-dot(ab, c), -dot(ac, c));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return add(a, scale(ac, d2 / (d2 - d6)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        return add(b, scale(sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
+    }
+    let den = va + vb + vc;
+    if !(den.abs() > 0.0) {
+        return a;
+    }
+    add(a, add(scale(ab, vb / den), scale(ac, vc / den)))
 }
 
 /// Each facet's connected part over `twin` (NONE: no neighbour there), each turned outward, or inward where every
@@ -2469,5 +2525,61 @@ mod tests {
             assert!(curve.drawn(p[n - 1], w).len() >= n);
         });
         assert!(drawing >= least, "drawing: {drawing} asks");
+    }
+
+    /// An L-shaped prism, outward: the L (0,0) (10,0) (10,5) (5,5) (5,10) (0,10) from z = 0 to 1, its concave edge
+    /// along (5, 5, z). Its corners and facets.
+    fn l_prism() -> (Vec<V3>, Vec<[u32; 3]>) {
+        let l = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [5.0, 5.0], [5.0, 10.0], [0.0, 10.0]];
+        let mut verts: Vec<V3> = l.iter().map(|p| [p[0], p[1], 0.0]).collect();
+        verts.extend(l.iter().map(|p| [p[0], p[1], 1.0]));
+        let mut tv = Vec::new();
+        for k in 1..5u32 {
+            tv.push([0, k + 1, k]);
+            tv.push([6, 6 + k, 6 + k + 1]);
+        }
+        for k in 0..6u32 {
+            let j = (k + 1) % 6;
+            tv.push([k, j, 6 + j]);
+            tv.push([k, 6 + j, 6 + k]);
+        }
+        (verts, tv)
+    }
+
+    /// A point on a concave edge of a closed shell winds by three quarters, near enough a whole one to pass for
+    /// inside: within skips it (it is on the shell) and is told by the next, outside.
+    #[test]
+    fn a_point_on_a_concave_edge_tells_nothing() {
+        let (mut verts, mut tv) = l_prism();
+        let w = Watch::none();
+        let outer: Vec<usize> = (0..tv.len()).collect();
+        let (inside, gap) = winding(&verts, &tv, &outer, [2.0, 2.0, 0.5], &w);
+        assert!((inside - 1.0).abs() < 1e-9 && gap > 0.4, "{inside} {gap}");
+        let (on_edge, gap) = winding(&verts, &tv, &outer, [5.0, 5.0, 0.5], &w);
+        assert!((on_edge - 0.75).abs() < 1e-9 && gap < 1e-12, "{on_edge} {gap}");
+        // two facets of another shell: the first's centre on the concave edge, the second's in the notch
+        let n = verts.len() as u32;
+        verts.extend([[4.5, 5.5, 0.5], [5.5, 4.5, 0.5], [5.0, 5.0, 0.5], [6.0, 7.0, 0.5], [8.0, 7.0, 0.5], [7.0, 7.0, 0.5]]);
+        tv.extend([[n, n + 1, n + 2], [n + 3, n + 4, n + 5]]);
+        let inner = [tv.len() - 2, tv.len() - 1];
+        assert!(!within(&verts, &tv, &inner, &outer, 1e-9, &w));
+    }
+
+    #[test]
+    fn the_nearest_point_of_a_triangle() {
+        let t = |p: V3| [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]].map(|c| sub(c, p));
+        // inside, past each edge, past each corner
+        for (p, want) in [
+            ([0.5, 0.5, 3.0], [0.5, 0.5, 0.0]),
+            ([1.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+            ([-1.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
+            ([2.0, 2.0, 0.0], [1.0, 1.0, 0.0]),
+            ([-1.0, -1.0, 1.0], [0.0, 0.0, 0.0]),
+            ([3.0, -1.0, 0.0], [2.0, 0.0, 0.0]),
+            ([-1.0, 3.0, 0.0], [0.0, 2.0, 0.0]),
+        ] {
+            let q = add(nearest_on_triangle(t(p)), p);
+            assert!(norm(sub(q, want)) < 1e-12, "{p:?}: {q:?}");
+        }
     }
 }

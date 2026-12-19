@@ -1087,6 +1087,83 @@ fn an_island_in_a_cavity_is_a_second_body() {
     assert_ne!(island.body, b.shells[void].body);
 }
 
+/// An L of 10 x 10 x 3 unit cells less the quarter x, y >= 5, with the cavity cell (1, 1, 1) hollowed out of it, and
+/// `per` x `per` x 5 cubes in a grid in the missing quarter, inside the L's box and outside the L.
+fn l_with_cubes(per: i32) -> Soup {
+    let cells: Vec<[i32; 3]> = (0..10)
+        .flat_map(|i| (0..10).flat_map(move |j| (0..3).map(move |k| [i, j, k])))
+        .filter(|c| !(c[0] >= 5 && c[1] >= 5) && *c != [1, 1, 1])
+        .collect();
+    let mut soup = voxels(&cells);
+    let step = 5.0 / f64::from(per);
+    for i in 0..per {
+        for j in 0..per {
+            for k in 0..5 {
+                let o = [5.0 + step * (f64::from(i) + 0.1), 5.0 + step * (f64::from(j) + 0.1), 0.2 + 0.5 * f64::from(k)];
+                soup.extend(&cube_soup(o, 0.4 * step, 0, &[]));
+            }
+        }
+    }
+    soup
+}
+
+/// This thread's CPU time so far, in seconds (Linux: /proc/thread-self/stat's user and system ticks, at 100 a
+/// second); NaN elsewhere.
+fn thread_cpu() -> f64 {
+    let Ok(stat) = std::fs::read_to_string("/proc/thread-self/stat") else { return f64::NAN };
+    let after = stat.rsplit(')').next().unwrap_or_default();
+    let f: Vec<f64> = after.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    // after the name: state, then the numbers from ppid on; utime and stime are fields 14 and 15 of the line
+    f.get(10..12).map_or(f64::NAN, |t| (t[0] + t[1]) / 100.0)
+}
+
+/// The L with 2000 cubes in its box but outside it and one true cavity: check counts 2001 bodies, and the solid
+/// has them, the cavity a void of the L. The watch is asked to the end: stopping it at any of its asks, the last
+/// included, stops the check.
+#[test]
+fn many_shells_in_a_box_but_outside_its_body_are_bodies() {
+    let soup = l_with_cubes(20);
+    let mesh = soup.mesh();
+    let asks = std::sync::atomic::AtomicUsize::new(0);
+    let count = || {
+        asks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        false
+    };
+    let quiet = |_: untessellator::watch::Progress| {};
+    let cpu = thread_cpu();
+    let checked = brep::check_watched(&mesh, &Watch::new(&count, &quiet));
+    println!("brep::check on {} facets: {:.2} s CPU", mesh.count, thread_cpu() - cpu);
+    assert_eq!(checked.map_err(|e| e.to_string()), Ok(brep::Solidity { bodies: 2001 }));
+    let n = asks.load(std::sync::atomic::Ordering::Relaxed);
+    for k in [n / 4, n / 2, 3 * n / 4, n - 1] {
+        let seen = std::sync::atomic::AtomicUsize::new(0);
+        let stop_at_k = || seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= k;
+        let stopped = brep::check_watched(&mesh, &Watch::new(&stop_at_k, &quiet));
+        assert!(matches!(stopped, Err(untessellator::watch::Error::Cancelled)), "stopped at ask {k} of {n}: {:?}", stopped.map(|s| s.bodies));
+    }
+    let (soup, surfaces) = by_planes(soup);
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.bodies, b.shells.len(), voids(&b)), (2001, 2002, vec![6]));
+    let void = (0..b.shells.len()).find(|&s| b.shells[s].void).unwrap();
+    let l = b.faces.iter().find(|f| f.loops.iter().flatten().any(|&(e, _)| b.vertices[b.edges[e].start] == [0.0; 3])).unwrap();
+    assert_eq!(b.shells[void].body, l.body, "the cavity is the L's");
+    valid(&b).unwrap();
+    assert_volume(&b, 75.0 * 3.0 - 1.0 + 2000.0 * 1e-3, 1e-6);
+}
+
+/// The CPU time of brep::check on the L with `per` x `per` x 5 cubes, for each `per` in $CUBES_PER (comma-separated).
+#[test]
+#[ignore = "probe"]
+fn probe_check_cpu_with_many_shells() {
+    let Ok(list) = std::env::var("CUBES_PER") else { return };
+    for per in list.split(',').filter_map(|p| p.parse::<i32>().ok()) {
+        let mesh = l_with_cubes(per).mesh();
+        let cpu = thread_cpu();
+        let checked = brep::check(&mesh).map(|s| s.bodies);
+        println!("{} cubes, {} facets: brep::check {:.2} s CPU, {checked:?}", per * per * 5, mesh.count, thread_cpu() - cpu);
+    }
+}
+
 /// A cube of 3 x 3 x 3 cells, less the notch of cells (2, 2, k) down one edge and the cavity cell (1, 1, 1): the
 /// cavity touches the notch along the edge x = y = 2 from z = 1 to 2, the material pinched there. Its shell faces
 /// into it and joins the outer one through that edge (the facets round it paired across): one body, one shell, valid,
