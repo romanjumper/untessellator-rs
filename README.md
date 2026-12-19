@@ -331,17 +331,16 @@ Then, for each group, every set's parts of that group:
 3. The CLI on the test parts, with what it writes checked.
 4. The extended set, the gallery and the private set, below.
 
-On your own machine every part's painting time is checked too (`tests/common/timing.rs`):
-- The time is CPU time: each part paints on a thread of its own and is charged that thread's CPU clock, so other
-  work on the machine does not count.
-- A part more than twice as slow, or a set more than a quarter slower, fails, and a watchdog stops a part that
-  hangs.
-- The times are each machine's own and not in git. Record them once before testing
-  (`UPDATE_TIMING=1 ci/check.sh --group all`) into `ci/timing.tsv`, `ci/extended-timing.tsv`,
-  `ci/gallery-timing.tsv` and `ci/private-timing.tsv`. With none recorded, none is checked.
+On your own machine every part's work is checked too (`tests/common/work.rs`), never its time:
+- The work is the user-space instructions of the thread a part paints on (a hardware counter on that thread), so
+  other work on the machine, other gates included, does not count.
+- A set more than 1.02 times its reference's total, or a part more than twice its own, fails. The reference is the
+  record of the nearest ancestor commit, cached outside the clone (`~/.cache/untessellator/work`, `ci/work.sh`) and
+  shared by every clone with the same content; a passing run records itself. A watchdog stops a part that hangs, and
+  `ci/guard.sh` a step that does: neither fires from load.
 
-`.github/workflows/ci.yml` runs the same script (the small parts) with timing off (`UNTESSELLATOR_TIMING=off`; any runner with `CI`
-set skips it too), the watchdog only stopping a part that hangs for half an hour.
+`.github/workflows/ci.yml` runs the same script (the small parts) with no work check (`UNTESSELLATOR_WORK=off`; any
+runner with `CI` set skips it too): there the budgets are CPU seconds and the watchdog watches the CPU clock.
 
 Outside the gate:
 - `ci/region-check.sh`: the regions against the gallery's STEP faces.
@@ -350,8 +349,8 @@ Outside the gate:
 - `ci/perf.sh <commit> [<commit>]`: two builds compared by the work they do, since CPU time does not reproduce on a
   shared machine. The same parts, each run once per build under `perf stat` (classic and NG flow); user-space
   instructions are the measure, against a noise floor from the base run twice, cycles and CPU time secondary signals.
-  Runs are kept per binary under `target/perf` (counts only, the newest 8 binaries), so a base measured before is
-  reused. `--record <parts>` gives a per-function split. Instructions are not time, counts compare only on one
+  Runs are kept per binary in the shared cache (`~/.cache/untessellator/perf`: counts only, the newest 8 binaries),
+  so a base measured before is reused, from any clone. On request: the gate checks work by itself. `--record <parts>` gives a per-function split. Instructions are not time, counts compare only on one
   toolchain and CPU, and nothing is split by stage. Needs hardware counters (`perf`); without them it says so and
   exits 0.
 
@@ -404,8 +403,8 @@ from public Onshape documents, each `input.ctm` and `original.step.zst`) where i
   never listed, however coarse its mesh and however near the tolerance its vertices. Parts the user has accepted
   as painted (`ci/reviewed.tsv`) are left off the list, and their baseline rows are still checked.
 - **Order and time**: in each group the extended set runs first, then the gallery, then the private set; parts run
-  shortest first and each part's regressions are printed when it is done. Times are checked against this machine's
-  `ci/extended-timing.tsv`, `ci/gallery-timing.tsv` and `ci/private-timing.tsv` like the test parts'.
+  fewest instructions first and each part's regressions are printed when it is done. Their work is checked like the
+  test parts'.
 - **The extended set** is meshes with no CAD to compare with. The ignored test `extended_against_the_baseline` in
   `tests/regression.rs` measures them like SampleBracket (counts, deviation, area on the surfaces, outline) against
   `ci/extended-baseline.tsv`, with the regression test's rules. Its parts:
@@ -444,27 +443,26 @@ cargo test --release -- --nocapture
   and follows what a counting allocator sees.
 - `tests/truth.rs`: the painting on the labelled meshes in `testdata/` (`*.truth.json` gives every triangle's true face
   and each face's type). Every face must be found whole, with the right type.
-- `tests/regression.rs`: every test part's numbers and painting time against `ci/baseline.tsv` and
-  `ci/timing.tsv`, and the report and GLB well formed (the gate's last group).
+- `tests/regression.rs`: every test part's numbers against `ci/baseline.tsv` and its work against its reference,
+  and the report and GLB well formed (the gate's last group).
 
 In the tables below, deviation is × the diagonal, and *on* is the share of the area whose group is on its surface.
-Seconds are CPU painting times on one machine; yours are in your `ci/timing.tsv`.
 
-| Part | Faces | Groups | Clean | Worst dev. | RMS dev. | On | Seconds |
-|---|---|---|---|---|---|---|---|
-| tangent-fillet | 4 | 4 | 100% | 2.5e-8 | 6.0e-9 | 100% | 0.21 |
-| ball-seat | 3 | 3 | 100% | 2.0e-8 | 7.8e-9 | 100% | 0.19 |
-| cone-sweep | 10 | 10 | 100% | 1.6e-8 | 4.3e-9 | 100% | 0.18 |
-| countersunk-plate | 5 | 5 | 100% | 1.5e-8 | 4.2e-9 | 100% | 0.09 |
-| strip-fillet-A (synthetic) | 3 | 3 | 100% | 1.3e-8 | 3.7e-9 | 100% | 0.05 |
-| strip-fillet-C (synthetic) | 3 | 3 | 100% | 1.2e-8 | 3.1e-9 | 100% | 0.05 |
+| Part | Faces | Groups | Clean | Worst dev. | RMS dev. | On |
+|---|---|---|---|---|---|---|
+| tangent-fillet | 4 | 4 | 100% | 2.5e-8 | 6.0e-9 | 100% |
+| ball-seat | 3 | 3 | 100% | 2.0e-8 | 7.8e-9 | 100% |
+| cone-sweep | 10 | 10 | 100% | 1.6e-8 | 4.3e-9 | 100% |
+| countersunk-plate | 5 | 5 | 100% | 1.5e-8 | 4.2e-9 | 100% |
+| strip-fillet-A (synthetic) | 3 | 3 | 100% | 1.3e-8 | 3.7e-9 | 100% |
+| strip-fillet-C (synthetic) | 3 | 3 | 100% | 1.2e-8 | 3.1e-9 | 100% |
 
 `testdata/` also holds two parts without labels. The Galaxy watch stand, with ruled and other freeform faces that
 are no longer fitted, is skipped (`ci/hints.tsv`). SampleBracket:
 
-| Part | Triangles | Groups | Worst dev. | RMS dev. | On | Doubtful | No surface | Seconds |
-|---|---|---|---|---|---|---|---|---|
-| SampleBracket | 1,500 | 24 | 5.7e-8 | 5.0e-9 | 100% | 0% | 0% | 0.16 |
+| Part | Triangles | Groups | Worst dev. | RMS dev. | On | Doubtful | No surface |
+|---|---|---|---|---|---|---|---|
+| SampleBracket | 1,500 | 24 | 5.7e-8 | 5.0e-9 | 100% | 0% | 0% |
 
 ## Test data and license
 

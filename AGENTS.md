@@ -2,7 +2,7 @@
 
 Rules for coding agents (and people). The details are on demand:
 - **`docs/agents/core.md`**: read before changing `crates/` (what each crate holds, no-panic and watch rules in full, the tolerance).
-- **`docs/agents/testing.md`**: read before running or changing tests, baselines, timings, hints or test data (tiers, what the gate checks, timing, comparing two builds' work with `ci/perf.sh`, the sets, adding parts).
+- **`docs/agents/testing.md`**: read before running or changing tests, baselines, the work checks, hints or test data (tiers, what the gate checks, the work checks and their reference, comparing two builds with `ci/perf.sh`, the sets, adding parts).
 
 ## CI before every commit, push and release
 
@@ -48,7 +48,7 @@ ci/check.sh --group all             # before every push and release; push only i
 Outline (`perimeter`, `turns`) outranks a fraction of a micrometre of deviation. Handle tolerance generically through
 the regions' own tolerances, not `tol=` hints. Core comments explain geometry, never cite parts; no tuning to the set.
 
-## Baselines, timings, hints: what needs approval
+## Baselines, work, hints: what needs approval
 
 - Never edit a baseline (`ci/*baseline.tsv`) by hand; never regenerate one to make a failure go away. Regenerate
   only for an intended improvement (`ci/check.sh --group all --update`), commit it with the change, and say which
@@ -56,10 +56,11 @@ the regions' own tolerances, not `tol=` hints. Core comments explain geometry, n
 - A trade-off (some parts better, some worse) needs the user's approval, except worst/RMS deviation rising by less
   than 0.001 mm absolute. A longer `perimeter` or more `turns` always needs approval.
 - Never loosen tolerances in `tests/regression.rs` or `tests/truth.rs`.
-- Speed is judged by work: `ci/perf.sh <base>` (user-space instructions, both flows). CPU time and cycles do not
-  reproduce on a shared machine and never decide alone. Run it before a commit that touches `crates/` and name any
-  move of a total beyond its floor in the commit message. A total up more than 2% needs the user's approval or another
-  solution, not re-recorded times. Changing a CPU budget needs approval.
+- Speed is judged by work, never time: the gate counts each painting part's user-space instructions and compares
+  them with a reference cached outside the clone (the nearest ancestor's record). A set above 1.02x its reference
+  fails, a part above 2x; a set above 1.02x needs the user's approval or another solution, never a new record to get
+  a slower change through. Changing a work budget (5.8e10 / 1.2e11 / 3.5e11 instructions by group) needs approval.
+  `ci/perf.sh` compares two arbitrary builds, or records functions (`--record`), on request only.
 - Adding, changing or removing a hint in `ci/hints.tsv` needs approval; never one that hides a regression.
 - Add a part to `ci/reviewed.tsv` only when the user says it is reviewed.
 

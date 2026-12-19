@@ -1,6 +1,6 @@
 # Tests, gate, baselines and test sets in detail
 
-Read before running or changing tests, baselines, timings, hints or test data. The rules that always apply are in `AGENTS.md`.
+Read before running or changing tests, baselines, the work checks, hints or test data. The rules that always apply are in `AGENTS.md`.
 
 ## Test tiers: shortest first
 
@@ -16,99 +16,101 @@ When fixing a regression, check the part that regressed first, on its own (`GALL
 for a gallery or private part, or that part alone in a probe for a test part or a gear), then its group
 (`--group <its group>`), and only once it is fixed run everything else.
 
-Within each tier the tests run shortest first and stop at the first failing group, and every part's regressions
-are printed as soon as it is painted, so a problem shows up early: stop a run as soon as one does, and fix it.
+Within each tier the tests run fewest instructions first (by their reference) and stop at the first failing group,
+and every part's regressions are printed as soon as it is painted, so a problem shows up early: stop a run as soon
+as one does, and fix it.
 
-## Processing time is gated
+## Work is gated, not time
 
-Every part's painting time is checked against the time recorded for it on this machine (`ci/timing.tsv`,
-`ci/extended-timing.tsv`, `ci/gallery-timing.tsv`, `ci/private-timing.tsv`; `tests/common/timing.rs`). The time is CPU time: each part paints
-on a thread of its own and is charged that thread's CPU clock, so other work on the machine does not count:
-- a part fails when it takes more than 2x its recorded time + 2 s, and a set when its total takes more than 1.25x
-  its recorded total + 5 s;
-- a watchdog stops the whole run (a `TIMEOUT:` line, exit code 124) when a part runs past 5x its time + 30 s (30
-  minutes with no time), and the CI scripts put a `timeout` on every test step and the CLI step;
-- every part has a fixed CPU budget for its painting, by its group: 10 s small, 20 s medium, 60 s large
-  (`tests/common/timing.rs`, `budget`). Past it the part's watch cancels the painting and that part fails ("over
-  its CPU budget"), the rest of the run going on. It holds on every machine, CI runners included, recorded times
-  or none; `UNTESSELLATOR_CPU_BUDGET=off` lifts it for a run that looks at a slow part on purpose. A part over its
-  budget is a processing problem to solve; changing a budget needs the user's approval, like a hint.
-- a part stopped by a limit (its CPU budget or its memory quota) does not stop an update: its baseline row is
+A part's work is the user-space instructions its painting thread runs, counted in the gate's own runs (no extra
+run of any part): `tests/common/work.rs` opens a hardware counter on each painting thread (`perf_event_open`, the
+calling thread alone, kernel excluded) where the CPU clock was read before. The core paints on the calling thread
+only, so the count is the part's painting, whatever else the machine runs: two gates at once under a full CPU load
+count what one does alone. With the core's maps on a fixed hasher a part's count repeats between the gate's runs to
+1e-4 to 1e-3 typically, up to about 1% on the smallest parts (a few million instructions; the cause, likely the
+other painting threads of the run, is not pinned down), and a set's total to under 1e-3: far within the limits, so
+no slack is added.
+- **The reference** is a record of each part's count, cached outside every clone, never in git:
+  `${UNTESSELLATOR_CACHE:-~/.cache/untessellator}/work/<key>/<set>.tsv` (`testdata`, `extended`, `gallery`,
+  `private`, `regions`). The key (`ci/work.sh`) is the content that decides the work: the files the tests are built
+  from (`Cargo.*`, `src/`, `tests/`, each crate's `Cargo.toml` and `src/`), `ci/hints.tsv`, the baselines (the
+  tolerances they record), the test data's checksums, the submodules' commits, `ci/gallery-extract.sh`; then the
+  toolchain (`rustc -vV`) and the CPU. Clones with the same content share a record; a doc edit keeps it.
+  `ci/check.sh` compares each part with the record of this content if there is one, else of the nearest first-parent
+  ancestor commit that has one (each part from the nearest record that has it). With none at all the run records
+  itself, compares nothing and says so.
+- **The checks**, ratios of counts: a set fails when its total (over the parts both have) is above 1.02 x its
+  reference's; a part fails above 2 x its own and is noted above 1.25 x. The gate prints, per set, the ratio, the
+  commit the reference is from and the parts that moved most. A `GALLERY_ONLY` run checks the parts, not the total.
+- **Recording**: a run of a whole set that fails nothing records its parts under its own key, keeping the parts it did
+  not run (another group's); a run over a limit is recorded only with `--update` (`UPDATE_BASELINE`) or
+  `UPDATE_WORK=1`. Gates recording at once merge under a lock and write whole files, renamed into place.
+- **Budgets**: every part has a fixed work budget, by its group: 5.8e10 instructions small, 1.2e11 medium, 3.5e11
+  large (`tests/common/work.rs`: the old 10, 20 and 60 CPU-seconds at the rate of the machine they were set on, the
+  sets' instructions over their CPU-seconds, rounded up to two significant figures). Past it the part's watch
+  cancels the painting and that part fails ("over its work budget"), the rest of the run going on. Where no counter opens the budgets are 10, 20 and 60 CPU-seconds of the part's thread.
+  `UNTESSELLATOR_CPU_BUDGET=off` lifts them for a run that looks at a slow part on purpose. A part over its budget is
+  a processing problem to solve; changing a budget needs the user's approval, like a hint.
+- A part stopped by a limit (its work budget or its memory quota) does not stop an update: its baseline row is
   written empty (its triangles, every other column 0: 0%, no group). Against an empty row, a part still over its
   limit is a note, not a regression, and one that paints again is a note ("paints now"), not compared: regenerate
   to record it. A part with real numbers that runs into a limit is a regression. Any other error of a part (a
   validator bug, a mesh not of its STEP) still stops an update.
+- **Hangs**, never load: the tests' watchdog stops the run (a `TIMEOUT:` line, exit code 124) when a part's thread
+  has done no work for 120 s of the wall clock (asleep, deadlocked: load slows a thread, never stops it) or has done
+  3 x its budget (a loop that never asks its watch). `ci/guard.sh` wraps every step of the scripts: it stops a step
+  whose processes used no CPU for 5 minutes, or more CPU-seconds than its limit x the cores (what it could use on an
+  idle machine). No step has a time limit.
+- **Without a counter** (a CI runner: `CI` set; another OS; no permission, `perf_event_paranoid` above 2; or
+  `UNTESSELLATOR_WORK=off`) no work is checked or recorded, the run says so, the budgets are CPU seconds and the
+  watchdog watches the thread's CPU clock.
 
-The times are each machine's own, so they are not in git (`.gitignore`). Before testing on a machine, record them
-from the code as committed: `UPDATE_TIMING=1 ci/check.sh --group all` (or a group at a time: a run records its
-parts' times and keeps the others'). With none recorded nothing is failed for time. CI runners check no time
-(`CI` set, or `UNTESSELLATOR_TIMING=off`, as `.github/workflows/ci.yml` sets).
+A set total above 1.02 x its reference needs the user's approval or another solution: never record again to get a
+slower change through. Nothing here is in git: the reports (`ci/coverage/`, `ci/planes/`) keep no time and no count,
+so a run that changes no result leaves the tree clean; the times are printed only.
 
-A change that makes processing significantly slower needs another solution, not new times: don't record the times
-again to get a slower change through. They are rewritten with the baselines (`UPDATE_BASELINE=1`,
-`ci/check.sh --group all --update`) when a change is accepted.
+### Comparing two builds' work: `ci/perf.sh` (on request)
 
-### Comparing two builds' work: `ci/perf.sh`
-
-CPU time does not reproduce on a shared machine (one binary's equivalence runs took 435 s and 481 s), so a few
-percent slower cannot be told from noise by time. `ci/perf.sh <base> [<work>]` (outside the gate) measures the work
-instead: it builds both alike (only the files the build reads, `Cargo.toml`, `Cargo.lock`, `src/` and each crate's
-`Cargo.toml` and `src/`, copied to `target/perf/src` and built into `target/perf/build`, so no path moves the layout
-and a doc edit or a stray file neither rebuilds nor enters `.git`), runs the CLI once per part under `perf stat`
+The gate compares a change with its reference by itself. `ci/perf.sh <base> [<work>]` is for comparing two arbitrary
+builds, and for `--record`, when asked: it builds both alike (only the files the build reads, `Cargo.toml`,
+`Cargo.lock`, `src/` and each crate's `Cargo.toml` and `src/`, copied and built in the shared cache,
+`${UNTESSELLATOR_CACHE:-~/.cache/untessellator}/perf`, so no path moves the layout, a doc edit or a stray file
+neither rebuilds nor enters `.git`, and clones share builds and runs), runs the CLI once per part under `perf stat`
 (`ci/equivalence.sh`'s parts and hints, the classic and the NG flow, `PERF_ONLY` to filter; with `--solid` in
 `PERF_FLAGS` SolidCraft is never started) and compares user-space instructions, branches and cycles, part by part
-and in total.
+and in total. Its reports go to `target/perf`.
 - **Noise floor**: the base runs twice, the work once. A part changed only beyond 3x the larger of its own two base
   runs' difference and the set's root mean square of them; the total by the same rule. Some parts' counts switch
-  between paths from run to run (up to 0.03% on one binary), so two base runs that agree prove little: a part beyond
-  its floor but within 3x the largest base difference in the set is run twice more on each build (`PERF_CONFIRM`)
-  and changed only when every work run lies beyond every base run. Only parts fully on their surfaces in the base's
-  own report for that flow count (`deviation.on` shown as 100.0%); the others are named. Measured here twice (same
-  binary on both sides, the usual load), classic and NG: per part median 0.0001% and under 0.00005%, the set's rms
-  0.0030-0.0033% and 0.0006% (so a part changes beyond at least 0.009-0.010% and 0.0018-0.0019%), the largest base
-  difference 0.027% and 0.006-0.007%; the total's floor 0.0011-0.0018% and 0.0002-0.0003%. One part in 310 agreed
-  exactly once; 2-6 parts a flow were confirmed, all as noise.
+  between paths from run to run, so two base runs that agree prove little: a part beyond its floor but within 3x the
+  largest base difference in the set is run twice more on each build (`PERF_CONFIRM`) and changed only when every
+  work run lies beyond every base run. Only parts fully on their surfaces in the base's own report for that flow
+  count (`deviation.on` shown as 100.0%); the others are named. The floors are of the order of 1e-6 per part and
+  1e-5 for a total; the report prints its own.
 - **Cycles** (in the same group when the machine counts them correctly beside instructions): the total against the
   base's own floor, time-like and secondary; `CYCLES` flags instructions within their floor with cycles beyond
-  theirs. With the parts run side by side its floor moves with the machine's load: 0.3-1.7% (classic) and
-  0.3-6.8% (NG) here, per part a median 0.9-2.3%; the report calls it informational when its floor is above 2%.
-  The signed median of the parts' differences is no tighter: base against base -0.13% classic and +0.01% NG, beside
-  floors of 0.34% and 0.33% (its own standard error 0.24% and 0.12%).
+  theirs. Its floor moves with the machine's load (percents, where instructions' is thousandths of one); the report
+  calls it informational when its floor is above 2%.
 - **Also reported**: user CPU time (secondary), the CLI's own peak resident memory (`/usr/bin/time` inside
   `perf stat`), page faults, context switches, migrations, and the context (commits, binary hashes, rustc, the release
   profile, CPU, kernel, perf, the load at start and end).
-- **Runs belong to a binary**: `target/perf/runs/<binary hash>/<machine>/<flow>/run1`, `run2`, ... The base takes
+- **Runs belong to a binary**: `<cache>/perf/runs/<binary hash>/<machine>/<flow>/run1`, `run2`, ... The base takes
   runs 1 and 2, the work run 1, each reused when it exists with every counter counted now (`PERF_FRESH=1` measures
   both again); when both sides are the same binary the work takes a run the base does not use. Of each part only its
-  counts and `deviation.on` are kept, not the painted output (1.3-1.5 MB a run of the set); the newest 8 binaries'
-  builds and runs are kept, older ones removed (`PERF_KEEP`). One invocation at a time: a second waits for the first
-  (a lock in `target/perf`).
-- **Cost** (CPU time of the whole script, the builds already made): a first comparison, three runs of the set and
-  its confirmations, 18-20 CPU-minutes classic and 26-29 NG; against a base measured before, one run of the set plus
-  the confirmations, 8 and 10 (a change of 0.4-0.7% on 224 and 231 parts, 2 and 4 parts confirmed). Nothing new to
-  measure (the same command again): only the probe and the report, under a minute.
+  counts and `deviation.on` are kept, not the painted output; the newest 8 binaries' builds and runs are kept, older
+  ones removed (`PERF_KEEP`). One invocation at a time on the machine: a second waits for the first (a lock in the
+  cache).
+- **Cost**: three runs of the set and their confirmations, tens of CPU-minutes a flow; against a base measured
+  before, one run of the set; nothing new to measure, only the probe and the report.
 - **`--record <names>`**: instructions and cycles per function (`perf record`). The period follows the kernel's
-  sample-rate limit (2000 a second in this VM, so a part painted in a second gets about a thousand samples), so each
-  build is recorded `PERF_RECORD_RUNS` times (default 20) and the samples summed; functions are ordered by how far
-  their move lies beyond its sampling error (the square root of their samples), and marked beyond 5 of it.
-  Checked on a part painted in about a second (00000022_002) with a loop added that costs it 1.3%: the loop is the
-  first line, at 13 sigma; the same binary against itself marks nothing (the largest move 4.1 sigma). About 30
-  CPU-seconds per part and build. Exact counts per function, with no sampling error, would take valgrind's
-  callgrind (not installed): instructions per function and per source line, deterministic, at
-  some 50 times the run time; its cache simulation (cachegrind) models a cache rather than measuring this CPU's.
+  sample-rate limit, so each build is recorded `PERF_RECORD_RUNS` times (default 20) and the samples summed;
+  functions are ordered by how far their move lies beyond its sampling error (the square root of their samples), and
+  marked beyond 5 of it. Exact counts per function, with no sampling error, would take valgrind's callgrind.
 - Each counter is probed alone at the start, then in the groups it will run in: one that is not supported, reads 0,
-  or reads otherwise in company is left out and named, never shown as 0. (In this VM six hardware events at once read
-  wrong, instructions 4% low, while perf says they ran 100% of the time.) With no counters at all (a hosted runner)
-  it says so and exits 0.
+  or reads otherwise in company is left out and named, never shown as 0 (some VMs read several hardware events at
+  once wrong while saying they ran all the time). With no counters at all (a hosted runner) it says so and exits 0.
 - **Limits**: instructions are not time (a layout or cache effect changes time at equal instructions); counts compare
-  only within one toolchain and one CPU; only CLI runs are measured, not the regression tests' in-process painting;
-  no split by stage (`--record` gives functions). A part's count varies from run to run, 1e-6 typically, up to 0.03%
-  on a few parts. While the core's maps hashed with std's random keys it was 0.005% typically and up to 0.4%: with
-  `getrandom` fixed (a preloaded shim, seen called) five runs of four of the most variable parts agreed to within
-  0.7-7.6 thousand instructions, from 140 thousand to 2.1 million, and to within 100-600 with address randomization
-  off as well. A fixed loop of 1.6e9 instructions varies by 26-69 on its own, so what remains is the counter and the
-  memory layout (which changes the count, never the output). The clock the CLI gives the watch only times steps:
-  faking it changed nothing.
+  only within one toolchain and one CPU; only CLI runs are measured; no split by stage (`--record` gives functions).
+  What varies from run to run is the counter and the memory layout (which changes the count, never the output).
 
 ## What the gate checks
 
@@ -130,8 +132,8 @@ and in total.
    original STEP read, the reader of compressed STEP files, and damaged solids failing the comparison.
 6. Then, for each group run (small, medium, large, in that order), every set's parts of that group:
    - `tests/truth.rs`: every labelled face is found whole with the right type.
-   - `tests/regression.rs`: every test part's numbers against `ci/baseline.tsv` and its time against
-     `ci/timing.tsv`, and the report and GLB well formed, and no validator bug on any part.
+   - `tests/regression.rs`: every test part's numbers against `ci/baseline.tsv` and its work against its reference,
+     and the report and GLB well formed, and no validator bug on any part.
    - The CLI on the test parts (`testdata/*.stl`), with its JSON, GLB and HTML checked.
    - The extended set, the gallery and the private set (see "The sets" below).
 
