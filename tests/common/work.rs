@@ -521,6 +521,12 @@ pub fn accepting() -> bool {
     std::env::var_os("UPDATE_WORK").is_some()
 }
 
+/// What an update of the test parts or the extended set says of its work: it paints without the recorded tolerances
+/// (hints::paint plays the tolerance game), so its work is not a run's; it is neither compared nor recorded, and the
+/// run after the update checks it.
+pub const NOT_IN_AN_UPDATE: &str = "not checked nor recorded: an update paints without the recorded tolerances (the \
+     tolerance game, hints::paint), so its work is not a run's; the next run checks it";
+
 /// The message of an update refused for its work (`slow`: compare's failures).
 pub fn refused(slow: &[String]) -> String {
     format!(

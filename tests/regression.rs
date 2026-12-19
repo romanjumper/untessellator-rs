@@ -317,17 +317,16 @@ fn no_regression_against_the_baseline() {
     let exists = |n: &str| PARTS.contains(&n) && !hints::skipped(&hints, n);
     rows.extend(groups::kept(&old, ran, exists));
     rows.sort_by_key(|r| PARTS.iter().position(|p| *p == r.0));
+    if updating {
+        assert!(problems.is_empty(), "outputs are malformed, not writing a baseline:\n{}", problems.join("\n"));
+        write_baseline(&baseline_path(), BASELINE_HEADER, &rows);
+        println!("wrote {}", baseline_path().display());
+        println!("  work: {}", work::NOT_IN_AN_UPDATE);
+        return;
+    }
     let (slow, notes) = work::compare("testdata", &reference, &times, true);
     for n in notes {
         println!("  work: {n}");
-    }
-    if updating {
-        assert!(problems.is_empty(), "outputs are malformed, not writing a baseline:\n{}", problems.join("\n"));
-        assert!(slow.is_empty() || work::accepting(), "{}", work::refused(&slow));
-        write_baseline(&baseline_path(), BASELINE_HEADER, &rows);
-        println!("wrote {}", baseline_path().display());
-        work::record("testdata", &times, exists, work::accepting());
-        return;
     }
     if !work::accepting() {
         problems.extend(slow);
@@ -476,13 +475,8 @@ fn extended_against_the_baseline() {
     // a part not painted this run whose file is still there (or, without the private set, a private part)
     let ran = |n: &str| times.contains_key(n);
     let exists = |n: &str| (files_of.contains_key(n) && !hints::skipped(&hints, n)) || (!private && n.starts_with("private/"));
-    let (slow, notes) = work::compare("extended", &reference, &times, true);
-    for n in notes {
-        println!("  work: {n}");
-    }
     if updating {
         assert!(problems.is_empty(), "outputs are malformed, not writing a baseline:\n{}", problems.join("\n"));
-        assert!(slow.is_empty() || work::accepting(), "{}", work::refused(&slow));
         rows.extend(groups::kept(&old, ran, exists));
         rows.sort_by(|a, b| a.0.cmp(&b.0));
         write_baseline(
@@ -493,8 +487,12 @@ fn extended_against_the_baseline() {
             &rows,
         );
         println!("wrote {}", path.display());
-        work::record("extended", &times, exists, work::accepting());
+        println!("  work: {}", work::NOT_IN_AN_UPDATE);
         return;
+    }
+    let (slow, notes) = work::compare("extended", &reference, &times, true);
+    for n in notes {
+        println!("  work: {n}");
     }
     if !work::accepting() {
         problems.extend(slow);
