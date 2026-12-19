@@ -14,9 +14,8 @@ A Cargo workspace of four crates:
 | Crate | What it holds |
 |---|---|
 | `untessellator-core` (`crates/untessellator-core`) | The math only, no files, processes, clocks or environment: the regions, fitting, deviation, the validator, and the solid as a B-rep model (`brep::Brep`: vertices, edges on lines, circles and B-splines, faces on placed surfaces). It never panics on purpose: every failure is an error returned to the caller. Every loop can be stopped, and its memory is counted (`watch.rs`). Its feature: `steps` (the painting's decisions recorded for the web page's debugger). Builds for WebAssembly. It is mirrored as a module of another crate, so its modules reach each other with `super::`, never `crate::`. |
-| `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report and GLB (`report`) and the solid as STEP AP214 (`step`). Builds for WebAssembly. |
-| `untessellator-solidcraft` (`crates/untessellator-solidcraft`) | `solidcraft-cli`: builds a STEP solid in SolidCraft and reads back its measure. |
-| `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate`, and a library re-exporting the other three (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
+| `untessellator-export` (`crates/untessellator-export`) | The file formats: STL and OpenCTM in (`stl`, `ctm`: MG1, the lossless method, through the `openctm` crate); out the JSON report and GLB (`report`) and the solid as STEP AP214 (`step`); a STEP read back and measured (`step::read`, `step::measure`). Builds for WebAssembly. |
+| `untessellator` (the root) | The command-line tools `untessellator` and `untessellator-validate`, and a library re-exporting the other two (`untessellator::paint`, `untessellator::step`, ...; `untessellator::export` is `untessellator_export::report`). |
 
 A program that only paints and fits depends on `untessellator-core` alone:
 
@@ -255,7 +254,7 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `validate.rs`: bugs and warnings besides deviation (`untessellator-validate`) | (not in the studio) |
 | `brep.rs`: the painted part as a B-rep solid (`--solid`) | (not in the studio) |
 | `step.rs` (untessellator-export): the solid as STEP AP214 | (not in the studio) |
-| `lib.rs` (untessellator-solidcraft): `solidcraft-cli` run and read | (not in the studio) |
+| `step/read.rs`, `step/measure.rs` (untessellator-export): a STEP read, and measured from its faces | (not in the studio) |
 | `src/main.rs`, `src/bin/validate.rs` (untessellator, the root): the two command-line tools | |
 
 ## Differences from the studio

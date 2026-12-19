@@ -22,7 +22,6 @@ path = "src/bin/validate.rs"
 [dependencies]
 untessellator-core = { path = "crates/untessellator-core", version = "0.5.0" }
 untessellator-export = { path = "crates/untessellator-export", version = "0.5.0" }
-untessellator-solidcraft = { path = "crates/untessellator-solidcraft", version = "0.5.0" }
 
 [features]
 # the painting's decisions recorded step by step (untessellator-core's `steps`): for its test (tests/steps.rs) and
@@ -43,7 +42,7 @@ workspace = true
 
 [workspace]
 members = ["crates/*"]
-exclude = ["crates/untessellator-play"]
+exclude = ["crates/untessellator-play", "crates/untessellator-solidcraft"]
 
 # SolidCraft's clippy settings, so the code passes both (ci/check.sh denies every warning)
 [workspace.lints.clippy]

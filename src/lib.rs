@@ -2,12 +2,10 @@
 //! the other crates':
 //! - untessellator-core, math only: [`mesh`], [`painting`], [`fit`], [`surface`], [`brep`], ...
 //! - untessellator-export, the file formats: [`stl`] and [`ctm`] in; out [`export`] (report JSON, GLB) and [`step`]
-//!   (the solid as STEP)
-//! - untessellator-solidcraft: [`solidcraft`], building a STEP solid in SolidCraft
+//!   (the solid as STEP, written and read back)
 
 pub use untessellator_core::*;
 pub use untessellator_export::ctm;
 pub use untessellator_export::report as export;
 pub use untessellator_export::step;
 pub use untessellator_export::stl;
-pub use untessellator_solidcraft as solidcraft;

@@ -189,7 +189,6 @@ dependencies = [
  "ctrlc",
  "untessellator-core",
  "untessellator-export",
- "untessellator-solidcraft",
  "zstd",
 ]
 
@@ -204,10 +203,6 @@ dependencies = [
  "openctm",
  "untessellator-core",
 ]
-
-[[package]]
-name = "untessellator-solidcraft"
-version = "0.5.0"
 
 [[package]]
 name = "windows-link"
