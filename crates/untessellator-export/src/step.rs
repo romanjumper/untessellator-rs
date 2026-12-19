@@ -1,5 +1,6 @@
-//! The solid (untessellator-core's `brep::Brep`) as STEP AP214: one MANIFOLD_SOLID_BREP per body, every face an
-//! ADVANCED_FACE on its surface, every edge an EDGE_CURVE on its line, circle or B-spline.
+//! The solid (untessellator-core's `brep::Brep`) as STEP AP214: one MANIFOLD_SOLID_BREP per body (a BREP_WITH_VOIDS
+//! for one with cavities), every face an ADVANCED_FACE on its surface, every edge an EDGE_CURVE on its line, circle
+//! or B-spline.
 
 use super::report::joined;
 use std::fmt::{self, Display, Write};
@@ -24,25 +25,42 @@ pub fn write(brep: &Brep, name: &str) -> String {
         let curve = w.curve(&e.curve);
         edge_ent.push(w.add(format_args!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)")));
     }
-    let mut shells: Vec<Vec<usize>> = vec![Vec::new(); brep.bodies];
+    let mut shells: Vec<Vec<usize>> = vec![Vec::new(); brep.shells.len()];
     for f in &brep.faces {
+        // a void's closed shell is written facing out of its cavity, as STEP's closed shells face, and turned round
+        // by the ORIENTED_CLOSED_SHELL that makes it a void: each face's sense and loops reversed
+        let void = brep.shells.get(f.shell).is_some_and(|sh| sh.void);
         let surf = w.surface(&f.surface);
         let mut bounds = Vec::with_capacity(f.loops.len());
         for lp in &f.loops {
             let oes = joined(lp.iter().map(|&(e, fw)| Ref(w.add(format_args!("ORIENTED_EDGE('',*,*,#{},{})", edge_ent[e], b(fw))))), ",");
             let lp = w.add(format_args!("EDGE_LOOP('',({oes}))"));
-            bounds.push(Ref(w.add(format_args!("FACE_BOUND('',#{lp},.T.)"))));
+            bounds.push(Ref(w.add(format_args!("FACE_BOUND('',#{lp},{})", b(!void)))));
         }
-        let af = w.add(format_args!("ADVANCED_FACE('',({}),#{surf},{})", joined(&bounds, ","), b(f.same_sense)));
-        shells[f.body].push(af);
+        let af = w.add(format_args!("ADVANCED_FACE('',({}),#{surf},{})", joined(&bounds, ","), b(f.same_sense != void)));
+        if let Some(sh) = shells.get_mut(f.shell) {
+            sh.push(af);
+        }
     }
-    let solids: Vec<Ref> = shells
-        .iter()
-        .map(|s| {
-            let sh = w.add(format_args!("CLOSED_SHELL('',({}))", joined(s.iter().map(|&f| Ref(f)), ",")));
-            Ref(w.add(format_args!("MANIFOLD_SOLID_BREP('',#{sh})")))
-        })
-        .collect();
+    // each body: its outer shell, its voids, and the solid
+    let mut solids = Vec::with_capacity(brep.bodies);
+    for body in 0..brep.bodies {
+        let of = |void: bool| (0..brep.shells.len()).filter(move |&s| brep.shells[s].body == body && brep.shells[s].void == void);
+        let Some(outer) = of(false).next() else { continue };
+        let closed = |w: &mut Step, s: usize| w.add(format_args!("CLOSED_SHELL('',({}))", joined(shells[s].iter().map(|&f| Ref(f)), ",")));
+        let outer = closed(&mut w, outer);
+        let voids: Vec<Ref> = of(true)
+            .map(|s| {
+                let c = closed(&mut w, s);
+                Ref(w.add(format_args!("ORIENTED_CLOSED_SHELL('',*,#{c},.F.)")))
+            })
+            .collect();
+        solids.push(Ref(if voids.is_empty() {
+            w.add(format_args!("MANIFOLD_SOLID_BREP('',#{outer})"))
+        } else {
+            w.add(format_args!("BREP_WITH_VOIDS('',#{outer},({}))", joined(&voids, ",")))
+        }));
+    }
     w.footer(ctx, &solids);
     w.text
 }

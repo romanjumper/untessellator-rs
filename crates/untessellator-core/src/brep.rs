@@ -19,6 +19,8 @@ pub struct Brep {
     /// The distance within which its vertices, edges and faces meet.
     pub tolerance: f64,
     pub bodies: usize,
+    /// The closed shells the faces make: each body's outer one, and its voids.
+    pub shells: Vec<Shell>,
     pub vertices: Vec<V3>,
     pub edges: Vec<Edge>,
     pub faces: Vec<Face>,
@@ -43,15 +45,24 @@ pub enum EdgeCurve {
     BSpline { degree: usize, control: Vec<V3>, knots: Vec<f64> },
 }
 
-/// A face: its surface, whether its normal points out of the body (`same_sense`) or in, its boundary loops of
-/// (edge, run forward), and its body.
+/// A face: its surface, whether its normal points out of the body's material (`same_sense`) or in, its boundary
+/// loops of (edge, run forward), its body and its shell.
 pub struct Face {
     pub surface: FaceSurface,
     pub same_sense: bool,
     pub loops: Vec<Vec<(usize, bool)>>,
     pub body: usize,
+    pub shell: usize,
     /// The fitted surface it lies on; None: a planar facet of the mesh.
     pub fit: Option<Surface>,
+}
+
+/// A closed shell of faces: of which body, and whether it is a void (it bounds a cavity in the body, its faces
+/// facing into it) or the body's outer shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shell {
+    pub body: usize,
+    pub void: bool,
 }
 
 /// A face's surface placed by its frame (axis: a plane's normal, a cylinder's, cone's or torus's axis).
@@ -170,7 +181,7 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         Ok(())
     };
     // the welded facets (held by `_facets` while the solid is built), each in its body, outward
-    let Topology { verts, tv, src, body, twin, bodies, tol, held: _facets } = topology(mesh, watch, &step)?;
+    let Topology { verts, tv, src, body, twin, bodies, shell, shells, tol, held: _facets } = topology(mesh, watch, &step)?;
     // each mesh facet's facets here (a facet a sliver was split into is two)
     let mut at: Vec<Vec<usize>> = vec![Vec::new(); mesh.count];
     for (t, &m) in watch.watched(src.iter().enumerate()) {
@@ -193,13 +204,13 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         }
         for part in watch.watched(mesh.parts(&g.tris, watch)) {
             let tris: Vec<usize> = watch.watched(part.iter()).flat_map(|&t| at[t].iter().copied()).collect();
-            // a face is one body's: bodies touching face to face (a ring on a rod) have their faces on one surface,
-            // painted as one group
-            let mut by_body: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+            // a face is one shell's, so one body's: bodies touching face to face (a ring on a rod) have their faces
+            // on one surface, painted as one group
+            let mut by_shell: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
             for &t in watch.watched(&tris) {
-                by_body.entry(body.get(t).copied().unwrap_or(NONE)).or_default().push(t);
+                by_shell.entry(shell.get(t).copied().unwrap_or(NONE)).or_default().push(t);
             }
-            for tris in watch.watched(by_body.into_values()) {
+            for tris in watch.watched(by_shell.into_values()) {
                 cands.push(Candidate { surface, doubtful: verdict == Verdict::Maybe, tris });
             }
         }
@@ -241,7 +252,7 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
     };
     step(3)?;
     let demoted = watch.watched(&keep).filter(|k| !**k).count();
-    let brep = assemble(tol, &tv, &body, bodies, layout, demoted, watch);
+    let brep = assemble(tol, &tv, (&body, &shell), (bodies, shells), layout, demoted, watch);
     step(4)?;
     brep.ok_or(Error::Cancelled)
 }
@@ -518,7 +529,15 @@ fn lay_out(
 /// The solid from its layout: each edge's curve and each face's surface placed, the vertices numbered as the edges
 /// first reach them. None when `watch` stopped it.
 #[allow(clippy::too_many_arguments)] // the layout, what it was laid out from and the watch
-fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, mut l: Layout, demoted: usize, watch: &Watch) -> Option<Brep> {
+fn assemble(
+    tol: f64,
+    tv: &[[u32; 3]],
+    (body, shell): (&[usize], &[usize]),
+    (bodies, shells): (usize, Vec<Shell>),
+    mut l: Layout,
+    demoted: usize,
+    watch: &Watch,
+) -> Option<Brep> {
     let mut vertex_of = HashMap::new();
     let mut vertices = Vec::new();
     let mut edges = Vec::with_capacity(l.edges.len());
@@ -568,9 +587,10 @@ fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, mut l: Lay
                 (FaceSurface::Plane { frame }, true)
             }
         };
-        faces.push(Face { surface, same_sense, loops: std::mem::take(&mut l.loops[f]), body: body[tris_of[f][0]], fit: l.surfaces[f] });
+        let t = tris_of[f][0];
+        faces.push(Face { surface, same_sense, loops: std::mem::take(&mut l.loops[f]), body: body[t], shell: shell[t], fit: l.surfaces[f] });
     }
-    (!watch.stopped()).then_some(Brep { tolerance: tol, bodies, vertices, edges, faces, demoted })
+    (!watch.stopped()).then_some(Brep { tolerance: tol, bodies, shells, vertices, edges, faces, demoted })
 }
 
 /// The mesh as a solid's facets: welded, every edge paired, each facet in its body and every body turned outward.
@@ -584,6 +604,9 @@ struct Topology<'w, 'a> {
     /// Each half-edge's twin.
     twin: Vec<usize>,
     bodies: usize,
+    /// Each facet's shell.
+    shell: Vec<usize>,
+    shells: Vec<Shell>,
     /// The distance within which facets lie on each other.
     tol: f64,
     /// The arrays above, in the ledger while they live.
@@ -593,7 +616,8 @@ struct Topology<'w, 'a> {
 /// What [`check`] found: the mesh is closed and manifold, each body enclosing a volume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Solidity {
-    /// Its separate bodies (bodies touching along an edge or face to face count apart).
+    /// Its separate bodies (bodies touching along an edge or face to face count apart; a hollow body, its cavities'
+    /// shells inside it, is one).
     pub bodies: usize,
 }
 
@@ -636,14 +660,15 @@ fn topology<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>, step: &dyn Fn(usize) -> R
     // stopped, orient may fail for want of what it did not reach: the watch says why first
     let oriented = orient(&verts, &mut tv, tol, watch);
     step(2)?;
-    let (body, twin) = oriented.map_err(&refused)?;
-    held.set(vec_bytes(&verts) + 2 * vec_bytes(&tv) + vec_bytes(&src) + vec_bytes(&body) + vec_bytes(&twin));
-    let bodies = watch.watched(&body).max().map_or(0, |b| b + 1);
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); bodies];
-    for (t, &b) in watch.watched(body.iter().enumerate()) {
-        members[b].push(t);
+    let Oriented { body, twin, bodies, shell, shells } = oriented.map_err(&refused)?;
+    let arrays = vec_bytes(&body) + vec_bytes(&twin) + vec_bytes(&shell) + vec_bytes(&shells);
+    held.set(vec_bytes(&verts) + 2 * vec_bytes(&tv) + vec_bytes(&src) + arrays);
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); shells.len()];
+    for (t, &s) in watch.watched(shell.iter().enumerate()) {
+        members[s].push(t);
     }
-    for m in watch.watched(&members) {
+    // each shell encloses a volume: a body's outer one outward, a void inward
+    for (m, sh) in watch.watched(members.iter().zip(&shells)) {
         let area: f64 = watch
             .watched(m)
             .map(|&t| {
@@ -651,14 +676,15 @@ fn topology<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>, step: &dyn Fn(usize) -> R
                 0.5 * norm(cross(sub(b, a), sub(c, a)))
             })
             .sum();
-        if !(volume(&verts, &tv, m, watch) / 6.0 > 1e-9 * area.powf(1.5)) && !watch.stopped() {
+        let enclosed = volume(&verts, &tv, m, watch) / 6.0 * if sh.void { -1.0 } else { 1.0 };
+        if !(enclosed > 1e-9 * area.powf(1.5)) && !watch.stopped() {
             return Err(refused(String::from("a body encloses no volume (its facets lie flat on each other)")));
         }
     }
     watch.check()?;
     drop(given);
-    held.set(vec_bytes(&verts) + vec_bytes(&tv) + vec_bytes(&src) + vec_bytes(&body) + vec_bytes(&twin));
-    Ok(Topology { verts, tv, src, body, twin, bodies, tol, held })
+    held.set(vec_bytes(&verts) + vec_bytes(&tv) + vec_bytes(&src) + arrays);
+    Ok(Topology { verts, tv, src, body, twin, bodies, shell, shells, tol, held })
 }
 
 /// What keeps a mesh from being a solid, counted over its welded facets as given (before any is turned):
@@ -999,11 +1025,24 @@ fn square_to(d: V3) -> (V3, V3) {
     (x, cross(d, x))
 }
 
-/// Each facet's body and each half-edge's twin, every body turned outward (positive volume). Pairing facets round
-/// an edge that bodies share needs the bodies outward first, so they are first found and turned by the edges with
-/// two facets alone, then paired and turned again until none turns.
+/// The mesh's shells and bodies, as [`orient`] finds them.
+struct Oriented {
+    /// Each facet's body.
+    body: Vec<usize>,
+    /// Each half-edge's twin.
+    twin: Vec<usize>,
+    bodies: usize,
+    /// Each facet's shell, and each shell's body and whether it is a void.
+    shell: Vec<usize>,
+    shells: Vec<Shell>,
+}
+
+/// Each facet's shell and body and each half-edge's twin, every body's outer shell turned outward (positive volume)
+/// and every void inward. Pairing facets round an edge that shells share needs them turned first, so they are first
+/// found and turned outward by the edges with two facets alone; those inside an odd number of others are turned
+/// to face into their cavities ([`voids`]); then they are paired and turned again until none turns.
 /// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
-fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<(Vec<usize>, Vec<usize>), String> {
+fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<Oriented, String> {
     let mut held = watch.charge("the solid's edges");
     let by_edge = edge_map(tv, &mut held, watch);
     let mut plain = vec![NONE; tv.len() * 3];
@@ -1013,22 +1052,163 @@ fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<
             plain[g] = h;
         }
     }
-    turn_outward(verts, tv, &plain, watch);
+    drop(by_edge);
+    held.set(vec_bytes(&plain));
+    let (parts, _) = turn_outward(verts, tv, &plain, &[], watch);
+    // each void's facets: a facet of the shell just outside it (NONE: no void); empty when there is none
+    let outside = voids(verts, tv, &parts, watch);
+    drop(parts);
+    if watch.stopped() {
+        return Err(String::from("stopped"));
+    }
+    let void: Vec<bool> = watch.watched(&outside).map(|&o| o != NONE).collect();
+    for (t, _) in watch.watched(void.iter().enumerate()).filter(|(_, v)| **v) {
+        tv[t].swap(1, 2);
+    }
     for _ in 0..4 {
         let twin = twins(verts, tv, tol, watch)?;
-        let (body, turned) = turn_outward(verts, tv, &twin, watch);
+        let (shell, turned) = turn_outward(verts, tv, &twin, &void, watch);
         if watch.stopped() {
             return Err(String::from("stopped"));
         }
         if !turned {
-            return Ok((body, twin));
+            return Ok(bodies_of(shell, twin, &outside, watch));
         }
     }
     Err("the mesh's bodies cannot be turned outward (facets touching along an edge overlap)".into())
 }
 
-/// Each facet's connected part over `twin` (NONE: no neighbour there), each turned outward; whether any turned.
-fn turn_outward(verts: &[V3], tv: &mut [[u32; 3]], twin: &[usize], watch: &Watch) -> (Vec<usize>, bool) {
+/// The shells' bodies: a body for each shell with a facet that is no void's, in order; a void shell is of the body
+/// of the shell just outside it (`outside`: for a void's facets, a facet of that shell; empty when there is none).
+fn bodies_of(shell: Vec<usize>, twin: Vec<usize>, outside: &[usize], watch: &Watch) -> Oriented {
+    let n = watch.watched(&shell).max().map_or(0, |s| s + 1);
+    let mut shells = vec![Shell { body: NONE, void: true }; n];
+    for (t, &s) in watch.watched(shell.iter().enumerate()) {
+        if outside.get(t).is_none_or(|&o| o == NONE) {
+            shells[s].void = false;
+        }
+    }
+    let mut bodies = 0;
+    for sh in watch.watched(shells.iter_mut()).filter(|sh| !sh.void) {
+        sh.body = bodies;
+        bodies += 1;
+    }
+    for (t, &o) in watch.watched(outside.iter().enumerate()).filter(|(_, o)| **o != NONE) {
+        let s = shell[t];
+        if shells[s].body == NONE {
+            shells[s].body = shells[shell[o]].body;
+        }
+    }
+    // a void with no body outside it (the shell outside it a void too: containment that does not nest) is a body
+    for sh in watch.watched(shells.iter_mut()).filter(|sh| sh.body == NONE) {
+        sh.body = bodies;
+        bodies += 1;
+    }
+    let body = watch.watched(&shell).map(|&s| shells[s].body).collect();
+    Oriented { body, twin, bodies, shell, shells }
+}
+
+/// For each facet of a void, a facet of the shell just outside it, NONE for the others: empty when no shell is a
+/// void. `part`: each facet's shell, every shell closed and turned outward. A shell inside an odd number of others
+/// bounds a cavity (one inside an even number is an island in a cavity, a body); the one just outside it is the
+/// deepest of those it is inside. One shell is inside another when its box is within the other's and every point
+/// of it the other's winding number tells about is inside ([`within`]): a shell only partly inside is not.
+fn voids(verts: &[V3], tv: &[[u32; 3]], part: &[usize], watch: &Watch) -> Vec<usize> {
+    let n = watch.watched(part).max().map_or(0, |s| s + 1);
+    if n < 2 {
+        return Vec::new();
+    }
+    let mut held = watch.charge("the solid's shells");
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (t, &s) in watch.watched(part.iter().enumerate()) {
+        members[s].push(t);
+    }
+    let boxes: Vec<(V3, V3)> = watch
+        .watched(&members)
+        .map(|m| {
+            let corners = watch.watched(m).flat_map(|&t| tv[t].map(|i| verts[i as usize]));
+            corners.fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| {
+                (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))
+            })
+        })
+        .collect();
+    if held.set(vec_bytes(&members) + size_of_val(part) + vec_bytes(&boxes)) {
+        return Vec::new();
+    }
+    let holds = |a: usize, b: usize| (0..3).all(|k| boxes[b].0[k] <= boxes[a].0[k] && boxes[a].1[k] <= boxes[b].1[k]);
+    // (inner, outer): which shells are inside which
+    let mut inside: Vec<(usize, usize)> = Vec::new();
+    for i in watch.indices(n * n) {
+        let (a, b) = (i / n, i % n);
+        if a != b && holds(a, b) && within(verts, tv, &members[a], &members[b], watch) {
+            inside.push((a, b));
+        }
+    }
+    let mut depth = vec![0usize; n];
+    for &(a, _) in watch.watched(&inside) {
+        depth[a] += 1;
+    }
+    if watch.stopped() || watch.watched(&depth).all(|d| d % 2 == 0) {
+        return Vec::new();
+    }
+    // the shell just outside each: the deepest of those it is inside
+    let mut parent = vec![NONE; n];
+    for &(a, b) in watch.watched(&inside) {
+        if parent[a] == NONE || depth[b] > depth[parent[a]] {
+            parent[a] = b;
+        }
+    }
+    let mut outside = vec![NONE; tv.len()];
+    held.set(vec_bytes(&members) + vec_bytes(&outside) + vec_bytes(&boxes) + vec_bytes(&inside) + 2 * n * size_of::<usize>());
+    for s in watch.indices(n).filter(|&s| depth[s] % 2 == 1 && parent[s] != NONE) {
+        let o = members[parent[s]][0];
+        for &t in watch.watched(&members[s]) {
+            outside[t] = o;
+        }
+    }
+    if watch.stopped() { Vec::new() } else { outside }
+}
+
+/// Whether the closed shell of facets `inner` is inside the closed, outward shell `outer`: at each of some points
+/// spread over `inner` (facets' centres), `outer`'s winding number is whole (a point on `outer`, where the shells
+/// touch, winds by a fraction and tells nothing): inside when every whole one is 1, and there is one.
+fn within(verts: &[V3], tv: &[[u32; 3]], inner: &[usize], outer: &[usize], watch: &Watch) -> bool {
+    const POINTS: usize = 16;
+    let mut told = false;
+    for &t in inner.iter().step_by((inner.len() / POINTS).max(1)).take(POINTS + 1) {
+        let [a, b, c] = tv[t].map(|i| verts[i as usize]);
+        let w = winding(verts, tv, outer, scale(add(add(a, b), c), 1.0 / 3.0), watch);
+        if watch.stopped() {
+            return false;
+        }
+        if (w - w.round()).abs() <= 0.25 {
+            if (w - 1.0).abs() > 0.25 {
+                return false;
+            }
+            told = true;
+        }
+    }
+    told
+}
+
+/// The number of times the closed facets `tris` wind round `p`: their solid angles seen from it over 4 pi (each by
+/// Van Oosterom and Strackee's formula).
+fn winding(verts: &[V3], tv: &[[u32; 3]], tris: &[usize], p: V3, watch: &Watch) -> f64 {
+    let angle: f64 = watch
+        .watched(tris)
+        .map(|&t| {
+            let [a, b, c] = tv[t].map(|i| sub(verts[i as usize], p));
+            let (la, lb, lc) = (norm(a), norm(b), norm(c));
+            let den = la * lb * lc + dot(a, b) * lc + dot(a, c) * lb + dot(b, c) * la;
+            2.0 * dot(a, cross(b, c)).atan2(den)
+        })
+        .sum();
+    angle / (4.0 * std::f64::consts::PI)
+}
+
+/// Each facet's connected part over `twin` (NONE: no neighbour there), each turned outward, or inward where every
+/// facet of it is in `void` (empty: none is); whether any turned.
+fn turn_outward(verts: &[V3], tv: &mut [[u32; 3]], twin: &[usize], void: &[bool], watch: &Watch) -> (Vec<usize>, bool) {
     let mut body = vec![NONE; tv.len()];
     let (mut bodies, mut turned) = (0, false);
     for s in watch.indices(tv.len()) {
@@ -1050,7 +1230,8 @@ fn turn_outward(verts: &[V3], tv: &mut [[u32; 3]], twin: &[usize], watch: &Watch
                 }
             }
         }
-        if volume(verts, tv, &members, watch) < 0.0 {
+        let inward = !void.is_empty() && watch.watched(&members).all(|&t| void[t]);
+        if (volume(verts, tv, &members, watch) < 0.0) != inward {
             for &t in watch.watched(&members) {
                 tv[t].swap(1, 2);
             }

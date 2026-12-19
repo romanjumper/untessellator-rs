@@ -365,12 +365,33 @@ fn valid(b: &brep::Brep) -> Result<(), String> {
             u.3.push(i);
         }
     }
+    // every face in a shell of its body; every body one outer shell
+    for (i, f) in b.faces.iter().enumerate() {
+        if b.shells.get(f.shell).is_none_or(|sh| sh.body != f.body) {
+            bad.push(format!(
+                "face {i}: in shell {} of body {}, not of its own body {}",
+                f.shell,
+                b.shells.get(f.shell).map_or(usize::MAX, |sh| sh.body),
+                f.body
+            ));
+        }
+    }
+    for body in 0..b.bodies {
+        let outer = b.shells.iter().filter(|sh| sh.body == body && !sh.void).count();
+        if outer != 1 {
+            bad.push(format!("body {body}: {outer} outer shells"));
+        }
+    }
     for (e, u) in uses.iter().enumerate() {
         if (u.0, u.1) != (1, 1) {
             bad.push(format!("edge {e}: used {} times forward and {} backward", u.0, u.1));
         }
         if u.2.windows(2).any(|p| p[0] != p[1]) {
             bad.push(format!("edge {e}: used by faces of bodies {:?}", u.2));
+        }
+        let shells: Vec<usize> = u.3.iter().map(|&f| b.faces[f].shell).collect();
+        if shells.windows(2).any(|p| p[0] != p[1]) {
+            bad.push(format!("edge {e}: used by faces of shells {shells:?}"));
         }
     }
     // loops close, and no loop runs one edge twice the same way (a loop is the face's boundary walk: it may pass a
@@ -860,11 +881,8 @@ fn a_hand_painted_cube_is_valid() {
     assert_volume(&b, 1.0, 1e-12);
 }
 
-/// A cube of side 3 with a cube of side 1 hollowed out of its middle (the inner shell facing into the cavity) is one
-/// body with a void of volume 26, or is refused: never two solid bodies, the cavity filled.
-#[test]
-#[ignore = "fault: a cavity's inward shell is turned outward into a second solid body (2 bodies, volume 28)"]
-fn a_cube_with_a_cavity_is_one_body_or_refused() {
+/// A cube of side 3 with a cube of side 1 hollowed out of its middle, its shell facing into the cavity.
+fn hollow_cube() -> (Soup, Vec<Option<Surface>>) {
     let outer = cube_soup([0.0; 3], 3.0, 0, &[]);
     let inner = cube_soup([1.0; 3], 1.0, 6, &[]).flipped();
     let mut soup = outer;
@@ -875,15 +893,118 @@ fn a_cube_with_a_cavity_is_one_body_or_refused() {
         Some(Surface::Plane { origin, normal }) => Some(Surface::Plane { origin, normal: neg(normal) }),
         s => s,
     }));
-    match built(&soup, &surfaces) {
-        Err(e) => assert!(!e.is_empty()),
-        Ok(b) => {
-            let v = loop_volume(&b).unwrap();
-            assert_eq!(b.bodies, 1, "{} bodies, volume by the loops {v}", b.bodies);
-            valid(&b).unwrap();
-            assert!((v - 26.0).abs() < 1e-9, "volume {v}");
-        }
+    (soup, surfaces)
+}
+
+/// The shells of `b` that are voids, and the faces in each.
+fn voids(b: &brep::Brep) -> Vec<usize> {
+    (0..b.shells.len()).filter(|&s| b.shells[s].void).map(|s| b.faces.iter().filter(|f| f.shell == s).count()).collect()
+}
+
+/// A cube of side 3 with a cube of side 1 hollowed out of its middle: one body with one void (the cavity's six
+/// faces, facing into it), valid, of volume 26; check counts one body.
+#[test]
+fn a_cube_with_a_cavity_is_one_body_with_one_void() {
+    let (soup, surfaces) = hollow_cube();
+    assert_eq!(brep::check(&soup.mesh()), Ok(brep::Solidity { bodies: 1 }));
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.bodies, b.shells.len(), voids(&b)), (1, 2, vec![6]));
+    valid(&b).unwrap();
+    assert_volume(&b, 26.0, 1e-9);
+}
+
+/// SolidCraft's measure of a STEP text written under the test target's scratch folder as `name`.step, or None where
+/// SolidCraft is not found: its JSON without spaces.
+fn solidcraft_eval(text: &str, name: &str) -> Option<String> {
+    if !solidcraft::available() {
+        println!("{} not found: {name} is not checked in SolidCraft", solidcraft::cli());
+        return None;
     }
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("brep-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.step"));
+    std::fs::write(&path, text).unwrap();
+    Some(solidcraft::eval(&path).unwrap().replace([' ', '\n'], ""))
+}
+
+/// A number in SolidCraft's JSON after `key`.
+fn json_number(json: &str, key: &str) -> f64 {
+    json.split(&format!("\"{key}\":")).nth(1).and_then(|r| r.split([',', '}']).next()).and_then(|v| v.parse().ok()).unwrap_or(f64::NAN)
+}
+
+/// The hollow cube's STEP: one BREP_WITH_VOIDS, its void an ORIENTED_CLOSED_SHELL; in SolidCraft (where found) one
+/// closed body of 12 faces and volume 26.
+#[test]
+fn a_hollow_cube_is_a_brep_with_voids_in_step() {
+    let (soup, surfaces) = hollow_cube();
+    let b = built(&soup, &surfaces).unwrap();
+    let text = step::write(&b, "hollow");
+    assert_eq!(text.matches("=BREP_WITH_VOIDS(").count(), 1);
+    assert_eq!(text.matches("=ORIENTED_CLOSED_SHELL(").count(), 1);
+    assert_eq!(text.matches("=MANIFOLD_SOLID_BREP(").count(), 0);
+    let Some(json) = solidcraft_eval(&text, "hollow") else { return };
+    assert_eq!(json.matches("\"closed\":true").count(), 1, "one closed body: {json}");
+    assert_eq!(json.matches("\"closed\":").count(), 1, "one body: {json}");
+    assert!(json.contains("\"faces\":12,"), "12 faces: {json}");
+    let v = json_number(&json, "volume_mm3");
+    assert!((v - 26.0).abs() < 1e-6, "volume {v}: {json}");
+}
+
+/// The hollow cube given wholly inside out (every facet turned round): the same body with its void.
+#[test]
+fn a_hollow_cube_given_inside_out_is_one_body_with_one_void() {
+    let (soup, surfaces) = hollow_cube();
+    let soup = soup.flipped();
+    assert_eq!(brep::check(&soup.mesh()), Ok(brep::Solidity { bodies: 1 }));
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.bodies, b.shells.len(), voids(&b)), (1, 2, vec![6]));
+    valid(&b).unwrap();
+    assert_volume(&b, 26.0, 1e-9);
+}
+
+/// A cube of 5 x 5 x 5 cells with the 3 x 3 x 3 in its middle hollowed out but for the centre cell: the cavity's
+/// shell is inside one other (a void of the outer body), the centre cell's inside two (an island, a body of its
+/// own): two bodies, three shells, one void, of volume 125 - 27 + 1.
+#[test]
+fn an_island_in_a_cavity_is_a_second_body() {
+    let cells: Vec<[i32; 3]> = (0..5)
+        .flat_map(|i| (0..5).flat_map(move |j| (0..5).map(move |k| [i, j, k])))
+        .filter(|c| c.iter().any(|&x| x == 0 || x == 4) || *c == [2, 2, 2])
+        .collect();
+    let soup = voxels(&cells);
+    assert_eq!(brep::check(&soup.mesh()), Ok(brep::Solidity { bodies: 2 }));
+    let (soup, surfaces) = by_planes(soup);
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.bodies, b.shells.len(), voids(&b)), (2, 3, vec![6]));
+    valid(&b).unwrap();
+    assert_volume(&b, 99.0, 1e-9);
+    // the void is the outer body's, the island a body alone
+    let void = (0..b.shells.len()).find(|&s| b.shells[s].void).unwrap();
+    let island = b
+        .faces
+        .iter()
+        .find(|f| f.loops.iter().flatten().all(|&(e, _)| (0..3).all(|k| (b.vertices[b.edges[e].start][k] - 2.5).abs() <= 0.5)))
+        .unwrap();
+    assert_ne!(island.body, b.shells[void].body);
+}
+
+/// A cube of 3 x 3 x 3 cells, less the notch of cells (2, 2, k) down one edge and the cavity cell (1, 1, 1): the
+/// cavity touches the notch along the edge x = y = 2 from z = 1 to 2, the material pinched there. Its shell faces
+/// into it and joins the outer one through that edge (the facets round it paired across): one body, one shell, valid,
+/// of volume 27 - 3 - 1; check counts one body.
+#[test]
+fn a_cavity_touching_the_outer_wall_along_an_edge_is_one_body() {
+    let cells: Vec<[i32; 3]> = (0..3)
+        .flat_map(|i| (0..3).flat_map(move |j| (0..3).map(move |k| [i, j, k])))
+        .filter(|c| !(c[0] == 2 && c[1] == 2) && *c != [1, 1, 1])
+        .collect();
+    let soup = voxels(&cells);
+    assert_eq!(brep::check(&soup.mesh()), Ok(brep::Solidity { bodies: 1 }));
+    let (soup, surfaces) = by_planes(soup);
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.bodies, b.shells.len(), voids(&b)), (1, 1, vec![]));
+    valid(&b).unwrap();
+    assert_volume(&b, 23.0, 1e-9);
 }
 
 /// The planar face of `b` whose normal is along `n` with its origin at height `h` along it.
