@@ -53,6 +53,9 @@ pub enum Missed {
     Facing(f64),
     /// It bends otherwise than the surface across the edge it was tested at: by how much, and the most it may (degrees).
     Bend { by: f64, limit: f64 },
+    /// It faces the other side of the surface than a facet of the bin beside it: the back of a sheet, or the face of another
+    /// body lying on the same surface.
+    Side,
 }
 
 /// A step of the NG walk's choice among its open hypotheses, in the order it takes them: at a round's end (is there a

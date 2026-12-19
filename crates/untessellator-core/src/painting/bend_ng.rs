@@ -81,8 +81,32 @@ fn lean(t: usize, mesh: &Mesh, s: &Surface) -> V3 {
     }
     let at = corners.map(|c| s.normal(c));
     // the surface's side the facet faces (a hole's inside, a boss's outside)
-    let side = if dot(n, add(add(at[0], at[1]), at[2])) < 0.0 { -1.0 } else { 1.0 };
+    let side = if facing(n, at) < 0.0 { -1.0 } else { 1.0 };
     sub(n, nearest(n, at.map(|a| scale(a, side))))
+}
+
+/// How facet normal `n` faces the surface's normals `at` at its corners: the cosine of the angle to their mean; 0 where they
+/// cancel.
+fn facing(n: V3, at: [V3; 3]) -> f64 {
+    let mean = add(add(at[0], at[1]), at[2]);
+    let l = norm(mean);
+    if l > 0.0 { dot(n, mean) / l } else { 0.0 }
+}
+
+/// Which side of `s` facet `t` faces, as its lean takes it: 1 the side the surface's normals point to, -1 the other; 0
+/// neither, its normal along the surface to within what the mesh's rounding of its corners may turn it (a cap standing
+/// across a curve, its corners on one arc). A region lies on one side of its surface: a facet facing the other way is the
+/// back of a sheet or the face of another body lying on the same surface, however it bends against it.
+pub(super) fn side(t: usize, mesh: &Mesh, s: &Surface) -> i8 {
+    let at = [0, 1, 2].map(|k| s.normal(mesh.corner(t, k)));
+    let f = facing(mesh.normals[t], at);
+    if !(f.abs() > turned_by_rounding(t, mesh).to_radians().sin()) {
+        0
+    } else if f < 0.0 {
+        -1
+    } else {
+        1
+    }
 }
 
 /// The point of triangle `t` nearest `q`; `t` may be a segment or a point.
@@ -211,6 +235,20 @@ mod tests {
         assert!(own.excess < 1e-6, "its own sliver: {own:?}");
         let (stands, other) = (0.25f64.atan().to_degrees(), bend(0, 1, &cap(1e-4), &s));
         assert!((other.excess - stands).abs() < 1.0, "a cap near it: {other:?}, not {stands}");
+    }
+
+    /// A facet on a cylinder faces the side its winding gives, the outside or the inside; one standing across it, its corners
+    /// on one arc, faces neither.
+    #[test]
+    fn a_facet_faces_one_side_of_its_surface_and_a_cap_neither() {
+        let s = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 5.0 };
+        let at = |deg: f64, z: f64| [5.0 * deg.to_radians().cos(), 5.0 * deg.to_radians().sin(), z];
+        let (a, b, c, d) = (at(0.0, 0.0), at(10.0, 0.0), at(10.0, 4.0), at(0.0, 4.0));
+        let m = two(a, b, c, d);
+        // a-b-c winds round the outward normal, b-a-d (the second) round the inward one
+        assert_eq!((side(0, &m, &s), side(1, &m, &s)), (1, -1));
+        let cap = two(at(0.0, 0.0), at(20.0, 0.0), at(10.0, 0.0), at(10.0, -4.0));
+        assert_eq!(side(0, &cap, &s), 0, "its corners on one arc");
     }
 
     /// The noise begins at its seed, comes down to what the edges show, and is worth less the more of them there are.

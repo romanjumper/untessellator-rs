@@ -529,6 +529,7 @@ fn a_facet_left_out_of_a_bin_is_told_why_with_how_far_past_the_test() {
                             Missed::Edge(d) => d > 1.0,
                             Missed::Facing(d) => d > 0.0,
                             Missed::Bend { by, limit } => by > limit,
+                            Missed::Side => true,
                         };
                         assert!(past, "{name}, from {seed}: facet {facet} out of hypothesis {id}'s bin by {why:?}, within its test");
                         corners += usize::from(matches!(why, Missed::Corner(_)));

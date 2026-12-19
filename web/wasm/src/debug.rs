@@ -309,6 +309,7 @@ fn encode(e: &Event, lists: &mut Vec<u32>, strings: &mut Vec<String>) -> Rec {
                 Missed::Edge(d) => (1, d, 0.0),
                 Missed::Facing(d) => (2, d, 0.0),
                 Missed::Bend { by, limit } => (3, by, limit),
+                Missed::Side => (4, 0.0, 0.0),
             };
             Rec(27, sub, n32(*id), n32(*facet), (1e3 * most).round() as u32, p, x as f32, *limit as f32)
         }

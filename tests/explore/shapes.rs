@@ -88,6 +88,13 @@ impl Soup {
         }
     }
 
+    /// The facet a-b-c.
+    pub fn tri(&mut self, a: V3, b: V3, c: V3) {
+        for p in [a, b, c] {
+            self.0.extend(p);
+        }
+    }
+
     /// The facets of `other` after these.
     pub fn and(mut self, other: &Soup) -> Soup {
         self.0.extend_from_slice(&other.0);
@@ -436,6 +443,47 @@ pub fn revolved(profile: &[(f64, f64)], angles: &[f64]) -> Soup {
 pub fn cylinder(radius: f64, height: f64, rings: usize, from: f64, to: f64, segments: usize) -> Soup {
     let profile: Vec<(f64, f64)> = steps(0.0, height, rings).into_iter().map(|z| (radius, z)).collect();
     revolved(&profile, &steps(from, to, segments))
+}
+
+/// A cylinder of `radius` about z cut evenly, in chords of `chord` degrees, `segments` of them from 0 degrees, and in rows
+/// `rise` high, one for each of `skews`; but triangulated unevenly: in a row skewed 1 each facet joins a corner of the lower
+/// rim to one two chords on along the upper, -1 the other way round, 0 each quad halved. A skewed facet spans two chords,
+/// and two of them side by side bend across their edge by up to twice a chord's turn and as much again as they lean.
+pub fn uneven_cylinder(radius: f64, chord: f64, segments: usize, rise: f64, skews: &[i32]) -> Soup {
+    let at = |i: usize, z: f64| {
+        let (s, c) = (chord * i as f64).to_radians().sin_cos();
+        [radius * c, radius * s, z]
+    };
+    let n = segments;
+    let mut s = Soup::default();
+    for (row, &skew) in skews.iter().enumerate() {
+        let (z0, z1) = (row as f64 * rise, (row + 1) as f64 * rise);
+        let (b, t) = (|i: usize| at(i, z0), |i: usize| at(i, z1));
+        match skew {
+            0 => (0..n).for_each(|i| s.quad(b(i), b(i + 1), t(i + 1), t(i))),
+            1 => {
+                s.tri(b(0), t(1), t(0));
+                s.tri(b(0), t(2), t(1));
+                for i in 0..n {
+                    s.tri(b(i), b(i + 1), t((i + 2).min(n)));
+                    if i + 3 <= n {
+                        s.tri(b(i + 1), t(i + 3), t(i + 2));
+                    }
+                }
+            }
+            _ => {
+                s.tri(b(0), b(1), t(0));
+                s.tri(b(1), b(2), t(0));
+                for i in 0..n {
+                    s.tri(t(i), b((i + 2).min(n)), t(i + 1));
+                    if i + 3 <= n {
+                        s.tri(t(i + 1), b(i + 2), b(i + 3));
+                    }
+                }
+            }
+        }
+    }
+    s
 }
 
 /// A cone about z, `r0` from the axis at height 0 to `r1` at `height`, otherwise as [`cylinder`].

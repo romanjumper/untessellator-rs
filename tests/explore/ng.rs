@@ -153,6 +153,51 @@ fn ng_reads_joined_faces_face_by_face_from_every_seed() {
     assert!(bad.is_empty(), "{} misread: {bad:#?}", bad.len());
 }
 
+/// A small cylinder cut evenly in chords of 30 degrees, but in uneven triangles: a facet spans two chords, slanting, and
+/// single edges bend 40 to 70 degrees, as the surface does there. Read whole from every facet: whether two facets bend as
+/// the surface does decides, not how far.
+#[test]
+#[ignore = "known fault: read whole from 47 of the 72 facets; from a facet of a skewed row scouting, which stops at 30 \
+            degrees, reaches 3 to 5 facets, and the births fit on them a cylinder that holds them exactly and not its own"]
+fn ng_takes_a_small_cylinder_cut_in_uneven_triangles_whole() {
+    let m = shapes::uneven_cylinder(1.0, 30.0, 6, 1.0, &[1, 0, -1, 0, 1, 0]).mesh();
+    let bends: Vec<f64> = (0..m.count).flat_map(|t| m.adjacency[t].iter().map(|e| e.angle).collect::<Vec<_>>()).collect();
+    let most = bends.iter().copied().fold(0.0, f64::max);
+    assert!(bends.iter().any(|&b| b > 40.0) && most < 70.0, "the edges bend up to {most}");
+    let all: Vec<usize> = (0..m.count).collect();
+    let bad: Vec<String> = (0..m.count)
+        .filter_map(|t| {
+            let (kind, tris) = read(&m, t);
+            (kind != Kind::Cylinder || tris != all).then(|| format!("from {t}: {kind:?} on {} of {}", tris.len(), m.count))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The facets of `s`, each wound the other way: facing the other side.
+fn turned_over(s: &shapes::Soup) -> shapes::Soup {
+    shapes::Soup(s.0.chunks(9).flat_map(|f| [&f[0..3], &f[6..9], &f[3..6]].concat()).collect())
+}
+
+/// Two sheets on one surface facing opposite ways, joined along an edge they bend across by 180 degrees less the surface's
+/// turn there, facet against facet: the back of a sheet, or the faces of two bodies lying on the same surface. Each sheet is
+/// a region of its own.
+#[test]
+fn ng_keeps_two_sheets_on_one_surface_facing_opposite_ways_apart() {
+    let planes = (shapes::plane(4.0, 3.0, 4, 3), shapes::plane(4.0, 3.0, 4, 3).moved([4.0, 0.0, 0.0]));
+    let cylinders = (shapes::cylinder(5.0, 4.0, 3, 0.0, 90.0, 9), shapes::cylinder(5.0, 4.0, 3, 90.0, 180.0, 9));
+    for (name, (a, b), kind) in [("planes", planes, Kind::Plane), ("cylinders", cylinders, Kind::Cylinder)] {
+        let n = a.count();
+        let m = a.and(&turned_over(&b)).mesh();
+        let across = (0..n).flat_map(|t| m.adjacency[t].iter().filter(|e| e.neighbor >= n).map(|e| e.angle).collect::<Vec<_>>());
+        assert!(across.clone().count() > 0 && across.into_iter().all(|b| b > 165.0), "{name}: joined, folded back");
+        for seed in [0, n / 2, n - 1, n, m.count - 1] {
+            let own: Vec<usize> = if seed < n { (0..n).collect() } else { (n..m.count).collect() };
+            assert_eq!(read(&m, seed), (kind, own), "{name}, from {seed}");
+        }
+    }
+}
+
 /// On faces joined the regions overlap where the surfaces of both hold a facet; each facet is painted once all the same, the
 /// largest region's that holds it. Kept apart, no two regions share one but where one is weak (a later walk may take its facets).
 /// A plane joined tangent to a cylinder cut in fine chords: the first strip of chords beside the plane lies within the

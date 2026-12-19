@@ -195,7 +195,7 @@ export async function start(ctx) {
       // a facet not in a hypothesis's bin: counted by why, the farthest of each, the last kept
       case C.explore_missed: {
         const h = st.hyps.get(e.a) ?? { id: e.a, born: e.seq, snap: null, changes: [] };
-        const m = h.missed ?? { n: [0, 0, 0, 0], far: [0, 0, 0, 0], last: null };
+        const m = h.missed ?? { n: [0, 0, 0, 0, 0], far: [0, 0, 0, 0, 0], last: null };
         const n = m.n.slice(), far = m.far.slice();
         n[e.sub]++; far[e.sub] = Math.max(far[e.sub], e.x);
         st.hyps.set(e.a, { ...h, missed: { n, far, last: { seq: e.seq, facet: e.b, sub: e.sub, x: e.x, most: e.c / 1e3 } } });
@@ -493,6 +493,7 @@ export async function start(ctx) {
     `an edge's midpoint ${x.toFixed(2)} × what that edge allows off it (a bin holds up to 1)`,
     `it faces ${x.toFixed(1)}° past what its edges allow, its centre off it too`,
     `across the edge it was tested at it bends ${x.toFixed(2)}° otherwise than the surface does (the hypothesis's noise allows ${most?.toFixed(2)}°)`,
+    'it faces the other side of the surface than a facet of the bin beside it: the back of a sheet, or another body\'s face on the same surface',
   ][sub] ?? `why ${sub}`;
   // how far a facet's centroid lies from hypothesis `id`'s surface, and on which side (Event::ExploreMissed, ExploreAdmitted)
   function centroidWords(id, d, tol) {
@@ -1441,7 +1442,7 @@ export async function start(ctx) {
     function missedWords(h) {
       const m = h.missed;
       if (!m) return 'no facet left out of its bin yet';
-      const what = ['corner off', 'edge off', 'facing off', 'bent off'], unit = ['× tol', '× allowed', '°', '°'];
+      const what = ['corner off', 'edge off', 'facing off', 'bent off', 'facing the other side'], unit = ['× tol', '× allowed', '°', '°', ''];
       const parts = m.n.map((k, i) => (k ? `${what[i]} ${k} (farthest ${m.far[i].toFixed(2)} ${unit[i]})` : '')).filter(Boolean);
       const l = m.last, i = rec.ev.findIndex((x) => x.seq === l.seq);
       return `left out of its bin: ${parts.join(', ')}; the last, <a href="#" data-i="${i}">facet ${l.facet}</a>: ${missWords(l.sub, l.x, l.most)}`;

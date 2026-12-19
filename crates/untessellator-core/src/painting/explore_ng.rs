@@ -9,7 +9,7 @@ use super::super::certainty::{Certainty, Evidence, certainty, unlike_weight};
 use super::super::fit_ng::{Rejected, Seen, fit_region_why, refit_region_why, seen_in};
 use super::super::measurements::chord_sag;
 use super::super::steps::{Among, By, Change, ClearTest, Deciding, Held, Missed, Scouted, Sought};
-use super::bend_ng::{Autonoise, Bend, bend};
+use super::bend_ng::{Autonoise, Bend, bend, side};
 use super::outline_ng::{Roughness, roughness};
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::spread_ng::{Spread, free_parameters};
@@ -345,8 +345,15 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// Whether the neighbour across edge `k` of `g` may join at all: not shut by another region, not degenerate, no sharp bend.
     fn open_edge(&self, g: usize, k: usize) -> bool {
+        self.mesh.adjacency[g].get(k).is_some_and(|e| e.angle <= BEND_MAX) && self.open_to(g, k)
+    }
+
+    /// Whether the neighbour across edge `k` of `g` may be held by a surface: not shut by another region, not degenerate.
+    /// How sharply the edge bends is the surface's to judge (Walk::bent), not the two facets' alone: on a curve cut in
+    /// uneven triangles an edge bends as far as its surface does there.
+    fn open_to(&self, g: usize, k: usize) -> bool {
         let m = self.mesh;
-        m.adjacency[g].get(k).is_some_and(|e| self.taken(e.neighbor).is_none() && !m.degenerate[e.neighbor] && e.angle <= BEND_MAX)
+        m.adjacency[g].get(k).is_some_and(|e| self.taken(e.neighbor).is_none() && !m.degenerate[e.neighbor])
     }
 
     fn record(&self, i: usize, change: Change, other: Option<usize>) {
@@ -1184,12 +1191,17 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Facet `f`'s open neighbours hypothesis `i`'s surface holds, onto `near`; those it does not, tested once for each
-    /// surface it takes (Hypothesis::failed).
+    /// surface it takes (Hypothesis::failed). However sharply the edge bends, facet against facet: on a curve cut in uneven
+    /// triangles an edge bends as far as its surface does there, so whether the two bend as the surface does decides
+    /// (Walk::bent). Only a neighbour facing no other side of the surface than the bin's facets beside it face (bend_ng::side):
+    /// one facing the other way bends across their edge as the surface does, folded back onto it, and is the back of a sheet or
+    /// the face of another body lying on it. Each facet beside it is asked, not only `f`: one standing across the surface
+    /// faces neither side, and would let a facet of either through.
     fn near_of_into(&mut self, i: usize, f: usize, near: &mut Candidates) {
         for k in 0..self.mesh.adjacency[f].len() {
             let u = self.mesh.adjacency[f][k].neighbor;
             let h = &self.hyps[i];
-            if h.inside.contains(&u) || h.failed.contains(&u) || !self.open_edge(f, k) {
+            if h.inside.contains(&u) || h.failed.contains(&u) || !self.open_to(f, k) {
                 continue;
             }
             let off = corner_dist(u, self.mesh, &h.surface);
@@ -1198,10 +1210,18 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             }
             // across this edge only: it may join from another
             let bend = bend(f, u, self.mesh, &self.hyps[i].surface);
-            if !self.bent(i, u, &bend) {
-                let alike = super::super::similarity::score(self.mesh, f, u).clamp(0.0, 1.0);
-                self.offer(i, Near { facet: u, from: f, alike, off }, near);
+            if self.bent(i, u, &bend) {
+                continue;
             }
+            // asked last, of what the surface holds alone
+            let (m, h) = (self.mesh, &self.hyps[i]);
+            let faces = side(u, m, &h.surface);
+            if faces != 0 && m.adjacency[u].iter().any(|e| h.inside.contains(&e.neighbor) && side(e.neighbor, m, &h.surface) * faces < 0) {
+                self.told_missed(i, u, Missed::Side);
+                continue;
+            }
+            let alike = super::super::similarity::score(self.mesh, f, u).clamp(0.0, 1.0);
+            self.offer(i, Near { facet: u, from: f, alike, off }, near);
         }
     }
 
