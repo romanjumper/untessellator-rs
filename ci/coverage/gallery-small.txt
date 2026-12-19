@@ -1,4 +1,4 @@
-gallery (small): 67 parts in 4 s (0 not annotated: their STEP is a mesh or has no faces): 1985 faces found whole of 2116 (93.8%), 49 parts painted face for face, mean clean 99.5%, typed 99.5%, 0 errors
+gallery (small): 67 parts (0 not annotated: their STEP is a mesh or has no faces): 1985 faces found whole of 2116 (93.8%), 49 parts painted face for face, mean clean 99.5%, typed 99.5%, 0 errors
 
 to review (11):
   00001745_008     clean  97.1%  whole  66/68  groups  82  doubtful 0.000%  wrong 0.000%  no surface 0.000%
@@ -12,8 +12,5 @@ to review (11):
   00008335_005     clean 100.0%  whole   5/5   groups   9  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00000909_002     clean 100.0%  whole 314/314 groups 314  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00004002_001     clean 100.0%  whole  30/30  groups  30  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-
-1 change(s), not worse:
-  gallery: total 22 s -> 21 s (-4%)
 
 no regression

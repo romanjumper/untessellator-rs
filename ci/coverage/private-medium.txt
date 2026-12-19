@@ -1,4 +1,4 @@
-private set (medium): 81 parts in 44 s (0 not annotated: their STEP is a mesh or has no faces): 46046 faces found whole of 50796 (90.6%), 27 parts painted face for face, mean clean 98.4%, typed 98.7%, 1 errors
+private set (medium): 81 parts (0 not annotated: their STEP is a mesh or has no faces): 46046 faces found whole of 50796 (90.6%), 27 parts painted face for face, mean clean 98.4%, typed 98.7%, 1 errors
 
 to review (53):
   00000985_008     clean  64.4%  whole 7283/10570 groups 13126  doubtful 13.334%  wrong 0.000%  no surface 0.000%
@@ -55,8 +55,7 @@ to review (53):
   00000589_002     clean 100.0%  whole 118/118 groups 122  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00001110_000     clean 100.0%  whole 129/129 groups 129  doubtful 0.000%  wrong 0.000%  no surface 0.000%
 
-2 change(s), not worse:
-  private set: total 240 s -> 239 s (-1%)
-  00001028_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 72576 triangles has (tests/common/timing.rs) (still: its baseline row is empty)
+1 change(s), not worse:
+  00001028_000: over its work budget (still: its baseline row is empty)
 
 no regression
