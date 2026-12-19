@@ -338,6 +338,7 @@ fn lay_out(
     let mut he_edge = vec![NONE; tv.len() * 3];
     let mut chains: Vec<Vec<usize>> = Vec::new(); // vertices, forward
     let mut sides: Vec<(usize, usize)> = Vec::new(); // the faces left of the chain forward, and backward
+    let mut ends_he: Vec<(usize, usize)> = Vec::new(); // its first and last half-edge forward
     let mut chain_from = |h0: usize, corner: &[bool], he_edge: &mut Vec<usize>| -> Result<(), String> {
         let f = face(h0);
         let mut pts = vec![he_from(h0), he_to(h0)];
@@ -354,6 +355,7 @@ fn lay_out(
         }
         chains.push(pts);
         sides.push((f, face(twin[h0])));
+        ends_he.push((h0, h));
         Ok(())
     };
     for h in watch.indices(tv.len() * 3) {
@@ -416,10 +418,18 @@ fn lay_out(
         }
     }
 
-    // loops: each face's chains, end to start (a chain runs forward on its first side, backward on its second)
+    // loops: each face's chains, end to start (a chain runs forward on its first side, backward on its second). A
+    // loop arrives at a vertex by its chain's last half-edge in the face, and leaves by the boundary half-edge reached
+    // turning round the vertex through the face's own facets: on within the facet, then across each inner edge into
+    // its twin's facet. Where the face reaches a vertex twice (two holes touching at a corner), the turn keeps to the
+    // piece of the face the loop runs along, so the boundary runs on round the other hole and back through the vertex:
+    // one loop, the face's true boundary, passing that vertex twice.
     let nf = surfaces.len();
     let mut by_face: Vec<Vec<(usize, bool)>> = vec![Vec::new(); nf];
+    // each chain's place in its two faces' lists
+    let mut place = vec![(NONE, NONE); chains.len()];
     for (e, &(fa, fb)) in watch.watched(sides.iter().enumerate()) {
+        place[e] = (by_face[fa].len(), by_face[fb].len());
         by_face[fa].push((e, true));
         by_face[fb].push((e, false));
     }
@@ -428,17 +438,29 @@ fn lay_out(
     if watch.stopped() {
         return Err(stopped());
     }
-    let start = |(e, fw): (usize, bool)| if fw { ends[e].0 } else { ends[e].1 };
-    let end = |(e, fw): (usize, bool)| if fw { ends[e].1 } else { ends[e].0 };
+    let next_in_facet = |h: usize| h / 3 * 3 + (h % 3 + 1) % 3;
+    // the half-edge a chain run its way in a face arrives by: forward its last, backward its first's twin
+    let arrives = |(e, fw): (usize, bool)| if fw { ends_he[e].1 } else { twin[ends_he[e].0] };
+    // the chain and way a loop leaves by after arriving by half-edge h
+    let leaves = |h: usize| -> Option<(usize, bool)> {
+        let f = face(h);
+        let mut g = next_in_facet(h);
+        // round one vertex: at most every half-edge once
+        for _ in 0..tv.len() * 3 {
+            if boundary(g) {
+                let e = *he_edge.get(g)?;
+                return (e != NONE && face(g) == f).then(|| (e, sides[e].0 == f));
+            }
+            if watch.ticks(1) {
+                return None;
+            }
+            g = next_in_facet(twin[g]);
+        }
+        None
+    };
     let mut loops: Vec<Vec<Vec<(usize, bool)>>> = vec![Vec::new(); nf];
     for f in watch.indices(nf) {
         let mine = &by_face[f];
-        // its chains in order of start vertex, each vertex's run in their own order; `taken[r]`: how many of the run
-        // at r in `order` are in a loop already, so the next chain on from a vertex is the first of its run not yet
-        // in one (the lowest such index, as a search through all of them would find)
-        let mut order: Vec<usize> = (0..mine.len()).collect();
-        order.sort_by_key(|&i| (start(mine[i]), i));
-        let mut taken = vec![0; mine.len() + 1];
         let mut used = vec![false; mine.len()];
         for s in watch.indices(mine.len()) {
             if used[s] {
@@ -446,20 +468,23 @@ fn lay_out(
             }
             used[s] = true;
             let mut lp = vec![mine[s]];
-            let mut at = end(mine[s]);
-            while at != start(mine[s]) {
+            let mut at = mine[s];
+            loop {
                 if watch.ticks(1) {
                     return Err(stopped());
                 }
-                let run = order.partition_point(|&i| start(mine[i]) < at);
-                let next = |k: usize| order.get(run + k).copied().filter(|&i| start(mine[i]) == at);
-                while next(taken[run]).is_some_and(|i| used[i]) {
-                    taken[run] += 1;
+                let open = || format!("face {f}: a loop that does not close");
+                let n = leaves(arrives(at)).ok_or_else(open)?;
+                if n == mine[s] {
+                    break;
                 }
-                let n = next(taken[run]).ok_or_else(|| format!("face {f}: a loop that does not close"))?;
-                used[n] = true;
-                lp.push(mine[n]);
-                at = end(mine[n]);
+                let i = if n.1 { place[n.0].0 } else { place[n.0].1 };
+                if used.get(i) != Some(&false) {
+                    return Err(open());
+                }
+                used[i] = true;
+                lp.push(n);
+                at = n;
             }
             loops[f].push(lp);
         }

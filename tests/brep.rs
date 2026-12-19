@@ -373,7 +373,8 @@ fn valid(b: &brep::Brep) -> Result<(), String> {
             bad.push(format!("edge {e}: used by faces of bodies {:?}", u.2));
         }
     }
-    // loops close and are simple
+    // loops close, and no loop runs one edge twice the same way (a loop is the face's boundary walk: it may pass a
+    // vertex more than once, where the face reaches it twice)
     let start = |(e, fw): (usize, bool)| if fw { b.edges[e].start } else { b.edges[e].end };
     let end = |(e, fw): (usize, bool)| if fw { b.edges[e].end } else { b.edges[e].start };
     for (i, f) in b.faces.iter().enumerate() {
@@ -391,10 +392,10 @@ fn valid(b: &brep::Brep) -> Result<(), String> {
                     ));
                 }
             }
-            let mut starts: Vec<usize> = lp.iter().map(|&x| start(x)).collect();
-            starts.sort_unstable();
-            if starts.windows(2).any(|p| p[0] == p[1]) {
-                bad.push(format!("face {i} loop {l}: not simple, a vertex twice in {starts:?}"));
+            let mut runs = lp.clone();
+            runs.sort_unstable();
+            if let Some(p) = runs.windows(2).find(|p| p[0] == p[1]) {
+                bad.push(format!("face {i} loop {l}: edge {} twice the same way", p[0].0));
             }
         }
     }
@@ -911,6 +912,89 @@ fn a_plate_with_two_holes_meeting_at_a_corner_has_simple_loops() {
         assert_eq!(vertices_at(&b, [2.0, 2.0, h]).len(), 2, "the shared corner, one vertex per fan");
     }
     assert_volume(&b, 14.0, 1e-9);
+}
+
+/// A plate 4 x 4 x 2 with two blind pockets, each tapering from a unit square opening on the top to a floor 0.5 down
+/// and 0.25 in from each side, the openings `cells` of the top's unit grid.
+fn pocketed_plate(cells: [[i32; 2]; 2]) -> Soup {
+    let mut soup = Soup::default();
+    let (w, h, depth, inset) = (4, 2.0, 0.5, 0.25);
+    let g = |x: i32, y: i32| [f64::from(x), f64::from(y), h];
+    // the top: every cell of the grid but the openings
+    for x in 0..w {
+        for y in 0..w {
+            if !cells.contains(&[x, y]) {
+                soup.tri([g(x, y), g(x + 1, y), g(x + 1, y + 1)], 0);
+                soup.tri([g(x, y), g(x + 1, y + 1), g(x, y + 1)], 0);
+            }
+        }
+    }
+    // each pocket: four sloping walls and a floor, facing into it
+    for [x, y] in cells {
+        let top = [g(x, y), g(x + 1, y), g(x + 1, y + 1), g(x, y + 1)];
+        let (lo, hi) = (inset, 1.0 - inset);
+        let floor = [[lo, lo], [hi, lo], [hi, hi], [lo, hi]].map(|[u, v]| [f64::from(x) + u, f64::from(y) + v, h - depth]);
+        for k in 0..4 {
+            let j = (k + 1) % 4;
+            soup.tri([top[k], top[j], floor[j]], 0);
+            soup.tri([top[k], floor[j], floor[k]], 0);
+        }
+        soup.tri([floor[0], floor[1], floor[2]], 0);
+        soup.tri([floor[0], floor[2], floor[3]], 0);
+    }
+    // the sides, each a fan from its bottom corner under the top's grid points, and the bottom
+    let wf = f64::from(w);
+    for side in 0..4 {
+        // along the side from corner a to corner b at the top, outward
+        let (a, b): ([f64; 2], [f64; 2]) = [([0.0, 0.0], [wf, 0.0]), ([wf, 0.0], [wf, wf]), ([wf, wf], [0.0, wf]), ([0.0, wf], [0.0, 0.0])][side];
+        let at = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        let base = [a[0], a[1], 0.0];
+        soup.tri([base, [b[0], b[1], 0.0], [b[0], b[1], h]], 0);
+        for k in (0..w).rev() {
+            let (p, q) = (at(f64::from(k + 1) / wf), at(f64::from(k) / wf));
+            soup.tri([base, [p[0], p[1], h], [q[0], q[1], h]], 0);
+        }
+    }
+    soup.tri([[0.0, 0.0, 0.0], [wf, wf, 0.0], [wf, 0.0, 0.0]], 0);
+    soup.tri([[0.0, 0.0, 0.0], [0.0, wf, 0.0], [wf, wf, 0.0]], 0);
+    soup.outward()
+}
+
+/// A plate with two tapered blind pockets whose openings meet at one corner of the top (the walls part below it, so
+/// the facets round that vertex are one fan, the top face in it twice): the top is bounded by its outline and one
+/// loop round both openings that passes that corner twice; the solid valid, of volume 32 less the two pockets.
+#[test]
+fn a_plate_with_two_pockets_meeting_at_a_corner_has_one_loop_round_both() {
+    let soup = pocketed_plate([[1, 1], [2, 2]]);
+    assert_eq!(brep::check(&soup.mesh()), Ok(brep::Solidity { bodies: 1 }));
+    let (soup, surfaces) = by_planes(soup);
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.bodies, b.surface_faces(), b.facet_faces()), (1, 16, 0));
+    valid(&b).unwrap();
+    let top = plane_face(&b, [0.0, 0.0, 1.0], 2.0);
+    let corner = vertices_at(&b, [2.0, 2.0, 2.0]);
+    assert_eq!(corner.len(), 1, "the shared corner, one fan, one vertex");
+    let mut twice = Vec::new();
+    for lp in &b.faces[top].loops {
+        let vs = loop_vertices(&b, lp);
+        twice.push(vs.iter().filter(|&&v| v == corner[0]).count());
+    }
+    twice.sort_unstable();
+    assert_eq!(twice, [0, 2], "the outline, and one loop round both openings passing their shared corner twice");
+    assert!((face_area(&b, top).unwrap() - 14.0).abs() < 1e-9);
+    for (x, y) in [(1.0, 1.0), (2.0, 2.0)] {
+        let floor = (0..b.faces.len())
+            .find(|&f| {
+                matches!(b.faces[f].fit, Some(Surface::Plane { origin, normal }) if normal[2] > 0.99 && (origin[2] - 1.5).abs() < 1e-6 && {
+                    let o = b.vertices[b.edges[b.faces[f].loops[0][0].0].start];
+                    o[0] > x && o[0] < x + 1.0 && o[1] > y && o[1] < y + 1.0
+                })
+            })
+            .unwrap();
+        assert!((face_area(&b, floor).unwrap() - 0.25).abs() < 1e-9, "a pocket's floor, 0.5 x 0.5");
+    }
+    let frustum = 0.5 / 3.0 * (1.0 + 0.25 + 0.5);
+    assert_volume(&b, 32.0 - 2.0 * frustum, 1e-9);
 }
 
 /// A whole sphere painted as one group is one face with no edge: valid (its face has a loop to bound it, as a STEP
