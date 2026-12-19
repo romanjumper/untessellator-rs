@@ -11,3 +11,5 @@ ci/scaffold/gallery-timing.tsv
 ci/region/gallery-timing.tsv
 # a code-navigation tool's cache and memories, each machine's own
 .serena/
+# Python bytecode (ci/perf-report.py)
+__pycache__/

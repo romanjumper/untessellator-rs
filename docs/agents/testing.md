@@ -48,6 +48,73 @@ A change that makes processing significantly slower needs another solution, not 
 again to get a slower change through. They are rewritten with the baselines (`UPDATE_BASELINE=1`,
 `ci/check.sh --group all --update`) when a change is accepted.
 
+### Comparing two builds' work: `ci/perf.sh`
+
+CPU time does not reproduce on a shared machine (one binary's equivalence runs took 435 s and 481 s), so a few
+percent slower cannot be told from noise by time. `ci/perf.sh <base> [<work>]` (outside the gate) measures the work
+instead: it builds both alike (only the files the build reads, `Cargo.toml`, `Cargo.lock`, `src/` and each crate's
+`Cargo.toml` and `src/`, copied to `target/perf/src` and built into `target/perf/build`, so no path moves the layout
+and a doc edit or a stray file neither rebuilds nor enters `.git`), runs the CLI once per part under `perf stat`
+(`ci/equivalence.sh`'s parts and hints, the classic and the NG flow, `PERF_ONLY` to filter; with `--solid` in
+`PERF_FLAGS` SolidCraft is never started) and compares user-space instructions, branches and cycles, part by part
+and in total.
+- **Noise floor**: the base runs twice, the work once. A part changed only beyond 3x the larger of its own two base
+  runs' difference and the set's root mean square of them; the total by the same rule. Some parts' counts switch
+  between paths from run to run (up to 0.4% on one binary), so two base runs that agree prove little: a part beyond
+  its floor but within 3x the largest base difference in the set is run twice more on each build (`PERF_CONFIRM`)
+  and changed only when every work run lies beyond every base run. Only parts fully on their surfaces in the base's
+  own report for that flow count (`deviation.on` shown as 100.0%); the others are named. Measured here twice (same
+  binary on both sides, the usual load), classic and NG: per part median 0.006-0.007% in both, the set's rms
+  0.039-0.041% and 0.013-0.018% (so a part changes beyond at least 0.12% and 0.04-0.05%), the largest base
+  difference 0.29-0.40% and 0.07-0.16%; the total's floor 0.016-0.020% and 0.003-0.004%.
+- **Cycles** (in the same group when the machine counts them correctly beside instructions): the total against the
+  base's own floor, time-like and secondary; `CYCLES` flags instructions within their floor with cycles beyond
+  theirs. With the parts run side by side its floor moves with the machine's load: 0.8-1.7% (classic) and
+  1.0-2.8% (NG) here, per part a median 0.9-1.5%; the report calls it informational when its floor is above 2%.
+- **Also reported**: user CPU time (secondary), the CLI's own peak resident memory (`/usr/bin/time` inside
+  `perf stat`), page faults, context switches, migrations, and the context (commits, binary hashes, rustc, the release
+  profile, CPU, kernel, perf, the load at start and end).
+- **Runs belong to a binary**: `target/perf/runs/<binary hash>/<machine>/<flow>/run1`, `run2`, ... The base takes
+  runs 1 and 2, the work run 1, each reused when it exists with every counter counted now (`PERF_FRESH=1` measures
+  both again); when both sides are the same binary the work takes a run the base does not use. Of each part only its
+  counts and `deviation.on` are kept, not the painted output (1.3-1.5 MB a run of the set); the newest 8 binaries'
+  builds and runs are kept, older ones removed (`PERF_KEEP`). One invocation at a time: a second waits for the first
+  (a lock in `target/perf`).
+- **Cost** (CPU time of the whole script, the builds already made): a first comparison, three runs of the set, 18-19
+  CPU-minutes classic and 27-28 NG; against a base measured before, one run of the set (about a third of that) plus
+  the confirmations: with 94 and 108 parts to confirm (a change of about 1% on most large parts) 14 and 28 measured.
+  Nothing new to measure (the same command again): only the probe and the report, under a minute.
+- **Tier 2** (`--tier2 <names|all>`, opt-in and unproven): branch misses and cache misses, with cycles, one part at a
+  time pinned to a core, the base 3 times and the work twice in turns (`PERF_T2_RUNS`). Far noisier (5-15% here under
+  load). A part whose instructions are flat while cycles and cache misses rise beyond their floor is flagged
+  `LAYOUT`: the code moved, not more work. No real commit has shown one here: the case it was built for, bcd96da
+  against its parent, measured instructions flat, cycles inside the base's range and L1i misses down on all six
+  parts; the flag was only seen to fire on doctored counts. Its events are probed only when it is asked for.
+- **`--record <names>`**: instructions and cycles per function (`perf record`). The period follows the kernel's
+  sample-rate limit (2000 a second in this VM, so a part painted in a second gets about a thousand samples), so each
+  build is recorded `PERF_RECORD_RUNS` times (default 20) and the samples summed; functions are ordered by how far
+  their move lies beyond its sampling error (the square root of their samples), and marked beyond 5 of it.
+  Checked on a part painted in about a second (00000022_002) with a loop added that costs it 1.3%: the loop is the
+  first line, at 13 sigma; the same binary against itself marks nothing (the largest move 4.1 sigma). About 30
+  CPU-seconds per part and build. Exact counts per function, with no sampling error, would take valgrind's
+  callgrind (not installed): instructions per function and per source line, deterministic but for the seeds, at
+  some 50 times the run time; its cache simulation (cachegrind) models a cache rather than measuring this CPU's.
+- Each counter is probed alone at the start, then in the groups it will run in: one that is not supported, reads 0,
+  or reads otherwise in company is left out and named, never shown as 0. (In this VM six hardware events at once read
+  wrong, instructions 4% low, while perf says they ran 100% of the time; so every tier-2 pass counts instructions
+  too, checked against the same build's own count within the part's floor.) With no counters at all (a hosted
+  runner) it says so and exits 0.
+- **Limits**: instructions are not time (a layout or cache effect changes time at equal instructions); counts compare
+  only within one toolchain and one CPU; only CLI runs are measured, not the regression tests' in-process painting;
+  no split by stage (`--record` gives functions). A part's count varies from run to run, 0.005% typically, up to 0.4%
+  on a few parts. The cause is mostly the hash maps' random seeds: with `getrandom` fixed (a preloaded shim, seen
+  called) five runs of four of the most variable parts agreed to within 0.7-7.6 thousand instructions, from
+  140 thousand to 2.1 million, and to within 100-600 with address randomization off as well; a fixed loop of 1.6e9
+  instructions varies by 26-69 on its own, so what remains is the counter and the memory layout (which changes the
+  count, never the output). The clock the CLI gives the watch only times steps: faking it changed nothing. With the
+  core's maps on a fixed-seed hasher (a scratch build, not in the tree) two runs of one binary differ by a median
+  of 1e-7 to 5e-7 and at most 1e-4, and every output stays the same.
+
 ## What the gate checks
 
 1. `testdata/` matches `ci/testdata.sha256`: the test meshes and their truth labels are unchanged.

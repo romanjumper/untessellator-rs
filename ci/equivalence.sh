@@ -21,6 +21,8 @@ cd "$(dirname "$0")/.."
 base="${1:?usage: ci/equivalence.sh <commit>}"
 rev=$(git rev-parse --verify "$base^{commit}")
 out=target/equivalence
+# builds up to 91a191d start solidcraft-cli on --solid: never here, so both builds do the same work
+[[ " ${EQUIV_FLAGS:-} " == *" --solid "* ]] && export SOLIDCRAFT_CLI="$PWD/$out/no-solidcraft-cli"
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 
 step "build $base ($(git log -1 --format=%h "$rev")) and the working tree"
@@ -34,32 +36,10 @@ cp target/release/untessellator "$out/bin/work"
 git worktree remove --force "$tree"
 
 step "the parts"
-hint() { # the CLI flags a part's hints give
-  awk -F'\t' -v p="$1" '$1 == p { sub(/#.*/, "", $2); print $2 }' ci/hints.tsv |
-    tr ' ' '\n' | sed -n -e 's/^tol=\(.*\)/--tol \1/p' | tr '\n' ' '
-}
-skipped() { awk -F'\t' -v p="$1" '$1 == p { sub(/#.*/, "", $2); print $2 }' ci/hints.tsv | grep -qw skip; }
+# shellcheck source=ci/parts.sh
+source ci/parts.sh
 list="$out/parts.txt"
-: > "$list"
-add() { # <file> <name> <hint name>
-  skipped "$3" && return
-  if [[ -n "${EQUIV_ONLY:-}" ]]; then
-    local o hit=0
-    IFS=',' read -ra only <<<"$EQUIV_ONLY"
-    for o in "${only[@]}"; do [[ "$2" == *"$o"* ]] && hit=1; done
-    (( hit )) || return 0
-  fi
-  printf '%s|%s|%s\n' "$1" "$2" "$(hint "$3")${EQUIV_FLAGS:-}" >> "$list"
-}
-for f in testdata/*.stl; do s=$(basename "$f" .stl); add "$f" "t-$s" "$s"; done
-for f in stls_collection/unannotated/*/*.stl stls_collection/unannotated/*/*.ctm; do
-  [[ -f "$f" ]] || continue
-  set_=$(basename "$(dirname "$f")"); s=$(basename "$f"); s=${s%.*}; add "$f" "x-$s" "$set_/$s"
-done
-for d in target/gallery/*/; do
-  [[ -f "$d/input.stl" ]] || continue
-  s=$(basename "$d"); add "$d/input.stl" "$s" "$s"
-done
+parts_list "$list" "${EQUIV_ONLY:-}" "${EQUIV_FLAGS:-}"
 echo "$(wc -l < "$list") parts$([[ -d target/gallery ]] || echo ' (no target/gallery: run ci/check.sh once for the gallery)')"
 
 step "paint each with both builds${EQUIV_FLAGS:+ (with $EQUIV_FLAGS)}"

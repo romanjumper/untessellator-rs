@@ -326,6 +326,14 @@ Outside the gate:
 - `ci/region-check.sh`: the regions against the gallery's STEP faces.
 - `ci/equivalence.sh <commit>`: a change meant to change no output, checked. It paints every part as built from
   that commit and from the working tree, and compares the files and the CPU each took.
+- `ci/perf.sh <commit> [<commit>]`: two builds compared by the work they do, since CPU time does not reproduce on a
+  shared machine. The same parts, each run once per build under `perf stat` (classic and NG flow); user-space
+  instructions are the measure, against a noise floor from the base run twice, cycles and CPU time secondary signals.
+  Runs are kept per binary under `target/perf` (counts only, the newest 8 binaries), so a base measured before is
+  reused. `--record <parts>` gives a per-function split; `--tier2 <parts>` adds cache misses and flags a layout
+  effect (instructions flat, cycles and cache misses up; opt-in, not yet seen on a real commit). Instructions are not
+  time, counts compare only on one toolchain and CPU, and nothing is split by stage. Needs hardware counters
+  (`perf`); without them it says so and exits 0.
 
 `AGENTS.md` has the rules, including when a baseline may be regenerated.
 
