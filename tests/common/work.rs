@@ -114,16 +114,17 @@ mod counter {
         (fd >= 0).then(|| unsafe { File::from_raw_fd(fd as i32) })
     }
 
-    /// The count so far, scaled up by perf's enabled over running times when the counter had to share the hardware.
-    pub fn read(f: &File) -> Option<u64> {
+    /// The count so far, scaled up by perf's enabled over running times when the counter had to share the hardware;
+    /// and the nanoseconds it was enabled but not counting (0 while it never shared).
+    pub fn read(f: &File) -> Option<(u64, u64)> {
         let mut b = [0u8; 24];
         (&mut &*f).read_exact(&mut b).ok()?;
         let word = |i: usize| u64::from_ne_bytes(b[8 * i..8 * i + 8].try_into().unwrap());
         let (value, enabled, running) = (word(0), word(1), word(2));
         if running == 0 {
-            return (enabled == 0).then_some(value);
+            return (enabled == 0).then_some((value, 0));
         }
-        Some((value as u128 * enabled as u128 / running as u128) as u64)
+        Some(((value as u128 * enabled as u128 / running as u128) as u64, enabled.saturating_sub(running)))
     }
 }
 
@@ -132,7 +133,7 @@ mod counter {
     pub fn open() -> Option<std::fs::File> {
         None
     }
-    pub fn read(_: &std::fs::File) -> Option<u64> {
+    pub fn read(_: &std::fs::File) -> Option<(u64, u64)> {
         None
     }
 }
@@ -149,6 +150,11 @@ fn wanted() -> bool {
 
 /// The user-space instructions the calling thread has run since its counter opened; None without a counter.
 pub fn thread_work() -> Option<u64> {
+    reading().map(|r| r.0)
+}
+
+/// The thread's count and the nanoseconds its counter was enabled but not counting (counter::read).
+fn reading() -> Option<(u64, u64)> {
     COUNTER.with(|c| c.as_ref().and_then(counter::read))
 }
 
@@ -162,13 +168,16 @@ pub fn counted() -> bool {
 pub struct Spent {
     pub instructions: Option<u64>,
     pub seconds: f64,
+    /// The counter shared the hardware while the part ran: its count is perf's estimate (scaled by its enabled over
+    /// running times), not a count.
+    pub scaled: bool,
 }
 
 impl Spent {
     /// For a part's line: "1.23e9 instr, 0.4 s" (the seconds this run's, for a reader only)
     pub fn show(&self) -> String {
         match self.instructions {
-            Some(i) => format!("{:.2e} instr, {:.1} s", i as f64, self.seconds),
+            Some(i) => format!("{:.2e} instr{}, {:.1} s", i as f64, if self.scaled { " (scaled)" } else { "" }, self.seconds),
             None => format!("{:.1} s", self.seconds),
         }
     }
@@ -176,14 +185,14 @@ impl Spent {
 
 /// Runs `f` (the painting runs on the thread it is called on) and returns its result with what it cost.
 pub fn on_one_thread<T>(f: impl FnOnce() -> T) -> (T, Spent) {
-    let (i0, t0) = (thread_work(), thread_cpu());
+    let (i0, t0) = (reading(), thread_cpu());
     let r = f();
-    let (i1, t1) = (thread_work(), thread_cpu());
-    let instructions = match (i0, i1) {
-        (Some(a), Some(b)) => Some(b.saturating_sub(a)),
-        _ => None,
+    let (i1, t1) = (reading(), thread_cpu());
+    let (instructions, scaled) = match (i0, i1) {
+        (Some(a), Some(b)) => (Some(b.0.saturating_sub(a.0)), b.1 > a.1),
+        _ => (None, false),
     };
-    (r, Spent { instructions, seconds: t1 - t0 })
+    (r, Spent { instructions, seconds: t1 - t0, scaled })
 }
 
 /// The calling thread's CPU time, in seconds (CLOCK_THREAD_CPUTIME_ID); elsewhere than Linux, the wall clock.
@@ -362,7 +371,7 @@ impl Watchdog {
         let thread = std::thread::spawn(move || {
             let progress = || -> Option<f64> {
                 if let Some(c) = &counter {
-                    return counter::read(c).map(|v| v as f64);
+                    return counter::read(c).map(|v| v.0 as f64);
                 }
                 #[cfg(target_os = "linux")]
                 if let Some(k) = clock {
@@ -424,26 +433,39 @@ impl Drop for Watchdog {
 
 // ---- the records ----------------------------------------------------------------------------------------------------
 
-/// The records to compare with: (folder, the commit or content it is from), nearest first.
+/// The ancestors' records to compare with: (folder, the commit it is from), nearest first (UNTESSELLATOR_WORK_BEFORE).
 fn before() -> Vec<(PathBuf, String)> {
     let Ok(v) = std::env::var("UNTESSELLATOR_WORK_BEFORE") else { return Vec::new() };
     v.split(';').filter(|x| !x.is_empty()).filter_map(|x| x.split_once('|')).map(|(d, f)| (PathBuf::from(d), f.to_string())).collect()
 }
 
-/// Each part's count in a record (part, then instructions, tab-separated); empty when there is none.
-pub fn read_record(path: &Path) -> BTreeMap<String, u64> {
+/// A part's entry in a record: its instructions, and whether they were accepted (UPDATE_WORK: a slowdown the user
+/// approved).
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    pub instructions: u64,
+    pub accepted: bool,
+}
+
+/// Each part's entry in a record (part, instructions, then 1 when accepted; tab-separated); empty when there is none.
+pub fn read_record(path: &Path) -> BTreeMap<String, Entry> {
     let Ok(text) = std::fs::read_to_string(path) else { return BTreeMap::new() };
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.starts_with("part\t"))
         .filter_map(|l| {
-            let (name, v) = l.split_once('\t')?;
-            Some((name.to_string(), v.trim().parse().ok()?))
+            let mut f = l.split('\t');
+            let name = f.next()?;
+            let instructions = f.next()?.trim().parse().ok()?;
+            Some((name.to_string(), Entry { instructions, accepted: f.next().is_some_and(|a| a.trim() == "1") }))
         })
         .collect()
 }
 
-/// A set's reference: each part's count from the nearest record that has it, and where it came from.
+/// A set's reference, the "before": each part's count from the record of the nearest first-parent ancestor that has
+/// it. This content's own record (UNTESSELLATOR_WORK_RECORD) counts for a part only when it was accepted
+/// (UPDATE_WORK), or when no ancestor has the part: a rerun is compared with what came before, not with itself.
 pub struct Reference {
+    /// Each part's count, and the index into `from` of where it came from.
     pub parts: BTreeMap<String, (u64, usize)>,
     pub from: Vec<String>,
     pub given: bool,
@@ -452,13 +474,27 @@ pub struct Reference {
 impl Reference {
     pub fn load(set: &str) -> Reference {
         let records = before();
+        let file = format!("{set}.tsv");
+        let own = record_dir().map(|d| read_record(&d.join(&file))).unwrap_or_default();
+        let this = std::env::var("UNTESSELLATOR_WORK_FROM").unwrap_or_else(|_| "this content".into());
+        let mut from: Vec<String> = records.iter().map(|r| r.1.clone()).collect();
+        let (accepted, itself) = (from.len(), from.len() + 1);
+        from.push(format!("{this}, accepted"));
+        from.push(format!("{this} itself, which no ancestor has"));
         let mut parts = BTreeMap::new();
+        for (n, e) in own.iter().filter(|(_, e)| e.accepted) {
+            parts.insert(n.clone(), (e.instructions, accepted));
+        }
         for (k, (dir, _)) in records.iter().enumerate() {
-            for (n, v) in read_record(&dir.join(format!("{set}.tsv"))) {
-                parts.entry(n).or_insert((v, k));
+            for (n, e) in read_record(&dir.join(&file)) {
+                parts.entry(n).or_insert((e.instructions, k));
             }
         }
-        Reference { parts, from: records.into_iter().map(|r| r.1).collect(), given: std::env::var_os("UNTESSELLATOR_WORK_BEFORE").is_some() }
+        for (n, e) in own {
+            parts.entry(n).or_insert((e.instructions, itself));
+        }
+        let given = std::env::var_os("UNTESSELLATOR_WORK_BEFORE").is_some() || record_dir().is_some();
+        Reference { parts, from, given }
     }
 
     pub fn get(&self, name: &str) -> Option<u64> {
@@ -479,9 +515,19 @@ impl Reference {
     }
 }
 
-/// Whether the records are to be rewritten whatever the limits say: UPDATE_BASELINE or UPDATE_WORK set.
-pub fn updating() -> bool {
-    std::env::var_os("UPDATE_BASELINE").is_some() || std::env::var_os("UPDATE_WORK").is_some()
+/// Whether work over a limit is accepted and recorded, marked accepted: UPDATE_WORK set (ci/check.sh --update-work),
+/// for a slowdown the user approved. UPDATE_BASELINE (--update) writes baselines, never work over a limit.
+pub fn accepting() -> bool {
+    std::env::var_os("UPDATE_WORK").is_some()
+}
+
+/// The message of an update refused for its work (`slow`: compare's failures).
+pub fn refused(slow: &[String]) -> String {
+    format!(
+        "work over its limits, nothing written:\n  {}\n--update writes baselines, not work: for a slowdown the user \
+         approved, add --update-work (UPDATE_WORK=1)",
+        slow.join("\n  ")
+    )
 }
 
 /// The work problems (failures) and notes of a run of `set` against its reference. `whole`: the run took every part
@@ -495,6 +541,13 @@ pub fn compare(set: &str, reference: &Reference, run: &BTreeMap<String, Spent>, 
              UNTESSELLATOR_WORK=off); the budgets are CPU seconds"
         ));
         return (worse, notes);
+    }
+    let scaled = run.values().filter(|s| s.scaled).count();
+    if scaled > 0 {
+        notes.push(format!(
+            "{set}: {scaled} part(s) counted while the counter shared the hardware with others (perf scaled their \
+             counts by its enabled over running times)"
+        ));
     }
     if !reference.given {
         notes.push(format!("{set}: work not checked: no reference given (ci/check.sh gives it, from the work cache)"));
@@ -526,7 +579,7 @@ pub fn compare(set: &str, reference: &Reference, run: &BTreeMap<String, Spent>, 
         k.dedup();
         k
     };
-    let from = used.iter().map(|&k| reference.from[k].clone()).collect::<Vec<_>>().join(", ");
+    let from = used.iter().map(|&k| reference.from[k].clone()).collect::<Vec<_>>().join("; ");
     moved.sort_by(|a, b| (b.0 - 1.0).abs().total_cmp(&(a.0 - 1.0).abs()));
     let most = moved.iter().take(5).map(|(r, n)| format!("{n} {:+.2}%", 100.0 * (r - 1.0))).collect::<Vec<_>>().join(", ");
     let ratio = total as f64 / base_total.max(1) as f64;
@@ -540,18 +593,23 @@ pub fn compare(set: &str, reference: &Reference, run: &BTreeMap<String, Spent>, 
     } else {
         notes.push(line);
     }
+    // a slowdown the user approved: shown, recorded as accepted, failing nothing
+    if accepting() && !worse.is_empty() {
+        notes.extend(worse.drain(..).map(|w| format!("accepted (UPDATE_WORK): {w}")));
+    }
     (worse, notes)
 }
 
-/// The folder this run records into, and what it is (UNTESSELLATOR_WORK_RECORD, UNTESSELLATOR_WORK_FROM).
+/// The folder this run records into (UNTESSELLATOR_WORK_RECORD).
 fn record_dir() -> Option<PathBuf> {
     std::env::var_os("UNTESSELLATOR_WORK_RECORD").map(PathBuf::from)
 }
 
 /// Records the run's counts of `set` under its own key, keeping the parts it did not run (`keep`: whether a part
-/// still in the set but not in this run is kept). Merged under a lock, written whole and renamed into place, so
-/// gates recording at once never lose or tear one another's parts. Nothing without a counter or a folder.
-pub fn record(set: &str, run: &BTreeMap<String, Spent>, keep: impl Fn(&str) -> bool) -> Option<PathBuf> {
+/// still in the set but not in this run is kept). `accepted` (UPDATE_WORK) marks the parts recorded; a part marked
+/// before keeps its mark. Merged under a lock, written whole and renamed into place, so gates recording at once
+/// never lose or tear one another's parts. Nothing without a counter or a folder.
+pub fn record(set: &str, run: &BTreeMap<String, Spent>, keep: impl Fn(&str) -> bool, accepted: bool) -> Option<PathBuf> {
     let dir = record_dir()?;
     let counts: BTreeMap<String, u64> = run.iter().filter_map(|(n, s)| s.instructions.map(|i| (n.clone(), i))).collect();
     if counts.is_empty() {
@@ -561,11 +619,15 @@ pub fn record(set: &str, run: &BTreeMap<String, Spent>, keep: impl Fn(&str) -> b
     let lock = File::create(dir.join(format!("{set}.lock"))).ok()?;
     lock.lock().ok()?;
     let path = dir.join(format!("{set}.tsv"));
-    let mut all: BTreeMap<String, u64> = read_record(&path).into_iter().filter(|(n, _)| !counts.contains_key(n) && keep(n)).collect();
-    all.extend(counts);
-    let mut text = String::from("part\tinstructions\n");
-    for (n, v) in &all {
-        text.push_str(&format!("{n}\t{v}\n"));
+    let old = read_record(&path);
+    let mut all: BTreeMap<String, Entry> = old.iter().filter(|(n, _)| !counts.contains_key(*n) && keep(n)).map(|(n, e)| (n.clone(), *e)).collect();
+    for (n, i) in counts {
+        let mark = accepted || old.get(&n).is_some_and(|e| e.accepted);
+        all.insert(n, Entry { instructions: i, accepted: mark });
+    }
+    let mut text = String::from("part\tinstructions\taccepted\n");
+    for (n, e) in &all {
+        text.push_str(&format!("{n}\t{}\t{}\n", e.instructions, u8::from(e.accepted)));
     }
     let tmp = dir.join(format!("{set}.tsv.{}", std::process::id()));
     let mut f = File::create(&tmp).ok()?;

@@ -323,12 +323,13 @@ fn no_regression_against_the_baseline() {
     }
     if updating {
         assert!(problems.is_empty(), "outputs are malformed, not writing a baseline:\n{}", problems.join("\n"));
+        assert!(slow.is_empty() || work::accepting(), "{}", work::refused(&slow));
         write_baseline(&baseline_path(), BASELINE_HEADER, &rows);
         println!("wrote {}", baseline_path().display());
-        work::record("testdata", &times, exists);
+        work::record("testdata", &times, exists, work::accepting());
         return;
     }
-    if !work::updating() {
+    if !work::accepting() {
         problems.extend(slow);
     }
     for (name, _) in &rows {
@@ -336,8 +337,8 @@ fn no_regression_against_the_baseline() {
             problems.push(format!("{name}: not in the baseline"));
         }
     }
-    if (problems.is_empty() || work::updating())
-        && let Some(p) = work::record("testdata", &times, exists)
+    if problems.is_empty()
+        && let Some(p) = work::record("testdata", &times, exists, work::accepting())
     {
         println!("  work: recorded in {}", p.display());
     }
@@ -479,11 +480,9 @@ fn extended_against_the_baseline() {
     for n in notes {
         println!("  work: {n}");
     }
-    if !updating && !work::updating() {
-        problems.extend(slow);
-    }
     if updating {
         assert!(problems.is_empty(), "outputs are malformed, not writing a baseline:\n{}", problems.join("\n"));
+        assert!(slow.is_empty() || work::accepting(), "{}", work::refused(&slow));
         rows.extend(groups::kept(&old, ran, exists));
         rows.sort_by(|a, b| a.0.cmp(&b.0));
         write_baseline(
@@ -494,8 +493,11 @@ fn extended_against_the_baseline() {
             &rows,
         );
         println!("wrote {}", path.display());
-        work::record("extended", &times, exists);
+        work::record("extended", &times, exists, work::accepting());
         return;
+    }
+    if !work::accepting() {
+        problems.extend(slow);
     }
     for (name, _) in &rows {
         if !base.contains_key(name) {
@@ -513,8 +515,8 @@ fn extended_against_the_baseline() {
     for name in base.iter().filter(|(n, b)| gone(n, b)).map(|(n, _)| n) {
         problems.push(format!("{name}: in the baseline but not in the extended set's files"));
     }
-    if (problems.is_empty() || work::updating())
-        && let Some(p) = work::record("extended", &times, exists)
+    if problems.is_empty()
+        && let Some(p) = work::record("extended", &times, exists, work::accepting())
     {
         println!("  work: recorded in {}", p.display());
     }

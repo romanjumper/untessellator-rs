@@ -788,12 +788,10 @@ fn run_set(set: &Set) {
     for n in &work_notes {
         println!("  work: {n}");
     }
-    if (updating || work::updating()) && only.is_none() {
-        work::record(set.work, &times, exists);
-    }
     if updating {
         assert!(only.is_none(), "not writing a baseline from a GALLERY_ONLY run");
         assert!(errors.is_empty(), "parts failed, not writing a baseline:\n{}", errors.join("\n"));
+        assert!(slow.is_empty() || work::accepting(), "{}", work::refused(&slow));
         let mut rows = results.clone();
         for (name, r) in rows.iter_mut() {
             if r.as_ref().is_err() {
@@ -807,10 +805,11 @@ fn run_set(set: &Set) {
         }
         say(format!("wrote ci/{}", set.baseline));
         write_coverage(set, only.is_none(), &coverage);
+        work::record(set.work, &times, exists, work::accepting());
         return;
     }
     let (mut worse, mut notes) = (errors, Vec::new());
-    if !work::updating() {
+    if !work::accepting() {
         worse.extend(slow.iter().map(|w| format!("work: {w}")));
     }
     notes.extend(stopped.iter().map(|e| format!("{e} (still: its baseline row is empty)")));
@@ -840,8 +839,7 @@ fn run_set(set: &Set) {
     write_coverage(set, only.is_none(), &coverage);
     if worse.is_empty()
         && only.is_none()
-        && !work::updating()
-        && let Some(p) = work::record(set.work, &times, exists)
+        && let Some(p) = work::record(set.work, &times, exists, work::accepting())
     {
         println!("  work: recorded in {}", p.display());
     }

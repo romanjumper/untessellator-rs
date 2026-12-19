@@ -15,8 +15,8 @@ set -uo pipefail
 limit=${1:?usage: ci/guard.sh <seconds> <command...>}; shift
 stall=${GUARD_STALL:-300}
 cores=$(nproc)
-ceiling=$(( limit * cores ))
 tick=$(getconf CLK_TCK)
+ceiling=$(( limit * cores * tick )) # in clock ticks, as the CPU is read
 
 set -m # the command gets a process group of its own: its pid
 "$@" &
@@ -32,19 +32,22 @@ stop() { # <why>
 }
 trap 'kill -TERM -- "-$pid" 2>/dev/null; exit 130' INT TERM
 
-cpu() { # the group's CPU seconds: utime, stime, cutime, cstime of each live process whose group is $pid
-  awk -v g="$pid" -v t="$tick" 'FNR == 1 { s = $0; sub(/^.*\) /, "", s); split(s, f, " ")
-    if (f[3] == g) sum += f[12] + f[13] + f[14] + f[15]; nextfile } END { printf "%d\n", sum / t }' \
+cpu() { # the group's CPU in clock ticks: utime, stime, cutime, cstime of each live process whose group is $pid
+  awk -v g="$pid" 'FNR == 1 { s = $0; sub(/^.*\) /, "", s); split(s, f, " ")
+    if (f[3] == g) sum += f[12] + f[13] + f[14] + f[15]; nextfile } END { printf "%d\n", sum }' \
     /proc/[0-9]*/stat 2>/dev/null
 }
 
-most=0 since=$SECONDS
+# progress: any change from the last reading (the sum can drop, when a process leaves before its parent has waited
+# for it, its children's time going with it); the most it reached: for the ceiling
+last=-1 most=0 since=$SECONDS
 while kill -0 "$pid" 2>/dev/null; do
   sleep 5 & wait $! 2>/dev/null
   kill -0 "$pid" 2>/dev/null || break
   c=$(cpu)
-  if (( c > most )); then most=$c since=$SECONDS; fi
-  (( most > ceiling )) && stop "RUNAWAY: $* used more than $ceiling s of CPU ($limit s x $cores cores): stopped (ci/guard.sh)"
+  if (( c != last )); then last=$c since=$SECONDS; fi
+  if (( c > most )); then most=$c; fi
+  (( most > ceiling )) && stop "RUNAWAY: $* used more than $(( ceiling / tick )) s of CPU ($limit s x $cores cores): stopped (ci/guard.sh)"
   (( SECONDS - since > stall )) && stop "STALLED: $* used no CPU for $stall s: stopped (ci/guard.sh)"
 done
 wait "$pid"

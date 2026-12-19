@@ -338,19 +338,18 @@ fn regions_against_the_baseline() {
         println!("  work: {n}");
     }
     let exists = |n: &str| parts.iter().any(|p| p == n);
-    if (updating || work::updating()) && only.is_none() {
-        work::record("regions", &times, exists);
-    }
     if updating {
         assert!(only.is_none(), "not writing a baseline from a GALLERY_ONLY run");
         assert!(errors.is_empty(), "parts failed, not writing a baseline:\n{}", errors.join("\n"));
+        assert!(slow.is_empty() || work::accepting(), "{}", work::refused(&slow));
         std::fs::write(region_baseline_path(), region_table(&results)).unwrap();
         println!("wrote {}", region_baseline_path().display());
+        work::record("regions", &times, exists, work::accepting());
         return;
     }
     let base = read_region_baseline();
     let (mut worse, mut notes) = (errors, Vec::new());
-    if !work::updating() {
+    if !work::accepting() {
         worse.extend(slow.iter().map(|w| format!("work: {w}")));
     }
     for (name, r) in &results {
@@ -370,8 +369,7 @@ fn regions_against_the_baseline() {
     }
     if worse.is_empty()
         && only.is_none()
-        && !work::updating()
-        && let Some(p) = work::record("regions", &times, exists)
+        && let Some(p) = work::record("regions", &times, exists, work::accepting())
     {
         println!("  work: recorded in {}", p.display());
     }

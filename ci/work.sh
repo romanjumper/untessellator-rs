@@ -5,8 +5,11 @@
 #
 #   work_key <commit>|--tree     the key of a commit, or of the working tree as it is
 #   work_env                     exports UNTESSELLATOR_WORK_RECORD (this content's record, written by a passing
-#                                run), UNTESSELLATOR_WORK_FROM and UNTESSELLATOR_WORK_BEFORE (the records to compare
-#                                with: this content's, then its nearest first-parent ancestors', nearest first)
+#                                run), UNTESSELLATOR_WORK_FROM (what it is) and UNTESSELLATOR_WORK_BEFORE (the
+#                                records of its first-parent ancestors of other content, nearest first: the "before").
+#                                The tests take a part's reference from the nearest ancestor that has it; this
+#                                content's own record only where it was accepted (UPDATE_WORK) or no ancestor has
+#                                the part (tests/common/work.rs).
 #
 # The cache: ${UNTESSELLATOR_CACHE:-$HOME/.cache/untessellator}/work/<key>/<set>.tsv (part, instructions), outside
 # every clone. commits/<sha> remembers each commit's key (a commit never changes).
@@ -55,8 +58,7 @@ work_env() { # the records this run compares with and writes (see the top); WORK
   UNTESSELLATOR_WORK_FROM=$(git rev-parse --short HEAD)
   [[ "$own" == "$(work_key HEAD)" ]] || UNTESSELLATOR_WORK_FROM+=" and changes"
   export UNTESSELLATOR_WORK_FROM
-  # this content's own record first, made or not: a group the run has recorded is the reference of its later reruns
-  before="$work_cache/$own|$UNTESSELLATOR_WORK_FROM;" seen+="$own "
+  seen+="$own " # the ancestors of the same content (a doc edit) have this content's record, not a "before"
   while read -r c; do
     k=$(work_key "$c")
     [[ "$seen" == *" $k "* ]] && continue
@@ -64,6 +66,7 @@ work_env() { # the records this run compares with and writes (see the top); WORK
     if [[ -d "$work_cache/$k" ]]; then before+="$work_cache/$k|$(git rev-parse --short "$c");"; fi
   done < <(git rev-list --first-parent -n "${WORK_DEPTH:-100}" HEAD)
   export UNTESSELLATOR_WORK_BEFORE="$before"
-  local have; have=$(tr ';' '\n' <<<"$before" | while IFS='|' read -r d f; do if [[ -d "$d" ]]; then echo "$f"; fi; done | paste -sd, -)
-  echo "work cache: this content's key $own; records to compare with: ${have:-none (this run records itself)}"
+  local have; have=$(tr ';' '\n' <<<"$before" | while IFS='|' read -r d f; do if [[ -n "$d" ]]; then echo "$f"; fi; done | paste -sd, -)
+  local mine="none yet"; [[ -d "$UNTESSELLATOR_WORK_RECORD" ]] && mine="recorded (used only where accepted or no ancestor has a part)"
+  echo "work cache: this content's key $own, its own record $mine; the before: ${have:-none (this run records itself)}"
 }

@@ -8,7 +8,10 @@
 #   ci/check.sh --quick                 without the CLI end-to-end step (while iterating, never before a commit)
 #   ci/check.sh --freeform              also the parts whose original STEP has freeform faces (B-spline, revolution,
 #                                       extrusion, offset): left out by default, as no freeform surface is fitted
-#   ci/check.sh --group all --update    regenerate the baselines of the groups run (intended changes only: AGENTS.md)
+#   ci/check.sh --group all --update    regenerate the baselines of the groups run (intended changes only: AGENTS.md);
+#                                       the work is checked as in any run, and over a limit nothing is written
+#   ci/check.sh --update-work           record the work even over its limits, marked accepted: only for a slowdown
+#                                       the user approved (AGENTS.md); with --update, the baselines too
 #   ci/check.sh --planes full           the plane check over every gallery and private part (default: simple, the ten
 #                                       parts of ci/planes/simple-parts.txt; full with --group all; none to skip it)
 #   GALLERY_ONLY=00005663,p-0000 ci/check.sh    only the gallery and private parts whose id contains one of these
@@ -43,11 +46,12 @@ set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 
-quick=0 update=0 freeform=0 groups="" planes=""
+quick=0 update=0 update_work=0 freeform=0 groups="" planes=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --quick) quick=1 ;;
     --update) update=1 ;;
+    --update-work) update_work=1 ;;
     --freeform) freeform=1 ;;
     --group) groups=${2:?--group needs small, medium, large or all}; shift ;;
     --group=*) groups=${1#--group=} ;;
@@ -77,7 +81,7 @@ fail() { printf '\n\033[31mCI FAILED: %s\033[0m\n' "$*" >&2; exit 1; }
 # shellcheck source=ci/work.sh
 source ci/work.sh
 work_env
-echo "groups: ${run_groups[*]}$([[ $freeform == 1 ]] && echo ', with the freeform parts')$([[ $update == 1 ]] && echo ', updating their baselines')$([[ -n $only ]] && echo ", GALLERY_ONLY=$only")"
+echo "groups: ${run_groups[*]}$([[ $freeform == 1 ]] && echo ', with the freeform parts')$([[ $update == 1 ]] && echo ', updating their baselines')$([[ $update_work == 1 ]] && echo ', accepting their work (a slowdown the user approved)')$([[ -n $only ]] && echo ", GALLERY_ONLY=$only")"
 
 # Each test step: ci/guard.sh stops one that hangs (no CPU for 5 minutes, or more CPU than <seconds> on every core),
 # and the tests' watchdog stops the run when a part's thread hangs (a TIMEOUT line; tests/common/work.rs). Neither
@@ -247,6 +251,7 @@ EOF
 # --- the groups, small first --------------------------------------------------------------------------------------
 
 upd=(); [[ $update == 1 ]] && upd=(UPDATE_BASELINE=1)
+[[ $update_work == 1 ]] && upd+=(UPDATE_WORK=1)
 for g in "${run_groups[@]}"; do
   step "group: $g"
   sel=(UNTESSELLATOR_GROUPS="$g" UNTESSELLATOR_FREEFORM="$freeform")
