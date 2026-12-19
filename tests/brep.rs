@@ -123,7 +123,156 @@ fn cube(o: V3, inward: bool) -> Vec<f64> {
 fn solid(positions: Vec<f64>) -> Result<brep::Brep, String> {
     let mesh = Mesh::new(positions).unwrap();
     let painted = common::hints::painted(&mesh);
-    brep::build(&mesh, &painted)
+    let b = brep::build(&mesh, &painted)?;
+    read_back(&b).unwrap_or_else(|e| panic!("the STEP written reads back otherwise: {e}"));
+    Ok(b)
+}
+
+/// The solid's STEP (step::write) read back (step::read) is the solid: every vertex where it was (within the
+/// 16 digits written), every edge of its kind between the same vertices, every face of its kind on the same
+/// surface, the same loops of the same edges each way, each body's outer shell and voids of the same faces, the
+/// voids' faces turned round as a void's closed shell is written; a whole sphere bounded by a vertex loop at its
+/// pole and a whole torus by its two seams, each run both ways. Records are matched by the order the writer gives
+/// them: edges as the solid's, then faces as the solid's.
+fn read_back(b: &brep::Brep) -> Result<(), String> {
+    use brep::{EdgeCurve, FaceSurface};
+    use step::{Curve as C, Loop, Surface as S};
+    let m = step::read(&step::write(b, "read-back")).map_err(|e| format!("not read: {e}"))?;
+    if m.malformed > 0 || !m.unread.is_empty() {
+        return Err(format!("{} records malformed ({:?}), unread {:?}", m.malformed, m.faults, m.unread));
+    }
+    let close = |p: V3, q: V3| (0..3).all(|k| (p[k] - q[k]).abs() <= 1e-13 * (1.0 + p[k].abs().max(q[k].abs())));
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e-13 * (1.0 + x.abs().max(y.abs()));
+    // the solid's edges are the first records of their kind, in its order; its faces likewise
+    let mut edges: Vec<usize> = (0..m.edges.len()).collect();
+    edges.sort_by_key(|&e| m.edges[e].record);
+    let mut faces: Vec<usize> = (0..m.faces.len()).collect();
+    faces.sort_by_key(|&f| m.faces[f].record);
+    if faces.len() != b.faces.len() || edges.len() < b.edges.len() {
+        return Err(format!("{} faces and {} edges read, {} and {} written", faces.len(), edges.len(), b.faces.len(), b.edges.len()));
+    }
+    let edge_of: std::collections::HashMap<usize, usize> = edges.iter().enumerate().map(|(i, &e)| (e, i)).collect();
+    // vertices: the solid's and the model's, one to one
+    let mut vx: Vec<Option<usize>> = vec![None; b.vertices.len()];
+    let mut taken: std::collections::HashMap<usize, usize> = Default::default();
+    for (i, e) in b.edges.iter().enumerate() {
+        let me = &m.edges[edges[i]];
+        let kind = |c: &EdgeCurve| match c {
+            EdgeCurve::Line { .. } => "line",
+            EdgeCurve::Circle { .. } => "circle",
+            EdgeCurve::BSpline { .. } => "B-spline curve",
+        };
+        if me.curve.type_name() != kind(&e.curve) || !me.same_sense {
+            return Err(format!("edge {i}: a {} read, a {} written", me.curve.type_name(), kind(&e.curve)));
+        }
+        match (&e.curve, &me.curve) {
+            (EdgeCurve::Line { origin, dir, .. }, C::Line { origin: o, dir: d }) if close(*origin, *o) && close(*dir, *d) => {}
+            (EdgeCurve::Circle { frame, radius }, C::Circle { frame: f, radius: r })
+                if close(frame.origin, f.origin) && close(frame.axis, f.axis) && close(frame.ref_dir, f.ref_dir) && near(*radius, *r) => {}
+            (EdgeCurve::BSpline { degree, control, knots }, C::BSpline(c))
+                if c.degree == *degree
+                    && c.weights.is_none()
+                    && c.knots.len() == knots.len()
+                    && c.knots.iter().zip(knots).all(|(x, y)| near(*x, *y))
+                    && c.control.iter().zip(control).all(|(p, q)| close(*p, *q)) => {}
+            _ => return Err(format!("edge {i}: its curve read otherwise")),
+        }
+        for (v, mv) in [(e.start, me.start), (e.end, me.end)] {
+            if !close(b.vertices[v], m.vertices[mv]) {
+                return Err(format!("vertex {v} written at {:?}, read at {:?}", b.vertices[v], m.vertices[mv]));
+            }
+            if *vx[v].get_or_insert(mv) != mv || *taken.entry(mv).or_insert(v) != v {
+                return Err(format!("vertex {v}: not one vertex read"));
+            }
+        }
+    }
+    let void = |f: &brep::Face| b.shells[f.shell].void;
+    for (i, f) in b.faces.iter().enumerate() {
+        let mf = &m.faces[faces[i]];
+        let surf = match (&f.surface, &mf.surface) {
+            (FaceSurface::Plane { frame }, S::Plane { frame: g }) => close(frame.origin, g.origin) && close(frame.axis, g.axis),
+            (FaceSurface::Cylinder { frame, radius }, S::Cylinder { frame: g, radius: r }) => {
+                close(frame.origin, g.origin) && close(frame.axis, g.axis) && near(*radius, *r)
+            }
+            (FaceSurface::Cone { frame, radius, half_angle }, S::Cone { frame: g, radius: r, half_angle: h }) => {
+                close(frame.origin, g.origin) && close(frame.axis, g.axis) && near(*radius, *r) && near(*half_angle, *h)
+            }
+            (FaceSurface::Sphere { frame, radius }, S::Sphere { frame: g, radius: r }) => close(frame.origin, g.origin) && near(*radius, *r),
+            (FaceSurface::Torus { frame, major, minor }, S::Torus { frame: g, major: a, minor: n }) => {
+                close(frame.origin, g.origin) && close(frame.axis, g.axis) && near(*major, *a) && near(*minor, *n)
+            }
+            _ => false,
+        };
+        if !surf || mf.body != Some(f.body) {
+            return Err(format!("face {i}: a {} of body {:?} read", mf.surface.type_name(), mf.body));
+        }
+        if mf.same_sense != (f.same_sense != void(f)) {
+            return Err(format!("face {i}: its sense read otherwise"));
+        }
+        if f.loops.is_empty() {
+            let ok = match (&f.surface, &mf.bounds[..]) {
+                (FaceSurface::Sphere { frame, radius }, [bd]) => {
+                    matches!(bd.lp, Loop::Vertex(v) if close(m.vertices[v], add(frame.origin, scale(frame.axis, *radius))))
+                }
+                (FaceSurface::Torus { .. }, [bd]) => match &bd.lp {
+                    // the parallel and the meridian, each run both ways, each from the one vertex round to it
+                    Loop::Edges(es) => {
+                        es.len() == 4
+                            && es[0].0 == es[2].0
+                            && es[1].0 == es[3].0
+                            && es[0].1 != es[2].1
+                            && es[1].1 != es[3].1
+                            && es.iter().all(|&(e, _)| matches!(m.edges[e].curve, C::Circle { .. }) && m.edges[e].start == m.edges[e].end)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+            if !ok {
+                return Err(format!("face {i}: the whole {} bounded otherwise", mf.surface.type_name()));
+            }
+            continue;
+        }
+        let read: Vec<Vec<(usize, bool)>> = mf
+            .bounds
+            .iter()
+            .map(|bd| match &bd.lp {
+                Loop::Edges(es) if bd.orientation != void(f) => Ok(es.iter().map(|&(e, fw)| (edge_of[&e], fw)).collect()),
+                _ => Err(format!("face {i}: a bound read otherwise")),
+            })
+            .collect::<Result<_, _>>()?;
+        if read != f.loops {
+            return Err(format!("face {i}: loops {read:?} read, {:?} written", f.loops));
+        }
+    }
+    // the shells: each body's outer one first, then its voids, turned round
+    if m.bodies.len() != b.bodies || m.bodies.iter().any(|mb| mb.sheet) {
+        return Err(format!("{} bodies read, {} written", m.bodies.len(), b.bodies));
+    }
+    let face_of: std::collections::HashMap<usize, usize> = faces.iter().enumerate().map(|(i, &f)| (f, i)).collect();
+    for (k, mb) in m.bodies.iter().enumerate() {
+        let written: Vec<usize> = (0..b.shells.len()).filter(|&s| b.shells[s].body == k).collect();
+        let mut want: Vec<(bool, Vec<usize>)> =
+            written.iter().map(|&s| (b.shells[s].void, (0..b.faces.len()).filter(|&f| b.faces[f].shell == s).collect())).collect();
+        let mut got: Vec<(bool, Vec<usize>)> = Vec::new();
+        for sh in &mb.shells {
+            if !sh.closed || sh.faces.iter().any(|&(_, turned)| turned != sh.void) {
+                return Err(format!("body {k}: a shell read open or turned otherwise"));
+            }
+            let mut fs: Vec<usize> = sh.faces.iter().map(|&(f, _)| face_of[&f]).collect();
+            fs.sort_unstable();
+            got.push((sh.void, fs));
+        }
+        if got.first().is_some_and(|g| g.0) {
+            return Err(format!("body {k}: its first shell read a void"));
+        }
+        want.sort();
+        got.sort();
+        if want != got {
+            return Err(format!("body {k}: shells {got:?} read, {want:?} written"));
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -567,6 +716,7 @@ fn valid(b: &brep::Brep) -> Result<(), String> {
         }
     }
     if bad.is_empty() {
+        read_back(b)?;
         return Ok(());
     }
     let n = bad.len();
@@ -878,7 +1028,9 @@ fn by_planes(mut soup: Soup) -> (Soup, Vec<Option<Surface>>) {
 
 /// Built from a hand painting.
 fn built(soup: &Soup, surfaces: &[Option<Surface>]) -> Result<brep::Brep, String> {
-    brep::build(&soup.mesh(), &hand(&soup.labels, surfaces))
+    let b = brep::build(&soup.mesh(), &hand(&soup.labels, surfaces))?;
+    read_back(&b).unwrap_or_else(|e| panic!("the STEP written reads back otherwise: {e}"));
+    Ok(b)
 }
 
 /// A surface of revolution about z: the profile's points (radius, height), `n` facets round, segment k of the profile

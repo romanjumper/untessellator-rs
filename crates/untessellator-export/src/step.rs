@@ -2,6 +2,10 @@
 //! for one with cavities), every face an ADVANCED_FACE on its surface, every edge an EDGE_CURVE on its line, circle
 //! or B-spline.
 
+mod read;
+
+pub use read::{BSplineCurve, BSplineSurface, Body, Bound, Curve, Edge, Face, Loop, Model, Shell, Surface, read};
+
 use super::report::joined;
 use std::fmt::{self, Display, Write};
 use untessellator_core::brep::{Brep, EdgeCurve, FaceSurface, Frame};

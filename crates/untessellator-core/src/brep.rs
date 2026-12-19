@@ -94,7 +94,7 @@ pub enum FaceSurface {
 }
 
 /// A right-handed placement: its origin, unit axis, and unit reference direction square to the axis.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Frame {
     pub origin: V3,
     pub axis: V3,
