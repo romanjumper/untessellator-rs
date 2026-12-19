@@ -62,7 +62,7 @@ pub(super) fn roughness(mesh: &Mesh, tris: &[usize], watch: &Watch) -> Roughness
     let facing = |i: usize| sides.get(&(i / 3)).and_then(|s| s[i % 3]);
     // each the other's, else neither's (more than two facets on an edge)
     let inner = |i: usize| facing(i).filter(|&j| facing(j) == Some(i));
-    let mut seen: HashSet<usize> = HashSet::new();
+    let mut seen: HashSet<usize> = HashSet::default();
     let (mut perimeters, mut squares) = (0, 0.0);
     // a perimeter's sides, each with the sum of the facets' angles at its end
     let mut round: Vec<(usize, f64)> = Vec::new();

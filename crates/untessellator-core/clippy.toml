@@ -1,0 +1,8 @@
+# The core's maps hash with super::hashing's fixed hasher (hashing.rs): std's own one draws its keys from the
+# system on each run, so a run's work differs from the next, and costs more than the core's keys need.
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "use super::hashing::HashMap (a fixed hasher; see hashing.rs)" },
+  { path = "std::collections::HashSet", reason = "use super::hashing::HashSet (a fixed hasher; see hashing.rs)" },
+  { path = "std::hash::RandomState", reason = "the core hashes with super::hashing::Fixed" },
+  { path = "std::hash::DefaultHasher", reason = "the core hashes with super::hashing::Fixed" },
+]

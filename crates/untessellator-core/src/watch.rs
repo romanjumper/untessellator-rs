@@ -147,7 +147,7 @@ pub fn vec_bytes<T>(v: &Vec<T>) -> usize {
 }
 
 /// The bytes a hash map's room takes: its entries and a control byte each (the lists an entry owns are not counted).
-pub fn map_bytes<K, V, S>(m: &std::collections::HashMap<K, V, S>) -> usize {
+pub fn map_bytes<K, V>(m: &super::hashing::HashMap<K, V>) -> usize {
     m.capacity().saturating_mul(size_of::<(K, V)>() + 1)
 }
 

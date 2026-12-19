@@ -111,7 +111,7 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plan
     watch.record_coarse(|| Event::ExploreBegun { seed: t });
     let mut grown = Grown::default();
     grown.push(t, mesh);
-    let mut inside: HashSet<usize> = HashSet::from([t]);
+    let mut inside: HashSet<usize> = [t].into_iter().collect();
     // the step between `f` in the region and its neighbour `u`: how far each one's centre lies off the other's plane,
     // the larger of the two
     let step = |f: usize, u: usize| {

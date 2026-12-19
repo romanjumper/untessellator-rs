@@ -1,8 +1,8 @@
 //! Facets, adjacency and curvature of a triangle soup (js/meshCore.js, js/bodies.js pairEdges, js/curvature.js).
 
 use super::geom::*;
+use super::hashing::HashMap;
 use super::watch::{Error, Holder, Watch, map_bytes, vec_bytes};
-use std::collections::HashMap;
 
 /// One edge to a neighbouring facet and the dihedral angle across it, in degrees.
 #[derive(Clone, Copy, Debug)]
@@ -159,8 +159,8 @@ impl Mesh {
 
     /// The connected parts of a set of facets, each sorted (its loops counted to `watch`: stopped, those found so far).
     pub fn parts(&self, tris: &[usize], watch: &Watch) -> Vec<Vec<usize>> {
-        let set: std::collections::HashSet<usize> = watch.watched(tris).copied().collect();
-        let mut seen = std::collections::HashSet::new();
+        let set: super::hashing::HashSet<usize> = watch.watched(tris).copied().collect();
+        let mut seen = super::hashing::HashSet::default();
         let mut parts = Vec::new();
         for &s in watch.watched(tris) {
             if !seen.insert(s) {
@@ -188,7 +188,7 @@ impl Mesh {
         if need == 0 {
             return true;
         }
-        let mut seen: HashMap<[u64; 3], u8> = HashMap::new();
+        let mut seen: HashMap<[u64; 3], u8> = HashMap::default();
         let mut found = 0;
         for &t in watch.watched(tris) {
             for k in 0..3 {
@@ -233,7 +233,7 @@ pub fn exact_key(p: V3) -> [u64; 3] {
 fn welded_held<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>) -> (Vec<u32>, Vec<V3>, super::watch::Charge<'w, 'a>) {
     let n = mesh.count;
     let quant = if mesh.diagonal > 0.0 && mesh.diagonal.is_finite() { 1e6 / mesh.diagonal } else { 1e4 };
-    let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
+    let mut ids: HashMap<[i64; 3], u32> = HashMap::default();
     let mut verts: Vec<V3> = Vec::new();
     let mut idx = vec![0u32; n * 3];
     let mut held = watch.charge("the mesh's vertices");
@@ -294,7 +294,7 @@ fn build_adjacency(mesh: &Mesh, watch: &Watch) -> Vec<Vec<Edge>> {
 pub fn pair_edges(idx: &[u32], v: &[V3], watch: &Watch) -> Vec<i64> {
     let nt = idx.len() / 3;
     let mut across = vec![-1i64; nt * 3];
-    let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
     let mut order: Vec<(u32, u32)> = Vec::new();
     let mut held = watch.charge("the mesh's edges");
     for t in watch.indices(nt) {
@@ -380,7 +380,7 @@ fn step_angle(adjacency: &[Vec<Edge>], watch: &Watch) -> f64 {
 fn facet_curvature(mesh: &Mesh, watch: &Watch) -> Curvature {
     let n = mesh.count;
     // vertex normals keyed by exact position
-    let mut acc: HashMap<[u64; 3], usize> = HashMap::new();
+    let mut acc: HashMap<[u64; 3], usize> = HashMap::default();
     let mut list: Vec<V3> = Vec::new();
     let mut ids = vec![usize::MAX; n * 3];
     let mut held = watch.charge("the mesh's curvature");

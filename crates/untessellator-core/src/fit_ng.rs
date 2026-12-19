@@ -9,10 +9,10 @@
 //! (refine_best).
 
 use super::geom::*;
+use super::hashing::{HashMap, HashSet};
 use super::mesh::{Mesh, exact_key};
 use super::surface::{Kind, Surface};
 use super::watch::Watch;
-use std::collections::{HashMap, HashSet};
 
 /// A fitted surface. `residual` is the weighted RMS distance of the region's vertices.
 #[derive(Clone, Copy, Debug)]
@@ -72,7 +72,7 @@ pub fn gather<'w>(tris: &[usize], mesh: &Mesh, watch: &'w Watch<'w>) -> Gather<'
         w.push(mesh.areas[t]);
         wsum += mesh.areas[t];
     }
-    let mut index: HashMap<[u64; 3], usize> = HashMap::new();
+    let mut index: HashMap<[u64; 3], usize> = HashMap::default();
     let mut vp: Vec<V3> = Vec::new();
     let mut vw: Vec<f64> = Vec::new();
     for (i, &t) in watch.watched(tris.iter().enumerate()) {
@@ -1939,7 +1939,7 @@ fn one_strip(tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool {
         let (a, b) = (key(t, k), key(t, k + 1));
         if a <= b { [a, b] } else { [b, a] }
     };
-    let mut sides: HashMap<[[u64; 3]; 2], usize> = HashMap::new();
+    let mut sides: HashMap<[[u64; 3]; 2], usize> = HashMap::default();
     for &t in watch.watched(tris) {
         for k in 0..3 {
             *sides.entry(side(t, k)).or_default() += 1;

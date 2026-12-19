@@ -29,6 +29,7 @@ pub mod cloud;
 pub mod fit;
 pub mod fit_ng;
 pub mod geom;
+pub mod hashing;
 pub mod measurements;
 pub mod mesh;
 pub mod painting;

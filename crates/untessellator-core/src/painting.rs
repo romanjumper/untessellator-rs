@@ -11,6 +11,7 @@
 use super::cloud::{CLOUD_SMALL, Cloud};
 use super::fit::{Fit, Rejected, fit_region_why};
 use super::geom::*;
+use super::hashing::{HashMap, HashSet};
 use super::measurements::{
     FaceTol, corner_dist, face_distance, grown_outline, holds_all_faces, holds_face, lies_along, outline_ratio, owners_perimeter, shared_edge,
     shrunk_outline, worst_distance,
@@ -19,7 +20,6 @@ use super::mesh::{Mesh, exact_key};
 use super::steps::{CloudChange, Event, Given, Refused};
 use super::surface::{Kind, Surface};
 use super::watch::{Error, Holder, Stage, Watch};
-use std::collections::{HashMap, HashSet};
 
 mod explore_classic;
 pub use explore_classic::Classic;
@@ -1194,12 +1194,12 @@ impl Game {
             explorer,
             claims: Default::default(),
             compacted: 0,
-            moved: HashSet::new(),
+            moved: HashSet::default(),
             merged: 0,
             retyped: 0,
             explored: 0,
-            unmerged: HashMap::new(),
-            unsimplified: HashMap::new(),
+            unmerged: HashMap::default(),
+            unsimplified: HashMap::default(),
         }
     }
 
@@ -2013,7 +2013,7 @@ fn grow_held(seed: &[usize], mesh: &Mesh, s: &Surface, tol: f64, face_tol: FaceT
     // a curved surface stops at a size crease: a large flat facet beyond a fillet's chords can lie on a sphere through
     // their corners
     let curved = s.kind().curved();
-    let mut seen: HashSet<usize> = HashSet::new();
+    let mut seen: HashSet<usize> = HashSet::default();
     let mut stack: Vec<usize> = watch.watched(seed).copied().filter(|&t| holds_face(t, mesh, s, tol, face_tol) && seen.insert(t)).collect();
     let mut out = Vec::new();
     while let Some(t) = stack.pop() {
@@ -2458,7 +2458,7 @@ fn profile_vertices(kind: Kind) -> usize {
 
 /// The distinct corners of `tris` (by their bits), counted up to `most`.
 fn distinct_corners(tris: &[usize], most: usize, mesh: &Mesh, watch: &Watch) -> usize {
-    let mut seen: HashSet<[u64; 3]> = HashSet::new();
+    let mut seen: HashSet<[u64; 3]> = HashSet::default();
     for &t in watch.watched(tris) {
         if t >= mesh.count {
             continue;

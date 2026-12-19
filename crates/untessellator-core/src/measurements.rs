@@ -18,11 +18,11 @@
 //! area and perimeter as a facet joins or leaves it (the regions' fill and compactness).
 
 use super::geom::*;
+use super::hashing::{HashMap, HashSet};
 use super::mesh::{Mesh, exact_key};
 use super::painting::Painted;
 use super::surface::Surface;
 use super::watch::Watch;
-use std::collections::{HashMap, HashSet};
 
 /// Up to this (x the diagonal) a group is on its surface (the export's preflight bar).
 pub const PREFLIGHT_DEV: f64 = 1e-5;
@@ -118,7 +118,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
             share[3] += area;
             continue;
         };
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut d: Vec<f64> = Vec::new();
         for &t in watch.watched(&g.tris) {
             let mut tw = 0.0f64;
@@ -385,7 +385,7 @@ pub(crate) fn holds(tris: &[usize], mesh: &Mesh, s: &Surface, tol: f64, watch: &
 /// The boundary between the groups `owner` paints (facets < 0 belong to none, and border nothing): its vertices'
 /// positions and, for each vertex, the vertices it is joined to by boundary edges.
 fn boundary(mesh: &Mesh, owner: &[i64], watch: &Watch) -> (Vec<V3>, Vec<Vec<usize>>) {
-    let mut id: HashMap<[u64; 3], usize> = HashMap::new();
+    let mut id: HashMap<[u64; 3], usize> = HashMap::default();
     let mut pos: Vec<V3> = Vec::new();
     let mut links: Vec<Vec<usize>> = Vec::new();
     let mut vertex = |q: V3, pos: &mut Vec<V3>, links: &mut Vec<Vec<usize>>| -> usize {

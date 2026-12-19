@@ -6,10 +6,10 @@
 //! (refine_best).
 
 use super::geom::*;
+use super::hashing::HashMap;
 use super::mesh::{Mesh, exact_key};
 use super::surface::{Kind, Surface};
 use super::watch::Watch;
-use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// A fitted surface. `residual` is the weighted RMS distance of the region's vertices.
@@ -70,7 +70,7 @@ pub fn gather<'w>(tris: &[usize], mesh: &Mesh, watch: &'w Watch<'w>) -> Gather<'
         w.push(mesh.areas[t]);
         wsum += mesh.areas[t];
     }
-    let mut index: HashMap<[u64; 3], usize> = HashMap::new();
+    let mut index: HashMap<[u64; 3], usize> = HashMap::default();
     let mut vp: Vec<V3> = Vec::new();
     let mut vw: Vec<f64> = Vec::new();
     for (i, &t) in watch.watched(tris.iter().enumerate()) {

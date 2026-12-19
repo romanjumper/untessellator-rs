@@ -783,7 +783,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     fn unbent(&self, s: &Surface, tris: &[usize]) -> Option<(Vec<usize>, Autonoise)> {
         let all: HashSet<usize> = self.watch.watched(tris).copied().collect();
         let noise = self.noise_of(s, tris, &all);
-        let (mut reached, mut next) = (HashSet::from([self.seed]), vec![self.seed]);
+        let (mut reached, mut next) = ([self.seed].into_iter().collect::<HashSet<_>>(), vec![self.seed]);
         while let Some(f) = next.pop().filter(|_| !self.watch.ticks(1)) {
             for e in &self.mesh.adjacency[f] {
                 let u = e.neighbor;
@@ -827,7 +827,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             cap: f64::INFINITY,
             wider: 1.0,
             followed: 0,
-            failed: HashSet::new(),
+            failed: HashSet::default(),
             fresh: 0,
             unforked: false,
             state: State::Live,
@@ -993,7 +993,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             cap,
             wider,
             followed: h.followed,
-            failed: HashSet::new(),
+            failed: HashSet::default(),
             fresh: 0,
             unforked: false,
             state: State::Live,

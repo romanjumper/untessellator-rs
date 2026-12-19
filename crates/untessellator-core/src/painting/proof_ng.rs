@@ -333,7 +333,7 @@ fn profile_vertices(kind: Kind) -> usize {
 
 /// The distinct corners of `tris` (by their bits), counted up to `most`.
 fn distinct_corners(tris: &[usize], most: usize, mesh: &Mesh, watch: &Watch) -> usize {
-    let mut seen: HashSet<[u64; 3]> = HashSet::new();
+    let mut seen: HashSet<[u64; 3]> = HashSet::default();
     for &t in watch.watched(tris) {
         if t >= mesh.count {
             continue;

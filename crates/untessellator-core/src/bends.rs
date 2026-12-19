@@ -4,9 +4,9 @@
 //! how coarsely it was faceted, and so the tolerances its surfaces hold it within ([`Bends::tolerances`]).
 
 use super::geom::{V3, cross, dot, norm, sub};
+use super::hashing::HashMap;
 use super::mesh::{Mesh, exact_key};
 use super::watch::{Error, Watch, map_bytes, vec_bytes};
-use std::collections::HashMap;
 
 /// The buckets' bounds (degrees, 180 straight on): each from one bound up to the next, the last up to it inclusive;
 /// wide at sharp bends, narrow near straight on (each about 0.6 times as far from straight as the one before), where
@@ -106,7 +106,7 @@ fn quantile(v: &mut [f64], q: f64) -> f64 {
 /// The mesh's bends (see the module); empty once the work is to stop.
 pub fn bends(mesh: &Mesh, watch: &Watch) -> Bends {
     // each vertex's neighbours along the edges of facets with an area
-    let mut around: HashMap<[u64; 3], (V3, Vec<V3>)> = HashMap::new();
+    let mut around: HashMap<[u64; 3], (V3, Vec<V3>)> = HashMap::default();
     let mut charge = watch.charge("the mesh's bends");
     let t0 = watch.step_clock();
     for (i, t) in watch.indices(mesh.count).enumerate() {

@@ -11,6 +11,8 @@ A workspace (see README, Crates); keep each to its part:
   It never panics on purpose: see "No panics in the core" below.
   It is mirrored as a module of another crate (SolidCraft's `mesh-fit`, its `src/` copied as is), so its modules
   reach each other with `super::`, never `crate::`.
+  Its hash maps and sets are `super::hashing`'s, on a fixed hasher made for its keys: std's default one (keys drawn
+  per run) is barred by `crates/untessellator-core/clippy.toml`. No result may depend on a map's order.
 - `crates/untessellator-export`: the file formats, on top of the core: STL and OpenCTM in (`stl::load` reads both,
   a CTM by its header), report JSON, GLB and STEP out. It reads and writes no file but through
   `stl::load`; it runs no process.

@@ -6,12 +6,12 @@
 //! near the mesh: the shell is closed whenever the mesh is. Math only: untessellator-export writes it as STEP.
 
 use super::geom::*;
+use super::hashing::{Fixed, HashMap};
 use super::measurements::Verdict;
 use super::mesh::Mesh;
 use super::painting::Painted;
 use super::surface::Surface;
 use super::watch::{Charge, Error, Stage, Watch, map_bytes, vec_bytes};
-use std::collections::HashMap;
 
 /// The solid: its bodies' faces, their edges and those edges' end vertices, every curve and surface with its
 /// placement (as STEP gives them: a frame's reference direction square to its axis).
@@ -540,7 +540,7 @@ fn assemble(
     demoted: usize,
     watch: &Watch,
 ) -> Option<Brep> {
-    let mut vertex_of = HashMap::new();
+    let mut vertex_of = HashMap::default();
     let mut vertices = Vec::new();
     let mut edges = Vec::with_capacity(l.edges.len());
     let ends = l.ends.iter().zip(&l.fan_ends);
@@ -711,7 +711,7 @@ fn defects(tv: &[[u32; 3]], watch: &Watch) -> String {
     }
     drop(by_edge);
     // facets on the same three vertices: each facet's corners sorted, and in the order they run (from the least)
-    let mut by_corners: HashMap<[u32; 3], Vec<[u32; 3]>> = HashMap::new();
+    let mut by_corners: HashMap<[u32; 3], Vec<[u32; 3]>> = HashMap::default();
     for (t, v) in watch.watched(tv.iter().enumerate()) {
         held.at(t, || map_bytes(&by_corners) + by_corners.len() * size_of::<[u32; 3]>());
         let mut key = *v;
@@ -741,7 +741,7 @@ fn defects(tv: &[[u32; 3]], watch: &Watch) -> String {
 /// T-junction), is dropped and the facet across that edge split at the vertex instead: the same surface, closed.
 fn weld(mesh: &Mesh, watch: &Watch) -> (Vec<V3>, Vec<[u32; 3]>, Vec<usize>) {
     let grid = 1e-6 * mesh.diagonal.max(1e-300);
-    let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
+    let mut ids: HashMap<[i64; 3], u32> = HashMap::default();
     let mut verts = Vec::new();
     let (mut tv, mut src) = (Vec::new(), Vec::new());
     // charged as they fill (build_watched holds what they come to)
@@ -827,7 +827,7 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
             break false;
         }
         let by_edge = by_edge.get_or_insert_with(|| {
-            let mut m: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+            let mut m: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
             for (t, v) in watch.watched(tv.iter().enumerate()) {
                 held.at(t, || map_bytes(&m) + 3 * m.len() * size_of::<usize>());
                 for k in 0..3 {
@@ -841,7 +841,7 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
         }
         let mut split = false;
         // edges the splits so far made: two splits must not make one edge twice
-        let mut made: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+        let mut made: super::hashing::HashSet<(u32, u32)> = super::hashing::HashSet::default();
         // the facets this round changed (with their corners before; None: made) and removed
         let (mut changed, mut killed): (Vec<(usize, Option<[u32; 3]>)>, Vec<usize>) = (Vec::new(), Vec::new());
         for &(t, k) in watch.watched(&slivers) {
@@ -931,7 +931,7 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
 /// The edges' lists of two half-edges or so are charged to `held` as they fill, and with the caller's table of a
 /// half-edge each once made.
 fn edge_map(tv: &[[u32; 3]], held: &mut Charge, watch: &Watch) -> HashMap<(u32, u32), Vec<usize>> {
-    let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(tv.len() * 3 / 2);
+    let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity_and_hasher(tv.len() * 3 / 2, Fixed::default());
     for (t, v) in watch.watched(tv.iter().enumerate()) {
         held.at(t, || map_bytes(&by_edge) + 2 * by_edge.len() * size_of::<usize>());
         for k in 0..3 {
@@ -2057,14 +2057,14 @@ pub fn conflicts(mesh: &Mesh, painted: &Painted, face_tol: super::measurements::
     use super::mesh::exact_key;
     let exact = mesh.exact();
     // each group's surface and tolerance, by its id
-    let mut of_id: HashMap<i64, (Surface, f64)> = HashMap::new();
+    let mut of_id: HashMap<i64, (Surface, f64)> = HashMap::default();
     for g in watch.watched(&painted.groups) {
         if let Some(s) = g.surface {
             of_id.insert(g.id as i64, (s, exact));
         }
     }
     // each vertex: its point, the groups on a surface round it, and its longest facet edge
-    let mut at: HashMap<[u64; 3], (V3, Vec<i64>, f64)> = HashMap::new();
+    let mut at: HashMap<[u64; 3], (V3, Vec<i64>, f64)> = HashMap::default();
     let mut held = watch.charge("brep conflicts: the vertices");
     for t in watch.indices(mesh.count) {
         let Some(&id) = painted.owner.get(t) else { continue };

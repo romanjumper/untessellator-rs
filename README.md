@@ -230,6 +230,7 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `similarity.rs`: how alike two facets side by side are (`score`), how far they bend apart and how near parallel their sides are | (not in the studio; the viewer's Similar game) |
 | `painting.rs`: the painter: the regions, and the painting made of them (`Group`, `Painted`) | (not in the studio) |
 | `watch.rs`: stopping, progress and the memory ledger | (not in the studio) |
+| `hashing.rs`: the hash maps and sets on a fixed hasher made for the core's keys (std's default one is barred by `clippy.toml`) | (not in the studio) |
 | `report.rs` (untessellator-export): the GLB and the JSON report | `studio/` (the viewer) |
 | `validate.rs`: bugs and warnings besides deviation (`untessellator-validate`) | (not in the studio) |
 | `brep.rs`: the painted part as a B-rep solid (`--solid`) | (not in the studio) |
