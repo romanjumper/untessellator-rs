@@ -56,7 +56,7 @@ to review (53):
   00001110_000     clean 100.0%  whole 129/129 groups 129  doubtful 0.000%  wrong 0.000%  no surface 0.000%
 
 2 change(s), not worse:
-  private set: total 240 s -> 240 s (-0%)
+  private set: total 240 s -> 239 s (-1%)
   00001028_000: over its CPU budget: 20.0 s of CPU, past the 20 s a part of 72576 triangles has (tests/common/timing.rs) (still: its baseline row is empty)
 
 no regression

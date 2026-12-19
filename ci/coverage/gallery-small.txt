@@ -14,6 +14,6 @@ to review (11):
   00004002_001     clean 100.0%  whole  30/30  groups  30  doubtful 0.000%  wrong 0.000%  no surface 0.000%
 
 1 change(s), not worse:
-  gallery: total 22 s -> 22 s (+2%)
+  gallery: total 22 s -> 21 s (-4%)
 
 no regression
