@@ -28,9 +28,10 @@
 # its floor, but within 3x the largest base difference in the set, is run PERF_CONFIRM more times on each build and
 # changed only when every work run lies beyond every base run.
 # Both builds are made alike, from a copy of only the files the build reads (Cargo.toml, Cargo.lock, src/, each
-# crate's Cargo.toml and src/) at target/perf/src into target/perf/build, so no path moves the binary's layout.
-# Builds, counts and reports stay under target/perf: of each part only its counts and deviation.on, not the painted
-# output; the newest PERF_KEEP binaries' builds and runs, older ones removed. One invocation at a time (a lock).
+# crate's Cargo.toml and src/), so no path moves the binary's layout. The copy, the build, the binaries and the runs
+# are kept outside every clone, shared by all on this machine: ${UNTESSELLATOR_CACHE:-~/.cache/untessellator}/perf.
+# Of each part only its counts and deviation.on, not the painted output; the newest PERF_KEEP binaries and their
+# runs, older ones removed. One invocation at a time on the machine (a lock there). The reports: target/perf.
 # Without hardware counters (a hosted CI runner) it says so and exits 0. Not a gate: it reports, it fails only when
 # it cannot run.
 set -euo pipefail
@@ -55,6 +56,8 @@ flows=()
 (( classic || !ng )) && flows+=(classic)
 (( ng || !classic )) && flows+=(ng)
 out=target/perf
+# the builds and the runs, shared by every clone on this machine (outside them all, as the gate's work records)
+cache="${UNTESSELLATOR_CACHE:-$HOME/.cache/untessellator}/perf"
 jobs="${PERF_JOBS:-$(nproc)}"
 core="${PERF_CORE:-$(( $(nproc) - 1 ))}"
 confirm="${PERF_CONFIRM:-2}"
@@ -62,10 +65,10 @@ recruns="${PERF_RECORD_RUNS:-20}"
 keep="${PERF_KEEP:-8}"
 (( recruns >= 1 && keep >= 1 )) || { echo "PERF_RECORD_RUNS and PERF_KEEP: at least 1" >&2; exit 2; }
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
-mkdir -p "$out"
-# one invocation at a time: they share the sources, the build, the parts list and the probe's files
-exec 9>"$out/lock"
-if ! flock -n 9; then echo "another ci/perf.sh is running: waiting for it"; flock 9; fi
+mkdir -p "$out" "$cache"
+# one invocation at a time on the machine, from any clone: they share the sources' copy, the build and the runs
+exec 9>"$cache/lock"
+if ! flock -n 9; then echo "another ci/perf.sh is running (this clone or another): waiting for it"; flock 9; fi
 # builds up to 91a191d start solidcraft-cli on --solid, and perf counts children: never here
 [[ " ${PERF_FLAGS:-} " == *" --solid "* ]] && export SOLIDCRAFT_CLI="$PWD/$out/no-solidcraft-cli"
 
@@ -107,21 +110,21 @@ build() { # <commit, or "" for the working tree>: the binary's path
   local key bin
   sources "$1" > "$out/sources.txt"
   key=$(sha256sum < "$out/sources.txt" | cut -c1-16)
-  bin="$out/bins/$key-$toolkey"
+  bin="$cache/bins/$key-$toolkey"
   if [[ ! -x "$bin" || -n "${PERF_REBUILD:-}" ]]; then
-    rm -rf "$out/src"
-    mkdir -p "$out/src" "$out/bins"
+    rm -rf "$cache/src"
+    mkdir -p "$cache/src" "$cache/bins"
     # -m: every source newer than the last build, so cargo builds this one
     if [[ -n "$1" ]]; then
-      cut -d' ' -f2- "$out/sources.txt" | xargs git archive "$1" -- | tar -x -m -C "$out/src"
+      cut -d' ' -f2- "$out/sources.txt" | xargs git archive "$1" -- | tar -x -m -C "$cache/src"
     else
-      cut -d' ' -f2- "$out/sources.txt" | tar -c -f - -T - | tar -x -m -C "$out/src"
+      cut -d' ' -f2- "$out/sources.txt" | tar -c -f - -T - | tar -x -m -C "$cache/src"
     fi
-    CARGO_TARGET_DIR="$PWD/$out/build" cargo build --quiet --release --bin untessellator \
-      --manifest-path "$out/src/Cargo.toml" >&2
-    cp "$out/build/release/untessellator" "$bin.new"
+    CARGO_TARGET_DIR="$cache/build" cargo build --quiet --release --bin untessellator \
+      --manifest-path "$cache/src/Cargo.toml" >&2
+    cp "$cache/build/release/untessellator" "$bin.new"
     mv "$bin.new" "$bin"
-    awk '/^\[profile\.release\]/ { p = 1; next } /^\[/ { p = 0 } p && NF' "$out/src/Cargo.toml" |
+    awk '/^\[profile\.release\]/ { p = 1; next } /^\[/ { p = 0 } p && NF' "$cache/src/Cargo.toml" |
       paste -sd' ' > "$bin.profile"
   fi
   touch "$bin" "$bin.profile"
@@ -143,9 +146,8 @@ same=0
 [[ "$(sha "$bin_base")" == "$(sha "$bin_work")" ]] && { same=1; echo "the two builds are the same binary ($(sha "$bin_base"))"; }
 
 # ---- the cache: the newest $keep binaries' builds and runs
-mkdir -p "$out/runs"
-mkdir -p "$out/runs/$(sha "$bin_base")" "$out/runs/$(sha "$bin_work")"
-touch "$out/runs/$(sha "$bin_base")" "$out/runs/$(sha "$bin_work")"
+mkdir -p "$cache/runs/$(sha "$bin_base")" "$cache/runs/$(sha "$bin_work")"
+touch "$cache/runs/$(sha "$bin_base")" "$cache/runs/$(sha "$bin_work")"
 evict() { # <dir> <glob>: all but the newest $keep entries removed
   local old
   # shellcheck disable=SC2012,SC2086
@@ -154,8 +156,8 @@ evict() { # <dir> <glob>: all but the newest $keep entries removed
   echo "the cache: $(( ${#old[@]} )) older entries of $1 removed (PERF_KEEP=$keep)"
   (cd "$1" && rm -rf -- "${old[@]}" "${old[@]/%/.profile}")
 }
-evict "$out/bins" '*-*[0-9a-f]'
-evict "$out/runs" '*'
+evict "$cache/bins" '*-*[0-9a-f]'
+evict "$cache/runs" '*'
 
 # ---- the parts
 step "the parts"
@@ -239,7 +241,7 @@ printf 'counted: %s\n' "${works[*]}"
 
 # ---- the runs
 machine=$( { grep -m1 'model name' /proc/cpuinfo; uname -r; perf --version; } | sha256sum | cut -c1-8)
-rundir() { echo "$out/runs/$(sha "$1")/$machine/$2/run$3"; } # <binary> <flow key> <number>
+rundir() { echo "$cache/runs/$(sha "$1")/$machine/$2/run$3"; } # <binary> <flow key> <number>
 keyof() { # <line> <flow flag> <events>: what a cached count must have been measured with
   local f; f=$(cut -d'|' -f1 <<<"$1"); printf '%s|%s|%s|%s' "$1" "$2" "$(stat -c %s "$f")" "$3"
 }

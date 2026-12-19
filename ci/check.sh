@@ -32,6 +32,13 @@
 # Before the groups: test data checksums, formatting, build without warnings, WebAssembly (the library built for the
 # browser and WASI, and a painting under Node's WASI the same as native), clippy (every warning an error), the unit
 # tests.
+#
+# Work, not time: each painting part's work is its thread's user-space instructions (tests/common/work.rs), compared
+# with the reference in the work cache outside the clone (${UNTESSELLATOR_CACHE:-~/.cache/untessellator}/work, keyed
+# by the content that decides the work: ci/work.sh). A set fails above 1.02 x its reference's total, a part above
+# 2 x its own; a passing run records itself there. Nothing here depends on the time: no step is stopped for taking
+# long, only for hanging (ci/guard.sh, and the tests' watchdog). Where no counter opens (a CI runner: CI set; another
+# OS; UNTESSELLATOR_WORK=off) no work is checked, and the run says so.
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
@@ -67,6 +74,9 @@ for g in ${groups//,/ }; do
 done
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[31mCI FAILED: %s\033[0m\n' "$*" >&2; exit 1; }
+# shellcheck source=ci/work.sh
+source ci/work.sh
+work_env
 echo "groups: ${run_groups[*]}$([[ $freeform == 1 ]] && echo ', with the freeform parts')$([[ $update == 1 ]] && echo ', updating their baselines')$([[ -n $only ]] && echo ", GALLERY_ONLY=$only")"
 
 # Each test step: ci/guard.sh stops one that hangs (no CPU for 5 minutes, or more CPU than <seconds> on every core),

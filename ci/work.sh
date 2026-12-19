@@ -1,0 +1,69 @@
+# shellcheck shell=bash
+# The work cache's keys, sourced by ci/check.sh (and ci/region-check.sh): the content that decides the painting tests'
+# work, the toolchain and the CPU, so that clones with the same content share a record and a doc edit keeps it.
+# The records themselves are written by the tests (tests/common/work.rs). Run from the repository's root.
+#
+#   work_key <commit>|--tree     the key of a commit, or of the working tree as it is
+#   work_env                     exports UNTESSELLATOR_WORK_RECORD (this content's record, written by a passing
+#                                run), UNTESSELLATOR_WORK_FROM and UNTESSELLATOR_WORK_BEFORE (the records to compare
+#                                with: this content's, then its nearest first-parent ancestors', nearest first)
+#
+# The cache: ${UNTESSELLATOR_CACHE:-$HOME/.cache/untessellator}/work/<key>/<set>.tsv (part, instructions), outside
+# every clone. commits/<sha> remembers each commit's key (a commit never changes).
+
+work_cache="${UNTESSELLATOR_CACHE:-$HOME/.cache/untessellator}/work"
+
+# what decides the work: the sources the tests are built from, the hints, the baselines (they hold the recorded
+# tolerances parts are painted at), the test data's checksums and the gallery's extraction
+work_paths='^(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?|\.cargo/.+|src/.+|tests/.+|crates/[^/]+/(Cargo\.toml|build\.rs|src/.+)|ci/hints\.tsv|ci/([a-z]+-)?baseline\.tsv|ci/region/[a-z-]+baseline\.tsv|ci/(testdata|extended)\.sha256|ci/gallery-extract\.sh)$'
+work_subs='^(gallery|stls_collection|stls_collection_private)$' # their commits (gitlinks) stand for their files
+
+work_machine() { # the toolchain and the CPU
+  { rustc -vV; grep -m1 'model name' /proc/cpuinfo 2>/dev/null || uname -m; } | sha256sum | cut -c1-12
+}
+
+work_list() { # <commit>|--tree: "<object> <path>" of every file and submodule that decides the work, sorted
+  if [[ "$1" == --tree ]]; then
+    git ls-files -s | awk '$1 == "160000" { print $2 " " $4 }' | grep -E " ${work_subs:1}" || true
+    git ls-files -co --exclude-standard | grep -E "$work_paths" | while IFS= read -r f; do if [[ -f "$f" ]]; then echo "$f"; fi; done |
+      { mapfile -t fs; (( ${#fs[@]} )) && paste -d' ' <(printf '%s\n' "${fs[@]}" | git hash-object --stdin-paths) <(printf '%s\n' "${fs[@]}"); }
+  else
+    git ls-tree -r --format='%(objectmode) %(objectname) %(path)' "$1" |
+      awk '{ m = $1; o = $2; sub(/^[^ ]+ [^ ]+ /, ""); print m " " o " " $0 }' |
+      while read -r m o p; do
+        if [[ "$m" == 160000 ]]; then if [[ "$p" =~ $work_subs ]]; then echo "$o $p"; fi
+        elif [[ "$p" =~ $work_paths ]]; then echo "$o $p"; fi
+      done
+  fi | LC_ALL=C sort -k2
+}
+
+work_key() { # <commit>|--tree
+  local memo
+  if [[ "$1" != --tree ]]; then
+    memo="$work_cache/commits/$(git rev-parse "$1^{commit}")"
+    if [[ -f "$memo" ]]; then cat "$memo"; return; fi
+  fi
+  local k; k=$( { work_list "$1"; work_machine; } | sha256sum | cut -c1-24)
+  if [[ -n "${memo:-}" ]]; then mkdir -p "${memo%/*}"; echo "$k" > "$memo.$$" && mv "$memo.$$" "$memo"; fi
+  echo "$k"
+}
+
+work_env() { # the records this run compares with and writes (see the top); WORK_DEPTH: the ancestors looked at
+  local own c k before="" seen=" "
+  own=$(work_key --tree)
+  export UNTESSELLATOR_WORK_RECORD="$work_cache/$own"
+  UNTESSELLATOR_WORK_FROM=$(git rev-parse --short HEAD)
+  [[ "$own" == "$(work_key HEAD)" ]] || UNTESSELLATOR_WORK_FROM+=" and changes"
+  export UNTESSELLATOR_WORK_FROM
+  # this content's own record first, made or not: a group the run has recorded is the reference of its later reruns
+  before="$work_cache/$own|$UNTESSELLATOR_WORK_FROM;" seen+="$own "
+  while read -r c; do
+    k=$(work_key "$c")
+    [[ "$seen" == *" $k "* ]] && continue
+    seen+="$k "
+    if [[ -d "$work_cache/$k" ]]; then before+="$work_cache/$k|$(git rev-parse --short "$c");"; fi
+  done < <(git rev-list --first-parent -n "${WORK_DEPTH:-100}" HEAD)
+  export UNTESSELLATOR_WORK_BEFORE="$before"
+  local have; have=$(tr ';' '\n' <<<"$before" | while IFS='|' read -r d f; do if [[ -d "$d" ]]; then echo "$f"; fi; done | paste -sd, -)
+  echo "work cache: this content's key $own; records to compare with: ${have:-none (this run records itself)}"
+}

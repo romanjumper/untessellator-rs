@@ -2,7 +2,7 @@
 # The regions' check (experimental; crates/untessellator-core/src/painting.rs): the surfaces the facets lie on, nothing
 # painted, scored against every gallery part's original STEP faces (tests/gallery/regions.rs: faces recalled, by kind
 # and area, the area the competition partitions right, noise, parameter errors), against ci/region/gallery-baseline.tsv
-# and the work of each part (tests/common/work.rs). Not part of ci/check.sh.
+# and the work recorded in the work cache (tests/common/work.rs, ci/work.sh: outside the clone). Not part of ci/check.sh.
 #
 #   ci/region-check.sh               its unit tests, then every gallery part; fails on anything worse than the baseline
 #   ci/region-check.sh --update      regenerate the baseline and record the work (an intended change only, see AGENTS.md)
@@ -21,6 +21,9 @@ for a in "$@"; do
   esac
 done
 extra=(); [[ $update == 1 ]] && extra=(UPDATE_BASELINE=1)
+# shellcheck source=ci/work.sh
+source ci/work.sh
+work_env
 
 step "the regions' unit tests"
 ci/guard.sh 300 cargo test -q --release -p untessellator-core --lib region || fail "unit tests"
