@@ -1049,6 +1049,61 @@ fn a_hollow_cube_is_a_brep_with_voids_in_step() {
     assert!((v - 26.0).abs() < 1e-6, "volume {v}: {json}");
 }
 
+/// A cube of side 1 inside a cube of side 3, both facing outward as the mesh gives them (or both turned round): a
+/// body embedded in another, not a cavity, since a void is told by facing the other way from the shell outside
+/// it. Two bodies, no void, the inner left outward: its volume is added, not subtracted.
+#[test]
+fn a_cube_inside_a_cube_both_facing_out_is_two_bodies() {
+    let mut soup = cube_soup([0.0; 3], 3.0, 0, &[]);
+    soup.extend(&cube_soup([1.0; 3], 1.0, 6, &[]));
+    let mut surfaces = cube_planes([0.0; 3], 3.0);
+    surfaces.extend(cube_planes([1.0; 3], 1.0));
+    for (name, soup) in [("as given", soup.clone()), ("turned round", soup.flipped())] {
+        assert_eq!(brep::check(&soup.mesh()), Ok(brep::Solidity { bodies: 2 }), "{name}");
+        let b = built(&soup, &surfaces).unwrap();
+        assert_eq!((b.bodies, b.shells.len(), voids(&b)), (2, 2, vec![]), "{name}");
+        valid(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_volume(&b, 28.0, 1e-9);
+    }
+}
+
+/// An L of 4 x 4 x 2 unit cells less the quarter x, y >= 2, and a unit cube at (2.5, `y`, 0.5) across the L's wall
+/// y = 2 into that quarter (its box inside the L's), facing out or (`inward`) in as given. The cube's facets'
+/// centres are the points sampled against the L, the first (on its -z face) at y + 2/3: inside the L for y = 1.2,
+/// outside for y = 1.5, the others on both sides either way.
+fn l_crossed(y: f64, inward: bool) -> Soup {
+    let cells: Vec<[i32; 3]> =
+        (0..4).flat_map(|i| (0..4).flat_map(move |j| (0..2).map(move |k| [i, j, k]))).filter(|c| !(c[0] >= 2 && c[1] >= 2)).collect();
+    let mut soup = voxels(&cells);
+    let cube = cube_soup([2.5, y, 0.5], 1.0, 0, &[]);
+    soup.extend(&if inward { cube.flipped() } else { cube });
+    soup
+}
+
+/// A cube poking through the wall of an L, a mesh that crosses itself: whatever way the cube was given and wherever
+/// the first sampled point falls, it builds, without panic, two bodies and no void, the cube outward. Given outward,
+/// the cube faces as the L does, so it is material: a body, inside the L or not. Given inward, it is no cavity of
+/// the L either: if the first point falls inside, the others show it crossing the L's skin (a void poking out of
+/// its body bounds no cavity and would make no valid solid); if outside, it is not in the L at all. Either way it is
+/// kept a body: two overlapping solids, which a CAD tool can fuse, lose no material the mesh gave and describe no
+/// impossible cavity, the least wrong reading of a mesh that has no single solid.
+#[test]
+fn a_cube_crossing_the_wall_of_an_l_stays_a_body() {
+    for (y, first) in [(1.2, "inside"), (1.5, "outside")] {
+        for inward in [false, true] {
+            let name = format!("first point {first}, cube facing {}", if inward { "in" } else { "out" });
+            let soup = l_crossed(y, inward);
+            assert_eq!(brep::check(&soup.mesh()), Ok(brep::Solidity { bodies: 2 }), "{name}");
+            let (soup, surfaces) = by_planes(soup);
+            let b = built(&soup, &surfaces).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!((b.bodies, b.shells.len(), voids(&b)), (2, 2, vec![]), "{name}");
+            valid(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
+            // the L's 24 and the cube's 1, the overlap counted twice: nothing subtracted
+            assert_volume(&b, 25.0, 1e-9);
+        }
+    }
+}
+
 /// The hollow cube given wholly inside out (every facet turned round): the same body with its void.
 #[test]
 fn a_hollow_cube_given_inside_out_is_one_body_with_one_void() {
