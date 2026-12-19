@@ -59,8 +59,9 @@ the regions' own tolerances, not `tol=` hints. Core comments explain geometry, n
 - Speed is judged by work, never time: the gate counts each painting part's user-space instructions and compares
   them with a reference cached outside the clone (the nearest ancestor's record). A set above 1.02x its reference
   fails, a part above 2x; a set above 1.02x needs the user's approval or another solution, never a new record to get
-  a slower change through. Changing a work budget (5.8e10 / 1.2e11 / 3.5e11 instructions by group) needs approval.
-  `ci/perf.sh` compares two arbitrary builds, or records functions (`--record`), on request only.
+  a slower change through. `--update` writes baselines, not work; `--update-work` records work over a limit, and is
+  only for a slowdown the user approved. Changing a work budget (5.8e10 / 1.2e11 / 3.5e11 instructions by group)
+  needs approval. `ci/perf.sh` compares two arbitrary builds, or records functions (`--record`), on request only.
 - Adding, changing or removing a hint in `ci/hints.tsv` needs approval; never one that hides a regression.
 - Add a part to `ci/reviewed.tsv` only when the user says it is reviewed.
 
