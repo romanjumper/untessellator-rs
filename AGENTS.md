@@ -2,7 +2,7 @@
 
 Rules for coding agents (and people). The details are on demand:
 - **`docs/agents/core.md`**: read before changing `crates/` (what each crate holds, no-panic and watch rules in full, the tolerance).
-- **`docs/agents/testing.md`**: read before running or changing tests, baselines, timings, hints or test data (tiers, what the gate checks, timing, the sets, adding parts).
+- **`docs/agents/testing.md`**: read before running or changing tests, baselines, timings, hints or test data (tiers, what the gate checks, timing, comparing two builds' work with `ci/perf.sh`, the sets, adding parts).
 
 ## CI before every commit, push and release
 
@@ -56,7 +56,10 @@ the regions' own tolerances, not `tol=` hints. Core comments explain geometry, n
 - A trade-off (some parts better, some worse) needs the user's approval, except worst/RMS deviation rising by less
   than 0.001 mm absolute. A longer `perimeter` or more `turns` always needs approval.
 - Never loosen tolerances in `tests/regression.rs` or `tests/truth.rs`.
-- A significantly slower change needs another solution, not re-recorded times. Changing a CPU budget needs approval.
+- Speed is judged by work: `ci/perf.sh <base>` (user-space instructions, both flows). CPU time and cycles do not
+  reproduce on a shared machine and never decide alone. Run it before a commit that touches `crates/` and name any
+  move of a total beyond its floor in the commit message. A total up more than 2% needs the user's approval or another
+  solution, not re-recorded times. Changing a CPU budget needs approval.
 - Adding, changing or removing a hint in `ci/hints.tsv` needs approval; never one that hides a regression.
 - Add a part to `ci/reviewed.tsv` only when the user says it is reviewed.
 
