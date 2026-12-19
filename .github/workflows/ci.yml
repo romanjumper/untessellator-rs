@@ -8,8 +8,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     env:
-      # painting times are each machine's own: a runner checks none
-      UNTESSELLATOR_TIMING: "off"
+      # a runner has no work reference (tests/common/work.rs: CI set already turns the work check off)
+      UNTESSELLATOR_WORK: "off"
     steps:
       - uses: actions/checkout@v4
       - run: rustup component add rustfmt clippy

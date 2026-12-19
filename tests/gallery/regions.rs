@@ -15,7 +15,7 @@
 //!
 //! Anything worse than the baseline fails: fewer faces recalled (in all or of a kind), less area recalled or
 //! partitioned, a parameter error more than ERR_FACTOR times its baseline and above its floor, a changed
-//! face count; and a part slower than its recorded time (tests/common/timing.rs; ci/region/gallery-timing.tsv).
+//! face count; and work past its reference (tests/common/work.rs: a part twice its own, the set 1.02 x its total).
 //! Regenerate only for an intended change: `ci/region-check.sh --update`.
 
 use super::*;
@@ -58,15 +58,11 @@ const COLUMNS: [&str; 22] = [
     "seconds",
 ];
 
-/// The columns that are not compared: the time (checked against the timing file) and what only describes the part.
+/// The columns that are not compared: the time (the work is checked by work.rs) and what only describes the part.
 const NOT_COMPARED: [&str; 3] = ["seconds", "triangles", "tol_rel"];
 
 fn region_baseline_path() -> PathBuf {
     root().join("ci/region/gallery-baseline.tsv")
-}
-
-fn region_timing_path() -> PathBuf {
-    root().join("ci/region/gallery-timing.tsv")
 }
 
 /// The axis of a rotational surface (None for a plane or a sphere).
@@ -185,18 +181,18 @@ fn score_regions(mesh: &Mesh, truth: &Truth, regions: &[Region]) -> Row {
 
 /// The part's regions and their scores, at the default tolerance (or the part's tol= hint), the face tolerance's floor
 /// its bends' (hints::auto_settings): each region sets its own.
-fn region_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<(Row, f64), String> {
+fn region_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>) -> Result<(Row, work::Spent), String> {
     let mut mesh = Mesh::new(stl::load(&step::mesh_path(dir).ok_or("no input.stl or input.ctm")?)?)?;
     let name = dir.file_name().unwrap().to_string_lossy();
     hints::apply(hints, &name, &mut mesh);
     let text = step::read_original(dir)?;
     let truth = label(&mesh, &step::parse(&text)?)?;
     let settings = hints::auto_settings(&mesh);
-    let (regions, seconds) = timing::on_one_thread(|| untessellator::painting::surfaces_set(&mesh, &Watch::none(), &settings));
+    let (regions, spent) = work::on_one_thread(|| untessellator::painting::surfaces_set(&mesh, &Watch::none(), &settings));
     let regions = regions.map_err(|e| e.to_string())?;
     let mut row = score_regions(&mesh, &truth, &regions);
-    row.insert("seconds", seconds);
-    Ok((row, seconds))
+    row.insert("seconds", spent.seconds);
+    Ok((row, spent))
 }
 
 fn region_table(rows: &BTreeMap<String, Result<Row, String>>) -> String {
@@ -298,17 +294,18 @@ fn regions_against_the_baseline() {
     let hints = hints::read(&root().join("ci/hints.tsv"));
     let parts = gallery_parts(only.as_deref(), &hints);
     assert!(!parts.is_empty(), "no parts in {} (run ci/gallery-extract.sh)", cache().display());
-    let recorded = timing::read(&region_timing_path());
+    let reference = work::Reference::load("regions");
     let updating = std::env::var_os("UPDATE_BASELINE").is_some();
     let dir = cache();
     let started = std::time::Instant::now();
     let results = each_part(&parts, |name| {
-        let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
+        let triangles = step::mesh_path(&dir.join(name)).and_then(|m| groups::triangles(&m)).unwrap_or(0);
+        let watchdog = work::Watchdog::start(name, triangles);
         let r = region_part(&dir.join(name), &hints);
         drop(watchdog);
         r
     });
-    let times: BTreeMap<String, f64> = results.iter().filter_map(|(n, r)| r.as_ref().ok().map(|(_, t)| (n.clone(), *t))).collect();
+    let times: BTreeMap<String, work::Spent> = results.iter().filter_map(|(n, r)| r.as_ref().ok().map(|(_, t)| (n.clone(), *t))).collect();
     let results: BTreeMap<String, Result<Row, String>> = results.into_iter().map(|(n, r)| (n, r.map(|(row, _)| row))).collect();
 
     let ok: Vec<&Row> = results.values().filter_map(|r| r.as_ref().ok()).filter(|r| r["labelled"] > 0.0).collect();
@@ -325,7 +322,7 @@ fn regions_against_the_baseline() {
         100.0 * sum("recalled") / sum("faces").max(1.0),
         mean("recalled_area"),
         mean("partition"),
-        times.values().sum::<f64>()
+        times.values().map(|t| t.seconds).sum::<f64>()
     );
     for (_, name) in KINDS {
         let (f, r) = (sum(&format!("{name}_faces")), sum(&format!("{name}_recalled")));
@@ -336,15 +333,13 @@ fn regions_against_the_baseline() {
     println!("this run: {}", report.display());
 
     let errors: Vec<String> = results.iter().filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}"))).collect();
-    let (slow, time_notes) = if only.is_none() && !timing::updating() {
-        timing::compare("regions", &recorded, &times)
-    } else {
-        let (w, n) = timing::compare("regions subset", &recorded, &times);
-        (w.into_iter().filter(|x| !x.starts_with("regions subset")).collect(), n)
-    };
-    if timing::updating() && only.is_none() {
-        timing::write(&region_timing_path(), &times);
-        println!("wrote {}", region_timing_path().display());
+    let (slow, work_notes) = work::compare("regions", &reference, &times, only.is_none());
+    for n in &work_notes {
+        println!("  work: {n}");
+    }
+    let exists = |n: &str| parts.iter().any(|p| p == n);
+    if (updating || work::updating()) && only.is_none() {
+        work::record("regions", &times, exists);
     }
     if updating {
         assert!(only.is_none(), "not writing a baseline from a GALLERY_ONLY run");
@@ -354,8 +349,10 @@ fn regions_against_the_baseline() {
         return;
     }
     let base = read_region_baseline();
-    let (mut worse, mut notes) = (errors, time_notes);
-    worse.extend(slow);
+    let (mut worse, mut notes) = (errors, Vec::new());
+    if !work::updating() {
+        worse.extend(slow.iter().map(|w| format!("work: {w}")));
+    }
     for (name, r) in &results {
         let Ok(row) = r else { continue };
         match base.get(name) {
@@ -370,6 +367,13 @@ fn regions_against_the_baseline() {
     }
     if !notes.is_empty() {
         println!("\n{} change(s), not worse:\n  {}", notes.len(), notes.join("\n  "));
+    }
+    if worse.is_empty()
+        && only.is_none()
+        && !work::updating()
+        && let Some(p) = work::record("regions", &times, exists)
+    {
+        println!("  work: recorded in {}", p.display());
     }
     assert!(
         worse.is_empty(),

@@ -72,7 +72,7 @@ pub fn recorded_tolerances(path: &Path) -> BTreeMap<String, f64> {
         .collect()
 }
 
-/// A baseline or timing file: ci/<name>.
+/// A baseline file: ci/<name>.
 pub fn ci_file(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("ci").join(name)
 }
@@ -97,16 +97,16 @@ pub fn painted(mesh: &Mesh) -> untessellator::painting::Painted {
 
 /// Paints a part as CI does, after its hints: by the regions, at the tolerance recorded (`recorded`, x the diagonal)
 /// when there is one, else at the mesh's; within the default memory quota (watch::default_quota). With the most
-/// memory it held at once (bytes, the watch's ledger), and the face tolerance it painted with. Err past the memory quota or the part's CPU budget
-/// (timing::budget: run it on the thread it is charged to, as timing::on_one_thread does).
+/// memory it held at once (bytes, the watch's ledger), and the face tolerance it painted with. Err past the memory quota or the part's work budget
+/// (work::budget: run it on the thread it is charged to, as work::on_one_thread does).
 pub fn paint(
     mesh: &mut Mesh,
     recorded: Option<f64>,
 ) -> Result<(untessellator::painting::Painted, usize, untessellator::measurements::FaceTol), String> {
     use untessellator::watch::{Watch, default_quota};
-    // the part's CPU budget (timing.rs): past it the watch cancels the painting and the part fails
+    // the part's work budget (work.rs): past it the watch cancels the painting and the part fails
     let triangles = mesh.count;
-    let budget = super::timing::budget(triangles).map(super::timing::CpuBudget::start);
+    let budget = super::work::budget(triangles).map(super::work::Budget::start);
     let spent = || budget.as_ref().is_some_and(|b| b.spent());
     // the painting's notes and steps (what each stage and pass did: pipeline.rs), with UNTESSELLATOR_NOTES set; its
     // progress untold (no clock: the steps untimed)
@@ -118,12 +118,7 @@ pub fn paint(
     };
     let watch = Watch::new(&spent, &told).with_quota(default_quota(mesh.count));
     let why = |e: untessellator::watch::Error| match (&e, &budget) {
-        (untessellator::watch::Error::Cancelled, Some(b)) => format!(
-            "over its CPU budget: {:.1} s of CPU, past the {:.0} s a part of {} triangles has (tests/common/timing.rs)",
-            b.used(),
-            b.limit(),
-            triangles
-        ),
+        (untessellator::watch::Error::Cancelled, Some(b)) => b.why(triangles),
         _ => e.to_string(),
     };
     let (_, both) = untessellator::bends::auto_tolerances(mesh, &watch).map_err(&why)?;

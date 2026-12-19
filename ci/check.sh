@@ -69,8 +69,9 @@ step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[31mCI FAILED: %s\033[0m\n' "$*" >&2; exit 1; }
 echo "groups: ${run_groups[*]}$([[ $freeform == 1 ]] && echo ', with the freeform parts')$([[ $update == 1 ]] && echo ', updating their baselines')$([[ -n $only ]] && echo ", GALLERY_ONLY=$only")"
 
-# Each test step: `timeout` stops one that hangs, and a part that runs past its own limit stops the run (a TIMEOUT
-# line; tests/common/timing.rs: painting time is CPU time, so other work on the machine does not count).
+# Each test step: ci/guard.sh stops one that hangs (no CPU for 5 minutes, or more CPU than <seconds> on every core),
+# and the tests' watchdog stops the run when a part's thread hangs (a TIMEOUT line; tests/common/work.rs). Neither
+# fires from load: <seconds> is no time limit.
 #   tests <name> <seconds> [VAR=value...] <cargo test arguments> -- <test arguments>
 tests() {
   local name=$1 limit=$2; shift 2
@@ -78,10 +79,10 @@ tests() {
   while [[ $# -gt 0 && $1 == *=* && $1 != -* ]]; do envs+=("$1"); shift; done
   step "tests: $name"
   local log; log=$(mktemp)
-  { env "${envs[@]}" RUSTFLAGS="-D warnings" timeout "$limit" cargo test --release "$@" --nocapture 2>&1; echo "exit $?" >"$log.status"; } \
+  { env "${envs[@]}" RUSTFLAGS="-D warnings" ci/guard.sh "$limit" cargo test --release "$@" --nocapture 2>&1; echo "exit $?" >"$log.status"; } \
     | tee "$log" | grep -vE "^\s*(Compiling|Running|Finished|Doc-tests)" || true
-  grep -q "^TIMEOUT" "$log" && fail "tests: $name: a part ran past its time limit (see the TIMEOUT line above)"
-  grep -q "^exit 124" "$log.status" && fail "tests: $name took more than $limit s"
+  grep -q "^TIMEOUT" "$log" && fail "tests: $name: a part hung (see the TIMEOUT line above)"
+  grep -q "^exit 124" "$log.status" && fail "tests: $name hung (see the STALLED or RUNAWAY line above)"
   rm -f "$log.status"
   grep -qE "^test result: FAILED|panicked at|^TIMEOUT|^error(\[E[0-9]+\])?:" "$log" && fail "tests: $name (see above)"
   grep -q "^test result: ok" "$log" || fail "tests: $name gave no results"
@@ -111,9 +112,9 @@ if [[ -z $only ]]; then
   done
   command -v node >/dev/null || fail "node is missing (it runs the WASI build)"
   RUSTFLAGS="-D warnings" cargo build --release --example paint_summary --target wasm32-wasip1 || fail "build the WASI example"
-  native=$(timeout 120 cargo run --release -q --example paint_summary) || fail "the example, natively"
+  native=$(ci/guard.sh 120 cargo run --release -q --example paint_summary) || fail "the example, natively"
   echo "native: $native"
-  wasi=$(timeout 300 node --no-warnings ci/wasi-run.mjs target/wasm32-wasip1/release/examples/paint_summary.wasm) \
+  wasi=$(ci/guard.sh 300 node --no-warnings ci/wasi-run.mjs target/wasm32-wasip1/release/examples/paint_summary.wasm) \
     || fail "the example under WASI"
   echo "WASI:   $wasi"
   [[ "$native" == "$wasi" ]] || fail "WASI paints otherwise than native"
@@ -196,7 +197,7 @@ cli() {
   if [[ ${#files[@]} == 0 ]]; then echo "no test part in this group"; rm -rf "$out"; return; fi
   # [done/total] as each part finishes (they run at once): a count under a lock, beside the outputs
   echo 0 >"$out.count"
-  printf '%s\0' "${files[@]}" | OUT="$out" COUNT="$out.count" TOTAL="${#files[@]}" timeout 600 xargs -0 -n1 -P "$(nproc)" bash -c \
+  printf '%s\0' "${files[@]}" | OUT="$out" COUNT="$out.count" TOTAL="${#files[@]}" ci/guard.sh 600 xargs -0 -n1 -P "$(nproc)" bash -c \
     'started=$SECONDS
      ./target/release/untessellator "$1" -o "$OUT" -q --classic || { echo "CLI failed on $1"; exit 1; }
      n=$(flock "$COUNT" bash -c "read k <\"\$0\"; echo \$((k + 1)) >\"\$0\"; echo \$((k + 1))" "$COUNT")
@@ -243,7 +244,7 @@ for g in "${run_groups[@]}"; do
   long=1800; [[ $g == large ]] && long=14400
   if [[ -z $only ]]; then
     tests "truth: the labelled parts ($g)" 180 "${sel[@]}" --test truth --
-    tests "regression against ci/baseline.tsv, time against ci/timing.tsv ($g)" 600 "${sel[@]}" "${upd[@]}" \
+    tests "regression against ci/baseline.tsv ($g)" 600 "${sel[@]}" "${upd[@]}" \
       --test regression -- --exact no_regression_against_the_baseline
     [[ $quick == 1 ]] || cli "$g"
     # the parts run one per core; each paints on its own thread (same result, no oversubscription)

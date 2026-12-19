@@ -5,7 +5,7 @@
 pub mod groups;
 pub mod hints;
 pub mod shared;
-pub mod timing;
+pub mod work;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -2,10 +2,10 @@
 # The regions' check (experimental; crates/untessellator-core/src/painting.rs): the surfaces the facets lie on, nothing
 # painted, scored against every gallery part's original STEP faces (tests/gallery/regions.rs: faces recalled, by kind
 # and area, the area the competition partitions right, noise, parameter errors), against ci/region/gallery-baseline.tsv
-# and the times in ci/region/gallery-timing.tsv (not in git). Not part of ci/check.sh.
+# and the work of each part (tests/common/work.rs). Not part of ci/check.sh.
 #
 #   ci/region-check.sh               its unit tests, then every gallery part; fails on anything worse than the baseline
-#   ci/region-check.sh --update      regenerate the baseline and the times (an intended change only, see AGENTS.md)
+#   ci/region-check.sh --update      regenerate the baseline and record the work (an intended change only, see AGENTS.md)
 #   GALLERY_ONLY=<id>,<id> ci/region-check.sh    some parts (never writes a baseline)
 set -euo pipefail
 export LC_ALL=C
@@ -23,12 +23,12 @@ done
 extra=(); [[ $update == 1 ]] && extra=(UPDATE_BASELINE=1)
 
 step "the regions' unit tests"
-timeout 300 cargo test -q --release -p untessellator-core --lib region || fail "unit tests"
+ci/guard.sh 300 cargo test -q --release -p untessellator-core --lib region || fail "unit tests"
 
 ci/gallery-extract.sh || fail "the gallery parts (see above)"
 
 step "the gallery's regions against ci/region/gallery-baseline.tsv"
-env "${extra[@]}" timeout 1800 cargo test -q --release --test gallery -- --ignored --nocapture --exact \
+env "${extra[@]}" ci/guard.sh 1800 cargo test -q --release --test gallery -- --ignored --nocapture --exact \
   regions::regions_against_the_baseline || fail "the regions (see above)"
 
 printf '\n\033[32mRegion check passed\033[0m\n'

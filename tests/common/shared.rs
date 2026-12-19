@@ -92,10 +92,16 @@ pub fn border_changes(base: &BTreeMap<&'static str, f64>, cur: &BTreeMap<&'stati
     (worse, better)
 }
 
-/// Whether a part's error is a limit it ran into, its CPU budget (timing.rs) or its memory quota (watch.rs), rather
+/// Whether a part's error is a limit it ran into, its work budget (work.rs) or its memory quota (watch.rs), rather
 /// than something wrong with its painting or its files.
 pub fn over_a_limit(error: &str) -> bool {
-    error.contains("over its CPU budget") || error.contains("over the memory quota")
+    error.contains("over its work budget") || error.contains("over the memory quota")
+}
+
+/// A limit's error without its numbers (which move with the code and the machine), for a report kept in git:
+/// "over its work budget" or "over the memory quota".
+pub fn limit_kind(error: &str) -> &'static str {
+    if error.contains("over its work budget") { "over its work budget" } else { "over the memory quota" }
 }
 
 /// The baseline row of a part a limit stopped (over_a_limit): its triangles, and every other column 0, groups

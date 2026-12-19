@@ -802,13 +802,14 @@ fn read_back_cost() {
                     let dir = cache().join(name);
                     let Ok((mesh, painted, watch)) = painted_of(&dir, hint.tol) else { continue };
                     let (text, make) =
-                        timing::on_one_thread(|| brep::build_watched(&mesh, &painted, &watch).ok().map(|b| untessellator::step::write(&b, "input")));
+                        work::on_one_thread(|| brep::build_watched(&mesh, &painted, &watch).ok().map(|b| untessellator::step::write(&b, "input")));
+                    let make = make.seconds;
                     let Some(text) = text else { continue };
-                    let (faces, check) = timing::on_one_thread(|| {
+                    let (faces, check) = work::on_one_thread(|| {
                         untessellator::step::read(&text)
                             .map(|m| untessellator::step::measure(&m).bodies.iter().map(|b| b.faces.values().sum::<usize>()).sum::<usize>())
                     });
-                    let row = (name.clone(), mesh.count, faces.unwrap_or(0), make, check);
+                    let row = (name.clone(), mesh.count, faces.unwrap_or(0), make, check.seconds);
                     println!("{}\t{}\t{}\t{:.4}\t{:.4}", row.0, row.1, row.2, row.3, row.4);
                     rows.lock().unwrap_or_else(|e| e.into_inner()).push(row);
                 }

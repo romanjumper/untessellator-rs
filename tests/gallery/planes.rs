@@ -11,11 +11,12 @@
 //!   (or `--planes full`).
 //!
 //! The report: the STEP planes found of all (in all, by group and by set), the planes detected and of those the
-//! wrong ones (under RIGHT_SHARE of their facets on the STEP's plane faces), the time spent (the stage's in-process
-//! time; the CPU each part's detection and its loading and labelling took, summed), the parts with fewer planes found
+//! wrong ones (under RIGHT_SHARE of their facets on the STEP's plane faces), the parts with fewer planes found
 //! than their STEP has, and the parts with wrong planes. As in the gallery test, a part with freeform STEP faces runs
 //! only with --freeform, and one not annotated (its STEP a mesh) or whose mesh is not of its STEP is listed apart,
-//! uncounted; a run fails only when a part cannot be read or labelled otherwise.
+//! uncounted; a run fails only when a part cannot be read or labelled otherwise. The time spent (the stage's, and the
+//! CPU of each part's detection and of its loading and labelling) is printed, not written: it is the machine's, and a
+//! run that changes no plane leaves the report as it is.
 
 use super::*;
 use untessellator::plane_detection::Settings as Likeness;
@@ -82,7 +83,7 @@ fn sets() -> [(&'static str, PathBuf, BTreeMap<String, f64>); 2] {
 fn plane_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Option<f64>) -> Result<Planes, String> {
     let mesh_path = step::mesh_path(dir).ok_or("no input.stl or input.ctm")?;
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let (result, total) = timing::on_one_thread(|| -> Result<(Planes, f64), String> {
+    let (result, total) = work::on_one_thread(|| -> Result<(Planes, work::Spent), String> {
         let mut mesh = Mesh::new(stl::load(&mesh_path)?)?;
         hints::apply(hints, &name, &mut mesh);
         let step = step::parse(&step::read_original(dir)?)?;
@@ -109,7 +110,7 @@ fn plane_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Optio
         }
         // the facets the first stage reads: all but the degenerate (no region holds any before it)
         let free: Vec<usize> = (0..mesh.count).filter(|&t| !mesh.degenerate[t]).collect();
-        let (detected, detection) = timing::on_one_thread(|| planes(&mesh, &free, &Likeness::default(), &Watch::none()));
+        let (detected, detection) = work::on_one_thread(|| planes(&mesh, &free, &Likeness::default(), &Watch::none()));
         let detected = detected.map_err(|e| e.to_string())?;
         // each facet's detected plane
         let mut owner = vec![usize::MAX; mesh.count];
@@ -145,9 +146,9 @@ fn plane_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Optio
         Ok((Planes { group, step: step_planes, found, detected: detected.len(), wrong, detection: 0.0, total: 0.0 }, detection))
     });
     let (mut planes, detection) = result?;
-    planes.detection = detection;
-    // the detection ran on a pool of its own: its CPU is not in the part's thread's
-    planes.total = total + detection;
+    planes.detection = detection.seconds;
+    // the detection runs on this thread: its CPU is in the part's
+    planes.total = total.seconds;
     Ok(planes)
 }
 
@@ -242,7 +243,7 @@ fn run_planes(name: &str, about: &str, parts: Vec<Part>, missing: Vec<String>) {
         fn line(&self) -> String {
             let share = |a: usize, b: usize| if b > 0 { 100.0 * a as f64 / b as f64 } else { 0.0 };
             format!(
-                "{}/{} STEP planes found ({:.1}%), {} planes detected, {} wrong ({:.1}%), {} parts; detection {:.2} s CPU, in all {:.2} s CPU",
+                "{}/{} STEP planes found ({:.1}%), {} planes detected, {} wrong ({:.1}%), {} parts",
                 self.found,
                 self.step,
                 share(self.found, self.step),
@@ -250,8 +251,6 @@ fn run_planes(name: &str, about: &str, parts: Vec<Part>, missing: Vec<String>) {
                 self.wrong,
                 share(self.wrong, self.detected),
                 self.parts,
-                self.detection,
-                self.total
             )
         }
     }
@@ -270,10 +269,10 @@ fn run_planes(name: &str, about: &str, parts: Vec<Part>, missing: Vec<String>) {
                 by_group.entry(order).or_insert_with(|| (p.group, Sum::default())).1.add(p);
                 by_set.entry(if k.starts_with("gallery") { "gallery" } else { "private" }).or_default().add(p);
                 if p.found < p.step {
-                    fewer.push(format!("{k}\t{}\t{}/{}\t{}\t{}\t{:.2}", p.group, p.found, p.step, p.detected, p.wrong, p.detection));
+                    fewer.push(format!("{k}\t{}\t{}/{}\t{}\t{}", p.group, p.found, p.step, p.detected, p.wrong));
                 }
                 if p.wrong > 0 {
-                    wrong.push(format!("{k}\t{}\t{}/{}\t{}/{}\t{:.2}", p.group, p.wrong, p.detected, p.found, p.step, p.detection));
+                    wrong.push(format!("{k}\t{}\t{}/{}\t{}/{}", p.group, p.wrong, p.detected, p.found, p.step));
                 }
             }
             // left out, as the gallery test leaves it out: freeform, not annotated, or a mesh not of its STEP
@@ -286,7 +285,7 @@ fn run_planes(name: &str, about: &str, parts: Vec<Part>, missing: Vec<String>) {
         "# The plane detection (PD, crates/untessellator-core/src/plane_detection.rs) against the STEP's planes: {about}.\n\
          # Written by tests/gallery/planes.rs ({name}; what the numbers are), run by ci/check.sh. A STEP plane is found when\n\
          # one detected plane holds {:.0}% of its facets; a detected plane is wrong when under {:.0}% of its facets lie on the\n\
-         # STEP's plane faces. Times are this run's (CPU seconds, summed over the parts).\n",
+         # STEP's plane faces. The times are printed by the run, not kept here.\n",
         FOUND_SHARE * 100.0,
         RIGHT_SHARE * 100.0
     );
@@ -297,20 +296,18 @@ fn run_planes(name: &str, about: &str, parts: Vec<Part>, missing: Vec<String>) {
     for (set, sum) in &by_set {
         writeln!(s, "{set}\t{}", sum.line()).unwrap();
     }
-    writeln!(
-        s,
-        "time\tthis stage {wall:.1} s in process (wall, the parts at once), detection {:.2} s CPU, loading and labelling {:.2} s CPU",
+    println!(
+        "time: this stage {wall:.1} s in process (wall, the parts at once), detection {:.2} s CPU, loading and labelling {:.2} s CPU",
         all.detection,
         all.total - all.detection
-    )
-    .unwrap();
+    );
     writeln!(s, "\n# parts with fewer STEP planes found than the STEP has ({} of {}):", fewer.len(), all.parts).unwrap();
-    writeln!(s, "part\tgroup\tfound/STEP planes\tdetected\twrong\tdetection s").unwrap();
+    writeln!(s, "part\tgroup\tfound/STEP planes\tdetected\twrong").unwrap();
     for l in &fewer {
         writeln!(s, "{l}").unwrap();
     }
     writeln!(s, "\n# parts with wrongly detected planes ({} of {}):", wrong.len(), all.parts).unwrap();
-    writeln!(s, "part\tgroup\twrong/detected\tfound/STEP planes\tdetection s").unwrap();
+    writeln!(s, "part\tgroup\twrong/detected\tfound/STEP planes").unwrap();
     for l in &wrong {
         writeln!(s, "{l}").unwrap();
     }

@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{groups, hints, read_truth, score, testdata, timing};
+use common::{groups, hints, read_truth, score, testdata, work};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -244,8 +244,7 @@ fn compare(name: &str, base: &Row, cur: &Row) -> Vec<String> {
 fn no_regression_against_the_baseline() {
     let mut rows = Vec::new();
     let mut problems = Vec::new();
-    let timing_path = hints::ci_file("timing.tsv");
-    let recorded = timing::read(&timing_path);
+    let reference = work::Reference::load("testdata");
     let updating = std::env::var_os("UPDATE_BASELINE").is_some();
     let base = if updating { BTreeMap::new() } else { read_baseline(&baseline_path()) };
     // updating some groups: the other parts' rows are kept
@@ -258,21 +257,21 @@ fn no_regression_against_the_baseline() {
         .iter()
         .filter(|n| !hints::skipped(&hints, n))
         .filter(|n| groups::takes_file(&testdata().join(format!("{n}.stl"))))
-        .map(|n| (0, n.to_string()))
+        .map(|n| (groups::triangles(&testdata().join(format!("{n}.stl"))).unwrap_or(0), n.to_string()))
         .collect();
     if order.is_empty() {
         println!("no test part in this run's groups{}", groups::label());
         return;
     }
-    timing::shortest_first(&mut order, &recorded);
+    reference.fewest_first(&mut order);
     let mut times = BTreeMap::new();
-    for (i, (_, name)) in order.iter().enumerate() {
+    for (i, (triangles, name)) in order.iter().enumerate() {
         let name = name.as_str();
         // [done/total]: how far the run is
         let at = format!("[{:>3}/{}]", i + 1, order.len());
-        let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
+        let watchdog = work::Watchdog::start(name, *triangles);
         let path = testdata().join(format!("{name}.stl"));
-        let (measured, seconds) = timing::on_one_thread(|| measure(name, &path, tolerances.get(name).copied()));
+        let (measured, spent) = work::on_one_thread(|| measure(name, &path, tolerances.get(name).copied()));
         drop(watchdog);
         // over its memory quota or CPU budget: a failure of its own, the run going on; updating, or against an
         // empty row, an empty row (common::shared::empty_row)
@@ -282,9 +281,8 @@ fn no_regression_against_the_baseline() {
                 println!("{at} {name:<32} error: {e}");
                 if common::shared::over_a_limit(&e) && (updating || base.get(name).is_some_and(common::shared::is_empty_row)) {
                     println!("  {e} (its baseline row is empty)");
-                    times.insert(name.to_string(), seconds);
-                    let triangles = groups::triangles(&path).unwrap_or(0) as f64;
-                    rows.push((name.to_string(), common::shared::empty_row(&COLUMNS, triangles)));
+                    times.insert(name.to_string(), spent);
+                    rows.push((name.to_string(), common::shared::empty_row(&COLUMNS, *triangles as f64)));
                 } else {
                     println!("  REGRESSION {e}");
                     problems.push(e);
@@ -292,7 +290,7 @@ fn no_regression_against_the_baseline() {
                 continue;
             }
         };
-        times.insert(name.to_string(), seconds);
+        times.insert(name.to_string(), spent);
         let mut bad = check_outputs(name, &mesh, &painted, &dev);
         match base.get(name) {
             // it paints now: nothing to compare with an empty row (regenerate the baseline to record it)
@@ -305,13 +303,13 @@ fn no_regression_against_the_baseline() {
         }
         problems.extend(bad);
         println!(
-            "{at} {name:<32} {:>4} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  clean {:5.1}%  {:.1} s",
+            "{at} {name:<32} {:>4} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  clean {:5.1}%  {}",
             row["groups"],
             row["worst_rel"],
             row["rms_rel"],
             100.0 * row["on"],
             100.0 * row["clean"],
-            seconds
+            spent.show()
         );
         rows.push((name.to_string(), row));
     }
@@ -319,28 +317,29 @@ fn no_regression_against_the_baseline() {
     let exists = |n: &str| PARTS.contains(&n) && !hints::skipped(&hints, n);
     rows.extend(groups::kept(&old, ran, exists));
     rows.sort_by_key(|r| PARTS.iter().position(|p| *p == r.0));
-    if timing::updating() {
-        let mut all = times.clone();
-        all.extend(groups::kept(&recorded, ran, exists));
-        timing::write(&timing_path, &all);
-        println!("wrote {}", timing_path.display());
-    } else {
-        let (slow, notes) = timing::compare("testdata", &recorded, &times);
-        for n in notes {
-            println!("  time: {n}");
-        }
-        problems.extend(slow);
+    let (slow, notes) = work::compare("testdata", &reference, &times, true);
+    for n in notes {
+        println!("  work: {n}");
     }
     if updating {
         assert!(problems.is_empty(), "outputs are malformed, not writing a baseline:\n{}", problems.join("\n"));
         write_baseline(&baseline_path(), BASELINE_HEADER, &rows);
         println!("wrote {}", baseline_path().display());
+        work::record("testdata", &times, exists);
         return;
+    }
+    if !work::updating() {
+        problems.extend(slow);
     }
     for (name, _) in &rows {
         if !base.contains_key(name) {
             problems.push(format!("{name}: not in the baseline"));
         }
+    }
+    if (problems.is_empty() || work::updating())
+        && let Some(p) = work::record("testdata", &times, exists)
+    {
+        println!("  work: recorded in {}", p.display());
     }
     assert!(
         problems.is_empty(),
@@ -398,8 +397,7 @@ fn extended_against_the_baseline() {
         println!("no extended part in this run's groups{}", groups::label());
         return;
     }
-    let timing_path = hints::ci_file("extended-timing.tsv");
-    let recorded = timing::read(&timing_path);
+    let reference = work::Reference::load("extended");
     let path = hints::ci_file("extended-baseline.tsv");
     let updating = std::env::var_os("UPDATE_BASELINE").is_some();
     let base = if updating { BTreeMap::new() } else { read_baseline(&path) };
@@ -407,7 +405,7 @@ fn extended_against_the_baseline() {
     let old = if updating && (groups::subset() || !private) { read_baseline(&path) } else { BTreeMap::new() };
     let tolerances = hints::recorded_tolerances(&path);
     // shortest first, so a problem shows up early; each part's regressions are printed when it is done
-    timing::shortest_first(&mut parts, &recorded);
+    reference.fewest_first(&mut parts);
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(parts.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
     let measured = std::sync::Mutex::new(BTreeMap::new());
@@ -420,9 +418,9 @@ fn extended_against_the_baseline() {
             scope.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((_, name)) = parts.get(i) else { break };
-                    let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-                    let (result, seconds) = timing::on_one_thread(|| measure(name, &files_of[name], tolerances.get(name.as_str()).copied()));
+                    let Some((triangles, name)) = parts.get(i) else { break };
+                    let watchdog = work::Watchdog::start(name, *triangles);
+                    let (result, spent) = work::on_one_thread(|| measure(name, &files_of[name], tolerances.get(name.as_str()).copied()));
                     drop(watchdog);
                     // over its memory quota or CPU budget: a failure of its own, the run going on; updating, or
                     // against an empty row, an empty row (common::shared::empty_row)
@@ -435,7 +433,7 @@ fn extended_against_the_baseline() {
                                 println!("  {e} (its baseline row is empty)");
                                 let triangles = groups::triangles(&files_of[name]).unwrap_or(0) as f64;
                                 let row = common::shared::empty_row(&COLUMNS, triangles);
-                                measured.lock().unwrap().insert(name.clone(), (row, Vec::new(), seconds));
+                                measured.lock().unwrap().insert(name.clone(), (row, Vec::new(), spent));
                             } else {
                                 println!("  REGRESSION {e}");
                                 failed.lock().unwrap().push((name.clone(), e));
@@ -454,16 +452,16 @@ fn extended_against_the_baseline() {
                         println!("  REGRESSION {b}");
                     }
                     println!(
-                        "{} {name:<40} {:>6} tris {:>5} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  {:.1} s",
+                        "{} {name:<40} {:>6} tris {:>5} groups  worst {:.1e}  rms {:.1e}  on {:5.1}%  {}",
                         at(),
                         row["triangles"],
                         row["groups"],
                         row["worst_rel"],
                         row["rms_rel"],
                         100.0 * row["on"],
-                        seconds
+                        spent.show()
                     );
-                    measured.lock().unwrap().insert(name.clone(), (row, bad, seconds));
+                    measured.lock().unwrap().insert(name.clone(), (row, bad, spent));
                 }
             });
         }
@@ -472,21 +470,16 @@ fn extended_against_the_baseline() {
     let failed = failed.into_inner().unwrap();
     let mut problems: Vec<String> = failed.iter().map(|(_, e)| e.clone()).collect();
     problems.extend(measured.values().flat_map(|(_, b, _)| b.clone()));
-    let times: BTreeMap<String, f64> = measured.iter().map(|(n, (_, _, t))| (n.clone(), *t)).collect();
+    let times: BTreeMap<String, work::Spent> = measured.iter().map(|(n, (_, _, t))| (n.clone(), *t)).collect();
     let mut rows: Vec<(String, Row)> = measured.into_iter().map(|(n, (r, _, _))| (n, r)).collect();
     // a part not painted this run whose file is still there (or, without the private set, a private part)
     let ran = |n: &str| times.contains_key(n);
     let exists = |n: &str| (files_of.contains_key(n) && !hints::skipped(&hints, n)) || (!private && n.starts_with("private/"));
-    if timing::updating() {
-        let mut all = times.clone();
-        all.extend(groups::kept(&recorded, ran, exists));
-        timing::write(&timing_path, &all);
-        println!("wrote {}", timing_path.display());
-    } else {
-        let (slow, notes) = timing::compare("extended", &recorded, &times);
-        for n in notes {
-            println!("  time: {n}");
-        }
+    let (slow, notes) = work::compare("extended", &reference, &times, true);
+    for n in notes {
+        println!("  work: {n}");
+    }
+    if !updating && !work::updating() {
         problems.extend(slow);
     }
     if updating {
@@ -501,6 +494,7 @@ fn extended_against_the_baseline() {
             &rows,
         );
         println!("wrote {}", path.display());
+        work::record("extended", &times, exists);
         return;
     }
     for (name, _) in &rows {
@@ -518,6 +512,11 @@ fn extended_against_the_baseline() {
     };
     for name in base.iter().filter(|(n, b)| gone(n, b)).map(|(n, _)| n) {
         problems.push(format!("{name}: in the baseline but not in the extended set's files"));
+    }
+    if (problems.is_empty() || work::updating())
+        && let Some(p) = work::record("extended", &times, exists)
+    {
+        println!("  work: recorded in {}", p.display());
     }
     assert!(
         problems.is_empty(),

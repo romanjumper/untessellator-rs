@@ -4,8 +4,8 @@
 mod groups;
 #[path = "common/hints.rs"]
 mod hints;
-#[path = "common/timing.rs"]
-mod timing;
+#[path = "common/work.rs"]
+mod work;
 
 use std::path::Path;
 use untessellator::validate::{Severity, validate};

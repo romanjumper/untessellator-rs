@@ -28,9 +28,9 @@ mod regions;
 mod shared;
 mod solids;
 mod step;
-#[path = "../common/timing.rs"]
-mod timing;
 mod volumes;
+#[path = "../common/work.rs"]
+mod work;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -123,9 +123,9 @@ struct Set {
     name: &'static str,
     /// The folder of the parts' folders, from the repository's root (the gallery's: cache()).
     dir: &'static str,
-    /// ci/<baseline>, ci/<timing>.
+    /// ci/<baseline>; the name of its work record (tests/common/work.rs).
     baseline: &'static str,
-    timing: &'static str,
+    work: &'static str,
     /// The baseline's comment lines, saying what it is.
     about: &'static str,
 }
@@ -144,7 +144,7 @@ const GALLERY: Set = Set {
     name: "gallery",
     dir: "",
     baseline: "gallery-baseline.tsv",
-    timing: "gallery-timing.tsv",
+    work: "gallery",
     about: "the gallery submodule's parts against their original STEP",
 };
 
@@ -153,7 +153,7 @@ const PRIVATE: Set = Set {
     name: "private set",
     dir: "stls_collection_private/annotated",
     baseline: "private-baseline.tsv",
-    timing: "private-timing.tsv",
+    work: "private",
     about: "stls_collection_private/annotated/'s parts against their original STEP",
 };
 
@@ -557,21 +557,53 @@ fn review(results: &BTreeMap<String, Result<Row, String>>) -> Vec<String> {
     out.into_iter().map(|x| x.1).collect()
 }
 
-/// A part's CPU budget (timing::CpuBudget) counts its own thread's CPU time: waiting spends none of it, working
-/// spends it, and once spent it stays spent.
+/// A part's budget (work::Budget) counts its own thread's work, instructions or CPU seconds: waiting spends none of
+/// it, working spends it, and once spent it stays spent.
 #[test]
-fn a_cpu_budget_counts_the_threads_own_time() {
-    let budget = timing::CpuBudget::start(0.05);
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!((0..1000).all(|_| !budget.spent()), "waiting spent {:.3} s of CPU", budget.used());
-    let mut x = 0u64;
-    let started = std::time::Instant::now();
-    while !budget.spent() {
-        assert!(started.elapsed().as_secs() < 30, "never spent: {:.3} s of CPU", budget.used());
-        x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+fn a_budget_counts_the_threads_own_work() {
+    for limit in [work::Limit::Seconds(0.05), work::Limit::Instructions(50_000_000)] {
+        if matches!(limit, work::Limit::Instructions(_)) && !work::counted() {
+            println!("note: no instruction counter here: the instruction budget is not tried");
+            continue;
+        }
+        let budget = work::Budget::start(limit);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!((0..1000).all(|_| !budget.spent()), "waiting spent {:.3e} ({limit:?})", budget.used());
+        let mut x = 0u64;
+        let started = std::time::Instant::now();
+        while !budget.spent() {
+            assert!(started.elapsed().as_secs() < 30, "never spent: {:.3e} ({limit:?})", budget.used());
+            x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+        }
+        let least = match limit {
+            work::Limit::Seconds(s) => s,
+            work::Limit::Instructions(i) => i as f64,
+        };
+        assert!(budget.used() >= least, "{:.3e} ({limit:?})", budget.used());
+        assert!(budget.spent());
     }
-    assert!(budget.used() >= 0.05, "{:.3} s", budget.used());
-    assert!(budget.spent());
+}
+
+/// The counter counts this thread's work alone and repeats: the same loop counts the same within a thousandth, and
+/// a thread's own work is not seen by another's counter.
+#[test]
+fn the_counter_counts_the_threads_own_work() {
+    if !work::counted() {
+        println!("note: no instruction counter here: nothing to try");
+        return;
+    }
+    let spin = |n: u64| {
+        let mut x = 0u64;
+        for _ in 0..n {
+            x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+        }
+        x
+    };
+    let counts: Vec<u64> = (0..3).map(|_| work::on_one_thread(|| spin(10_000_000)).1.instructions.unwrap_or(0)).collect();
+    let (lo, hi) = (counts.iter().min().copied().unwrap_or(0), counts.iter().max().copied().unwrap_or(0));
+    assert!(lo > 10_000_000 && (hi - lo) as f64 <= 1e-3 * lo as f64, "{counts:?}");
+    let (_, here) = work::on_one_thread(|| std::thread::scope(|s| s.spawn(|| spin(50_000_000)).join().ok()));
+    assert!(here.instructions.unwrap_or(0) < 5_000_000, "another thread's work counted: {here:?}");
 }
 
 #[test]
@@ -619,8 +651,7 @@ fn run_set(set: &Set) {
         return;
     }
     let size: BTreeMap<String, u64> = parts.iter().map(|(t, n)| (n.clone(), *t)).collect();
-    let timing_path = hints::ci_file(set.timing);
-    let recorded = timing::read(&timing_path);
+    let reference = work::Reference::load(set.work);
     let updating = std::env::var_os("UPDATE_BASELINE").is_some();
     // regenerating the whole set: the old baseline is not compared with (it may have other columns); some of it: its
     // other rows are kept
@@ -628,8 +659,8 @@ fn run_set(set: &Set) {
     let old = if updating && groups::subset() { read_baseline(&set.baseline()) } else { BTreeMap::new() };
     // every part plays the tolerance game (painting::calibrate) as when its row was written, never its recorded
     // tolerance: a part painted at the recorded one comes out unlike the game's on some parts
-    // shortest first, so a problem shows up early; each part's regressions are printed when it is done
-    timing::shortest_first(&mut parts, &recorded);
+    // fewest instructions first, so a problem shows up early; each part's regressions are printed when it is done
+    reference.fewest_first(&mut parts);
     let workers = std::env::var("GALLERY_JOBS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -656,8 +687,8 @@ fn run_set(set: &Set) {
                         }
                         *n += t;
                     }
-                    let watchdog = timing::Watchdog::start(name, recorded.get(name).copied());
-                    let (r, seconds) = timing::on_one_thread(|| run_part(&dir.join(name), &hints, None));
+                    let watchdog = work::Watchdog::start(name, t);
+                    let (r, spent) = work::on_one_thread(|| run_part(&dir.join(name), &hints, None));
                     drop(watchdog);
                     *painting.0.lock().unwrap() -= t;
                     painting.1.notify_all();
@@ -671,7 +702,7 @@ fn run_set(set: &Set) {
                     }
                     match &r {
                         Ok(row) => eprintln!(
-                            "[{n:>3}/{}] {name:<16} {:>6} tris {:>4} faces {:>4} groups  whole {:>4}  clean {:5.1}%  {}{:.1} s",
+                            "[{n:>3}/{}] {name:<16} {:>6} tris {:>4} faces {:>4} groups  whole {:>4}  clean {:5.1}%  {}{}",
                             parts.len(),
                             row["triangles"],
                             row["faces"],
@@ -679,17 +710,17 @@ fn run_set(set: &Set) {
                             row["whole"],
                             100.0 * row["clean"],
                             if row["counts"] == 1.0 { "counts ok  " } else { "" },
-                            seconds
+                            spent.show()
                         ),
                         Err(e) => eprintln!("[{n:>3}/{}] {name:<16} error: {e}", parts.len()),
                     }
-                    results.lock().unwrap().insert(name.clone(), (r, seconds));
+                    results.lock().unwrap().insert(name.clone(), (r, spent));
                 }
             });
         }
     });
     let timed = results.into_inner().unwrap();
-    let times: BTreeMap<String, f64> = timed.iter().map(|(n, (_, t))| (n.clone(), *t)).collect();
+    let times: BTreeMap<String, work::Spent> = timed.iter().map(|(n, (_, t))| (n.clone(), *t)).collect();
     let results: BTreeMap<String, Result<Row, String>> = timed.into_iter().map(|(n, (r, _))| (n, r)).collect();
 
     // totals
@@ -697,7 +728,9 @@ fn run_set(set: &Set) {
     // the face scores over the annotated parts only (not a STEP that is a mesh or has no faces)
     let ok: Vec<&Row> = all_ok.iter().copied().filter(|r| r["labelled"] > 0.0).collect();
     let sum = |k: &str| ok.iter().map(|r| r[k]).sum::<f64>();
-    // the run's coverage, from its totals to the end, printed and kept for ci/coverage/ (coverage_file)
+    // the run's coverage, from its totals to the end, printed and kept for ci/coverage/ (coverage_file); what
+    // depends on the machine (times, counts) is printed only, so a run that changes no result leaves the file
+    println!("\n{}: {} parts in {:.0} s of the wall clock", set.name, results.len(), started.elapsed().as_secs_f64());
     let mut coverage = String::new();
     let mut say = |text: String| {
         println!("{text}");
@@ -705,12 +738,11 @@ fn run_set(set: &Set) {
         coverage.push('\n');
     };
     say(format!(
-        "\n{}{}: {} parts in {:.0} s ({} not annotated: their STEP is a mesh or has no faces): {} faces found whole of {} \
+        "\n{}{}: {} parts ({} not annotated: their STEP is a mesh or has no faces): {} faces found whole of {} \
          ({:.1}%), {} parts painted face for face, mean clean {:.1}%, typed {:.1}%, {} errors",
         set.name,
         groups::label(),
         results.len(),
-        started.elapsed().as_secs_f64(),
         all_ok.len() - ok.len(),
         sum("whole"),
         sum("faces"),
@@ -738,24 +770,26 @@ fn run_set(set: &Set) {
     // a part not painted this run that is still in the set
     let ran = |n: &str| results.contains_key(n);
     let exists = |n: &str| all.iter().any(|(_, a)| a == n);
-    // a part a limit stopped (its CPU budget, its memory quota) gets an empty baseline row, and against an empty row
+    // a part a limit stopped (its work budget, its memory quota) gets an empty baseline row, and against an empty row
     // it is no failure: any other error is one
     let limited = |n: &str, e: &str| shared::over_a_limit(e) && (updating || base.get(n).is_some_and(shared::is_empty_row));
     let errors: Vec<String> = results.iter().filter_map(|(n, r)| r.as_ref().err().filter(|e| !limited(n, e)).map(|e| format!("{n}: {e}"))).collect();
-    let stopped: Vec<String> = results.iter().filter_map(|(n, r)| r.as_ref().err().filter(|e| limited(n, e)).map(|e| format!("{n}: {e}"))).collect();
-    let subset = format!("{} subset", set.name);
-    let (slow, time_notes) = if only.is_none() && !timing::updating() {
-        timing::compare(set.name, &recorded, &times)
-    } else {
-        // GALLERY_ONLY: parts against their own times only, not the total
-        let (w, n) = timing::compare(&subset, &recorded, &times);
-        (w.into_iter().filter(|x| !x.starts_with(&subset)).collect(), n)
-    };
-    if timing::updating() && only.is_none() {
-        let mut all_times = times.clone();
-        all_times.extend(groups::kept(&recorded, ran, exists));
-        timing::write(&timing_path, &all_times);
-        println!("wrote {}", timing_path.display());
+    // for the coverage file the kind of limit only (its numbers move with the machine); the numbers are printed
+    let stopped: Vec<String> = results
+        .iter()
+        .filter_map(|(n, r)| r.as_ref().err().filter(|e| limited(n, e)).map(|e| (n, e)))
+        .map(|(n, e)| {
+            println!("  {n}: {e}");
+            format!("{n}: {}", shared::limit_kind(e))
+        })
+        .collect();
+    // the work: printed, never in the coverage file; the set's total only for a run of all its parts in these groups
+    let (slow, work_notes) = work::compare(set.name, &reference, &times, only.is_none());
+    for n in &work_notes {
+        println!("  work: {n}");
+    }
+    if (updating || work::updating()) && only.is_none() {
+        work::record(set.work, &times, exists);
     }
     if updating {
         assert!(only.is_none(), "not writing a baseline from a GALLERY_ONLY run");
@@ -775,8 +809,10 @@ fn run_set(set: &Set) {
         write_coverage(set, only.is_none(), &coverage);
         return;
     }
-    let (mut worse, mut notes) = (errors, time_notes);
-    worse.extend(slow);
+    let (mut worse, mut notes) = (errors, Vec::new());
+    if !work::updating() {
+        worse.extend(slow.iter().map(|w| format!("work: {w}")));
+    }
     notes.extend(stopped.iter().map(|e| format!("{e} (still: its baseline row is empty)")));
     for (name, r) in &results {
         let Ok(row) = r else { continue };
@@ -802,6 +838,13 @@ fn run_set(set: &Set) {
         say(format!("\n{} regression(s) against ci/{}:\n  {}", worse.len(), set.baseline, worse.join("\n  ")));
     }
     write_coverage(set, only.is_none(), &coverage);
+    if worse.is_empty()
+        && only.is_none()
+        && !work::updating()
+        && let Some(p) = work::record(set.work, &times, exists)
+    {
+        println!("  work: recorded in {}", p.display());
+    }
     assert!(
         worse.is_empty(),
         "\n{} regression(s) against ci/{}:\n  {}\nIf the change is intended, regenerate with \
