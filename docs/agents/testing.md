@@ -60,17 +60,20 @@ and a doc edit or a stray file neither rebuilds nor enters `.git`), runs the CLI
 and in total.
 - **Noise floor**: the base runs twice, the work once. A part changed only beyond 3x the larger of its own two base
   runs' difference and the set's root mean square of them; the total by the same rule. Some parts' counts switch
-  between paths from run to run (up to 0.4% on one binary), so two base runs that agree prove little: a part beyond
+  between paths from run to run (up to 0.03% on one binary), so two base runs that agree prove little: a part beyond
   its floor but within 3x the largest base difference in the set is run twice more on each build (`PERF_CONFIRM`)
   and changed only when every work run lies beyond every base run. Only parts fully on their surfaces in the base's
   own report for that flow count (`deviation.on` shown as 100.0%); the others are named. Measured here twice (same
-  binary on both sides, the usual load), classic and NG: per part median 0.006-0.007% in both, the set's rms
-  0.039-0.041% and 0.013-0.018% (so a part changes beyond at least 0.12% and 0.04-0.05%), the largest base
-  difference 0.29-0.40% and 0.07-0.16%; the total's floor 0.016-0.020% and 0.003-0.004%.
+  binary on both sides, the usual load), classic and NG: per part median 0.0001% and under 0.00005%, the set's rms
+  0.0030-0.0033% and 0.0006% (so a part changes beyond at least 0.009-0.010% and 0.0018-0.0019%), the largest base
+  difference 0.027% and 0.006-0.007%; the total's floor 0.0011-0.0018% and 0.0002-0.0003%. One part in 310 agreed
+  exactly once; 2-6 parts a flow were confirmed, all as noise.
 - **Cycles** (in the same group when the machine counts them correctly beside instructions): the total against the
   base's own floor, time-like and secondary; `CYCLES` flags instructions within their floor with cycles beyond
-  theirs. With the parts run side by side its floor moves with the machine's load: 0.8-1.7% (classic) and
-  1.0-2.8% (NG) here, per part a median 0.9-1.5%; the report calls it informational when its floor is above 2%.
+  theirs. With the parts run side by side its floor moves with the machine's load: 0.3-1.7% (classic) and
+  0.3-6.8% (NG) here, per part a median 0.9-2.3%; the report calls it informational when its floor is above 2%.
+  The signed median of the parts' differences is no tighter: base against base -0.13% classic and +0.01% NG, beside
+  floors of 0.34% and 0.33% (its own standard error 0.24% and 0.12%).
 - **Also reported**: user CPU time (secondary), the CLI's own peak resident memory (`/usr/bin/time` inside
   `perf stat`), page faults, context switches, migrations, and the context (commits, binary hashes, rustc, the release
   profile, CPU, kernel, perf, the load at start and end).
@@ -80,16 +83,10 @@ and in total.
   counts and `deviation.on` are kept, not the painted output (1.3-1.5 MB a run of the set); the newest 8 binaries'
   builds and runs are kept, older ones removed (`PERF_KEEP`). One invocation at a time: a second waits for the first
   (a lock in `target/perf`).
-- **Cost** (CPU time of the whole script, the builds already made): a first comparison, three runs of the set, 18-19
-  CPU-minutes classic and 27-28 NG; against a base measured before, one run of the set (about a third of that) plus
-  the confirmations: with 94 and 108 parts to confirm (a change of about 1% on most large parts) 14 and 28 measured.
-  Nothing new to measure (the same command again): only the probe and the report, under a minute.
-- **Tier 2** (`--tier2 <names|all>`, opt-in and unproven): branch misses and cache misses, with cycles, one part at a
-  time pinned to a core, the base 3 times and the work twice in turns (`PERF_T2_RUNS`). Far noisier (5-15% here under
-  load). A part whose instructions are flat while cycles and cache misses rise beyond their floor is flagged
-  `LAYOUT`: the code moved, not more work. No real commit has shown one here: the case it was built for, bcd96da
-  against its parent, measured instructions flat, cycles inside the base's range and L1i misses down on all six
-  parts; the flag was only seen to fire on doctored counts. Its events are probed only when it is asked for.
+- **Cost** (CPU time of the whole script, the builds already made): a first comparison, three runs of the set and
+  its confirmations, 18-20 CPU-minutes classic and 26-29 NG; against a base measured before, one run of the set plus
+  the confirmations, 8 and 10 (a change of 0.4-0.7% on 224 and 231 parts, 2 and 4 parts confirmed). Nothing new to
+  measure (the same command again): only the probe and the report, under a minute.
 - **`--record <names>`**: instructions and cycles per function (`perf record`). The period follows the kernel's
   sample-rate limit (2000 a second in this VM, so a part painted in a second gets about a thousand samples), so each
   build is recorded `PERF_RECORD_RUNS` times (default 20) and the samples summed; functions are ordered by how far
@@ -97,23 +94,21 @@ and in total.
   Checked on a part painted in about a second (00000022_002) with a loop added that costs it 1.3%: the loop is the
   first line, at 13 sigma; the same binary against itself marks nothing (the largest move 4.1 sigma). About 30
   CPU-seconds per part and build. Exact counts per function, with no sampling error, would take valgrind's
-  callgrind (not installed): instructions per function and per source line, deterministic but for the seeds, at
+  callgrind (not installed): instructions per function and per source line, deterministic, at
   some 50 times the run time; its cache simulation (cachegrind) models a cache rather than measuring this CPU's.
 - Each counter is probed alone at the start, then in the groups it will run in: one that is not supported, reads 0,
   or reads otherwise in company is left out and named, never shown as 0. (In this VM six hardware events at once read
-  wrong, instructions 4% low, while perf says they ran 100% of the time; so every tier-2 pass counts instructions
-  too, checked against the same build's own count within the part's floor.) With no counters at all (a hosted
-  runner) it says so and exits 0.
+  wrong, instructions 4% low, while perf says they ran 100% of the time.) With no counters at all (a hosted runner)
+  it says so and exits 0.
 - **Limits**: instructions are not time (a layout or cache effect changes time at equal instructions); counts compare
   only within one toolchain and one CPU; only CLI runs are measured, not the regression tests' in-process painting;
-  no split by stage (`--record` gives functions). A part's count varies from run to run, 0.005% typically, up to 0.4%
-  on a few parts. The cause is mostly the hash maps' random seeds: with `getrandom` fixed (a preloaded shim, seen
-  called) five runs of four of the most variable parts agreed to within 0.7-7.6 thousand instructions, from
-  140 thousand to 2.1 million, and to within 100-600 with address randomization off as well; a fixed loop of 1.6e9
-  instructions varies by 26-69 on its own, so what remains is the counter and the memory layout (which changes the
-  count, never the output). The clock the CLI gives the watch only times steps: faking it changed nothing. With the
-  core's maps on a fixed-seed hasher (a scratch build, not in the tree) two runs of one binary differ by a median
-  of 1e-7 to 5e-7 and at most 1e-4, and every output stays the same.
+  no split by stage (`--record` gives functions). A part's count varies from run to run, 1e-6 typically, up to 0.03%
+  on a few parts. While the core's maps hashed with std's random keys it was 0.005% typically and up to 0.4%: with
+  `getrandom` fixed (a preloaded shim, seen called) five runs of four of the most variable parts agreed to within
+  0.7-7.6 thousand instructions, from 140 thousand to 2.1 million, and to within 100-600 with address randomization
+  off as well. A fixed loop of 1.6e9 instructions varies by 26-69 on its own, so what remains is the counter and the
+  memory layout (which changes the count, never the output). The clock the CLI gives the watch only times steps:
+  faking it changed nothing.
 
 ## What the gate checks
 

@@ -18,7 +18,6 @@ import sys
 
 K = 3.0  # a change counts beyond K times the noise floor
 ZREC = 5.0  # a function's move counts beyond this many times its sampling error (many functions, one table)
-FLAT = 1e-3  # instructions within their floor, or within this share, are flat: they cannot explain a layout effect
 
 
 def perf_csv(path):
@@ -103,11 +102,6 @@ def spread(x):
     return pct(x)[1:]
 
 
-SHORT = {"cycles:u": "cycles", "branch-misses:u": "br-misses", "L1-icache-load-misses:u": "L1i-misses",
-         "L1-dcache-load-misses:u": "L1d-misses", "LLC-load-misses:u": "LLC-misses"}
-CACHE = ("L1-icache-load-misses:u", "L1-dcache-load-misses:u", "LLC-load-misses:u")
-
-
 def big(x):
     return f"{x:.4e}"
 
@@ -132,16 +126,6 @@ def compare(a, b, w):
     return {"base": m, "d": abs(b - a) / m, "ch": (w - m) / m, "w": w, "a": a, "b": b}
 
 
-def compare_runs(bases, works):
-    """compare() for several runs of each: the bases' mean, their range as the spread, the works' mean's change"""
-    if len(bases) < 2 or not works or any(v is None for v in bases + works):
-        return {"base": None, "d": None, "ch": None}
-    m, w = sum(bases) / len(bases), sum(works) / len(works)
-    if m == 0:
-        return {"base": m, "d": None, "ch": None}
-    return {"base": m, "d": (max(bases) - min(bases)) / m, "ch": (w - m) / m, "w": w}
-
-
 def total(rows, key, names):
     """the totals' change and their noise floor: the larger of the base totals' own difference and the
     per-part noise added in quadrature"""
@@ -159,8 +143,8 @@ def total(rows, key, names):
 
 def main():
     p = argparse.ArgumentParser()
-    for a in ("flow", "list", "base1", "base2", "work", "tier2", "t2base", "t2work", "passes", "record", "context",
-              "lacking", "tsv", "candidates", "cbase", "cwork", "harvest"):
+    for a in ("flow", "list", "base1", "base2", "work", "record", "context", "lacking", "tsv", "candidates", "cbase",
+              "cwork", "harvest"):
         p.add_argument("--" + a, default="")
     o = p.parse_args()
     if o.harvest:  # the one thing kept of a part's painted output
@@ -249,8 +233,8 @@ def main():
         print(f"\033[33mCYCLES\033[0m       instructions within their floor, total cycles {pct(tot['cycles:u'][0])}, beyond "
               f"theirs: the same work taken faster or slower (code layout, caches), or the machine's load changed")
 
-    # a part's own spread comes from two runs, and some parts' counts switch between paths from run to run (hash
-    # maps' seeds): two runs that agree prove little. A part beyond its floor but within K x the largest difference
+    # a part's own spread comes from two runs, and some parts' counts switch between paths from run to run: two runs
+    # that agree prove little. A part beyond its floor but within K x the largest difference
     # the base showed anywhere in the set is measured again, and changed only when every work run lies beyond every
     # base run, by more than K x the base runs' range (floored by the set's spread)
     moved = [n for n in counted if abs(crow[n]["instructions:u"]["ch"]) > crow[n]["instructions:u"]["thr"]]
@@ -317,86 +301,6 @@ def main():
     for k, label in (("faults", "page faults"), ("switches", "context switches"), ("cpu-migrations", "migrations")):
         a, b, w = sums(k)
         print(f"{label:<17}{(a + b) / 2:.0f} -> {w:.0f}  (the base's two runs {a:.0f} and {b:.0f})")
-
-    # ---- tier 2: how the machine took it
-    t2 = []
-    if o.tier2 and os.path.exists(o.tier2):
-        with open(o.tier2) as f:
-            t2 = [ln.split("|")[1] for ln in f if ln.strip()]
-    passes = [p.split(",") for p in o.passes.split("|") if p]
-    layout = []
-    if t2 and passes:
-        events = [e for ps in passes for e in ps if e != "instructions:u"]
-        suspect = []
-        t2rows, t2partial = {}, []
-        dirs = [("base", d_) for d_ in o.t2base.split("|") if d_] + [("work", d_) for d_ in o.t2work.split("|") if d_]
-        for n in t2:
-            runs = []
-            for side, d_ in dirs:
-                c = {}
-                for k in range(len(passes)):
-                    cc = perf_csv(os.path.join(d_, f"{n}.t2-{k}.perf"))
-                    # each pass counts instructions too, to check it by: the run's tier-1 count
-                    # of the same build, within the part's own floor (some parts vary by tenths of a percent)
-                    canary = cc.pop("instructions:u", (None, 0))[0]
-                    ir = rows.get(n, {}).get("instructions:u", {})
-                    ref = ir.get("base" if side == "base" else "w")
-                    tol = max(ir.get("thr") or K * max(ir.get("d") or 0.0, rms), FLAT)
-                    if canary is not None and ref and abs(canary / ref - 1) > tol:
-                        suspect.append(f"{n} {side} pass {k + 1}: instructions {pct(canary / ref - 1)} "
-                                       f"(tolerance {spread(tol)})")
-                    c.update(cc)
-                runs.append((side, c))
-                for e, (v, run) in c.items():
-                    if v is not None and run < 100:
-                        t2partial.append(f"{n} {side} {e} {run:.0f}%")
-            t2rows[n] = {e: compare_runs([c.get(e, (None, 0))[0] for side, c in runs if side == "base"],
-                                         [c.get(e, (None, 0))[0] for side, c in runs if side == "work"])
-                         for e in events}
-        fl = {e: floors(t2rows, e)[1] for e in events}
-        print(f"\ntier 2       {len(t2)} parts, one at a time on one core; noise floor (the base against itself, "
-              f"the set's rms): " + ", ".join(f"{SHORT.get(e, e)} {spread(fl[e])}" for e in events)
-              + (f"; rough, from {len(t2)} part{'s' if len(t2) > 1 else ''}" if len(t2) < 5 else ""))
-        print(f"  {'part':<34} {'instr':>10} " + " ".join(f"{SHORT.get(e, e):>12}" for e in events))
-        maybe = []
-        for n in t2:
-            ir = rows.get(n, {}).get("instructions:u", {"ch": None, "thr": 0})
-            cells, ups = [], {}
-            for e in events:
-                r = t2rows[n][e]
-                if r["ch"] is None:
-                    cells.append(f"{'n/a':>12}")
-                    continue
-                beyond = abs(r["ch"]) > r["thr"]
-                ratio = r["w"] / r["base"] if r["base"] else float("nan")
-                txt = (pct(r["ch"]) if abs(r["ch"]) < 1 else f"x{ratio:.2f}") + ("*" if beyond else " ")
-                cells.append(f"{txt:>12}")
-                if beyond and r["ch"] > 0:
-                    ups[e] = SHORT.get(e, e) + (f" x{ratio:.1f}" if abs(r["ch"]) >= 1 else f" {pct(r['ch'])}")
-            ich = ir["ch"]
-            print(f"  {n:<34} {(pct(ich) if ich is not None else 'n/a'):>10} " + " ".join(cells)
-                  + ("" if n in counted else "  (left out of the totals)"))
-            flat = ich is not None and abs(ich) <= max(ir.get("thr") or 0, FLAT)
-            cache = [ups[e] for e in CACHE if e in ups]
-            if flat and "cycles:u" in ups and cache:
-                layout.append(f"{n}: instructions {pct(ich)}, " + ", ".join([ups["cycles:u"]] + cache))
-            elif flat and cache:
-                maybe.append(f"{n}: instructions {pct(ich)}, " + ", ".join(cache) + ", cycles within the noise")
-        print(f"  (* beyond {K:g} x the floor; a rise of 100% or more shown as a ratio)")
-        if suspect:
-            print("  \033[31msuspect\033[0m: a pass's instructions differ from the part's own count, so its other "
-                  "counts may read wrong too: " + ", ".join(suspect[:8]))
-        if t2partial:
-            print("  multiplexed, counts scaled by perf: " + ", ".join(t2partial[:8]))
-        if layout:
-            print("\n\033[33mLAYOUT\033[0m       instructions flat, cycles and cache misses up: a layout effect, not "
-                  "more work:")
-            for x in layout:
-                print("  " + x)
-        else:
-            print("layout       no part with instructions flat and cycles and cache misses up beyond the noise")
-        for x in maybe:
-            print("  cache misses up alone: " + x)
 
     # ---- per function
     rec = []

@@ -8,15 +8,12 @@
 #   ci/perf.sh HEAD                     the working tree against the last commit, classic and NG flow
 #   ci/perf.sh 3c49aeb bcd96da          one commit against another (the second stands in for the working tree)
 #   ci/perf.sh HEAD --ng                only the NG flow (--classic: only the classic one)
-#   ci/perf.sh HEAD --tier2 cone-sweep  also branch misses and cache misses for these parts (or "all"), one part at a
-#                                       time pinned to one core: how the machine took the work (opt-in, unproven)
 #   ci/perf.sh HEAD --record cone-sweep also the instructions and cycles per function for these parts (perf record,
 #                                       PERF_RECORD_RUNS recordings of each build summed)
 #   PERF_ONLY=00000620,gear ci/perf.sh HEAD     only parts whose name contains one of these
 #   PERF_FLAGS=--solid ci/perf.sh HEAD          the CLI given these flags too (--solid: SolidCraft never started)
-#   PERF_CORE=3 (the core tier 2 and --record are pinned to; default the last), PERF_JOBS=4 (parts at once; default
+#   PERF_CORE=3 (the core --record and the probe are pinned to; default the last), PERF_JOBS=4 (parts at once; default
 #   all cores), PERF_FRESH=1 (measure both builds again, not reuse their runs), PERF_REBUILD=1 (build again),
-#   PERF_T2_RUNS=5 (tier 2's runs of the base, the work's one fewer, in turns; default 3),
 #   PERF_CONFIRM=3 (the more runs of each build for a part that looks changed; default 2, 0 for none),
 #   PERF_RECORD_RUNS=10 (--record's recordings per build and event; default 20), PERF_PERIOD=1000003 (their sample
 #   period; default from the kernel's sample-rate limit), PERF_KEEP=4 (binaries whose builds and runs are kept;
@@ -30,9 +27,6 @@
 # Some parts' counts switch between paths from run to run, so two base runs that agree prove little: a part beyond
 # its floor, but within 3x the largest base difference in the set, is run PERF_CONFIRM more times on each build and
 # changed only when every work run lies beyond every base run.
-# Tier 2 is far noisier: there the base runs PERF_T2_RUNS times and the work once fewer, in turns, the floor the
-# base runs' range; instructions flat with cycles and cache misses up is flagged as a layout effect. No real commit
-# has shown one here yet.
 # Both builds are made alike, from a copy of only the files the build reads (Cargo.toml, Cargo.lock, src/, each
 # crate's Cargo.toml and src/) at target/perf/src into target/perf/build, so no path moves the binary's layout.
 # Builds, counts and reports stay under target/perf: of each part only its counts and deviation.on, not the painted
@@ -44,12 +38,11 @@ export LC_ALL=C
 cd "$(dirname "$0")/.."
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; }
-ng=0 classic=0 tier2="" record="" pos=()
+ng=0 classic=0 record="" pos=()
 while (( $# )); do
   case "$1" in
     --ng) ng=1 ;;
     --classic) classic=1 ;;
-    --tier2) tier2="${2:?--tier2 <names|all>}"; shift ;;
     --record) record="${2:?--record <names>}"; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "unknown option $1" >&2; usage >&2; exit 2 ;;
@@ -64,11 +57,9 @@ flows=()
 out=target/perf
 jobs="${PERF_JOBS:-$(nproc)}"
 core="${PERF_CORE:-$(( $(nproc) - 1 ))}"
-t2runs="${PERF_T2_RUNS:-3}"
 confirm="${PERF_CONFIRM:-2}"
 recruns="${PERF_RECORD_RUNS:-20}"
 keep="${PERF_KEEP:-8}"
-(( t2runs >= 2 )) || { echo "PERF_T2_RUNS: at least 2" >&2; exit 2; }
 (( recruns >= 1 && keep >= 1 )) || { echo "PERF_RECORD_RUNS and PERF_KEEP: at least 1" >&2; exit 2; }
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 mkdir -p "$out"
@@ -189,9 +180,8 @@ flowflag() { # <binary> <flow>: the flag that asks a build for that flow; "-" wh
   elif grep -q -- '--classic' <<<"$("$1" --help)"; then echo --classic
   else echo ""; fi # a build from before the flag: the classic flow by default
 }
-tier1_hw=(instructions:u branches:u cycles:u)
-tier1_sw=(page-faults context-switches cpu-migrations)
-tier2_all=(cycles:u branch-misses:u L1-icache-load-misses:u L1-dcache-load-misses:u LLC-load-misses:u)
+hw=(instructions:u branches:u cycles:u)
+sw=(page-faults context-switches cpu-migrations)
 # the probe: a small test part that paints in a second or two whatever the filter, else the list's first
 if [[ -f testdata/cone-sweep.stl ]]; then
   probe_line="testdata/cone-sweep.stl|t-cone-sweep|$(parts_hint cone-sweep)${PERF_FLAGS:-}"
@@ -207,13 +197,10 @@ probe() { # <events, comma-separated>: perf's csv of one run of the probe part
   cat "$out/probe.csv"
 }
 step "the counters (probed on $(cut -d'|' -f2 <<<"$probe_line"))"
-# each hardware event alone first: whether it counts at all, and its count to check it by in company. Tier 2's
-# events only when asked for
+# each hardware event alone first: whether it counts at all, and its count to check it by in company
 lacking=() works=()
 declare -A solo=()
-probed=("${tier1_hw[@]}")
-[[ -n "$tier2" ]] && probed+=("${tier2_all[@]:1}")
-for e in "${probed[@]}"; do
+for e in "${hw[@]}"; do
   probe "$e" > "$out/probe-solo.csv"
   v=$(awk -F';' -v e="$e" '$3 == e { print $1 }' "$out/probe-solo.csv")
   if [[ -z "$v" || "$v" == "<not supported>" ]]; then lacking+=("$e (not supported)")
@@ -233,8 +220,8 @@ agrees() { # <events>: whether, counted together, each reads what it read alone.
     v=$(value "$out/probe-group.csv" "$e")
     [[ -n "$v" ]] || return 1
     awk -F';' -v e="$e" '$3 == e && $5 + 0 < 100 { bad = 1 } END { exit bad }' "$out/probe-group.csv" || return 1
-    # two runs of the probe part: instructions and branches within 1% (they vary by up to a few tenths of a percent
-    # from run to run; a full group in this VM read 4% low), cycles and misses within a factor of 2
+    # two runs of the probe part: instructions and branches within 1% (a full group in this VM read 4% low), cycles
+    # within a factor of 2
     awk -v v="$v" -v s="${solo[$e]}" -v e="$e" 'BEGIN { r = v / s
       exit !(e == "instructions:u" || e == "branches:u" ? r > 0.99 && r < 1.01 : r > 0.5 && r < 2) }' || return 1
   done
@@ -245,27 +232,9 @@ for e in branches:u cycles:u; do
   if agrees "$(IFS=,; echo "${t1[*]}"),$e"; then t1+=("$e")
   else lacking+=("$e (wrong beside $(IFS=,; echo "${t1[*]}"))"); fi
 done
-t1+=("${tier1_sw[@]}")
+t1+=("${sw[@]}")
 t1_events=$(IFS=,; echo "${t1[*]}")
 printf 'counted: %s\n' "${works[*]}"
-
-# tier 2's events in passes, each with instructions to check it by, grown while every count reads as it did alone:
-# the machine has few counters
-passes=()
-if [[ -n "$tier2" ]]; then
-  cur=instructions:u
-  for e in "${tier2_all[@]}"; do
-    has "$e" || continue
-    if agrees "$cur,$e"; then cur+=",$e"; continue; fi
-    if [[ "$cur" != instructions:u ]]; then
-      passes+=("$cur"); cur=instructions:u
-      if agrees "$cur,$e"; then cur+=",$e"; continue; fi
-    fi
-    lacking+=("$e (wrong beside instructions)")
-  done
-  [[ "$cur" != instructions:u ]] && passes+=("$cur")
-  echo "tier 2 in ${#passes[@]} pass(es) on core $core: ${passes[*]}"
-fi
 (( ${#lacking[@]} )) && printf 'lacking: %s\n' "$(printf '%s, ' "${lacking[@]}" | sed 's/, $//')"
 
 # ---- the runs
@@ -283,7 +252,8 @@ measured() { # <perf file> <key>: measured with that key, and every event counte
   for e in ${t1_events//,/ }; do [[ -n "$(value "$1" "$e")" ]] || return 1; done
 }
 reuse=$(( ${PERF_FRESH:-0} ? 0 : 1 ))
-tier1() { # <binary> <dir> <flow flag> [<parts>: the list's by default]
+counts() { # <binary> <dir> <flow flag> [<parts>: the list's by default]. A run's key ends in "tier1", as when this
+  # script had a second tier, so runs measured then stay valid
   local bin="$1" dir="$2" ff="$3" todo="$2/.todo" parts="${4:-$list}" line n
   mkdir -p "$dir"
   : > "$todo"
@@ -307,20 +277,6 @@ rm -rf "${1:?}/$n" "$1/$n.time"; [ -s "$1/$n.err" ] || rm -f "$1/$n.err"' _ "$di
   while IFS= read -r line; do
     n=$(cut -d'|' -f2 <<<"$line"); echo "#key $(keyof "$line" "$ff" tier1)" >> "$dir/$n.perf"
   done < "$todo"
-}
-tier2_part() { # <binary> <dir> <flow flag> <line>: the passes, pinned, one after another
-  local bin="$1" dir="$2" ff="$3" line="$4" f n a k key
-  IFS='|' read -r f n a <<<"$line"
-  key="$(keyof "$line" "$ff" "${passes[*]}")|core $core"
-  if (( reuse )) && cached "$dir/$n.t2key" "$key"; then return; fi
-  mkdir -p "$dir"
-  for k in "${!passes[@]}"; do
-    # shellcheck disable=SC2086
-    taskset -c "$core" perf stat -x ';' -o "$dir/$n.t2-$k.perf" -e "${passes[$k]}" -- \
-      "$bin" "$f" -o "$dir/t2-$n" -q $a $ff >/dev/null 2>&1 || true
-    rm -rf "${dir:?}/t2-$n"
-  done
-  echo "$key" > "$dir/$n.t2key"
 }
 # a sample period the kernel's sample-rate limit never throttles (a throttled record drops samples unevenly): at
 # about 4e9 events a second, half that rate. A virtual machine's limit is often lowered (2000 a second here), so
@@ -368,7 +324,7 @@ context() { # the report's context lines
 # the runs each side takes, by number: the base 1 and 2, then its confirmations; the work 1, then its
 # confirmations. The same binary on both sides: the work's after every run the base may take
 wo=0
-(( same )) && wo=$(( 2 + confirm > t2runs ? 2 + confirm : t2runs ))
+(( same )) && wo=$(( 2 + confirm ))
 joined() { local IFS='|'; echo "$*"; }
 for flow in "${flows[@]}"; do
   fb=$(flowflag "$bin_base" "$flow") fw=$(flowflag "$bin_work" "$flow")
@@ -381,9 +337,9 @@ for flow in "${flows[@]}"; do
   done
   b1=$(rundir "$bin_base" "$fkey" 1) b2=$(rundir "$bin_base" "$fkey" 2) w=$(rundir "$bin_work" "$fkey" $(( wo + 1 )))
   step "the $flow flow: each part under perf stat (the base's runs 1 and 2, the work's run $(( wo + 1 )); $jobs at once)"
-  tier1 "$bin_base" "$b1" "$fb"
-  tier1 "$bin_work" "$w" "$fw"
-  tier1 "$bin_base" "$b2" "$fb"
+  counts "$bin_base" "$b1" "$fb"
+  counts "$bin_work" "$w" "$fw"
+  counts "$bin_base" "$b2" "$fb"
   # parts beyond their floor, but not so far that no base difference in the set came near: measured again
   cands="$out/confirm-$flow.txt"; : > "$cands"
   cbase=() cwork=()
@@ -393,27 +349,9 @@ for flow in "${flows[@]}"; do
     for (( r = 1; r <= confirm; r++ )); do
       cwork+=("$(rundir "$bin_work" "$fkey" $(( wo + 1 + r )))")
       cbase+=("$(rundir "$bin_base" "$fkey" $(( 2 + r )))")
-      tier1 "$bin_work" "${cwork[-1]}" "$fw" "$cands"
-      tier1 "$bin_base" "${cbase[-1]}" "$fb" "$cands"
+      counts "$bin_work" "${cwork[-1]}" "$fw" "$cands"
+      counts "$bin_base" "${cbase[-1]}" "$fb" "$cands"
     done
-  fi
-  t2list="$out/tier2-$flow.txt"; : > "$t2list"
-  t2base=() t2work=()
-  if (( ${#passes[@]} )); then
-    filter "$tier2" > "$t2list"
-    # far noisier than instructions: the base t2runs times and the work once less, in turns, base first and last
-    for (( r = 1; r <= t2runs; r++ )); do
-      t2base+=("$(rundir "$bin_base" "$fkey" "$r")")
-      (( r < t2runs )) && t2work+=("$(rundir "$bin_work" "$fkey" $(( wo + r )))")
-    done
-    step "the $flow flow, tier 2: $(wc -l < "$t2list") parts one at a time on core $core" \
-      "(base $t2runs times, work $(( t2runs - 1 )))"
-    while IFS= read -r line; do
-      for (( r = 0; r < t2runs; r++ )); do
-        tier2_part "$bin_base" "${t2base[$r]}" "$fb" "$line"
-        if (( r + 1 < t2runs )); then tier2_part "$bin_work" "${t2work[$r]}" "$fw" "$line"; fi
-      done
-    done < "$t2list"
   fi
   reclist="$out/record-$flow.txt"; : > "$reclist"
   if [[ -n "$record" ]]; then
@@ -427,8 +365,7 @@ for flow in "${flows[@]}"; do
   step "the $flow flow: report"
   context > "$out/context-$flow.txt"
   python3 ci/perf-report.py --flow "$flow" --list "$list" --base1 "$b1" --base2 "$b2" --work "$w" \
-    --tier2 "$t2list" --passes "$(joined "${passes[@]}")" --record "$reclist" \
-    --t2base "$(joined "${t2base[@]}")" --t2work "$(joined "${t2work[@]}")" \
+    --record "$reclist" \
     --cbase "$(joined "${cbase[@]}")" --cwork "$(joined "${cwork[@]}")" \
     --context "$out/context-$flow.txt" --lacking "$(joined "${lacking[@]}")" \
     --tsv "$out/report-$flow.tsv" | tee "$out/report-$flow.txt"
