@@ -140,6 +140,8 @@ struct Layout {
     known: Vec<Option<Curve>>,
     /// Each edge's two surfaces, where both faces have one.
     on: Vec<Option<[Surface; 2]>>,
+    /// Each edge between two faces on one surface: the polyline through its points.
+    same: Vec<bool>,
     /// Each edge's end vertices.
     ends: Vec<(usize, usize)>,
     /// Each face's loops of (edge, forward).
@@ -179,7 +181,8 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
     // the faces that may keep a surface: each group on one it holds, one per connected part
     let mut cands = Vec::new();
     for g in watch.watched(&painted.groups) {
-        let Some(surface) = g.surface else {
+        // its surface canonical (a cone's half angle in (0, pi/2)); one with none is no candidate
+        let Some(surface) = g.surface.and_then(canonical) else {
             continue;
         };
         let verdict = Verdict::of(g.max_deviation / mesh.diagonal, mesh.on_rel);
@@ -368,11 +371,17 @@ fn lay_out(
     // the edges whose surfaces meet in a known line or circle (a tangent one too: a fillet's) through both its ends:
     // corners stay where their surfaces put them, and a tangent curve, which is only known to the band where the two
     // surfaces are within the tolerance of each other, is moved through them; a loop's own vertex moves onto it
+    // Two faces on one surface (or on coincident ones facing opposite ways) meet everywhere, in no curve: their edge
+    // is the polyline through the mesh's vertices. A closed chain is no line, whatever line its points lie along.
     let mut known: Vec<Option<Curve>> = Vec::with_capacity(chains.len());
+    let mut same: Vec<bool> = Vec::with_capacity(chains.len());
     for (c, &(fa, fb)) in watch.watched(chains.iter().zip(&sides)) {
         let (va, vb) = (c[0], c[c.len() - 1]);
         let p: Vec<V3> = watch.watched(c).map(|&v| pos[v]).collect();
-        let Some(k) = geo[fa].zip(geo[fb]).and_then(|(a, b)| Curve::meeting(&a, &b, &p, tol, watch)) else {
+        let one = geo[fa].zip(geo[fb]).is_some_and(|(a, b)| coincide(&a, &b));
+        same.push(one);
+        let k = if one { None } else { geo[fa].zip(geo[fb]).and_then(|(a, b)| Curve::meeting(&a, &b, &p, tol, watch)) };
+        let Some(k) = k.filter(|k| !(va == vb && matches!(k, Curve::Line { .. }))) else {
             known.push(None);
             continue;
         };
@@ -384,7 +393,7 @@ fn lay_out(
 
     // each edge's points on both its surfaces
     let mut edges = Vec::with_capacity(chains.len());
-    for ((c, &(fa, fb)), k) in watch.watched(chains.iter().zip(&sides).zip(&known)) {
+    for (((c, &(fa, fb)), k), &one) in watch.watched(chains.iter().zip(&sides).zip(&known).zip(&same)) {
         let mut p: Vec<V3> = watch.watched(c).map(|&v| pos[v]).collect();
         // stopped: p may be short
         if watch.stopped() {
@@ -392,6 +401,7 @@ fn lay_out(
         }
         let last = p.len() - 1;
         match (geo[fa], geo[fb], k) {
+            _ if one => edges.push(p),
             (_, _, Some(k)) => {
                 for q in watch.watched(&mut p[1..last]) {
                     *q = k.project(*q);
@@ -455,7 +465,7 @@ fn lay_out(
         }
     }
     let on = watch.watched(&sides).map(|&(fa, fb)| Some([geo[fa]?, geo[fb]?])).collect();
-    Ok(Ok(Layout { surfaces, tri_face, pos, edges, known, on, ends, loops }))
+    Ok(Ok(Layout { surfaces, tri_face, pos, edges, known, on, same, ends, loops }))
 }
 
 /// The solid from its layout: each edge's curve and each face's surface placed, the vertices numbered as the edges
@@ -465,7 +475,7 @@ fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, mut l: Lay
     let mut vertex_of = HashMap::new();
     let mut vertices = Vec::new();
     let mut edges = Vec::with_capacity(l.edges.len());
-    for (((p, &(va, vb)), k), on) in watch.watched(l.edges.iter().zip(&l.ends).zip(&l.known).zip(&l.on)) {
+    for ((((p, &(va, vb)), k), on), &one) in watch.watched(l.edges.iter().zip(&l.ends).zip(&l.known).zip(&l.on).zip(&l.same)) {
         let mut vx = |v: usize| {
             *vertex_of.entry(v).or_insert_with(|| {
                 vertices.push(l.pos[v]);
@@ -474,6 +484,7 @@ fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, mut l: Lay
         };
         let (start, end) = (vx(va), vx(vb));
         let curve = match k {
+            _ if one => polyline(p, watch),
             Some(k) => known_curve(k, p, watch),
             None => curve_through(p, on.as_ref(), tol, watch),
         };
@@ -681,51 +692,88 @@ fn weld(mesh: &Mesh, watch: &Watch) -> (Vec<V3>, Vec<[u32; 3]>, Vec<usize>) {
 }
 
 /// Each sliver (a vertex within `flat` of the opposite, longest edge) removed, the facet across that edge split in
-/// two at the vertex; repeated while any is left that can be. One that cannot (no single facet across, or a sliver
-/// lying on another) stays. Returns whether every facet is a sliver.
+/// two at the vertex; round after round, until a round splits nothing. One that cannot be split (no single facet
+/// across, or a sliver lying on another) stays. Returns whether every facet is a sliver.
+///
+/// Each round judges the facets and their edges as they were when it began. Only the first looks at every facet:
+/// no other facet's corners move, so a later round looks only at the slivers left and the facets the round before
+/// made or changed, and the edges' map is mended by what changed rather than built again: a round costs what it
+/// changes, not the mesh. A chain of slivers filling one long edge (T-junctions at many points of it) goes about
+/// one sliver every two rounds: each sliver's long edge is the next sliver's, so only the one against the real
+/// facet across shrinks the chain, while those between split each other into slivers again.
 fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, flat: f64, watch: &Watch) -> bool {
     let p = |i: u32| verts[i as usize];
-    for _ in 0..100 {
+    // the sliver's long edge as (k: from corner k to k + 1), where it is one
+    let sliver = |t: &[u32; 3]| -> Option<usize> {
+        let k = (0..3)
+            .max_by(|&i, &j| {
+                let l = |k: usize| norm(sub(p(t[(k + 1) % 3]), p(t[k])));
+                l(i).total_cmp(&l(j))
+            })
+            .unwrap_or(0);
+        let (a, b, c) = (p(t[k]), p(t[(k + 1) % 3]), p(t[(k + 2) % 3]));
+        let e = sub(b, a);
+        (norm(cross(sub(c, a), e)) <= flat * norm(e)).then_some(k)
+    };
+    let mut held = watch.charge("the solid's slivers");
+    // the facets each round looks at (None: all of them), the facets removed, and the round that last touched each
+    let mut candidates: Option<Vec<usize>> = None;
+    let (mut dead, mut stamp): (Vec<bool>, Vec<usize>) = (Vec::new(), Vec::new());
+    let mut removed = 0;
+    // each directed edge's facets, made in the first round that has slivers
+    let mut by_edge: Option<HashMap<(u32, u32), Vec<usize>>> = None;
+    let mut bound = usize::MAX;
+    let mut round = 0;
+    let every = loop {
         // stopped: the caller asks again and returns Cancelled
         if watch.cancelled() {
             return false;
         }
-        // the sliver's long edge as (k: from corner k to k + 1), where it is one
-        let sliver = |t: &[u32; 3]| -> Option<usize> {
-            let k = (0..3)
-                .max_by(|&i, &j| {
-                    let l = |k: usize| norm(sub(p(t[(k + 1) % 3]), p(t[k])));
-                    l(i).total_cmp(&l(j))
-                })
-                .unwrap_or(0);
-            let (a, b, c) = (p(t[k]), p(t[(k + 1) % 3]), p(t[(k + 2) % 3]));
-            let e = sub(b, a);
-            (norm(cross(sub(c, a), e)) <= flat * norm(e)).then_some(k)
+        round += 1;
+        let slivers: Vec<(usize, usize)> = match &candidates {
+            None => watch.indices(tv.len()).filter_map(|t| sliver(&tv[t]).map(|k| (t, k))).collect(),
+            Some(c) => watch.watched(c).filter(|&&t| !dead[t]).filter_map(|&t| sliver(&tv[t]).map(|k| (t, k))).collect(),
         };
-        let slivers: Vec<(usize, usize)> = watch.indices(tv.len()).filter_map(|t| sliver(&tv[t]).map(|k| (t, k))).collect();
         if slivers.is_empty() || watch.stopped() {
-            return false;
+            break false;
         }
-        if slivers.len() == tv.len() {
+        if slivers.len() == tv.len() - removed {
             return true;
         }
-        let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
-        for (t, v) in watch.watched(tv.iter().enumerate()) {
-            for k in 0..3 {
-                by_edge.entry((v[k], v[(k + 1) % 3])).or_default().push(t);
-            }
+        if by_edge.is_none() {
+            // a guard against splits that only ever make slivers again: rounds enough for two per sliver
+            bound = 100 + 4 * slivers.len();
+            dead = vec![false; tv.len()];
+            stamp = vec![0; tv.len()];
         }
-        let (mut dead, mut touched) = (vec![false; tv.len()], vec![false; tv.len()]);
+        if round > bound {
+            break false;
+        }
+        let by_edge = by_edge.get_or_insert_with(|| {
+            let mut m: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+            for (t, v) in watch.watched(tv.iter().enumerate()) {
+                held.at(t, || map_bytes(&m) + 3 * m.len() * size_of::<usize>());
+                for k in 0..3 {
+                    m.entry((v[k], v[(k + 1) % 3])).or_default().push(t);
+                }
+            }
+            m
+        });
+        if watch.stopped() {
+            return false;
+        }
         let mut split = false;
         // edges the splits so far made: two splits must not make one edge twice
         let mut made: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
-        for (t, k) in watch.watched(slivers) {
+        // the facets this round changed (with their corners before; None: made) and removed
+        let (mut changed, mut killed): (Vec<(usize, Option<[u32; 3]>)>, Vec<usize>) = (Vec::new(), Vec::new());
+        for &(t, k) in watch.watched(&slivers) {
             let v = tv[t];
             let (a, b, c) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3]);
             let across = by_edge.get(&(b, a)).map_or(&[][..], |n| &n[..]);
             let [n] = across else { continue };
             let n = *n;
-            if touched[t] || touched[n] || dead[n] {
+            if stamp[t] == round || stamp[n] == round || dead[n] {
                 continue;
             }
             // n runs b to a, then d: it becomes (b, c, d) and (c, a, d)
@@ -740,16 +788,56 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
             }
             made.insert((c.min(d), c.max(d)));
             dead[t] = true;
-            touched[t] = true;
-            touched[n] = true;
+            removed += 1;
+            stamp[t] = round;
+            stamp[n] = round;
+            killed.push(t);
+            changed.push((n, Some(w)));
             tv[n] = [b, c, d];
             tv.push([c, a, d]);
             src.push(src[n]);
             dead.push(false);
-            touched.push(true);
+            stamp.push(round);
+            changed.push((tv.len() - 1, None));
             split = true;
         }
-        let keep: Vec<bool> = watch.watched(&dead).map(|d| !d).collect();
+        if !split || watch.stopped() {
+            break false;
+        }
+        // the map mended: the removed facets' edges and the changed ones' old edges out, the changed ones' new edges in
+        let unlist = |m: &mut HashMap<(u32, u32), Vec<usize>>, f: usize, v: [u32; 3]| {
+            for k in 0..3 {
+                let e = (v[k], v[(k + 1) % 3]);
+                if let Some(l) = m.get_mut(&e) {
+                    l.retain(|&x| x != f);
+                    if l.is_empty() {
+                        m.remove(&e);
+                    }
+                }
+            }
+        };
+        for &t in watch.watched(&killed) {
+            unlist(by_edge, t, tv[t]);
+        }
+        for &(f, before) in watch.watched(&changed) {
+            if let Some(w) = before {
+                unlist(by_edge, f, w);
+            }
+            let v = tv[f];
+            for k in 0..3 {
+                by_edge.entry((v[k], v[(k + 1) % 3])).or_default().push(f);
+            }
+        }
+        // the next round's: the slivers left and the facets changed, in their order
+        let mut next: Vec<usize> = watch.watched(&slivers).map(|s| s.0).filter(|&t| !dead[t]).chain(changed.iter().map(|c| c.0)).collect();
+        next.sort_unstable();
+        next.dedup();
+        held.set(map_bytes(by_edge) + 3 * by_edge.len() * size_of::<usize>() + vec_bytes(&dead) + vec_bytes(&stamp) + vec_bytes(&next));
+        candidates = Some(next);
+    };
+    // the removed facets dropped, the rest in their order
+    if removed > 0 {
+        let keep: Vec<bool> = watch.indices(tv.len()).map(|t| !dead.get(t).copied().unwrap_or(false)).collect();
         // stopped: keep may be short (the caller asks again and returns Cancelled)
         if watch.stopped() {
             return false;
@@ -758,11 +846,8 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
         tv.retain(|_| (keep[i], i += 1).0);
         let mut i = 0;
         src.retain(|_| (keep[i], i += 1).0);
-        if !split {
-            return false;
-        }
     }
-    false
+    every
 }
 
 /// Each edge's half-edges (half-edge t * 3 + k runs from corner k to k + 1), by its two vertices, the lower first.
@@ -1037,6 +1122,9 @@ pub enum Unmet {
     TooFew,
     /// Between two points the curve strays too far from them: they need more between, or are not in order along it.
     Strays,
+    /// The two are one surface (of one kind with the same parameters, facing either way): they meet everywhere, in
+    /// no curve.
+    Same,
     /// Told to stop.
     Stopped,
 }
@@ -1049,6 +1137,9 @@ pub enum Unmet {
 /// # Errors
 /// [`Unmet`]: why there is none.
 pub fn meeting(a: &Surface, b: &Surface, points: &[V3], tol: f64, reach: f64, watch: &Watch) -> Result<Meeting, Unmet> {
+    if coincide(a, b) {
+        return Err(Unmet::Same);
+    }
     let on = [*a, *b];
     let mut p: Vec<V3> = Vec::with_capacity(points.len());
     for (k, &q) in watch.watched(points.iter().enumerate()) {
@@ -1181,6 +1272,26 @@ fn curve_through(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -
     bspline(p, on, tol, watch)
 }
 
+/// The polyline through `p`: a line between two points apart, else a B-spline of degree 1 at chord-length
+/// parameters.
+fn polyline(p: &[V3], watch: &Watch) -> EdgeCurve {
+    let (a, z) = (p[0], p[p.len() - 1]);
+    let d = sub(z, a);
+    let len = norm(d);
+    if p.len() == 2 && len > 0.0 {
+        return EdgeCurve::Line { origin: a, dir: scale(d, 1.0 / len), length: len };
+    }
+    let mut t = vec![0.0];
+    for w in watch.watched(p.windows(2)) {
+        t.push(t[t.len() - 1] + norm(sub(w[1], w[0])).max(1e-300));
+    }
+    let total = t[t.len() - 1];
+    let mut knots = vec![0.0];
+    knots.extend(watch.watched(t.iter().map(|v| v / total)));
+    knots.push(1.0);
+    EdgeCurve::BSpline { degree: 1, control: p.to_vec(), knots }
+}
+
 /// The cubic (or lower) B-spline through every point, at chord-length parameters with knots by averaging (The NURBS
 /// Book 9.8).
 fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> EdgeCurve {
@@ -1215,7 +1326,7 @@ fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> Edge
         // a singular system, or a cubic that strays: the polyline through them, as close as the points are
         None => {
             let mut knots = vec![0.0];
-            knots.extend(t.iter().copied());
+            knots.extend(watch.watched(t.iter().copied()));
             knots.push(1.0);
             EdgeCurve::BSpline { degree: 1, control: p.to_vec(), knots }
         }
@@ -1285,10 +1396,7 @@ const MAX_DEGREE: usize = 3;
 /// (Cox-de Boor; u = 1 is the last span's end). `deg` is at most MAX_DEGREE.
 fn basis(knots: &[f64], deg: usize, n: usize, u: f64) -> (usize, [f64; MAX_DEGREE + 1]) {
     let deg = deg.min(MAX_DEGREE);
-    let mut span = deg;
-    while span < n - 1 && knots[span + 1] <= u {
-        span += 1;
-    }
+    let span = deg + span_steps(knots, deg, n, u);
     let mut nb = [0.0; MAX_DEGREE + 1];
     nb[0] = 1.0;
     let (mut left, mut right) = ([0.0; MAX_DEGREE + 1], [0.0; MAX_DEGREE + 1]);
@@ -1305,6 +1413,12 @@ fn basis(knots: &[f64], deg: usize, n: usize, u: f64) -> (usize, [f64; MAX_DEGRE
         nb[j] = saved;
     }
     (span - deg, nb)
+}
+
+/// How far u's knot span is past the first, `deg`: the inner knots from deg + 1 to n - 1 at or below u, the knots being
+/// non-decreasing (so those are the first of them), found by bisection.
+fn span_steps(knots: &[f64], deg: usize, n: usize, u: f64) -> usize {
+    knots.get(deg + 1..n.max(deg + 1)).map_or(0, |inner| inner.partition_point(|&k| k <= u))
 }
 
 /// The circle through three points: its centre, unit normal (turning a to b to c) and radius.
@@ -1372,8 +1486,7 @@ impl Curve {
     /// the profiles' meeting is solved in closed form, so a fillet's edge is its tangent circle or line, not points
     /// scattered across the band where the two surfaces are within the tolerance of each other.
     fn meeting(a: &Surface, b: &Surface, p: &[V3], tol: f64, watch: &Watch) -> Option<Curve> {
-        let mean = scale(watch.watched(p).fold([0.0; 3], |s, &q| add(s, q)), 1.0 / p.len() as f64);
-        let extent = watch.watched(p).map(|&q| norm(sub(q, mean))).fold(1000.0 * tol, f64::max);
+        let (mean, extent) = spread(p, tol, watch);
         let parallel = |u: V3, v: V3| norm(cross(u, v)) * extent <= tol;
         let square = |u: V3, v: V3| dot(u, v).abs() * extent <= tol;
         let curve = Self::revolved(a, b, mean, tol, &parallel).or_else(|| Self::extruded(a, b, mean, tol, &parallel, &square))?;
@@ -1457,6 +1570,49 @@ impl Curve {
     }
 }
 
+/// The points' mean, and how far they reach from it (at least 1000 x `tol`): the scale over which a turn of a plane or
+/// an axis shows.
+fn spread(p: &[V3], tol: f64, watch: &Watch) -> (V3, f64) {
+    let mean = scale(watch.watched(p).fold([0.0; 3], |s, &q| add(s, q)), 1.0 / p.len() as f64);
+    let extent = watch.watched(p).map(|&q| norm(sub(q, mean))).fold(1000.0 * tol, f64::max);
+    (mean, extent)
+}
+
+/// A cone's half angle in (0, pi/2): one given negative is the same cone with its axis reversed. None for a cone with
+/// no such angle; any other surface as it is.
+fn canonical(s: Surface) -> Option<Surface> {
+    match s {
+        Surface::Cone { axis, apex, half_angle } => {
+            let (axis, half_angle) = if half_angle < 0.0 { (neg(axis), -half_angle) } else { (axis, half_angle) };
+            (half_angle > 0.0 && half_angle < std::f64::consts::FRAC_PI_2).then_some(Surface::Cone { axis, apex, half_angle })
+        }
+        s => Some(s),
+    }
+}
+
+/// Whether two surfaces are one: of one kind with exactly the same parameters, or the same surface facing the other
+/// way (a plane's normal negated; a cylinder's or torus's axis negated; a cone's axis and half angle both negated).
+/// They meet everywhere, in no curve. Surfaces that only agree within a tolerance are two. (Exact equality, no
+/// tolerance; +0 and -0 are one number, as a negated axis gives them.)
+fn coincide(a: &Surface, b: &Surface) -> bool {
+    use Surface::*;
+    let eq = |x: f64, y: f64| cmp_f64(x, y) == std::cmp::Ordering::Equal;
+    let same = |u: V3, v: V3| (0..3).all(|k| eq(u[k], v[k]));
+    let either = |u: V3, v: V3| same(u, v) || same(u, neg(v));
+    match (*a, *b) {
+        (Plane { origin: o1, normal: n1 }, Plane { origin: o2, normal: n2 }) => same(o1, o2) && either(n1, n2),
+        (Cylinder { axis: a1, point: p1, radius: r1 }, Cylinder { axis: a2, point: p2, radius: r2 }) => either(a1, a2) && same(p1, p2) && eq(r1, r2),
+        (Cone { axis: a1, apex: x1, half_angle: h1 }, Cone { axis: a2, apex: x2, half_angle: h2 }) => {
+            same(x1, x2) && ((same(a1, a2) && eq(h1, h2)) || (same(a1, neg(a2)) && eq(h1, -h2)))
+        }
+        (Sphere { center: c1, radius: r1 }, Sphere { center: c2, radius: r2 }) => same(c1, c2) && eq(r1, r2),
+        (Torus { axis: a1, center: c1, major: m1, minor: n1 }, Torus { axis: a2, center: c2, major: m2, minor: n2 }) => {
+            either(a1, a2) && same(c1, c2) && eq(m1, m2) && eq(n1, n2)
+        }
+        _ => false,
+    }
+}
+
 /// Where two sections meet nearest `near`; where they touch, or cross within `tol` of touching (fits of tangent
 /// surfaces), the touching point.
 fn meet(a: Section, b: Section, near: [f64; 2], tol: f64) -> Option<[f64; 2]> {
@@ -1487,13 +1643,24 @@ fn meet(a: Section, b: Section, near: [f64; 2], tol: f64) -> Option<[f64; 2]> {
             if d < 1e-12 {
                 return None;
             }
-            let a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
-            let touching = (d - (r1 + r2)).abs() <= tol || (d - (r1 - r2).abs()).abs() <= tol;
-            if !touching && (d > r1 + r2 || d < (r1 - r2).abs()) {
+            let (outside, inside) = ((d - (r1 + r2)).abs() <= tol, (d - (r1 - r2).abs()).abs() <= tol);
+            if !(outside || inside) && (d > r1 + r2 || d < (r1 - r2).abs()) {
                 return None;
             }
-            let h = if touching { 0.0 } else { (r1 * r1 - a * a).max(0.0).sqrt() };
-            let m = [c1[0] + a * dx / d, c1[1] + a * dy / d];
+            // touching: on the line of centres, midway between the two circles' points there (outside: the near
+            // sides, c1 + r1 and c2 - r2 along it; inside: the far sides, both on the larger one's side), so within
+            // tol / 2 of both whatever their radii
+            let along = |s: f64| [c1[0] + s * dx / d, c1[1] + s * dy / d];
+            if outside {
+                return Some(along(0.5 * (r1 + d - r2)));
+            }
+            if inside {
+                let s = if r1 >= r2 { 0.5 * (r1 + d + r2) } else { 0.5 * (-r1 + d - r2) };
+                return Some(along(s));
+            }
+            let a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+            let h = (r1 * r1 - a * a).max(0.0).sqrt();
+            let m = along(a);
             Some(nearer([m[0] - h * dy / d, m[1] + h * dx / d], [m[0] + h * dy / d, m[1] - h * dx / d]))
         }
     }
@@ -1673,4 +1840,401 @@ pub fn conflicts(mesh: &Mesh, painted: &Painted, face_tol: super::measurements::
     }
     watch.check()?;
     Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::watch::{ASK_EVERY, Progress};
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const TOL: f64 = 1e-4;
+    const Z: V3 = [0.0, 0.0, 1.0];
+
+    fn plane(origin: V3, normal: V3) -> Surface {
+        Surface::Plane { origin, normal: normalize(normal) }
+    }
+
+    /// The parameters bspline gives `p`: chord lengths, 0 to 1.
+    fn params(p: &[V3]) -> Vec<f64> {
+        let mut t = vec![0.0; p.len()];
+        for k in 1..p.len() {
+            t[k] = t[k - 1] + norm(sub(p[k], p[k - 1])).max(1e-300);
+        }
+        let total = t[p.len() - 1];
+        t.iter().map(|v| v / total).collect()
+    }
+
+    /// A plane and a cylinder tangent to it along a line, from a point 10 x tol off both: snapped onto both, within
+    /// tol of each, and moved less than 100 x tol.
+    #[test]
+    fn snap_onto_a_plane_and_a_cylinder_tangent_to_it() {
+        let floor = plane([0.0; 3], Z);
+        let roll = Surface::Cylinder { axis: [1.0, 0.0, 0.0], point: [0.0, 0.0, 1.0], radius: 1.0 };
+        let x0 = [0.3, 0.0, -10.0 * TOL];
+        assert!((floor.distance(x0).abs() - 10.0 * TOL).abs() < 1e-12 && (roll.distance(x0).abs() - 10.0 * TOL).abs() < 1e-12);
+        let x = snap(x0, &[floor, roll], TOL, 100.0 * TOL).expect("they meet along the tangent line");
+        assert!(floor.distance(x).abs() <= TOL && roll.distance(x).abs() <= TOL, "{x:?}");
+        assert!(norm(sub(x, x0)) < 100.0 * TOL, "moved {}", norm(sub(x, x0)));
+    }
+
+    /// One plane given twice, from a point 5 x tol off it: the point moved onto that plane.
+    #[test]
+    fn snap_onto_the_same_surface_twice() {
+        let p = plane([0.0, 0.0, 2.0], [0.0, 1.0, 1.0]);
+        let x0 = add([1.0, 1.0, 1.0], scale(normalize([0.0, 1.0, 1.0]), 5.0 * TOL - p.distance([1.0, 1.0, 1.0])));
+        let x = snap(x0, &[p, p], TOL, 100.0 * TOL).expect("one plane meets itself everywhere");
+        assert!(p.distance(x).abs() <= TOL && norm(sub(x, x0)) < 100.0 * TOL, "{x:?}");
+        let s = Surface::Sphere { center: [0.0; 3], radius: 3.0 };
+        let y0 = [0.0, 0.0, 3.0 + 5.0 * TOL];
+        let y = snap(y0, &[s, s], TOL, 100.0 * TOL).expect("one sphere meets itself everywhere");
+        assert!(s.distance(y).abs() <= TOL, "{y:?}");
+    }
+
+    /// Four planes through the origin (least squares past three), from a point a few tol off: the origin, within tol.
+    #[test]
+    fn snap_onto_four_planes_through_one_point() {
+        let on = [plane([0.0; 3], [1.0, 0.0, 0.0]), plane([0.0; 3], [0.0, 1.0, 0.0]), plane([0.0; 3], Z), plane([0.0; 3], [1.0, 1.0, 1.0])];
+        let x0 = [3.0 * TOL, -2.0 * TOL, TOL];
+        let x = snap(x0, &on, TOL, 100.0 * TOL).expect("they meet at the origin");
+        assert!(norm(x) <= TOL && on.iter().all(|s| s.distance(x).abs() <= TOL), "{x:?}");
+        // the fourth moved by 0.5 x tol: they meet within tol of one point still
+        let mut near = on;
+        near[3] = plane(scale(normalize([1.0, 1.0, 1.0]), 0.5 * TOL), [1.0, 1.0, 1.0]);
+        let x = snap(x0, &near, TOL, 100.0 * TOL).expect("within tol of one point");
+        assert!(near.iter().all(|s| s.distance(x).abs() <= TOL), "{x:?}");
+    }
+
+    /// No surfaces to lie on: the point stays where it is.
+    #[test]
+    fn snap_onto_no_surfaces_keeps_the_point() {
+        assert_eq!(snap([1.0, 2.0, 3.0], &[], TOL, 100.0 * TOL), Some([1.0, 2.0, 3.0]));
+    }
+
+    /// A point on a cone's apex and on a coaxial cylinder's axis, where neither has a normal: an answer or none, never
+    /// a point that is not finite.
+    #[test]
+    fn snap_at_a_cone_apex_and_a_cylinder_axis_is_finite() {
+        let cone = Surface::Cone { axis: Z, apex: [0.0; 3], half_angle: 0.5 };
+        let cyl = Surface::Cylinder { axis: Z, point: [0.0; 3], radius: 1.0 };
+        let cases: [(&str, Vec<Surface>); 4] =
+            [("cone", vec![cone]), ("cylinder", vec![cyl]), ("both", vec![cone, cyl]), ("cone and a plane across", vec![cone, plane([0.0; 3], Z)])];
+        for (name, on) in &cases {
+            if let Some(x) = snap([0.0; 3], on, TOL, 100.0 * TOL) {
+                assert!(finite3(x) && on.iter().all(|s| s.distance(x).abs() <= TOL), "{name}: {x:?}");
+            }
+        }
+        // the apex lies on the cone: it stays
+        assert_eq!(snap([0.0; 3], &[cone], TOL, 100.0 * TOL), Some([0.0; 3]));
+    }
+
+    /// Two lines crossing meet where they cross; parallel ones, apart or on each other, meet nowhere; lines at a tiny
+    /// angle meet where they cross, however far.
+    #[test]
+    fn meet_two_lines() {
+        let x = [1.0, 0.0];
+        let at = meet(Section::Line([0.0, 1.0], x), Section::Line([2.0, 0.0], [0.0, 1.0]), [0.0, 0.0], TOL).unwrap();
+        assert!((at[0] - 2.0).abs() < 1e-12 && (at[1] - 1.0).abs() < 1e-12, "{at:?}");
+        assert!(meet(Section::Line([0.0, 0.0], x), Section::Line([0.0, 2.0 * TOL], x), [0.0, 0.0], TOL).is_none());
+        assert!(meet(Section::Line([0.0, 0.0], x), Section::Line([5.0, 0.0], x), [0.0, 0.0], TOL).is_none());
+        let a = 1e-3_f64;
+        let at = meet(Section::Line([0.0, 0.0], x), Section::Line([100.0, 0.0], [a.cos(), a.sin()]), [0.0, 0.0], TOL).unwrap();
+        assert!((at[0] - 100.0).abs() < 1e-6 && at[1].abs() < 1e-9, "{at:?}");
+    }
+
+    /// A line and the unit circle: crossing, the crossing nearer the point given; touching, and crossing or passing
+    /// within tol of touching, the touching point; 2 x tol apart, none.
+    #[test]
+    fn meet_a_line_and_a_circle() {
+        let c = Section::Circle([0.0, 0.0], 1.0);
+        let line = |y: f64| Section::Line([-3.0, y], [1.0, 0.0]);
+        let s = 0.75_f64.sqrt();
+        for (near, want) in [([1.0, 0.0], s), ([-1.0, 0.0], -s)] {
+            for (a, b) in [(line(0.5), c), (c, line(0.5))] {
+                let at = meet(a, b, near, TOL).unwrap();
+                assert!((at[0] - want).abs() < 1e-12 && (at[1] - 0.5).abs() < 1e-12, "{at:?}");
+            }
+        }
+        for y in [1.0, 1.0 - 0.5 * TOL, 1.0 + 0.5 * TOL] {
+            let at = meet(line(y), c, [0.3, 1.0], TOL).unwrap();
+            assert!(at[0].abs() < 1e-12 && (at[1] - y).abs() < 1e-12, "touching at y {y}: {at:?}");
+        }
+        assert!(meet(line(1.0 + 2.0 * TOL), c, [0.0, 1.0], TOL).is_none());
+    }
+
+    /// Two circles: crossing, the crossing nearer the point given; touching outside or inside, and crossing within
+    /// tol of touching, the touching point; 2 x tol apart, or concentric, none.
+    #[test]
+    fn meet_two_circles() {
+        let unit = Section::Circle([0.0, 0.0], 1.0);
+        let at = meet(unit, Section::Circle([1.5, 0.0], 1.0), [0.0, 1.0], TOL).unwrap();
+        assert!((at[0] - 0.75).abs() < 1e-12 && (at[1] - (1.0f64 - 0.5625).sqrt()).abs() < 1e-12, "{at:?}");
+        let at = meet(unit, Section::Circle([1.5, 0.0], 1.0), [0.0, -1.0], TOL).unwrap();
+        assert!(at[1] < 0.0, "{at:?}");
+        for (other, want) in [
+            (Section::Circle([2.0, 0.0], 1.0), [1.0, 0.0]),
+            (Section::Circle([2.0 - 0.5 * TOL, 0.0], 1.0), [1.0 - 0.25 * TOL, 0.0]),
+            (Section::Circle([2.0 + 0.5 * TOL, 0.0], 1.0), [1.0 + 0.25 * TOL, 0.0]),
+            (Section::Circle([0.5, 0.0], 0.5), [1.0, 0.0]),
+        ] {
+            let at = meet(unit, other, [0.0, 0.0], TOL).unwrap_or_else(|| panic!("{want:?}: none"));
+            assert!((at[0] - want[0]).abs() < 1e-9 && (at[1] - want[1]).abs() < 1e-9, "want {want:?}: {at:?}");
+        }
+        assert!(meet(unit, Section::Circle([2.0 + 2.0 * TOL, 0.0], 1.0), [0.0, 0.0], TOL).is_none());
+        assert!(meet(unit, Section::Circle([0.5 - 2.0 * TOL, 0.0], 0.5), [0.0, 0.0], TOL).is_none());
+        assert!(meet(unit, Section::Circle([0.0, 0.0], 2.0), [0.0, 0.0], TOL).is_none());
+        assert!(meet(unit, unit, [0.0, 0.0], TOL).is_none());
+    }
+
+    /// A circle inside the unit circle, crossing it within tol of touching it from inside: the point they meet at lies
+    /// within tol of both, as the touching point does, whatever the inner radius.
+    #[test]
+    fn circles_touching_inside_within_tol_meet_on_both() {
+        let unit = Section::Circle([0.0, 0.0], 1.0);
+        for r in [0.5, 0.9, 0.99] {
+            for gap in [0.25, 0.5, 0.9] {
+                // the inner circle's far side `gap` x tol outside the unit circle
+                let (d, gap) = (1.0 - r + gap * TOL, gap * TOL);
+                let at = meet(unit, Section::Circle([d, 0.0], r), [0.0, 0.0], TOL).unwrap_or_else(|| panic!("r {r}, gap {gap}: none"));
+                let (off_unit, off_inner) = ((at[0].hypot(at[1]) - 1.0).abs(), ((at[0] - d).hypot(at[1]) - r).abs());
+                assert!(
+                    off_unit <= TOL && off_inner <= TOL,
+                    "r {r}, {gap:e} out: {at:?}, {:.1} and {:.1} x tol off",
+                    off_unit / TOL,
+                    off_inner / TOL
+                );
+            }
+        }
+    }
+
+    /// Three points on one line have no circle; three on a tilted circle give back its centre, radius and the normal
+    /// they turn round.
+    #[test]
+    fn a_circle_through_three_points() {
+        assert!(circle([0.0; 3], [1.0, 1.0, 1.0], [3.0, 3.0, 3.0]).is_none());
+        assert!(circle([0.0; 3], [0.0; 3], [1.0, 0.0, 0.0]).is_none());
+        let (centre, n, r) = ([1.0, 2.0, 3.0], normalize([1.0, -2.0, 0.5]), 2.5);
+        let (u, v) = square_to(n);
+        let on = |a: f64| add(centre, scale(add(scale(u, a.cos()), scale(v, a.sin())), r));
+        let (c, m, rad) = circle(on(0.1), on(1.7), on(4.0)).unwrap();
+        assert!(norm(sub(c, centre)) < 1e-12 && (rad - r).abs() < 1e-12 && norm(sub(m, n)) < 1e-12, "{c:?} {m:?} {rad}");
+        // the other way round: the normal reversed
+        let (_, m, _) = circle(on(4.0), on(1.7), on(0.1)).unwrap();
+        assert!(norm(add(m, n)) < 1e-12, "{m:?}");
+    }
+
+    /// The B-spline bspline makes through 2, 3, 4 and 50 points on a twisted curve, and through points whose
+    /// spacings differ by 1e6, passes through every point at its chord-length parameter.
+    #[test]
+    fn the_bspline_passes_through_its_points() {
+        let twisted = |s: f64| [s, s * s, s * s * s - s];
+        let even = |n: usize| (0..n).map(|k| twisted(k as f64 / (n - 1).max(1) as f64)).collect::<Vec<_>>();
+        let mut uneven = vec![twisted(0.0)];
+        let mut s = 0.0;
+        for k in 0..20 {
+            s += if k % 2 == 0 { 1.0 } else { 1e-6 };
+            uneven.push([s, (s * 0.3).sin(), (s * 0.2).cos()]);
+        }
+        for (name, p) in [("2", even(2)), ("3", even(3)), ("4", even(4)), ("50", even(50)), ("uneven", uneven)] {
+            let EdgeCurve::BSpline { degree, control, knots } = bspline(&p, None, TOL, &Watch::none()) else {
+                panic!("{name}: no B-spline");
+            };
+            assert_eq!(knots.len(), control.len() + degree + 1, "{name}");
+            let t = params(&p);
+            let size = p.iter().map(|q| norm(*q)).fold(1.0, f64::max);
+            for (k, (&u, q)) in t.iter().zip(&p).enumerate() {
+                let at = eval(&knots, degree, &control, u);
+                assert!(norm(sub(at, *q)) <= 1e-9 * size, "{name} (degree {degree}): point {k} off by {}", norm(sub(at, *q)));
+            }
+        }
+    }
+
+    /// Points given twice or more over (and all of them on one point) make a finite curve, or the polyline through
+    /// them, never one that is not a number.
+    #[test]
+    fn repeated_points_give_a_finite_curve() {
+        let (a, b, c, d) = ([0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 1.0, 1.0]);
+        for p in [vec![a, a, b, c, c, c, d], vec![a, b, b, c, d], vec![a, a, a, a], vec![a, b, a, b, a]] {
+            let curve = bspline(&p, None, TOL, &Watch::none());
+            if let EdgeCurve::BSpline { control, knots, .. } = &curve {
+                assert!(control.iter().all(|q| finite3(*q)) && knots.iter().all(|k| k.is_finite()), "{p:?}");
+            }
+            assert!(curve.drawn(p[p.len() - 1], &Watch::none()).iter().all(|q| finite3(*q)), "{p:?}");
+            let through = curve_through(&p, None, TOL, &Watch::none());
+            assert!(through.drawn(p[p.len() - 1], &Watch::none()).iter().all(|q| finite3(*q)), "{p:?}");
+        }
+    }
+
+    /// The basis functions of the knots bspline makes sum to 1 at both ends, at every knot and between.
+    #[test]
+    fn the_basis_functions_sum_to_one() {
+        for n in [2usize, 3, 4, 5, 9, 30] {
+            let p: Vec<V3> = (0..n).map(|k| [k as f64, (k * k % 7) as f64, (k % 3) as f64]).collect();
+            let EdgeCurve::BSpline { degree, control, knots } = bspline(&p, None, TOL, &Watch::none()) else { panic!("{n}") };
+            let mut at: Vec<f64> = vec![0.0, 1.0];
+            at.extend(&knots);
+            at.extend(knots.windows(2).flat_map(|w| [0.25, 0.5, 0.75].map(|f| w[0] + f * (w[1] - w[0]))));
+            for u in at {
+                let (first, nb) = basis(&knots, degree, control.len(), u);
+                let sum: f64 = nb.iter().take(degree + 1).sum();
+                assert!((sum - 1.0).abs() < 1e-12 && first + degree < control.len(), "n {n}, degree {degree}, u {u}: sum {sum}, first {first}");
+            }
+        }
+    }
+
+    /// An arc of the unit circle made from its points runs from the first point to the last the way they go, round
+    /// either sign of the known axis: a quarter from two points either way, and a half turn from three or many.
+    #[test]
+    fn a_known_arc_runs_the_way_its_points_go() {
+        let on = |deg: f64| [deg.to_radians().cos(), deg.to_radians().sin(), 0.0];
+        let arc = |from: f64, to: f64, n: usize| (0..=n).map(|k| on(from + (to - from) * k as f64 / n as f64)).collect::<Vec<_>>();
+        for axis in [Z, neg(Z)] {
+            let k = Curve::Circle { centre: [0.0; 3], axis, radius: 1.0 };
+            for (name, p) in [
+                ("quarter forward", vec![on(0.0), on(90.0)]),
+                ("quarter back", vec![on(90.0), on(0.0)]),
+                ("half forward, 3", arc(0.0, 180.0, 2)),
+                ("half back, 3", arc(0.0, -180.0, 2)),
+                ("half forward, 12", arc(0.0, 180.0, 12)),
+                ("half back, 12", arc(0.0, -180.0, 12)),
+            ] {
+                let curve = known_curve(&k, &p, &Watch::none());
+                let end = p[p.len() - 1];
+                let path = curve.drawn(end, &Watch::none());
+                assert!(norm(sub(path[0], p[0])) < 1e-9 && norm(sub(path[path.len() - 1], end)) < 1e-9, "{name}: {path:?}");
+                // every drawn point on the side of the chord the given points are on
+                let (a, z) = (p[0], end);
+                let side = |q: V3| dot(cross(sub(z, a), sub(q, a)), Z);
+                let want = p.iter().map(|&q| side(q)).fold(0.0, |s: f64, v: f64| if v.abs() > s.abs() { v } else { s });
+                let want = if p.len() == 2 { side(on(45.0)) } else { want };
+                assert!(path.iter().all(|&q| side(q) * want >= -1e-9), "{name}, axis {axis:?}: {path:?}");
+            }
+            // a half turn from its two ends alone: from the first to the last, whichever way
+            let curve = known_curve(&k, &[on(0.0), on(180.0)], &Watch::none());
+            let path = curve.drawn(on(180.0), &Watch::none());
+            assert!(norm(sub(path[0], on(0.0))) < 1e-9 && norm(sub(path[path.len() - 1], on(180.0))) < 1e-9, "{path:?}");
+        }
+    }
+
+    /// A sliver laid on another (the same three vertices the other way round) and a sliver with no facet across its
+    /// long edge stay as they are; a mesh of slivers only is said to be one.
+    #[test]
+    fn slivers_that_cannot_be_split_stay() {
+        let verts: Vec<V3> = vec![[0.0; 3], [1.0, 0.0, 0.0], [0.5, 1e-9, 0.0], [5.0, 5.0, 5.0], [6.0, 5.0, 5.0], [5.0, 6.0, 5.0]];
+        let other = [3, 4, 5];
+        for tv0 in [vec![[0, 1, 2], [1, 0, 2], other], vec![[0, 1, 2], other]] {
+            let mut tv = tv0.clone();
+            let mut src: Vec<usize> = (0..tv.len()).collect();
+            assert!(!split_slivers(&verts, &mut tv, &mut src, 1e-6, &Watch::none()));
+            assert_eq!(tv, tv0);
+            assert_eq!(src, (0..tv0.len()).collect::<Vec<_>>());
+        }
+        let mut tv = vec![[0, 1, 2]];
+        let mut src = vec![0];
+        assert!(split_slivers(&verts, &mut tv, &mut src, 1e-6, &Watch::none()));
+        // a sliver with one facet across its long edge: that facet split at the sliver's vertex
+        let mut tv = vec![[0, 1, 2], [1, 0, 3]];
+        let mut src = vec![0, 1];
+        assert!(!split_slivers(&verts, &mut tv, &mut src, 1e-6, &Watch::none()));
+        assert_eq!((tv, src), (vec![[1, 2, 3], [2, 0, 3]], vec![1, 1]));
+    }
+
+    /// Two corners 1e-9 x the diagonal apart, either side of a boundary of the weld's grid (1e-6 x the diagonal):
+    /// they fall in two cells and stay two vertices (the facets they belong to share no vertex there); the same two
+    /// inside one cell are one vertex.
+    #[test]
+    fn weld_two_corners_either_side_of_a_grid_boundary() {
+        let mesh_of = |x1: f64, x2: f64| {
+            let p = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [x1, 0.5, 0.5], [0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [x2, 0.5, 0.5]];
+            Mesh::new(p.iter().flatten().copied().collect()).unwrap()
+        };
+        let diagonal = mesh_of(0.5, 0.5).diagonal;
+        let grid = 1e-6 * diagonal;
+        let boundary = ((0.5 / grid).round() + 0.5) * grid;
+        let gap = 1e-9 * diagonal;
+        let across = mesh_of(boundary - 0.5 * gap, boundary + 0.5 * gap);
+        assert_eq!(across.diagonal, diagonal);
+        let (verts, tv, _) = weld(&across, &Watch::none());
+        assert_eq!((verts.len(), tv.len()), (6, 2), "either side of the boundary: two vertices");
+        let mid = boundary - 0.5 * grid;
+        let (verts, tv, _) = weld(&mesh_of(mid - 0.5 * gap, mid + 0.5 * gap), &Watch::none());
+        assert_eq!((verts.len(), tv.len()), (5, 2), "within one cell: one vertex");
+    }
+
+    /// The knot span by bisection is the span the linear search from `deg` finds, for every u: below 0, at 0, at and
+    /// between every knot (repeated ones too), at 1 and past it, and NaN.
+    #[test]
+    fn the_span_by_bisection_is_the_linear_one() {
+        let linear = |knots: &[f64], deg: usize, n: usize, u: f64| {
+            let mut span = deg;
+            while span < n - 1 && knots[span + 1] <= u {
+                span += 1;
+            }
+            span - deg
+        };
+        let sets: Vec<(usize, Vec<f64>)> = vec![
+            (1, vec![0.0, 0.0, 1.0, 1.0]),
+            (2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            (3, vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0]),
+            (3, vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.3, 0.3, 1.0, 1.0, 1.0, 1.0]),
+            (1, vec![0.0, 0.0, 0.1, 0.1, 0.2, 0.9, 1.0, 1.0]),
+        ];
+        for (deg, knots) in &sets {
+            let n = knots.len() - deg - 1;
+            let mut us: Vec<f64> = vec![-1.0, -1e-300, 0.0, 1.0, 1.0 + 1e-12, 2.0, f64::NAN];
+            for w in knots.windows(2) {
+                us.extend([w[0], 0.5 * (w[0] + w[1]), w[1] - 1e-15]);
+            }
+            for &u in &us {
+                assert_eq!(span_steps(knots, *deg, n, u), linear(knots, *deg, n, u), "deg {deg}, knots {knots:?}, u {u}");
+            }
+        }
+    }
+
+    /// A watch that counts its asks.
+    fn counting(asks: &AtomicUsize) -> impl Fn() -> bool + Sync + '_ {
+        || {
+            asks.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    }
+
+    /// A B-spline edge through 20000 points along half an ellipse (a tilted plane across a cylinder) asks the watch at
+    /// least once a ASK_EVERY points while it is built, and so does each pass over the points apart: the
+    /// interpolation, the check that the cubic stays on both surfaces between the points, and drawing it.
+    #[test]
+    fn a_long_bspline_edge_asks_the_watch() {
+        let n = 20000;
+        let on = [plane([0.0, 0.0, 2.0], [1.0, 0.0, 2.0]), Surface::Cylinder { axis: Z, point: [0.0; 3], radius: 5.0 }];
+        let ellipse = |a: f64| [5.0 * a.cos(), 5.0 * a.sin(), 2.0 - 2.5 * a.cos()];
+        let p: Vec<V3> = (0..n).map(|k| std::f64::consts::PI * k as f64 / (n - 1) as f64).map(ellipse).collect();
+        let progress = |_: Progress<'_>| {};
+        let asked = |f: &dyn Fn(&Watch)| {
+            let asks = AtomicUsize::new(0);
+            let cancelled = counting(&asks);
+            f(&Watch::new(&cancelled, &progress));
+            asks.load(Ordering::Relaxed)
+        };
+        let least = n / ASK_EVERY;
+        let whole = asked(&|w| {
+            let EdgeCurve::BSpline { degree: 3, .. } = curve_through(&p, Some(&on), TOL, w) else { panic!("no cubic") };
+        });
+        assert!(whole >= least, "{whole} asks for {n} points");
+        let t = params(&p);
+        let EdgeCurve::BSpline { knots, control, .. } = curve_through(&p, Some(&on), TOL, &Watch::none()) else { panic!("no cubic") };
+        let solving = asked(&|w| {
+            interpolate(&knots, 3, &t, &p, w).unwrap();
+        });
+        assert!(solving >= least, "the interpolation: {solving} asks");
+        // the stray check (the cubic stays on both, so it runs its whole length)
+        let straying = asked(&|w| {
+            let EdgeCurve::BSpline { degree: 3, .. } = bspline(&p, Some(&on), TOL, w) else { panic!("put aside") };
+        }) - solving;
+        assert!(straying >= least, "the stray check: {straying} asks");
+        let curve = EdgeCurve::BSpline { degree: 3, control: control.clone(), knots: knots.clone() };
+        let drawing = asked(&|w| {
+            assert!(curve.drawn(p[n - 1], w).len() >= n);
+        });
+        assert!(drawing >= least, "drawing: {drawing} asks");
+    }
 }

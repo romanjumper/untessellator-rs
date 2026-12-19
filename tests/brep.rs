@@ -8,7 +8,7 @@
 mod common;
 
 use common::testdata;
-use untessellator::{brep, geom::*, mesh::Mesh, painting, solidcraft, step, stl};
+use untessellator::{brep, geom::*, mesh::Mesh, painting, solidcraft, step, stl, surface::Surface, watch::Watch};
 
 const EXACT: [&str; 5] = ["ball-seat", "cone-sweep", "countersunk-plate", "SampleBracket", "tangent-fillet"];
 
@@ -37,6 +37,11 @@ fn exact_parts_become_exact_solids() {
                 scope.spawn(move || {
                     let (mesh, painted) = painted(name);
                     let b = brep::build(&mesh, &painted).unwrap();
+                    valid(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
+                    if let Some(v) = loop_volume(&b) {
+                        let mv = volume(&mesh);
+                        assert!((v - mv).abs() <= 1e-6 * mv, "{name}: volume by the loops {v}, the mesh's {mv}");
+                    }
                     let text = step::write(&b, name);
                     assert_eq!(b.bodies, 1, "{name}");
                     assert_eq!(b.surface_faces(), painted.groups.len(), "{name}: one face per group");
@@ -128,6 +133,8 @@ fn bodies_touching_along_an_edge_come_apart() {
         p.extend(cube([1.0, 1.0, 0.0], inward));
         let b = solid(p).unwrap();
         assert_eq!((b.bodies, b.surface_faces()), (2, 12), "inward {inward}");
+        valid(&b).unwrap_or_else(|e| panic!("inward {inward}: {e}"));
+        assert_volume(&b, 2.0, 1e-9);
     }
 }
 
@@ -143,6 +150,8 @@ fn a_sliver_filling_a_t_junction_is_absorbed() {
     p.extend([0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 1.0, 1.0]);
     let b = solid(p).unwrap();
     assert_eq!((b.bodies, b.surface_faces(), b.facet_faces()), (1, 6, 0));
+    valid(&b).unwrap();
+    assert_volume(&b, 1.0, 1e-9);
 }
 
 #[test]
@@ -211,6 +220,21 @@ fn a_thin_face_of_a_real_solid_is_not_split() {
     // (split, it was refused: two facets laid on two others make the mesh not manifold)
     let b = solid(p).expect("a closed solid, not split");
     assert_eq!(b.bodies, 1);
+}
+
+/// The tetrahedron of `a_thin_face_of_a_real_solid_is_not_split` (1e-7 thick, so painted as two plane groups) gives a
+/// valid solid: no edge a line closed on itself, and its loops enclose its volume.
+#[test]
+fn a_thin_tetrahedron_gives_a_valid_solid() {
+    let [a, b, c, d] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1e-7, 0.0], [0.0, 0.0, 1.0]];
+    let tris = [[a, c, b], [a, b, d], [b, c, d], [c, a, d]];
+    let p: Vec<f64> = tris.iter().flatten().flatten().copied().collect();
+    let area: f64 = tris.iter().map(|&[a, b, c]| 0.5 * norm(cross(sub(b, a), sub(c, a)))).sum();
+    let b = solid(p).unwrap();
+    valid(&b).unwrap();
+    // painted as two planes, its faces can only be within the tolerance of its facets: the volume to their area
+    // times it
+    assert_volume(&b, 1e-7 / 6.0, area * b.tolerance);
 }
 
 /// Every pair of kinds placed to cross, along points guessed off it by a little: the curve lies on both surfaces to the
@@ -289,4 +313,1378 @@ fn two_surfaces_meet_along_the_points_given() {
     let far = brep::meeting(&cases[0].1, &cases[0].2, &[[5.0, 0.0, 2.0], [0.0, 5.0, 9.0]], tol, 0.5, &Watch::none());
     assert_eq!(far.err(), Some(brep::Unmet::Apart(1)));
     assert_eq!(brep::meeting(&cases[0].1, &cases[0].2, &[], tol, 0.5, &Watch::none()).err(), Some(brep::Unmet::TooFew));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The solid's validity, math only
+
+/// Every rule a B-rep's topology and geometry must keep (see each check): Err lists what breaks them.
+fn valid(b: &brep::Brep) -> Result<(), String> {
+    use brep::{EdgeCurve, FaceSurface};
+    let tol = b.tolerance;
+    let w = Watch::none();
+    let mut bad: Vec<String> = Vec::new();
+    let unit = |v: V3| (norm(v) - 1.0).abs() <= 1e-9;
+    let frame_bad = |f: &brep::Frame| !(finite3(f.origin) && unit(f.axis) && unit(f.ref_dir) && dot(f.axis, f.ref_dir).abs() <= 1e-9);
+    let radius_bad = |r: f64| !(r > 0.0 && r.is_finite());
+    // every frame square and unit, every radius positive, a cone's half angle in (0, pi/2)
+    for (i, f) in b.faces.iter().enumerate() {
+        let (frame, radii, half) = match &f.surface {
+            FaceSurface::Plane { frame } => (frame, vec![], None),
+            FaceSurface::Cylinder { frame, radius } | FaceSurface::Sphere { frame, radius } => (frame, vec![*radius], None),
+            FaceSurface::Cone { frame, radius, half_angle } => (frame, vec![*radius], Some(*half_angle)),
+            FaceSurface::Torus { frame, major, minor } => (frame, vec![*major, *minor], None),
+        };
+        if frame_bad(frame) {
+            bad.push(format!("face {i}: frame not unit and square: axis {:?}, ref_dir {:?}", frame.axis, frame.ref_dir));
+        }
+        for r in radii.into_iter().filter(|&r| radius_bad(r)) {
+            bad.push(format!("face {i}: radius {r}"));
+        }
+        if let Some(h) = half.filter(|h| !(*h > 0.0 && *h < std::f64::consts::FRAC_PI_2)) {
+            bad.push(format!("face {i}: cone half angle {h}"));
+        }
+        if f.loops.is_empty() {
+            bad.push(format!("face {i}: no loop"));
+        }
+    }
+    // each edge used once each way, by faces of one body
+    let mut uses: Vec<(usize, usize, Vec<usize>, Vec<usize>)> = vec![(0, 0, vec![], vec![]); b.edges.len()];
+    for (i, f) in b.faces.iter().enumerate() {
+        for &(e, fw) in f.loops.iter().flatten() {
+            let Some(u) = uses.get_mut(e) else {
+                bad.push(format!("face {i}: edge {e} does not exist"));
+                continue;
+            };
+            if fw {
+                u.0 += 1
+            } else {
+                u.1 += 1
+            }
+            u.2.push(f.body);
+            u.3.push(i);
+        }
+    }
+    for (e, u) in uses.iter().enumerate() {
+        if (u.0, u.1) != (1, 1) {
+            bad.push(format!("edge {e}: used {} times forward and {} backward", u.0, u.1));
+        }
+        if u.2.windows(2).any(|p| p[0] != p[1]) {
+            bad.push(format!("edge {e}: used by faces of bodies {:?}", u.2));
+        }
+    }
+    // loops close and are simple
+    let start = |(e, fw): (usize, bool)| if fw { b.edges[e].start } else { b.edges[e].end };
+    let end = |(e, fw): (usize, bool)| if fw { b.edges[e].end } else { b.edges[e].start };
+    for (i, f) in b.faces.iter().enumerate() {
+        for (l, lp) in f.loops.iter().enumerate() {
+            if lp.iter().any(|&(e, _)| e >= b.edges.len()) {
+                continue;
+            }
+            for k in 0..lp.len() {
+                if end(lp[k]) != start(lp[(k + 1) % lp.len()]) {
+                    bad.push(format!(
+                        "face {i} loop {l}: edge {} ends at {}, the next starts at {}",
+                        lp[k].0,
+                        end(lp[k]),
+                        start(lp[(k + 1) % lp.len()])
+                    ));
+                }
+            }
+            let mut starts: Vec<usize> = lp.iter().map(|&x| start(x)).collect();
+            starts.sort_unstable();
+            if starts.windows(2).any(|p| p[0] == p[1]) {
+                bad.push(format!("face {i} loop {l}: not simple, a vertex twice in {starts:?}"));
+            }
+        }
+    }
+    // vertices apart
+    for i in 0..b.vertices.len() {
+        for j in i + 1..b.vertices.len() {
+            let d = norm(sub(b.vertices[i], b.vertices[j]));
+            if d <= tol {
+                bad.push(format!("vertices {i} and {j} {d:.3e} apart (tolerance {tol:.3e})"));
+            }
+        }
+    }
+    // each edge: its curve through its vertices, long enough, on its faces' surfaces
+    let near = |p: V3, q: V3| norm(sub(p, q)) <= tol;
+    for (e, edge) in b.edges.iter().enumerate() {
+        let (Some(&vs), Some(&ve)) = (b.vertices.get(edge.start), b.vertices.get(edge.end)) else {
+            bad.push(format!("edge {e}: a vertex that does not exist"));
+            continue;
+        };
+        let closed = edge.start == edge.end;
+        match &edge.curve {
+            EdgeCurve::Line { origin, dir, length } => {
+                if closed {
+                    bad.push(format!("edge {e}: a closed line"));
+                }
+                if !(unit(*dir) && *length > 0.0 && length.is_finite()) {
+                    bad.push(format!("edge {e}: line dir {dir:?}, length {length}"));
+                }
+                if !near(*origin, vs) || !near(add(*origin, scale(*dir, *length)), ve) {
+                    bad.push(format!("edge {e}: line off its vertices"));
+                }
+            }
+            EdgeCurve::Circle { frame, radius } => {
+                if frame_bad(frame) || radius_bad(*radius) {
+                    bad.push(format!("edge {e}: circle frame or radius {radius}"));
+                }
+                let d = sub(ve, frame.origin);
+                let h = dot(d, frame.axis);
+                let off = (h.abs()).max((norm(sub(d, scale(frame.axis, h))) - radius).abs());
+                if !near(add(frame.origin, scale(frame.ref_dir, *radius)), vs) || off > tol {
+                    bad.push(format!("edge {e}: circle off its vertices (end {off:.3e} off)"));
+                }
+            }
+            EdgeCurve::BSpline { degree, control, knots } => {
+                let clamped = |k: &[f64]| k.windows(2).all(|p| p[0] == p[1]);
+                if *degree < 1
+                    || knots.len() != control.len() + degree + 1
+                    || knots.windows(2).any(|p| !(p[1] >= p[0]))
+                    || !clamped(&knots[..=*degree])
+                    || !clamped(&knots[knots.len() - degree - 1..])
+                {
+                    bad.push(format!("edge {e}: B-spline of degree {degree}, {} control points, knots {knots:?}", control.len()));
+                } else if !near(control[0], vs) || !near(control[control.len() - 1], ve) {
+                    bad.push(format!("edge {e}: B-spline off its vertices"));
+                }
+            }
+        }
+        let path = edge.curve.drawn(ve, &w);
+        let length: f64 = path.windows(2).map(|p| norm(sub(p[1], p[0]))).sum();
+        if !closed && length < tol {
+            bad.push(format!("edge {e}: {length:.3e} long (tolerance {tol:.3e})"));
+        }
+        for &f in &uses.get(e).map_or(vec![], |u| u.3.clone()) {
+            let face = &b.faces[f];
+            let off = |q: V3| match (&face.fit, &face.surface) {
+                (Some(s), _) => s.distance(q).abs(),
+                (None, FaceSurface::Plane { frame }) => dot(sub(q, frame.origin), frame.axis).abs(),
+                (None, _) => f64::INFINITY,
+            };
+            let worst = path.iter().map(|&q| off(q)).fold(0.0, f64::max);
+            if !(worst <= 2.0 * tol) {
+                bad.push(format!("edge {e}: drawn {worst:.3e} off face {f}'s surface"));
+            }
+        }
+    }
+    // per body, V - E + F - (L - F) = 2 (shells - genus) is even
+    for body in 0..b.bodies {
+        let faces: Vec<&brep::Face> = b.faces.iter().filter(|f| f.body == body).collect();
+        let mut edges: Vec<usize> = faces.iter().flat_map(|f| f.loops.iter().flatten().map(|x| x.0)).collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let mut verts: Vec<usize> = edges.iter().filter_map(|&e| b.edges.get(e)).flat_map(|e| [e.start, e.end]).collect();
+        verts.sort_unstable();
+        verts.dedup();
+        let (f, l) = (faces.len() as i64, faces.iter().map(|f| f.loops.len()).sum::<usize>() as i64);
+        let chi = verts.len() as i64 - edges.len() as i64 + f - (l - f);
+        if chi % 2 != 0 {
+            bad.push(format!("body {body}: V - E + F - (L - F) = {chi}, odd"));
+        }
+    }
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let n = bad.len();
+    bad.truncate(12);
+    Err(format!("{n} faults: {}", bad.join("; ")))
+}
+
+/// The volume the faces' loops enclose (divergence theorem: each face's area by its loops, outward by same_sense,
+/// times its plane's distance from the origin, over 3), when every face is planar; None when one is not.
+fn loop_volume(b: &brep::Brep) -> Option<f64> {
+    let w = Watch::none();
+    let mut v = 0.0;
+    for f in &b.faces {
+        let brep::FaceSurface::Plane { frame } = &f.surface else { return None };
+        let n = if f.same_sense { frame.axis } else { neg(frame.axis) };
+        let mut area = [0.0; 3];
+        for lp in &f.loops {
+            let mut pts: Vec<V3> = Vec::new();
+            for &(e, fw) in lp {
+                let edge = &b.edges[e];
+                let mut d = edge.curve.drawn(b.vertices[edge.end], &w);
+                if !fw {
+                    d.reverse();
+                }
+                d.pop();
+                pts.extend(d);
+            }
+            for k in 0..pts.len() {
+                area = add(area, scale(cross(pts[k], pts[(k + 1) % pts.len()]), 0.5));
+            }
+        }
+        v += dot(frame.origin, n) * dot(area, n) / 3.0;
+    }
+    Some(v)
+}
+
+/// The loops' volume (all faces planar) is `want`, within `slack`.
+fn assert_volume(b: &brep::Brep, want: f64, slack: f64) {
+    let v = loop_volume(b).expect("every face planar");
+    assert!((v - want).abs() <= slack, "volume by the loops {v}, want {want}");
+}
+
+/// A face's area by its loops, about its plane's normal (planar faces only).
+fn face_area(b: &brep::Brep, f: usize) -> Option<f64> {
+    let w = Watch::none();
+    let face = &b.faces[f];
+    let brep::FaceSurface::Plane { frame } = &face.surface else { return None };
+    let mut area = [0.0; 3];
+    for lp in &face.loops {
+        let mut pts: Vec<V3> = Vec::new();
+        for &(e, fw) in lp {
+            let edge = &b.edges[e];
+            let mut d = edge.curve.drawn(b.vertices[edge.end], &w);
+            if !fw {
+                d.reverse();
+            }
+            d.pop();
+            pts.extend(d);
+        }
+        for k in 0..pts.len() {
+            area = add(area, scale(cross(pts[k], pts[(k + 1) % pts.len()]), 0.5));
+        }
+    }
+    Some(dot(area, frame.axis).abs())
+}
+
+/// Pairs of distinct edges of one body that lie on each other: the same ends and the middles of their drawn paths
+/// within the tolerance.
+fn coincident_edges(b: &brep::Brep) -> Vec<(usize, usize)> {
+    let w = Watch::none();
+    let body_of = |e: usize| b.faces.iter().find(|f| f.loops.iter().flatten().any(|x| x.0 == e)).map(|f| f.body);
+    let mid = |e: usize| {
+        let p = b.edges[e].curve.drawn(b.vertices[b.edges[e].end], &w);
+        p[p.len() / 2]
+    };
+    let mut out = Vec::new();
+    for i in 0..b.edges.len() {
+        for j in i + 1..b.edges.len() {
+            let (a, c) = (&b.edges[i], &b.edges[j]);
+            let same_ends = (a.start, a.end) == (c.start, c.end) || (a.start, a.end) == (c.end, c.start);
+            if same_ends && body_of(i) == body_of(j) && norm(sub(mid(i), mid(j))) <= b.tolerance {
+                out.push((i, j));
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Hand-made meshes and paintings
+
+/// A painting by hand: facet t in group `labels[t]` (usize::MAX: none), group g on `surfaces[g]`, every vertex on it.
+fn hand(labels: &[usize], surfaces: &[Option<Surface>]) -> painting::Painted {
+    let groups: Vec<painting::Group> = surfaces
+        .iter()
+        .enumerate()
+        .map(|(id, s)| painting::Group {
+            id,
+            tris: (0..labels.len()).filter(|&t| labels[t] == id).collect(),
+            surface: *s,
+            max_deviation: if s.is_some() { 0.0 } else { f64::NAN },
+            tol: None,
+        })
+        .collect();
+    let owner = labels.iter().map(|&l| if l == usize::MAX { -1 } else { l as i64 }).collect();
+    let unpainted = labels.iter().filter(|&&l| l == usize::MAX).count();
+    painting::Painted { fills: groups.len(), groups, owner, unpainted }
+}
+
+/// Facets as Mesh::new takes them, with each facet's group.
+#[derive(Default, Clone)]
+struct Soup {
+    p: Vec<f64>,
+    labels: Vec<usize>,
+}
+
+impl Soup {
+    fn tri(&mut self, t: [V3; 3], label: usize) {
+        for v in t {
+            // no negative zeros: the mesh pairs corners by their bits
+            self.p.extend(v.map(|c| c + 0.0));
+        }
+        self.labels.push(label);
+    }
+    fn extend(&mut self, o: &Soup) {
+        self.p.extend(&o.p);
+        self.labels.extend(&o.labels);
+    }
+    fn corner(&self, t: usize, k: usize) -> V3 {
+        let i = 9 * t + 3 * k;
+        [self.p[i], self.p[i + 1], self.p[i + 2]]
+    }
+    fn count(&self) -> usize {
+        self.labels.len()
+    }
+    /// Six times its signed volume.
+    fn volume6(&self) -> f64 {
+        (0..self.count()).map(|t| dot(self.corner(t, 0), cross(self.corner(t, 1), self.corner(t, 2)))).sum()
+    }
+    /// Every facet turned round.
+    fn flipped(mut self) -> Soup {
+        for t in 0..self.count() {
+            for k in 0..3 {
+                self.p.swap(9 * t + 3 + k, 9 * t + 6 + k);
+            }
+        }
+        self
+    }
+    /// Turned outward (positive volume).
+    fn outward(self) -> Soup {
+        if self.volume6() < 0.0 { self.flipped() } else { self }
+    }
+    fn mesh(&self) -> Mesh {
+        Mesh::new(self.p.clone()).unwrap()
+    }
+}
+
+/// A cube's quads, each counter-clockwise from outside, in the order -z, +z, -y, +y, -x, +x.
+const QUADS: [[[i32; 3]; 4]; 6] = [
+    [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]],
+    [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
+    [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
+    [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]],
+    [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]],
+    [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]],
+];
+/// The outward normal of each of QUADS.
+const OUT: [[i32; 3]; 6] = [[0, 0, -1], [0, 0, 1], [0, -1, 0], [0, 1, 0], [-1, 0, 0], [1, 0, 0]];
+
+fn v3(v: [i32; 3]) -> V3 {
+    v.map(f64::from)
+}
+
+/// A cube of side `s` at `o`, outward, face k of QUADS labelled `label + k`; the faces in `other` split along their
+/// other diagonal.
+fn cube_soup(o: V3, s: f64, label: usize, other: &[usize]) -> Soup {
+    let mut soup = Soup::default();
+    for (k, q) in QUADS.iter().enumerate() {
+        let q = q.map(|c| add(o, scale(v3(c), s)));
+        let tris = if other.contains(&k) { [[q[0], q[1], q[3]], [q[1], q[2], q[3]]] } else { [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] };
+        for t in tris {
+            soup.tri(t, label + k);
+        }
+    }
+    soup
+}
+
+/// A cube's six planes, in the order of QUADS.
+fn cube_planes(o: V3, s: f64) -> Vec<Option<Surface>> {
+    (0..6)
+        .map(|k| {
+            let n = v3(OUT[k]);
+            let origin = if n.iter().sum::<f64>() > 0.0 { add(o, scale(n, s)) } else { o };
+            Some(Surface::Plane { origin, normal: n })
+        })
+        .collect()
+}
+
+/// A unit box whose faces are each `n` by `n` quads, face k of QUADS labelled k.
+fn grid_cube(n: usize) -> Soup {
+    let mut soup = Soup::default();
+    let f = |i: usize| i as f64 / n as f64;
+    for (k, q) in QUADS.iter().enumerate() {
+        let [a, b, _, d] = q.map(v3);
+        let (u, v) = (sub(b, a), sub(d, a));
+        let at = |i: usize, j: usize| add(a, add(scale(u, f(i)), scale(v, f(j))));
+        for i in 0..n {
+            for j in 0..n {
+                // counter-clockwise from outside, as QUADS runs a, b, c, d
+                let (p00, p10, p11, p01) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+                soup.tri([p00, p10, p11], k);
+                soup.tri([p00, p11, p01], k);
+            }
+        }
+    }
+    soup
+}
+
+/// Unit cells, each `(i, j, k)` the cube at that corner: the faces between a cell and an empty one, two facets a
+/// face, labelled by their plane.
+fn voxels(cells: &[[i32; 3]]) -> Soup {
+    let mut soup = Soup::default();
+    for c in cells {
+        for (k, q) in QUADS.iter().enumerate() {
+            let nb = [c[0] + OUT[k][0], c[1] + OUT[k][1], c[2] + OUT[k][2]];
+            if cells.contains(&nb) {
+                continue;
+            }
+            let q = q.map(|v| v3([v[0] + c[0], v[1] + c[1], v[2] + c[2]]));
+            soup.tri([q[0], q[1], q[2]], 0);
+            soup.tri([q[0], q[2], q[3]], 0);
+        }
+    }
+    soup
+}
+
+/// Each facet labelled by its plane (normal and offset, rounded), and those planes: for meshes of flat faces.
+fn by_planes(mut soup: Soup) -> (Soup, Vec<Option<Surface>>) {
+    let mut keys: Vec<[i64; 4]> = Vec::new();
+    let mut surfaces = Vec::new();
+    for t in 0..soup.count() {
+        let [a, b, c] = [0, 1, 2].map(|k| soup.corner(t, k));
+        let n = normalize(cross(sub(b, a), sub(c, a)));
+        let key = [n[0], n[1], n[2], dot(n, a)].map(|x| (x * 1e6).round() as i64);
+        let label = keys.iter().position(|k| *k == key).unwrap_or_else(|| {
+            keys.push(key);
+            surfaces.push(Some(Surface::Plane { origin: a, normal: n }));
+            keys.len() - 1
+        });
+        soup.labels[t] = label;
+    }
+    (soup, surfaces)
+}
+
+/// Built from a hand painting.
+fn built(soup: &Soup, surfaces: &[Option<Surface>]) -> Result<brep::Brep, String> {
+    brep::build(&soup.mesh(), &hand(&soup.labels, surfaces))
+}
+
+/// A surface of revolution about z: the profile's points (radius, height), `n` facets round, segment k of the profile
+/// (from point k to k + 1, the last to the first when `closed`) labelled `label(k, i)` in the i-th of them; a point
+/// of radius 0 one vertex on the axis. Turned outward.
+fn revolve(profile: &[(f64, f64)], n: usize, closed: bool, label: &dyn Fn(usize, usize) -> usize) -> Soup {
+    let at = |k: usize, i: usize| -> V3 {
+        let (r, z) = profile[k % profile.len()];
+        if r == 0.0 {
+            return [0.0, 0.0, z];
+        }
+        let a = std::f64::consts::TAU * (i % n) as f64 / n as f64;
+        [r * a.cos(), r * a.sin(), z]
+    };
+    let segments = if closed { profile.len() } else { profile.len() - 1 };
+    let mut soup = Soup::default();
+    for k in 0..segments {
+        for i in 0..n {
+            let (a, b, c, d) = (at(k, i), at(k, i + 1), at(k + 1, i + 1), at(k + 1, i));
+            if a != b {
+                soup.tri([a, b, c], label(k, i));
+            }
+            if c != d {
+                soup.tri([a, c, d], label(k, i));
+            }
+        }
+    }
+    soup.outward()
+}
+
+/// A prism: the closed profile `at(s)` (2D points, the same count at each station s) at each of `stations`, mapped to
+/// space by `to3(u, v, w)`; side segment k labelled `side(k)`, the end caps (fans from their centroid) `caps`. Turned
+/// outward.
+fn extrude(
+    at: &dyn Fn(usize) -> Vec<[f64; 2]>,
+    stations: &[f64],
+    to3: &dyn Fn(f64, f64, f64) -> V3,
+    side: &dyn Fn(usize) -> usize,
+    caps: [usize; 2],
+) -> Soup {
+    let mut soup = Soup::default();
+    let ring = |s: usize| -> Vec<V3> { at(s).iter().map(|q| to3(q[0], q[1], stations[s])).collect() };
+    for s in 0..stations.len() - 1 {
+        let (lo, hi) = (ring(s), ring(s + 1));
+        let m = lo.len();
+        for k in 0..m {
+            let j = (k + 1) % m;
+            soup.tri([lo[k], lo[j], hi[j]], side(k));
+            soup.tri([lo[k], hi[j], hi[k]], side(k));
+        }
+    }
+    for (end, cap) in [(0, caps[0]), (stations.len() - 1, caps[1])] {
+        let r = ring(end);
+        let c = scale(r.iter().fold([0.0; 3], |s, &q| add(s, q)), 1.0 / r.len() as f64);
+        for k in 0..r.len() {
+            let t = [c, r[(k + 1) % r.len()], r[k]];
+            soup.tri(if end == 0 { t } else { [t[0], t[2], t[1]] }, cap);
+        }
+    }
+    soup.outward()
+}
+
+/// Faces whose fitted surface is a plane of normal ±`n`.
+fn planes_along(b: &brep::Brep, n: V3) -> Vec<usize> {
+    (0..b.faces.len()).filter(|&f| matches!(b.faces[f].fit, Some(Surface::Plane { normal, .. }) if norm(cross(normal, n)) < 1e-9)).collect()
+}
+
+/// The edges two faces share.
+fn shared_edges(b: &brep::Brep, f: usize, g: usize) -> Vec<usize> {
+    let of = |f: usize| -> Vec<usize> { b.faces[f].loops.iter().flatten().map(|x| x.0).collect() };
+    let (ef, eg) = (of(f), of(g));
+    ef.into_iter().filter(|e| eg.contains(e)).collect()
+}
+
+fn kind_name(c: &brep::EdgeCurve) -> &'static str {
+    match c {
+        brep::EdgeCurve::Line { .. } => "line",
+        brep::EdgeCurve::Circle { .. } => "circle",
+        brep::EdgeCurve::BSpline { .. } => "spline",
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Hand-painted solids
+
+/// The plain hand-painted cube is a valid solid of six faces whose loops enclose its volume: the checks themselves
+/// hold on the simplest solid.
+#[test]
+fn a_hand_painted_cube_is_valid() {
+    let soup = cube_soup([0.0; 3], 1.0, 0, &[]);
+    let b = built(&soup, &cube_planes([0.0; 3], 1.0)).unwrap();
+    assert_eq!((b.bodies, b.surface_faces(), b.facet_faces(), b.edges.len(), b.vertices.len()), (1, 6, 0, 12, 8));
+    valid(&b).unwrap();
+    assert_volume(&b, 1.0, 1e-12);
+    let g = grid_cube(4);
+    let b = built(&g, &cube_planes([0.0; 3], 1.0)).unwrap();
+    assert_eq!((b.surface_faces(), b.edges.len(), b.vertices.len()), (6, 12, 8));
+    valid(&b).unwrap();
+    assert_volume(&b, 1.0, 1e-12);
+}
+
+/// A cube of side 3 with a cube of side 1 hollowed out of its middle (the inner shell facing into the cavity) is one
+/// body with a void of volume 26, or is refused: never two solid bodies, the cavity filled.
+#[test]
+#[ignore = "fault: a cavity's inward shell is turned outward into a second solid body (2 bodies, volume 28)"]
+fn a_cube_with_a_cavity_is_one_body_or_refused() {
+    let outer = cube_soup([0.0; 3], 3.0, 0, &[]);
+    let inner = cube_soup([1.0; 3], 1.0, 6, &[]).flipped();
+    let mut soup = outer;
+    soup.extend(&inner);
+    let mut surfaces = cube_planes([0.0; 3], 3.0);
+    // the inner shell's planes, their normals into the cavity (out of the material)
+    surfaces.extend(cube_planes([1.0; 3], 1.0).into_iter().map(|s| match s {
+        Some(Surface::Plane { origin, normal }) => Some(Surface::Plane { origin, normal: neg(normal) }),
+        s => s,
+    }));
+    match built(&soup, &surfaces) {
+        Err(e) => assert!(!e.is_empty()),
+        Ok(b) => {
+            let v = loop_volume(&b).unwrap();
+            assert_eq!(b.bodies, 1, "{} bodies, volume by the loops {v}", b.bodies);
+            valid(&b).unwrap();
+            assert!((v - 26.0).abs() < 1e-9, "volume {v}");
+        }
+    }
+}
+
+/// The planar face of `b` whose normal is along `n` with its origin at height `h` along it.
+fn plane_face(b: &brep::Brep, n: V3, h: f64) -> usize {
+    let on = |f: &&brep::Face| matches!(f.fit, Some(Surface::Plane { origin, normal }) if dot(normal, n) > 0.99 && (dot(origin, n) - h).abs() < 1e-6);
+    let found: Vec<usize> = (0..b.faces.len()).filter(|&f| on(&&b.faces[f])).collect();
+    assert_eq!(found.len(), 1, "one face on the plane {n:?} at {h}");
+    found[0]
+}
+
+/// The vertices a loop passes, each as often as it passes it.
+fn loop_vertices(b: &brep::Brep, lp: &[(usize, bool)]) -> Vec<usize> {
+    lp.iter().map(|&(e, fw)| if fw { b.edges[e].start } else { b.edges[e].end }).collect()
+}
+
+/// The vertices of `b` at `p`.
+fn vertices_at(b: &brep::Brep, p: V3) -> Vec<usize> {
+    (0..b.vertices.len()).filter(|&v| norm(sub(b.vertices[v], p)) <= b.tolerance).collect()
+}
+
+/// A plate of 4 x 4 unit cells, two square through-holes in it meeting at one corner (the material pinched along the
+/// line through it, two fans of facets round each end): that corner is two vertices on the top and on the bottom, one
+/// per fan, and each face's boundary three simple loops (the outline and one round each hole).
+#[test]
+#[ignore = "fault: the corner the holes share is one vertex of two fans (the material pinched along the line through it): each face's loop passes it twice"]
+fn a_plate_with_two_holes_meeting_at_a_corner_has_simple_loops() {
+    let cells: Vec<[i32; 3]> = (0..4).flat_map(|i| (0..4).map(move |j| [i, j, 0])).filter(|c| *c != [1, 1, 0] && *c != [2, 2, 0]).collect();
+    let (soup, surfaces) = by_planes(voxels(&cells));
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.bodies, b.surface_faces(), b.facet_faces()), (1, 14, 0));
+    valid(&b).unwrap();
+    for (n, h) in [([0.0, 0.0, 1.0], 1.0), ([0.0, 0.0, -1.0], 0.0)] {
+        let f = plane_face(&b, n, h);
+        assert_eq!(b.faces[f].loops.len(), 3, "the outline and one loop round each hole");
+        for lp in &b.faces[f].loops {
+            let mut vs = loop_vertices(&b, lp);
+            vs.sort_unstable();
+            assert!(vs.windows(2).all(|p| p[0] != p[1]), "a simple loop: {vs:?}");
+        }
+        assert!((face_area(&b, f).unwrap() - 14.0).abs() < 1e-9);
+        assert_eq!(vertices_at(&b, [2.0, 2.0, h]).len(), 2, "the shared corner, one vertex per fan");
+    }
+    assert_volume(&b, 14.0, 1e-9);
+}
+
+/// A whole sphere painted as one group is one face with no edge: valid (its face has a loop to bound it, as a STEP
+/// face needs one).
+#[test]
+#[ignore = "fault: a closed surface (whole sphere or torus) becomes a face with no loop at all"]
+fn a_whole_sphere_is_one_valid_face() {
+    let (r, m) = (10.0, 12);
+    let profile: Vec<(f64, f64)> = (0..=m)
+        .map(|j| {
+            let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * j as f64 / m as f64;
+            if j == 0 || j == m { (0.0, r * a.sin()) } else { (r * a.cos(), r * a.sin()) }
+        })
+        .collect();
+    let soup = revolve(&profile, 24, false, &|_, _| 0);
+    let b = built(&soup, &[Some(Surface::Sphere { center: [0.0; 3], radius: r })]).unwrap();
+    assert_eq!((b.bodies, b.faces.len(), b.surface_faces(), b.edges.len()), (1, 1, 1, 0));
+    valid(&b).unwrap();
+}
+
+/// A whole torus painted as one group is one face with no edge: valid (its face bounded by loops, as a STEP face needs).
+#[test]
+#[ignore = "fault: a closed surface (whole sphere or torus) becomes a face with no loop at all"]
+fn a_whole_torus_is_one_valid_face() {
+    let (major, minor, m) = (10.0, 3.0, 12);
+    let profile: Vec<(f64, f64)> = (0..m)
+        .map(|j| {
+            let a = std::f64::consts::TAU * j as f64 / m as f64;
+            (major + minor * a.cos(), minor * a.sin())
+        })
+        .collect();
+    let soup = revolve(&profile, 24, true, &|_, _| 0);
+    let b = built(&soup, &[Some(Surface::Torus { axis: [0.0, 0.0, 1.0], center: [0.0; 3], major, minor })]).unwrap();
+    assert_eq!((b.bodies, b.faces.len(), b.surface_faces(), b.edges.len()), (1, 1, 1, 0));
+    valid(&b).unwrap();
+}
+
+/// Two unit cubes face to face, both touching faces meshed the same way or with their diagonals crossed, and two
+/// touching at one corner only: two bodies of six faces each, valid, of volume 2.
+#[test]
+fn cubes_touching_face_to_face_or_at_a_corner_are_two_valid_bodies() {
+    let cases: Vec<(&str, Soup)> = vec![
+        ("face to face", {
+            let mut s = cube_soup([0.0; 3], 1.0, 0, &[]);
+            s.extend(&cube_soup([1.0, 0.0, 0.0], 1.0, 0, &[]));
+            s
+        }),
+        ("face to face, diagonals crossed", {
+            let mut s = cube_soup([0.0; 3], 1.0, 0, &[]);
+            s.extend(&cube_soup([1.0, 0.0, 0.0], 1.0, 0, &[4]));
+            s
+        }),
+        ("at a corner", {
+            let mut s = cube_soup([0.0; 3], 1.0, 0, &[]);
+            s.extend(&cube_soup([1.0; 3], 1.0, 0, &[]));
+            s
+        }),
+    ];
+    for (name, soup) in cases {
+        let (soup, surfaces) = by_planes(soup);
+        let b = built(&soup, &surfaces).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!((b.bodies, b.surface_faces(), b.facet_faces()), (2, 12, 0), "{name}");
+        valid(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_volume(&b, 2.0, 1e-9);
+    }
+}
+
+/// Two unit cubes sharing only an edge, joined by a bridge of three cubes above them: one body pinched along that
+/// edge, of 12 faces, valid, of volume 5.
+#[test]
+#[ignore = "fault: the pinched edge's lower end is one vertex of both cones of the body: V - E + F - (L - F) = 1, odd"]
+fn a_body_pinched_along_an_edge_is_one_valid_body() {
+    let (soup, surfaces) = by_planes(voxels(&[[0, 0, 0], [1, 1, 0], [0, 0, 1], [0, 1, 1], [1, 1, 1]]));
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.bodies, b.surface_faces(), b.facet_faces()), (1, 12, 0));
+    valid(&b).unwrap();
+    assert_volume(&b, 5.0, 1e-9);
+}
+
+/// A cube with one facet turned round is no solid: refused, the error counting the 3 edges that facet runs the same
+/// way as its neighbours.
+#[test]
+fn a_cube_with_one_facet_turned_round_is_refused() {
+    let soup = cube_soup([0.0; 3], 1.0, 0, &[]);
+    let mut p = soup.p.clone();
+    for k in 0..3 {
+        p.swap(3 + k, 6 + k);
+    }
+    let turned = Soup { p, labels: soup.labels.clone() };
+    let err = built(&turned, &cube_planes([0.0; 3], 1.0)).err().expect("refused");
+    assert!(err.contains("3 edges two facets run the same way"), "{err}");
+    let check = brep::check(&turned.mesh()).expect_err("refused");
+    assert!(check.contains("3 edges two facets run the same way"), "{check}");
+}
+
+/// A unit cube whose top edge on the side y = 1 is split at `n` points, the side fanned from (0,1,0) over them and
+/// the T-junctions closed by a fan of `n` unpainted slivers from (0,1,1).
+fn sliver_chain(n: usize) -> Soup {
+    let mut soup = Soup::default();
+    let cube = cube_soup([0.0; 3], 1.0, 0, &[]);
+    for t in 0..cube.count() {
+        // the side y = 1's first facet, (0,1,0),(0,1,1),(1,1,1), replaced below
+        if t != 6 {
+            soup.tri([0, 1, 2].map(|k| cube.corner(t, k)), cube.labels[t]);
+        }
+    }
+    let (a, b, low) = ([0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 0.0]);
+    let m = |k: usize| [k as f64 / (n + 1) as f64, 1.0, 1.0];
+    // the side's fan from (0,1,0) over a, m(1), .., m(n), b
+    let q = |k: usize| {
+        if k == 0 {
+            a
+        } else if k == n + 1 {
+            b
+        } else {
+            m(k)
+        }
+    };
+    for k in 0..=n {
+        soup.tri([low, q(k), q(k + 1)], 3);
+    }
+    // the slivers, fanned from a: (a, b, m(n)), then (a, m(k), m(k - 1)) down to (a, m(2), m(1))
+    soup.tri([a, b, m(n)], usize::MAX);
+    for k in (2..=n).rev() {
+        soup.tri([a, m(k), m(k - 1)], usize::MAX);
+    }
+    soup
+}
+
+/// A cube whose top edge on the side y = 1 is split at 150 points, the T-junctions closed by a fan of 150 slivers
+/// (unpainted): built closed with six faces on their planes and no face of zero area.
+#[test]
+fn a_chain_of_slivers_along_an_edge_is_absorbed() {
+    let soup = sliver_chain(150);
+    let b = built(&soup, &cube_planes([0.0; 3], 1.0)).unwrap();
+    let zero: Vec<usize> = (0..b.faces.len()).filter(|&f| face_area(&b, f).is_some_and(|a| a <= b.tolerance * b.tolerance)).collect();
+    assert!(zero.is_empty(), "{} faces of zero area ({} facet faces)", zero.len(), b.facet_faces());
+    assert_eq!((b.bodies, b.surface_faces(), b.facet_faces()), (1, 6, 0));
+    valid(&b).unwrap();
+    assert_volume(&b, 1.0, 1e-9);
+}
+
+/// A cube whose top plane is painted 5 x tolerance above its facets: the top's corners move onto it (within reach),
+/// all six faces kept on their surfaces, valid, the volume grown by that slab.
+#[test]
+fn a_plane_a_little_off_its_facets_moves_its_corners() {
+    let soup = cube_soup([0.0; 3], 1.0, 0, &[]);
+    let tol = soup.mesh().exact();
+    let mut surfaces = cube_planes([0.0; 3], 1.0);
+    surfaces[1] = Some(Surface::Plane { origin: [0.0, 0.0, 1.0 + 5.0 * tol], normal: [0.0, 0.0, 1.0] });
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.surface_faces(), b.facet_faces(), b.demoted), (6, 0, 0));
+    for v in b.vertices.iter().filter(|v| v[2] > 0.5) {
+        assert!((v[2] - (1.0 + 5.0 * tol)).abs() <= 0.01 * tol, "{v:?} off the moved plane");
+    }
+    valid(&b).unwrap();
+    assert_volume(&b, 1.0 + 5.0 * tol, 1e-9);
+}
+
+/// A cube whose top plane is painted 1000 x tolerance above its facets (out of any vertex's reach): that face alone is
+/// demoted to its facets, the shell still valid and closed.
+#[test]
+fn a_plane_far_off_its_facets_is_demoted_alone() {
+    let soup = cube_soup([0.0; 3], 1.0, 0, &[]);
+    let tol = soup.mesh().exact();
+    let mut surfaces = cube_planes([0.0; 3], 1.0);
+    surfaces[1] = Some(Surface::Plane { origin: [0.0, 0.0, 1.0 + 1000.0 * tol], normal: [0.0, 0.0, 1.0] });
+    let b = built(&soup, &surfaces).unwrap();
+    valid(&b).unwrap();
+    assert_volume(&b, 1.0, 1e-9);
+    assert_eq!((b.demoted, b.surface_faces(), b.facet_faces()), (1, 5, 2));
+    assert!(planes_along(&b, [0.0, 0.0, 1.0]).iter().all(|&f| matches!(b.faces[f].fit, Some(Surface::Plane { origin, .. }) if origin[2] < 0.5)));
+}
+
+/// A cube one of whose groups is judged off its surface (its deviation past the doubt) or has none: its two facets
+/// become facet faces, the other five faces kept, nothing demoted, valid.
+#[test]
+fn a_group_off_its_surface_or_without_one_becomes_facets() {
+    let soup = cube_soup([0.0; 3], 1.0, 0, &[]);
+    let mesh = soup.mesh();
+    for case in ["off", "none"] {
+        let mut painted = hand(&soup.labels, &cube_planes([0.0; 3], 1.0));
+        match case {
+            "off" => painted.groups[1].max_deviation = 0.1 * mesh.diagonal,
+            _ => painted.groups[1].surface = None,
+        }
+        let b = brep::build(&mesh, &painted).unwrap();
+        assert_eq!((b.surface_faces(), b.facet_faces(), b.demoted), (5, 2, 0), "{case}");
+        valid(&b).unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_volume(&b, 1.0, 1e-9);
+    }
+}
+
+/// A cube whose front face is painted as two groups on its plane, split 0.5 x tolerance from the corner: the two
+/// corners there (where the top, the front and the strip meet) are one vertex, and no edge is shorter than the
+/// tolerance.
+#[test]
+#[ignore = "fault: two corners 0.5 x tolerance apart stay two vertices, joined by an edge shorter than the tolerance"]
+fn corners_closer_than_the_tolerance_are_one_vertex() {
+    let tol = 1e-5 * 3f64.sqrt();
+    let d = 1.0 - 0.5 * tol;
+    let mut soup = Soup::default();
+    let (top, front, strip, bottom) = (1, 2, 6, 0);
+    // the front y = 0 (outward -y): its main part and the strip x in [d, 1]
+    soup.tri([[0.0, 0.0, 0.0], [d, 0.0, 0.0], [d, 0.0, 1.0]], front);
+    soup.tri([[0.0, 0.0, 0.0], [d, 0.0, 1.0], [0.0, 0.0, 1.0]], front);
+    soup.tri([[d, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0]], strip);
+    soup.tri([[d, 0.0, 0.0], [1.0, 0.0, 1.0], [d, 0.0, 1.0]], strip);
+    // the top z = 1, a fan from (1,1,1) over its edge through (d,0,1)
+    let (t0, t1, t2, t3) = ([1.0, 1.0, 1.0], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0], [d, 0.0, 1.0]);
+    soup.tri([t0, t1, t2], top);
+    soup.tri([t0, t2, t3], top);
+    soup.tri([t0, t3, [1.0, 0.0, 1.0]], top);
+    // the bottom z = 0 the same, outward -z
+    let (b0, b1, b2, b3) = ([1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [d, 0.0, 0.0]);
+    soup.tri([b0, b2, b1], bottom);
+    soup.tri([b0, b3, b2], bottom);
+    soup.tri([b0, [1.0, 0.0, 0.0], b3], bottom);
+    // the other three sides as the cube has them
+    let cube = cube_soup([0.0; 3], 1.0, 0, &[]);
+    for t in (0..cube.count()).filter(|&t| [3, 4, 5].contains(&cube.labels[t])) {
+        soup.tri([0, 1, 2].map(|k| cube.corner(t, k)), cube.labels[t]);
+    }
+    assert!((soup.mesh().exact() - tol).abs() < 1e-12);
+    let mut surfaces = cube_planes([0.0; 3], 1.0);
+    surfaces.push(surfaces[front]);
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.bodies, b.demoted), (1, 0));
+    valid(&b).unwrap();
+}
+
+/// A cylinder of radius 10 cut along its length by a plane 0.5 x tolerance inside its tangent (a flat strip 0.1
+/// wide): the strip's two long edges are two distinct lines, or the strip is demoted; never two edges on each other.
+#[test]
+fn a_strip_narrower_than_the_tolerance_band_keeps_two_edges() {
+    let (r, h, n): (f64, f64, usize) = (10.0, 10.0, 64);
+    let tol = 1e-5 * (4.0 * r * r + 4.0 * r * r + h * h).sqrt();
+    let eps = 0.5 * tol;
+    let a0 = ((r - eps) / r).acos();
+    let profile: Vec<[f64; 2]> = (0..=n)
+        .map(|k| {
+            let a = a0 + (std::f64::consts::TAU - 2.0 * a0) * k as f64 / n as f64;
+            [r * a.cos(), r * a.sin()]
+        })
+        .collect();
+    // segments 0..n the arc, n the chord (the strip); caps 2 and 3
+    let soup = extrude(&|_| profile.clone(), &[0.0, h], &|u, v, w| [u, v, w], &|k| if k < n { 0 } else { 1 }, [2, 3]);
+    let mesh = soup.mesh();
+    assert!((mesh.exact() - tol).abs() < 1e-3 * tol, "{} {tol}", mesh.exact());
+    let z = [0.0, 0.0, 1.0];
+    let surfaces = [
+        Some(Surface::Cylinder { axis: z, point: [0.0; 3], radius: r }),
+        Some(Surface::Plane { origin: [r - eps, 0.0, 0.0], normal: [1.0, 0.0, 0.0] }),
+        Some(Surface::Plane { origin: [0.0; 3], normal: neg(z) }),
+        Some(Surface::Plane { origin: [0.0, 0.0, h], normal: z }),
+    ];
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!(coincident_edges(&b), vec![], "edges on each other");
+    let strip = planes_along(&b, [1.0, 0.0, 0.0]);
+    println!("the strip: {} faces demoted, {} on its plane", b.demoted, strip.len());
+    if b.demoted == 0 {
+        assert_eq!(strip.len(), 1);
+        let cyl = (0..b.faces.len()).find(|&f| matches!(b.faces[f].fit, Some(Surface::Cylinder { .. }))).unwrap();
+        let long = shared_edges(&b, strip[0], cyl);
+        assert_eq!(long.len(), 2, "the strip's long edges");
+        let w = Watch::none();
+        let mid = |e: usize| {
+            let p = b.edges[e].curve.drawn(b.vertices[b.edges[e].end], &w);
+            p[p.len() / 2]
+        };
+        let gap = norm(sub(mid(long[0]), mid(long[1])));
+        assert!(gap > 0.05, "the long edges {gap} apart");
+    }
+    valid(&b).unwrap();
+}
+
+/// The fillet profile in (x, z): a block 10 x 10 whose corner (10, 10) is rounded with radius 2 in `m` arcs, the border
+/// vertices of the arc (where it meets the top and the side) given by `top` and `side`.
+fn fillet_profile(m: usize, top: [f64; 2], side: [f64; 2]) -> Vec<[f64; 2]> {
+    let (w, h, r) = (10.0, 10.0, 2.0);
+    let c = [w - r, h - r];
+    let mut p = vec![[0.0, 0.0], [w, 0.0], side];
+    for k in 1..m {
+        let a = std::f64::consts::FRAC_PI_2 * k as f64 / m as f64;
+        p.push([c[0] + r * a.cos(), c[1] + r * a.sin()]);
+    }
+    p.extend([top, [0.0, h]]);
+    p
+}
+
+/// A block with one edge filleted (a plane, a quarter cylinder tangent to it, a second plane), the border vertices
+/// `off(station, top)` along the profile: built with no face demoted and both tangent edges lines.
+fn filleted(off: &dyn Fn(usize, bool) -> [f64; 2]) -> brep::Brep {
+    let (m, ys) = (8, [0.0, 2.5, 5.0, 7.5, 10.0]);
+    let at = |s: usize| fillet_profile(m, off(s, true), off(s, false));
+    // segments: 0 bottom, 1 side x = 10, 2..2 + m the arcs, then the top, then the back x = 0; caps 5 and 6
+    let side = |k: usize| match k {
+        0 => 0,
+        1 => 1,
+        k if k < 2 + m => 2,
+        k if k == 2 + m => 3,
+        _ => 4,
+    };
+    let soup = extrude(&at, &ys, &|u, v, w| [u, w, v], &side, [5, 6]);
+    let plane = |origin: V3, normal: V3| Some(Surface::Plane { origin, normal });
+    let surfaces = [
+        plane([0.0; 3], [0.0, 0.0, -1.0]),
+        plane([10.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        Some(Surface::Cylinder { axis: [0.0, 1.0, 0.0], point: [8.0, 0.0, 8.0], radius: 2.0 }),
+        plane([0.0, 0.0, 10.0], [0.0, 0.0, 1.0]),
+        plane([0.0; 3], [-1.0, 0.0, 0.0]),
+        plane([0.0; 3], [0.0, -1.0, 0.0]),
+        plane([0.0, 10.0, 0.0], [0.0, 1.0, 0.0]),
+    ];
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.demoted, b.surface_faces(), b.facet_faces()), (0, 7, 0));
+    let cyl = (0..b.faces.len()).find(|&f| matches!(b.faces[f].fit, Some(Surface::Cylinder { .. }))).unwrap();
+    for (name, n) in [("top", [0.0, 0.0, 1.0]), ("side", [1.0, 0.0, 0.0])] {
+        let f = planes_along(&b, n).into_iter().find(|&f| shared_edges(&b, f, cyl).len() == 1).unwrap();
+        let e = shared_edges(&b, f, cyl)[0];
+        assert_eq!(kind_name(&b.edges[e].curve), "line", "the {name}'s tangent edge");
+    }
+    valid(&b).unwrap();
+    b
+}
+
+/// The border vertex on the profile, `d` along it from the tangent point: onto the arc (d > 0) or along the plane.
+fn border(top: bool, d: f64) -> [f64; 2] {
+    let (c, r) = ([8.0, 8.0], 2.0);
+    let a = if d > 0.0 { d / r } else { 0.0 };
+    match (top, d > 0.0) {
+        (true, true) => [c[0] + r * a.sin(), c[1] + r * a.cos()],
+        (true, false) => [c[0] - d.abs(), 10.0],
+        (false, true) => [c[0] + r * a.cos(), c[1] + r * a.sin()],
+        (false, false) => [10.0, c[1] - d.abs()],
+    }
+}
+
+/// A fillet whose border vertices all lie 5 x tolerance onto the arc from the tangent lines: its tangent edges lines,
+/// nothing demoted.
+#[test]
+fn a_fillet_with_its_borders_moved_onto_the_arc_keeps_line_edges() {
+    let tol = 1e-5 * 300f64.sqrt();
+    filleted(&|_, top| border(top, 5.0 * tol));
+}
+
+/// A fillet whose border vertices lie 5 x tolerance off the tangent lines, onto the arc and onto the plane by turns
+/// along the edge (all within the band where the two surfaces are within the tolerance): its tangent edges lines,
+/// nothing demoted.
+#[test]
+fn a_fillet_with_its_borders_off_either_way_keeps_line_edges() {
+    let tol = 1e-5 * 300f64.sqrt();
+    filleted(&|s, top| border(top, if s % 2 == 0 { 5.0 } else { -5.0 } * tol));
+}
+
+/// The cone of height 10 and base radius 5, its apex a vertex of the mesh where every side facet meets: two faces,
+/// valid, the cone's radius positive.
+#[test]
+fn a_cone_with_its_apex_a_vertex_is_valid() {
+    let (r, h) = (5.0, 10.0);
+    let soup = revolve(&[(0.0, 0.0), (r, h), (0.0, h)], 32, false, &|k, _| k);
+    let surfaces = [
+        Some(Surface::Cone { axis: [0.0, 0.0, 1.0], apex: [0.0; 3], half_angle: (r / h).atan() }),
+        Some(Surface::Plane { origin: [0.0, 0.0, h], normal: [0.0, 0.0, 1.0] }),
+    ];
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.bodies, b.surface_faces(), b.facet_faces()), (1, 2, 0));
+    valid(&b).unwrap();
+}
+
+/// A frustum from radius 10 at z = 0 to 5 at z = 5 (apex at z = 10) on `cone`: three faces, nothing demoted, valid.
+fn frustum_on(cone: Surface) {
+    let soup = revolve(&[(0.0, 0.0), (10.0, 0.0), (5.0, 5.0), (0.0, 5.0)], 32, false, &|k, _| k);
+    let surfaces = [
+        Some(Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, -1.0] }),
+        Some(cone),
+        Some(Surface::Plane { origin: [0.0, 0.0, 5.0], normal: [0.0, 0.0, 1.0] }),
+    ];
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.surface_faces(), b.demoted), (3, 0));
+    valid(&b).unwrap();
+}
+
+/// A frustum on its cone as the fitters give it (axis from the apex to the wide end, half angle 45 degrees): valid,
+/// its radius positive.
+#[test]
+fn a_frustum_is_valid() {
+    frustum_on(Surface::Cone { axis: [0.0, 0.0, -1.0], apex: [0.0, 0.0, 10.0], half_angle: std::f64::consts::FRAC_PI_4 });
+}
+
+/// A frustum on its cone given the other way round (axis from the wide end to the apex, half angle -45 degrees: the
+/// same points by Surface::distance): valid, its radius positive and its half angle in (0, pi/2).
+#[test]
+fn a_frustum_on_a_cone_given_the_other_way_is_valid() {
+    frustum_on(Surface::Cone { axis: [0.0, 0.0, 1.0], apex: [0.0, 0.0, 10.0], half_angle: -std::f64::consts::FRAC_PI_4 });
+}
+
+/// A cylinder of 8 facets round whose side is painted as two half shells (two seams along its length): each cap edge
+/// is a half circle drawn on its own half, valid.
+#[test]
+fn a_cylinder_in_two_half_shells_has_half_circle_cap_edges() {
+    let (r, h) = (5.0, 10.0);
+    let soup = revolve(&[(0.0, 0.0), (r, 0.0), (r, h), (0.0, h)], 8, false, &|k, i| match k {
+        0 => 0,
+        1 if i < 4 => 1,
+        1 => 2,
+        _ => 3,
+    });
+    let z = [0.0, 0.0, 1.0];
+    let cyl = Some(Surface::Cylinder { axis: z, point: [0.0; 3], radius: r });
+    let surfaces = [Some(Surface::Plane { origin: [0.0; 3], normal: neg(z) }), cyl, cyl, Some(Surface::Plane { origin: [0.0, 0.0, h], normal: z })];
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.surface_faces(), b.demoted), (4, 0));
+    valid(&b).unwrap();
+    let w = Watch::none();
+    let caps = planes_along(&b, z);
+    let halves: Vec<usize> = (0..b.faces.len()).filter(|&f| matches!(b.faces[f].fit, Some(Surface::Cylinder { .. }))).collect();
+    assert_eq!((caps.len(), halves.len()), (2, 2));
+    for &cap in &caps {
+        for &half in &halves {
+            let e = shared_edges(&b, cap, half);
+            assert_eq!(e.len(), 1, "one arc between a cap and a half");
+            let edge = &b.edges[e[0]];
+            assert_eq!(kind_name(&edge.curve), "circle");
+            let path = edge.curve.drawn(b.vertices[edge.end], &w);
+            // the faces come in the order of their groups: the first half is group 1, y >= 0, the second y <= 0
+            let side = if half == halves[0] { 1.0 } else { -1.0 };
+            assert!(path.iter().all(|q| q[1] * side >= -1e-9), "an arc off its half: {path:?}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// brep::conflicts on hand paintings of a cube whose faces are 4 x 4 quads
+
+/// The conflicts of the unit cube of 4 x 4 quads a face, painted one group a face on its plane and then changed by
+/// `edit`; and the mesh's tolerance.
+fn cube_conflicts(edit: &dyn Fn(&mut Soup, &mut Vec<Option<Surface>>, f64)) -> (brep::Conflicts, f64) {
+    let mut soup = grid_cube(4);
+    let mesh = soup.mesh();
+    let tol = mesh.exact();
+    let mut surfaces = cube_planes([0.0; 3], 1.0);
+    edit(&mut soup, &mut surfaces, tol);
+    let c = brep::conflicts(&mesh, &hand(&soup.labels, &surfaces), untessellator::measurements::FaceTol::Chord, &Watch::none()).unwrap();
+    (c, tol)
+}
+
+/// The cube painted on its own planes: every border vertex (three along each edge) on both its surfaces, its eight
+/// corners closed, its twelve neighbouring pairs none mergeable: no fault.
+#[test]
+fn conflicts_of_a_true_painting_are_none() {
+    let (c, _) = cube_conflicts(&|_, _, _| {});
+    assert_eq!((c.border, c.on, c.tangent, c.misplaced, c.unclosed), (36, 36, 0, 0, 0), "{c:?}");
+    assert_eq!((c.corners, c.corners_unclosed, c.pairs, c.mergeable), (8, 0, 12, 0), "{c:?}");
+    assert_eq!((c.no_surface_groups, c.no_surface_facets), (0, 0));
+    assert!(c.faults().is_empty(), "{:?}", c.faults());
+}
+
+/// The cube's top plane painted 10 x tolerance above its facets: the twelve border vertices round the top are
+/// misplaced, by 10 x tolerance (the nearest point where the top and a side meet), and the corners still close.
+#[test]
+fn conflicts_find_a_plane_moved_off_its_border() {
+    let (c, tol) = cube_conflicts(&|_, s, tol| s[1] = Some(Surface::Plane { origin: [0.0, 0.0, 1.0 + 10.0 * tol], normal: [0.0, 0.0, 1.0] }));
+    assert_eq!((c.border, c.on, c.misplaced, c.unclosed, c.corners_unclosed), (36, 24, 12, 0, 0), "{c:?}");
+    assert!((c.misplaced_by - 10.0 * tol).abs() <= 0.01 * tol, "misplaced by {} (tolerance {tol})", c.misplaced_by);
+    assert_eq!(c.faults(), vec!["border vertices off the intersection of their surfaces"]);
+}
+
+/// The cube's top painted on a plane parallel to its side x = 1, half a unit out: its border with the sides y = 0 and
+/// y = 1 does not close (the planes meet a facet or more away), its border with the sides x = 0 and x = 1 is parallel
+/// (tangent, not judged), and its corners do not close.
+#[test]
+fn conflicts_find_a_plane_parallel_to_its_neighbour() {
+    let (c, _) = cube_conflicts(&|_, s, _| s[1] = Some(Surface::Plane { origin: [1.5, 0.5, 1.0], normal: [1.0, 0.0, 0.0] }));
+    assert_eq!((c.unclosed, c.tangent, c.corners_unclosed), (6, 6, 4), "{c:?}");
+    assert!(c.faults().contains(&"edges whose surfaces do not meet"), "{:?}", c.faults());
+    assert!(c.faults().contains(&"corners whose surfaces do not meet"), "{:?}", c.faults());
+}
+
+/// The cube's top painted as two groups on the same plane (split down x = 0.5): the pair is mergeable, within the
+/// mesh's tolerance itself and facing along, one face painted as two.
+#[test]
+fn conflicts_find_one_face_painted_as_two() {
+    let (c, _) = cube_conflicts(&|soup, s, _| {
+        for t in 0..soup.count() {
+            if soup.labels[t] == 1 && (0..3).map(|k| soup.corner(t, k)[0]).sum::<f64>() > 1.5 {
+                soup.labels[t] = 6;
+            }
+        }
+        s.push(s[1]);
+    });
+    assert_eq!((c.pairs, c.mergeable, c.mergeable_same_kind, c.mergeable_exact, c.mergeable_faces), (15, 1, 1, 1, 1), "{c:?}");
+    assert_eq!((c.corners, c.misplaced, c.unclosed), (10, 0, 0), "{c:?}");
+    assert_eq!(c.faults(), vec!["neighbours one surface holds whole (one face painted as two)"]);
+}
+
+/// The cube's top painted with no surface: one group and its 32 facets counted as without one, its borders not judged.
+#[test]
+fn conflicts_count_a_group_without_a_surface() {
+    let (c, _) = cube_conflicts(&|_, s, _| s[1] = None);
+    assert_eq!((c.no_surface_groups, c.no_surface_facets), (1, 32), "{c:?}");
+    assert_eq!((c.pairs, c.misplaced, c.unclosed), (8, 0, 0), "{c:?}");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// brep::meeting
+
+/// `meeting` of `a` and `b` along `points` at tolerance `tol` (reach 0.5): a `want` curve ("line", "circle",
+/// "spline"), every drawn point (a spline's at every eighth of each span) within 2 x tol of both surfaces, from the
+/// first point to the last.
+fn meets(name: &str, a: &Surface, b: &Surface, points: &[V3], tol: f64, want: &str) -> brep::Meeting {
+    let m = brep::meeting(a, b, points, tol, 0.5, &Watch::none()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    assert_eq!(kind_name(&m.curve), want, "{name}");
+    let path = m.curve.drawn(m.points[m.points.len() - 1], &Watch::none());
+    for q in &path {
+        assert!(
+            a.distance(*q).abs() <= 2.0 * tol && b.distance(*q).abs() <= 2.0 * tol,
+            "{name}: {q:?} off by {:.3e}, {:.3e}",
+            a.distance(*q),
+            b.distance(*q)
+        );
+    }
+    let (first, last) = (m.points[0], m.points[m.points.len() - 1]);
+    assert!(norm(sub(path[0], first)) <= 2.0 * tol, "{name}: starts at {:?}, not {first:?}", path[0]);
+    assert!(norm(sub(path[path.len() - 1], last)) <= 2.0 * tol || m.points.len() == 1, "{name}: ends at {:?}, not {last:?}", path[path.len() - 1]);
+    m
+}
+
+/// Points round the circle of radius `r` about z at height `z`, at `angles` (degrees), pushed 0.01 off it by turns.
+fn arc_points(r: f64, z: f64, angles: &[f64]) -> Vec<V3> {
+    angles
+        .iter()
+        .enumerate()
+        .map(|(k, a)| {
+            let off = if k % 2 == 0 { 0.01 } else { -0.01 };
+            let a = a.to_radians();
+            [(r + off) * a.cos(), (r + off) * a.sin(), z + off]
+        })
+        .collect()
+}
+
+/// A plane across a cylinder, along arcs of 180, 270 and 350 degrees, either way round, from 3 points and from many:
+/// the circle drawn covers the points in order and nothing of the rest of the circle.
+#[test]
+fn arcs_either_way_cover_their_points_only() {
+    let tol = 1e-4;
+    let z = [0.0, 0.0, 1.0];
+    let (plane, cyl) = (Surface::Plane { origin: [0.0, 0.0, 2.0], normal: z }, Surface::Cylinder { axis: z, point: [0.0; 3], radius: 5.0 });
+    for span in [180.0, 270.0, 350.0] {
+        for way in [1.0, -1.0] {
+            for count in [3, 36] {
+                let name = format!("{span} degrees, way {way}, {count} points");
+                let angles: Vec<f64> = (0..count).map(|k| way * span * k as f64 / (count - 1) as f64).collect();
+                let m = meets(&name, &plane, &cyl, &arc_points(5.0, 2.0, &angles), tol, "circle");
+                let path = m.curve.drawn(m.points[m.points.len() - 1], &Watch::none());
+                // each drawn point's angle from the start, the way the points go: within the span
+                let along = |q: &V3| {
+                    let t = (way * q[1].atan2(q[0]).to_degrees()).rem_euclid(360.0);
+                    if t > 360.0 - 1e-6 { 0.0 } else { t }
+                };
+                assert!(path.iter().all(|q| along(q) <= span + 1e-6), "{name}: drawn past the arc: {:?}", path.iter().map(along).collect::<Vec<_>>());
+                // the points in order along the path
+                let at: Vec<usize> = m
+                    .points
+                    .iter()
+                    .map(|p| (0..path.len()).min_by(|&i, &j| norm(sub(path[i], *p)).total_cmp(&norm(sub(path[j], *p)))).unwrap())
+                    .collect();
+                assert!(at.windows(2).all(|w| w[0] <= w[1]), "{name}: points out of order along the path {at:?}");
+                for p in &m.points {
+                    let gap = path.windows(2).map(|w| seg_dist(*p, w[0], w[1])).fold(f64::INFINITY, f64::min);
+                    // a chord every 3 degrees sags 5 x (1 - cos 1.5 degrees) = 1.7e-3 at most
+                    assert!(gap <= 2e-3, "{name}: a point {gap} from the path");
+                }
+            }
+        }
+    }
+}
+
+/// The distance from `p` to the segment from `a` to `b`.
+fn seg_dist(p: V3, a: V3, b: V3) -> f64 {
+    let d = sub(b, a);
+    let t = (dot(sub(p, a), d) / dot(d, d).max(1e-300)).clamp(0.0, 1.0);
+    norm(sub(p, add(a, scale(d, t))))
+}
+
+/// An arc 5 x tolerance long on a circle of radius 10 (a plane across a cylinder), from 2 points and from 3: drawn
+/// within 2 x tolerance of both surfaces, no longer than the arc.
+#[test]
+fn a_short_arc_stays_on_both_surfaces() {
+    let tol = 1e-4;
+    let z = [0.0, 0.0, 1.0];
+    let (plane, cyl) = (Surface::Plane { origin: [0.0; 3], normal: z }, Surface::Cylinder { axis: z, point: [0.0; 3], radius: 10.0 });
+    let a = 5.0 * tol / 10.0;
+    for n in [2, 3] {
+        let points: Vec<V3> = (0..n).map(|k| a * k as f64 / (n - 1) as f64).map(|t| [10.0 * t.cos(), 10.0 * t.sin(), 0.0]).collect();
+        let m = meets(&format!("{n} points"), &plane, &cyl, &points, tol, "circle");
+        let path = m.curve.drawn(m.points[m.points.len() - 1], &Watch::none());
+        let length: f64 = path.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
+        assert!(length <= 6.0 * tol, "{n} points: drawn {length} long");
+    }
+}
+
+/// Surfaces that do not meet in a curve where the points are: an error, never a curve.
+fn never_a_curve(name: &str, a: Surface, b: Surface, points: &[V3]) {
+    let m = brep::meeting(&a, &b, points, 1e-4, 0.5, &Watch::none());
+    assert!(
+        m.is_err(),
+        "{name}: a {} through {:?}",
+        m.as_ref().map(|m| kind_name(&m.curve)).unwrap_or(""),
+        m.as_ref().map(|m| m.points.clone()).unwrap_or_default()
+    );
+}
+
+/// Concentric spheres of radius 5 and 6, points between them: they never meet.
+#[test]
+fn concentric_spheres_do_not_meet() {
+    let s = |r: f64| Surface::Sphere { center: [0.0; 3], radius: r };
+    never_a_curve("concentric spheres", s(5.0), s(6.0), &[[5.5, 0.0, 0.0], [0.0, 5.5, 0.0], [-5.5, 0.0, 0.0]]);
+}
+
+/// Parallel planes 1 apart, points between them: they never meet.
+#[test]
+fn parallel_planes_do_not_meet() {
+    let p = |z: f64| Surface::Plane { origin: [0.0, 0.0, z], normal: [0.0, 0.0, 1.0] };
+    never_a_curve("parallel planes", p(0.0), p(1.0), &[[0.0, 0.0, 0.5], [1.0, 0.0, 0.5]]);
+}
+
+/// Two coaxial cylinders of radius 5 and 6, points between them: they never meet.
+#[test]
+fn coaxial_cylinders_of_two_radii_do_not_meet() {
+    let c = |r: f64| Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: r };
+    never_a_curve("coaxial cylinders", c(5.0), c(6.0), &[[5.5, 0.0, 0.0], [0.0, 5.5, 3.0]]);
+}
+
+/// One plane given twice, points on it: they coincide, meeting in no curve.
+#[test]
+fn coincident_planes_do_not_meet_in_a_curve() {
+    let p = Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, 1.0] };
+    let points = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]];
+    never_a_curve("coincident planes", p, p, &points);
+    let w = Watch::none();
+    assert_eq!(brep::meeting(&p, &p, &points, 1e-4, 0.5, &w).err(), Some(brep::Unmet::Same));
+    // facing the other way: the same; moved by a little or turned by a little: two surfaces
+    let q = Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, -1.0] };
+    assert_eq!(brep::meeting(&p, &q, &points, 1e-4, 0.5, &w).err(), Some(brep::Unmet::Same));
+    for r in [
+        Surface::Plane { origin: [0.0, 0.0, 1e-9], normal: [0.0, 0.0, 1.0] },
+        Surface::Plane { origin: [0.0; 3], normal: normalize([1e-12, 0.0, 1.0]) },
+    ] {
+        assert_ne!(brep::meeting(&p, &r, &points, 1e-4, 0.5, &w).err(), Some(brep::Unmet::Same));
+    }
+}
+
+/// One sphere, cylinder, cone or torus given twice with the same parameters, or facing the other way (the cylinder's
+/// and torus's axes reversed, the cone's axis and half angle both negated): one surface, meeting itself in no curve.
+#[test]
+fn a_surface_given_twice_does_not_meet_itself() {
+    let z = [0.0, 0.0, 1.0];
+    let w = Watch::none();
+    let cases = [
+        (Surface::Sphere { center: [1.0, 2.0, 3.0], radius: 5.0 }, Surface::Sphere { center: [1.0, 2.0, 3.0], radius: 5.0 }),
+        (Surface::Cylinder { axis: z, point: [0.0; 3], radius: 5.0 }, Surface::Cylinder { axis: neg(z), point: [0.0; 3], radius: 5.0 }),
+        (Surface::Cone { axis: z, apex: [0.0; 3], half_angle: 0.6 }, Surface::Cone { axis: neg(z), apex: [0.0; 3], half_angle: -0.6 }),
+        (
+            Surface::Torus { axis: z, center: [0.0; 3], major: 6.0, minor: 2.0 },
+            Surface::Torus { axis: neg(z), center: [0.0; 3], major: 6.0, minor: 2.0 },
+        ),
+    ];
+    for (a, b) in cases {
+        let points = [[5.0, 0.0, 0.0], [0.0, 5.0, 1.0]];
+        assert_eq!(brep::meeting(&a, &b, &points, 1e-4, 0.5, &w).err(), Some(brep::Unmet::Same), "{:?}", a.kind());
+    }
+}
+
+/// Two parallel cylinders of radius 5, 6 apart, crossing in two lines: the one near the points; and 10 apart,
+/// touching along one: that line.
+#[test]
+fn parallel_cylinders_meet_in_the_line_near_the_points() {
+    let tol = 1e-4;
+    let c = |x: f64| Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [x, 0.0, 0.0], radius: 5.0 };
+    let m = meets("crossing", &c(0.0), &c(6.0), &[[3.01, 4.0, 0.0], [2.99, 4.01, 7.0]], tol, "line");
+    assert!(m.points.iter().all(|p| (p[0] - 3.0).abs() <= tol && (p[1] - 4.0).abs() <= tol), "{:?}", m.points);
+    let m = meets("crossing, the other line", &c(0.0), &c(6.0), &[[3.01, -4.0, 0.0], [2.99, -4.01, 7.0]], tol, "line");
+    assert!(m.points.iter().all(|p| (p[1] + 4.0).abs() <= tol), "{:?}", m.points);
+    let m = meets("touching", &c(0.0), &c(10.0), &[[5.01, 0.0, 0.0], [4.99, 0.0, 7.0]], tol, "line");
+    assert!(m.points.iter().all(|p| (p[0] - 5.0).abs() <= tol && p[1].abs() <= tol), "{:?}", m.points);
+}
+
+/// Coaxial pairs that meet in circles (sphere and plane, two spheres, sphere and torus, cone and plane square to its
+/// axis, cone and a sphere on its axis), along a quarter of the circle: a circle on both; and a plane through a cone's
+/// axis: a line, the one near the points.
+#[test]
+fn coaxial_surfaces_meet_in_circles() {
+    let tol = 1e-4;
+    let z = [0.0, 0.0, 1.0];
+    let quarter = [0.0, 22.5, 45.0, 67.5, 90.0];
+    // the sphere of radius 6.5 and the torus (6, 2) meet where r^2 - (r - 6)^2 = 12 r - 36 = 42.25 - 4
+    let (tr, tz) = (74.25 / 12.0, (42.25f64 - (74.25f64 / 12.0).powi(2)).sqrt());
+    let cases: Vec<(&str, Surface, Surface, f64, f64)> = vec![
+        ("sphere and plane", Surface::Sphere { center: [0.0; 3], radius: 5.0 }, Surface::Plane { origin: [0.0, 0.0, 3.0], normal: z }, 4.0, 3.0),
+        ("two spheres", Surface::Sphere { center: [0.0; 3], radius: 5.0 }, Surface::Sphere { center: [0.0, 0.0, 6.0], radius: 5.0 }, 4.0, 3.0),
+        (
+            "sphere and torus",
+            Surface::Sphere { center: [0.0; 3], radius: 6.5 },
+            Surface::Torus { axis: z, center: [0.0; 3], major: 6.0, minor: 2.0 },
+            tr,
+            tz,
+        ),
+        (
+            "cone and plane",
+            Surface::Cone { axis: z, apex: [0.0; 3], half_angle: 0.6 },
+            Surface::Plane { origin: [0.0, 0.0, 7.0], normal: z },
+            7.0 * 0.6f64.tan(),
+            7.0,
+        ),
+        (
+            "cone and sphere",
+            Surface::Cone { axis: z, apex: [0.0; 3], half_angle: std::f64::consts::FRAC_PI_4 },
+            Surface::Sphere { center: [0.0, 0.0, 5.0], radius: 5.0 },
+            5.0,
+            5.0,
+        ),
+    ];
+    for (name, a, b, r, h) in &cases {
+        assert!(a.distance([*r, 0.0, *h]).abs() < 1e-9 && b.distance([*r, 0.0, *h]).abs() < 1e-9, "{name}: the test's circle");
+        meets(name, a, b, &arc_points(*r, *h, &quarter), tol, "circle");
+    }
+    let cone = Surface::Cone { axis: z, apex: [0.0; 3], half_angle: std::f64::consts::FRAC_PI_4 };
+    let plane = Surface::Plane { origin: [0.0; 3], normal: [1.0, 0.0, 0.0] };
+    let m = meets("a plane through a cone's axis", &cone, &plane, &[[0.01, 1.0, 1.0], [0.0, 3.01, 3.0], [-0.01, 5.0, 5.01]], tol, "line");
+    assert!(m.points.iter().all(|p| (p[1] - p[2]).abs() <= 2.0 * tol && p[1] > 0.0), "{:?}", m.points);
+}
+
+/// A cone and a cylinder about one axis, the cylinder's given either way along it, and either surface first: the same
+/// circle, drawn the same way through the same points.
+#[test]
+fn antiparallel_axes_meet_in_the_same_circle() {
+    let tol = 1e-4;
+    let z = [0.0, 0.0, 1.0];
+    let cone = Surface::Cone { axis: z, apex: [0.0; 3], half_angle: 0.6 };
+    let h = 4.0 / 0.6f64.tan();
+    let points = arc_points(4.0, h, &[0.0, 30.0, 60.0, 90.0]);
+    let paths: Vec<Vec<V3>> = [z, neg(z)]
+        .iter()
+        .flat_map(|&axis| {
+            let cyl = Surface::Cylinder { axis, point: [0.0; 3], radius: 4.0 };
+            [(cone, cyl), (cyl, cone)]
+        })
+        .map(|(a, b)| {
+            let m = meets("cone and cylinder", &a, &b, &points, tol, "circle");
+            m.curve.drawn(m.points[m.points.len() - 1], &Watch::none())
+        })
+        .collect();
+    for p in &paths[1..] {
+        assert_eq!(p.len(), paths[0].len());
+        assert!(p.iter().zip(&paths[0]).all(|(q, r)| norm(sub(*q, *r)) <= tol), "{p:?} against {:?}", paths[0]);
+    }
+}
+
+/// A plane tilted on a cylinder (an ellipse, met as a spline), its points given out of order along it: refused as
+/// straying, or a curve on both surfaces at every eighth of each span.
+#[test]
+fn points_out_of_order_along_a_spline_stray_or_stay_on_both() {
+    let tol = 1e-4;
+    let cyl = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 5.0 };
+    let plane = Surface::Plane { origin: [0.0, 0.0, 2.0], normal: normalize([1.0, 0.0, 2.0]) };
+    let on = |a: f64| [5.0 * a.to_radians().cos(), 5.0 * a.to_radians().sin(), 2.0 - 2.5 * a.to_radians().cos()];
+    for order in [vec![0, 30, 15, 45, 60, 90, 75, 120], vec![0, 60, 30, 90], vec![0, 90, 45, 135, 120, 180]] {
+        let points: Vec<V3> = order.iter().map(|&a| on(a as f64)).collect();
+        match brep::meeting(&plane, &cyl, &points, tol, 0.5, &Watch::none()) {
+            Err(e) => assert_eq!(e, brep::Unmet::Strays, "{order:?}"),
+            Ok(_) => {
+                meets(&format!("{order:?}"), &plane, &cyl, &points, tol, "spline");
+            }
+        }
+    }
 }

@@ -36,6 +36,7 @@ fn met(data: &[u8], tol: f64, reach: f64) -> Result<String, String> {
         Unmet::Apart(k) => format!("the surfaces do not meet near point {}", k + 1),
         Unmet::TooFew => "more points are needed".into(),
         Unmet::Strays => "the curve strays between the points: more are needed, in order along it".into(),
+        Unmet::Same => "the two are one surface: they meet everywhere, in no curve".into(),
         Unmet::Stopped => "stopped".to_string(),
     })?;
     let curve = match &m.curve {
