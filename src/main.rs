@@ -5,9 +5,8 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
-use untessellator::solidcraft::bodies;
 use untessellator::watch::{Error, Progress, Stage, Watch, default_quota};
-use untessellator::{export, mesh::Mesh, painting, pipeline, solidcraft, stl};
+use untessellator::{export, mesh::Mesh, painting, pipeline, stl};
 
 /// SIGINT, SIGTERM and SIGHUP received: the first cancels the painting (it stops at its next check and the run ends
 /// with CANCELLED), a second ends the process at once.
@@ -38,9 +37,9 @@ Options:
                     triangle. The memory grows with the triangles, not the tolerance: try again with a
                     larger --memory, or a mesh of fewer triangles
   --solid           also write <dir>/<name>.step, the part as a solid: each group on its surface a face, its edges
-                    where the surfaces meet (facets with no trusted surface stay planar facets), and, when
-                    solidcraft-cli is found (on the PATH, or $SOLIDCRAFT_CLI), build it there into <dir>/<name>.sc
-                    and report the solid. A mesh that is no solid (open, not manifold, a body enclosing no
+                    where the surfaces meet (facets with no trusted surface stay planar facets), then read it back
+                    and report the solid as the file holds it: bodies, closed, faces by kind, volume, and any gap
+                    past the file's tolerance. A mesh that is no solid (open, not manifold, a body enclosing no
                     volume) is refused first, before painting, its defects counted, and nothing is written
   --classic         the classic pipeline: the tolerance game, plane detection, then the regions passes (the one the
                     CI gate and the tests run). --passes, --tol-rounds and --no-planes are its alone
@@ -341,10 +340,11 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
         match untessellator::brep::build_watched(&mesh, &painted, &watch) {
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Ok(b) => {
-                let step = write("step", untessellator::step::write(&b, stem).as_bytes())?;
-                let sc = dir.join(format!("{stem}.sc"));
-                built = Some((b, solidcraft::build(&step, &sc).map(|s| (sc, s))));
-                written.push(step);
+                let text = untessellator::step::write(&b, stem);
+                written.push(write("step", text.as_bytes())?);
+                // the solid as the file holds it, read back from the text written
+                let measured = untessellator::step::read(&text).map(|m| untessellator::step::measure(&m).summary());
+                built = Some((b, measured));
             }
             Err(e) => failed = Some(format!("no solid: {e}")),
         }
@@ -410,11 +410,11 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
         for i in untessellator::validate::validate(&mesh, &painted, &dev, &watch).iter().filter(|i| i.check == "single-facet") {
             eprintln!("warning: {}", i.message);
         }
-        if let Some((b, sc)) = built {
+        if let Some((b, measured)) = built {
             let curves = b.curve_counts();
             eprintln!(
                 "solid: {}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines)",
-                bodies(b.bodies),
+                if b.bodies == 1 { "1 body".to_string() } else { format!("{} bodies", b.bodies) },
                 b.surface_faces(),
                 b.facet_faces(),
                 if b.demoted > 0 {
@@ -427,12 +427,9 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
                 curves[1],
                 curves[2]
             );
-            match sc {
-                Ok((p, summary)) => {
-                    eprintln!("solidcraft: {summary}");
-                    written.push(p);
-                }
-                Err(e) => eprintln!("solidcraft: {e}"),
+            match measured {
+                Ok(summary) => eprintln!("read back: {summary}"),
+                Err(e) => eprintln!("read back: {e}"),
             }
         }
         for p in written {

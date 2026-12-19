@@ -1,14 +1,14 @@
 //! The solid (brep.rs): the exact test parts become solids of one face per group on its own surface, every edge an
-//! exact line or circle; an open mesh is refused. Where SolidCraft is installed (solidcraft-cli on the PATH, or
-//! $SOLIDCRAFT_CLI), it builds each and finds it closed, every face kept, its volume the mesh's, and no edge off its
-//! faces or its vertices. Meshes made here: bodies touching along an edge, the right way out or not, come apart; a
+//! exact line or circle; an open mesh is refused. Each STEP written is read back from its text alone (step::read,
+//! step::measure) and found closed, every face kept, its volume the mesh's, and no edge off its faces or its
+//! vertices. Meshes made here: bodies touching along an edge, the right way out or not, come apart; a
 //! sliver filling a T-junction is absorbed; a mesh with no area or no volume is refused; `brep::check` refuses a
 //! mesh that is no solid before any painting, counting its defects.
 
 mod common;
 
 use common::testdata;
-use untessellator::{brep, geom::*, mesh::Mesh, painting, solidcraft, step, stl, surface::Surface, watch::Watch};
+use untessellator::{brep, geom::*, mesh::Mesh, painting, step, stl, surface::Surface, watch::Watch};
 
 const EXACT: [&str; 5] = ["ball-seat", "cone-sweep", "countersunk-plate", "SampleBracket", "tangent-fillet"];
 
@@ -24,16 +24,9 @@ fn volume(mesh: &Mesh) -> f64 {
 
 #[test]
 fn exact_parts_become_exact_solids() {
-    let available = solidcraft::available();
-    if !available {
-        println!("{} not found: the solids are not built in SolidCraft", solidcraft::cli());
-    }
-    let dir = std::env::temp_dir().join(format!("untessellator-brep-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
     let results: Vec<_> = std::thread::scope(|scope| {
         let handles: Vec<_> = EXACT
             .map(|name| {
-                let dir = &dir;
                 scope.spawn(move || {
                     let (mesh, painted) = painted(name);
                     let b = brep::build(&mesh, &painted).unwrap();
@@ -48,44 +41,19 @@ fn exact_parts_become_exact_solids() {
                     assert_eq!((b.facet_faces(), b.demoted), (0, 0), "{name}: no facets");
                     assert_eq!(b.curve_counts()[2], 0, "{name}: every edge a line or a circle");
                     assert!(text.starts_with("ISO-10303-21;") && text.ends_with("END-ISO-10303-21;\n"));
-                    if !available {
-                        return (name, b.surface_faces(), None);
-                    }
-                    let path = dir.join(format!("{name}.step"));
-                    std::fs::write(&path, &text).unwrap();
-                    let json = solidcraft::eval(&path).unwrap().replace([' ', '\n'], "");
-                    assert!(json.contains("\"closed\":true"), "{name}: SolidCraft finds it open: {json}");
-                    assert!(
-                        json.contains(&format!("\"faces\":{},", b.surface_faces())),
-                        "{name}: SolidCraft kept other than {} faces: {json}",
-                        b.surface_faces()
-                    );
-                    let v: f64 = json
-                        .split("\"volume_mm3\":")
-                        .nth(1)
-                        .and_then(|r| r.split([',', '}']).next())
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(f64::NAN);
-                    // gaps between an edge and its vertices or faces are ours (SolidCraft's own conversions it
-                    // may still find fault with)
-                    for ours in ["Bad Gap", "lie off their faces"] {
-                        assert!(!json.contains(ours), "{name}: SolidCraft finds {ours}: {json}");
-                    }
+                    // the text read back: one closed body, every face kept, no gap, the mesh's volume
+                    let v = measured(&text, name, b.surface_faces());
                     let mv = volume(&mesh);
                     assert!((v - mv).abs() <= 5e-3 * mv, "{name}: volume {v}, the mesh's {mv}");
-                    (name, b.surface_faces(), Some((v, mv)))
+                    (name, b.surface_faces(), v, mv)
                 })
             })
             .into_iter()
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    let _ = std::fs::remove_dir_all(&dir);
-    for (name, faces, v) in results {
-        match v {
-            Some((v, mv)) => println!("{name:<20} {faces:>3} faces, volume {v:.3} (mesh {mv:.3})"),
-            None => println!("{name:<20} {faces:>3} faces"),
-        }
+    for (name, faces, v, mv) in results {
+        println!("{name:<20} {faces:>3} faces, volume {v:.3} (mesh {mv:.3})");
     }
 }
 
@@ -1164,27 +1132,22 @@ fn a_cube_with_a_cavity_is_one_body_with_one_void() {
     assert_volume(&b, 26.0, 1e-9);
 }
 
-/// SolidCraft's measure of a STEP text written under the test target's scratch folder as `name`.step, or None where
-/// SolidCraft is not found: its JSON without spaces.
-fn solidcraft_eval(text: &str, name: &str) -> Option<String> {
-    if !solidcraft::available() {
-        println!("{} not found: {name} is not checked in SolidCraft", solidcraft::cli());
-        return None;
-    }
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("brep-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{name}.step"));
-    std::fs::write(&path, text).unwrap();
-    Some(solidcraft::eval(&path).unwrap().replace([' ', '\n'], ""))
+/// A STEP text read back and measured from the text alone (step::read, step::measure): it reads with no record
+/// malformed, as one closed body of `faces` faces, no vertex off its edges' ends and no edge off its faces' surfaces
+/// past the file's tolerance. Its volume.
+fn measured(text: &str, name: &str, faces: usize) -> f64 {
+    let m = step::read(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(m.malformed, 0, "{name}: {:?}", m.faults);
+    let ms = step::measure(&m);
+    let [b] = &ms.bodies[..] else { panic!("{name}: {} bodies: {}", ms.bodies.len(), ms.summary()) };
+    assert!(b.closed && !b.sheet, "{name}: not closed: {}", ms.summary());
+    assert_eq!(b.faces.values().sum::<usize>(), faces, "{name}: {}", ms.summary());
+    assert!(b.vertex_gap <= ms.tolerance && b.edge_gap <= ms.tolerance && b.gap_unmeasured == 0, "{name}: {}", ms.summary());
+    b.volume.clone().unwrap_or_else(|e| panic!("{name}: no volume: {e}"))
 }
 
-/// A number in SolidCraft's JSON after `key`.
-fn json_number(json: &str, key: &str) -> f64 {
-    json.split(&format!("\"{key}\":")).nth(1).and_then(|r| r.split([',', '}']).next()).and_then(|v| v.parse().ok()).unwrap_or(f64::NAN)
-}
-
-/// The hollow cube's STEP: one BREP_WITH_VOIDS, its void an ORIENTED_CLOSED_SHELL; in SolidCraft (where found) one
-/// closed body of 12 faces and volume 26.
+/// The hollow cube's STEP: one BREP_WITH_VOIDS, its void an ORIENTED_CLOSED_SHELL; read back, one closed body of 12
+/// faces, one void, and volume 26.
 #[test]
 fn a_hollow_cube_is_a_brep_with_voids_in_step() {
     let (soup, surfaces) = hollow_cube();
@@ -1193,12 +1156,10 @@ fn a_hollow_cube_is_a_brep_with_voids_in_step() {
     assert_eq!(text.matches("=BREP_WITH_VOIDS(").count(), 1);
     assert_eq!(text.matches("=ORIENTED_CLOSED_SHELL(").count(), 1);
     assert_eq!(text.matches("=MANIFOLD_SOLID_BREP(").count(), 0);
-    let Some(json) = solidcraft_eval(&text, "hollow") else { return };
-    assert_eq!(json.matches("\"closed\":true").count(), 1, "one closed body: {json}");
-    assert_eq!(json.matches("\"closed\":").count(), 1, "one body: {json}");
-    assert!(json.contains("\"faces\":12,"), "12 faces: {json}");
-    let v = json_number(&json, "volume_mm3");
-    assert!((v - 26.0).abs() < 1e-6, "volume {v}: {json}");
+    let v = measured(&text, "hollow", 12);
+    assert!((v - 26.0).abs() <= 1e-12 * 26.0, "volume {v}");
+    let ms = step::measure(&step::read(&text).unwrap());
+    assert_eq!((ms.bodies[0].shells, ms.bodies[0].voids), (2, 1));
 }
 
 /// A cube of side 1 inside a cube of side 3, both facing outward as the mesh gives them (or both turned round): a
@@ -1544,20 +1505,16 @@ fn valid_finds_loops_run_the_wrong_way_round() {
 }
 
 /// A face that is the whole of its closed surface, as `whole` says it is: one body of one face with no loop, no edge
-/// and no vertex, valid; in STEP bounded all the same (`bound`: what bounds it there), and in SolidCraft (where found)
-/// one closed body of one face enclosing `volume`.
+/// and no vertex, valid; in STEP bounded all the same (`bound`: what bounds it there), and read back one closed body
+/// of one face enclosing `volume`.
 fn assert_whole(b: &brep::Brep, name: &str, bound: &str, volume: f64) {
     assert_eq!((b.bodies, b.faces.len(), b.surface_faces(), b.edges.len(), b.vertices.len()), (1, 1, 1, 0, 0), "{name}");
     assert!(b.faces[0].loops.is_empty(), "{name}: the whole surface, no loop");
     valid(b).unwrap();
     let text = step::write(b, name);
     assert!(text.contains(bound), "{name}: bounded by {bound}");
-    let Some(json) = solidcraft_eval(&text, name) else { return };
-    assert_eq!(json.matches("\"closed\":true").count(), 1, "{name}: one closed body: {json}");
-    assert_eq!(json.matches("\"closed\":").count(), 1, "{name}: one body: {json}");
-    assert!(json.contains("\"faces\":1,"), "{name}: one face: {json}");
-    let v = json_number(&json, "volume_mm3");
-    assert!((v - volume).abs() <= 1e-9 * volume, "{name}: volume {v}, the surface's {volume}");
+    let v = measured(&text, name, 1);
+    assert!((v - volume).abs() <= 1e-12 * volume, "{name}: volume {v}, the surface's {volume}");
 }
 
 /// A whole sphere painted as one group is one face, the whole sphere: in STEP bounded by a vertex loop at its pole.
@@ -2332,3 +2289,4 @@ fn points_out_of_order_along_a_spline_stray_or_stay_on_both() {
         }
     }
 }
+

@@ -63,8 +63,8 @@ facets it was read on, up to 2.5 times this one, and its group is judged against
 `--memory` stops the painting, with exit code 3, once the structures it counts hold more than that much (default
 64 MB + 16 KB a triangle).
 
-`--solid` also writes `<name>.step`, the part as a closed solid, and builds it in SolidCraft when it is installed;
-see [Solid output](#solid-output). It checks the mesh first (`brep::check`) and refuses one that is no solid before
+`--solid` also writes `<name>.step`, the part as a closed solid, and reports it as read back from that file; see
+[Solid output](#solid-output). It checks the mesh first (`brep::check`) and refuses one that is no solid before
 painting it, writing nothing.
 
 The CLI and the web page paint by the NG pipeline (experimental): see [The NG pipeline](#the-ng-pipeline). `--classic`
@@ -148,15 +148,24 @@ on a solid's faces, say).
     lie on each other. So each body is its own solid, and each face is one body's (bodies touching at a vertex
     share it).
 
-When `solidcraft-cli`, the command line of the SolidCraft CAD application, is on the PATH (or `$SOLIDCRAFT_CLI`),
-the STEP is built into a design, `part.sc`, and the solid reported, with any warning SolidCraft gives about it
-(seam edges it added, edges off their faces, a kernel check the solid fails). SolidCraft is optional: without it
-only the STEP is written.
+The STEP written is then read back from its text (`step::read`) and measured (`step::measure`), and the solid
+reported as the file holds it: its bodies and voids, whether each is closed (every edge used once each way in its
+shell), its faces by kind, its volume, and, a line each, any vertex off its edge's ends or edge off its faces'
+surfaces past the file's tolerance, or a volume that could not be measured.
 
 ```
-solid: 2 bodies, 12 faces on surfaces and 0 facets, 24 edges (16 lines, 8 circles, 0 B-splines)
-solidcraft: 2 bodies, closed, 12 faces (2 cone, 2 cylinder, 8 plane), volume 59472.409 mm3
+$ untessellator testdata/countersunk-plate.stl --solid
+solid: 1 body, 5 faces on surfaces and 0 facets, 5 edges (0 lines, 5 circles, 0 B-splines)
+read back: 1 body, closed, 5 faces (1 cone, 2 cylinder, 2 plane), volume 11795.633 mm3
 ```
+
+The volume and areas come without tessellating: each face's share of the volume is a third of ∬ p·n dA, taken
+with its area round its loops by its surface's own formula (the vector area ½∮ p × dp for any surface; distance
+times area for a plane; the apex, the axis or the centre for a cone, cylinder or sphere; the torus's own; B-spline,
+revolved and extruded surfaces integrated in their parameters, their loops placed there to the tolerance). A face
+that cannot be measured leaves its body's volume unknown, with the reason, never a guess. The reader takes the
+whole boundary of AP203/AP214/AP242 solids (manifold solids and solids with voids, sheet bodies said to be so,
+assembly placements, length and angle units); records it does not use are counted by type.
 
 Of the gallery parts painted wholly on their surfaces, all but five become closed solids with as many bodies as
 their STEP (December 2026). The five are refused as not manifold:
@@ -164,8 +173,8 @@ their STEP (December 2026). The five are refused as not manifold:
 - in the fifth, the mesh of a single body is itself defective.
 
 The gears of the extended set, whose involute flanks no primitive holds, keep those flanks as facets. *Closed* is
-SolidCraft's: SMLib, its kernel, may still find fault with a solid (on cone-sweep, with the B-spline curves
-SolidCraft makes for its seams).
+read from the file's topology: no kernel checks that faces do not cross one another or that the solid is
+manifold in space.
 
 `ci/compare-solids.py [id...]` checks the solids against the gallery's original STEP in SolidCraft:
 - Each part is painted with its hints, and the original is opened with the rebuilt STEP inserted beside it.
@@ -415,8 +424,9 @@ cargo test --release -- --nocapture
   - Bodies touching along an edge come apart whichever way their facets face.
   - A sliver filling a T-junction is absorbed.
   - An open mesh (strip-fillet-A), a mesh with no area and one with no volume are refused.
-  - Where SolidCraft is installed, it builds each part and finds it closed, every face kept, no edge off its faces
-    or its vertices, its volume the mesh's within 0.5%.
+  - Each STEP written reads back (`step::read`, `step::measure`) to the same vertices, edges, faces, loops and
+    shells, closed, every face kept, no edge off its faces or its vertices, its volume the mesh's within 0.5% (the
+    hollow cube one body with a void and volume 26, the whole sphere and torus their exact volumes).
 - `tests/watch.rs`: a watched run is the unwatched one exactly; told to stop at any ask, it returns `Cancelled`
   without panicking, within 250 ms; its progress never goes backwards.
 - `tests/memory.rs`: the memory ledger stops the painting under any quota below its peak,
