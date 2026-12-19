@@ -307,7 +307,8 @@ fn the_same_walk_twice_records_the_same_decisions() {
 
 #[test]
 #[ignore = "known fault: from the strip's first facet the walk ends with a cylinder on 8 facets (the strip and the \
-            fillet's first), not its plane"]
+            fillet's first), not its plane: a cylinder passes exactly through their three rows of corners, and three \
+            rows tell a cylinder from two planes no better than a real fillet of two chords does"]
 fn a_plane_strip_into_a_fillet_holds_the_plane_and_the_fillet_apart() {
     use shapes::Profile;
     let s = Profile::start((0.0, 0.0)).line((1.0, 0.0), 1).arc((1.0, 5.0), 90.0, 6).tangent_line(10.0, 2).extrude(5.0, 2);
@@ -910,7 +911,7 @@ fn the_winner_scores_highest_of_every_generation() {
                     Kind::Cone => 6,
                     Kind::Torus => 7,
                 };
-                let least = if facets.len() > free { m.rounding } else { m.exact() };
+                let least = if facets.len() > free { m.rounding } else { m.exact().max(m.rounding) };
                 let spread = (off.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / n).sqrt().max(least);
                 let face = (facets.iter().map(|&f| face_distance(f, &m, s)).sum::<f64>() / n).max(least);
                 let base = n / (dev.max(least) / m.exact());

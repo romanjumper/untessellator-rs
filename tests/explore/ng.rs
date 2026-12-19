@@ -41,7 +41,9 @@ fn ng_takes_a_cylinder_a_cone_and_a_sphere_whole() {
 
 #[test]
 #[ignore = "known fault: the narrow strip into a fillet read from each facet of its plane as a cylinder on the strip's \
-            4 facets and the fillet's first 4"]
+            4 facets and the fillet's first 4 (three rows of corners, which tell a cylinder from two planes no better \
+            than a real fillet of two chords does); two cones at a 20 degree crease read from 2 facets of the second \
+            cone as a plane on 6 of its facets"]
 fn ng_reads_a_strip_into_a_fillet_and_coaxial_cones_face_by_face() {
     use shapes::Profile;
     // the narrow strip the classic walk misreads (its fillet's first strip returned alone, as a plane)
@@ -153,12 +155,16 @@ fn ng_reads_joined_faces_face_by_face_from_every_seed() {
 
 /// On faces joined the regions overlap where the surfaces of both hold a facet; each facet is painted once all the same, the
 /// largest region's that holds it. Kept apart, no two regions share one but where one is weak (a later walk may take its facets).
+/// A plane joined tangent to a cylinder cut in fine chords: the first strip of chords beside the plane lies within the
+/// tolerance of both (its far rows off the plane by the radius x (1 - cos of the chord's angle)).
 #[test]
-#[ignore = "known fault: with overlap the regions read from the joined faces share no facet (no facet shared)"]
 fn regions_overlap_and_are_painted_each_facet_once() {
+    use shapes::Profile;
     use untessellator::painting::{painted, surfaces_ng};
+    let tangent =
+        ("a plane into a cylinder of fine chords", Profile::start((0.0, 0.0)).line((10.0, 0.0), 4).arc((10.0, 10.0), 30.0, 100).extrude(10.0, 2));
     let mut shared = 0;
-    for (name, swept) in joined() {
+    for (name, swept) in joined().into_iter().chain([tangent]) {
         let m = swept.soup.mesh();
         for overlap in [true, false] {
             let regions = surfaces_ng(&m, FaceTol::Chord, ExplorerNg { overlap, ..ExplorerNg::default() }, &Watch::none()).unwrap();

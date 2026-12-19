@@ -1005,9 +1005,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
 
     /// The least the spread of `facets` facets on a surface of `kind` counts as (model units): what single-precision corners are
     /// rounded by (Walk::rounding), so that an exact surface is told from one merely within the tolerance. No more
-    /// facets than the kind has free parameters tell nothing of it, one of them passing evenly by almost any: the tolerance.
+    /// facets than the kind has free parameters tell nothing of it, one of them passing evenly by almost any: the tolerance,
+    /// never less than the rounding (no measure from the corners is known closer, and corners far from the origin are
+    /// rounded by more than the tolerance).
     fn least_spread(&self, kind: Kind, facets: usize) -> f64 {
-        if facets > free_parameters(kind) { self.rounding() } else { self.tol(kind) }
+        if facets > free_parameters(kind) { self.rounding() } else { self.tol(kind).max(self.rounding()) }
     }
 
     /// How closely a corner is known (model units, Mesh::rounding): f32::EPSILON of the largest coordinate. No distance

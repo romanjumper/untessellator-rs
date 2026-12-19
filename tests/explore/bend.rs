@@ -132,8 +132,6 @@ fn a_cap_across_a_curved_primitive_is_left_out() {
 /// On a rough face the noise it learns lets in a facet as rough as its own, not one turned by much more. The walk leaves a few
 /// rough faces short, with a rogue beside them or not (a corner farther off than its hold limit): they say nothing of the bend.
 #[test]
-#[ignore = "known fault: a rough sphere's band (corners off by up to 0.2 x the tolerance) read whole from 16 of 20 \
-            seeds, 17 asked"]
 fn a_rough_primitive_takes_a_facet_as_rough_as_its_own() {
     for (name, soup, kind, onto) in fine() {
         let (mut r, mut read) = (Rng::new(13), 0);
