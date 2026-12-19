@@ -127,7 +127,7 @@ and in total.
    (exploring on meshes made by `tests/explore/shapes.rs`; known faults as ignored tests),
    `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, each STEP read back and measured by
    `step::read` and `step::measure`), `tests/memory.rs`, and the gallery's own: every
-   original STEP read, and the reader of compressed STEP files.
+   original STEP read, the reader of compressed STEP files, and damaged solids failing the comparison.
 6. Then, for each group run (small, medium, large, in that order), every set's parts of that group:
    - `tests/truth.rs`: every labelled face is found whole with the right type.
    - `tests/regression.rs`: every test part's numbers against `ci/baseline.tsv` and its time against

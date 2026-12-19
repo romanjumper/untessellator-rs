@@ -26,6 +26,7 @@ mod planes;
 mod regions;
 #[path = "../common/shared.rs"]
 mod shared;
+mod solids;
 mod step;
 #[path = "../common/timing.rs"]
 mod timing;

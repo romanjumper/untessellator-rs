@@ -233,8 +233,10 @@ impl Step {
                 let pts = joined(control.iter().map(|&c| Ref(self.point(c))), ",");
                 let (mut mult, mut uniq): (Vec<usize>, Vec<f64>) = (vec![], vec![]);
                 for &k in knots {
-                    if uniq.last() == Some(&k) {
-                        *mult.last_mut().unwrap() += 1;
+                    if let (Some(&u), Some(m)) = (uniq.last(), mult.last_mut())
+                        && u == k
+                    {
+                        *m += 1;
                     } else {
                         uniq.push(k);
                         mult.push(1);

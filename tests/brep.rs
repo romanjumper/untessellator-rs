@@ -2290,3 +2290,124 @@ fn points_out_of_order_along_a_spline_stray_or_stay_on_both() {
     }
 }
 
+/// A facet turned to face `n`.
+fn facing(t: [V3; 3], n: V3) -> [V3; 3] {
+    if dot(cross(sub(t[1], t[0]), sub(t[2], t[0])), n) < 0.0 { [t[0], t[2], t[1]] } else { t }
+}
+
+/// A plate (z from 0 to 1, its outer sides an `n`-sided prism of radius 3) with a hole of radius 1 through it, `n`
+/// facets round. The top is one plane but for the facet on the hole's rim between corners 0 and 1, whose third
+/// corner lies `apex` outside that chord; that facet's group has the surface `rim` (None: it is a facet). Labels:
+/// top 0, bottom 1, the hole 2, the rim facet 3, the outer sides from 4.
+fn plate_with_hole(n: usize, apex: f64, rim: Option<Surface>) -> (Soup, Vec<Option<Surface>>) {
+    let (r, big, h) = (1.0, 3.0, 1.0);
+    let ang = |i: usize| std::f64::consts::TAU * (i % n) as f64 / n as f64;
+    let at = |rad: f64, i: usize, z: f64| -> V3 { [rad * ang(i).cos(), rad * ang(i).sin(), z] };
+    let radial = |a: f64| -> V3 { [a.cos(), a.sin(), 0.0] };
+    let mid = |i: usize| ang(i) + std::f64::consts::PI / n as f64;
+    let z: V3 = [0.0, 0.0, 1.0];
+    let mut soup = Soup::default();
+    for i in 0..n {
+        let (a0, a1, b0, b1) = (at(r, i, h), at(r, i + 1, h), at(big, i, h), at(big, i + 1, h));
+        if i == 0 {
+            let m = scale(add(a0, a1), 0.5);
+            let q = add(m, scale(radial(mid(0)), apex));
+            soup.tri(facing([q, a0, a1], z), 3);
+            for t in [[q, b0, a0], [q, b1, b0], [q, a1, b1]] {
+                soup.tri(facing(t, z), 0);
+            }
+        } else {
+            soup.tri(facing([a0, b0, b1], z), 0);
+            soup.tri(facing([a0, b1, a1], z), 0);
+        }
+        let (c0, c1, d0, d1) = (at(r, i, 0.0), at(r, i + 1, 0.0), at(big, i, 0.0), at(big, i + 1, 0.0));
+        soup.tri(facing([c0, d0, d1], scale(z, -1.0)), 1);
+        soup.tri(facing([c0, d1, c1], scale(z, -1.0)), 1);
+        let inward = scale(radial(mid(i)), -1.0);
+        soup.tri(facing([c0, c1, a1], inward), 2);
+        soup.tri(facing([c0, a1, a0], inward), 2);
+        soup.tri(facing([d0, d1, b1], radial(mid(i))), 4 + i);
+        soup.tri(facing([d0, b1, b0], radial(mid(i))), 4 + i);
+    }
+    let mut surfaces = vec![
+        Some(Surface::Plane { origin: [0.0, 0.0, h], normal: z }),
+        Some(Surface::Plane { origin: [0.0; 3], normal: scale(z, -1.0) }),
+        Some(Surface::Cylinder { axis: z, point: [0.0; 3], radius: r }),
+        rim,
+    ];
+    surfaces.extend((0..n).map(|i| Some(Surface::Plane { origin: at(big, i, 0.0), normal: radial(mid(i)) })));
+    (soup, surfaces)
+}
+
+/// The written solid read back and measured: closed, its face count, no gap, and its volume the mesh's to `rel`.
+fn reads_back_whole(b: &brep::Brep, soup: &Soup, name: &str, rel: f64) {
+    let text = step::write(b, name);
+    let v = measured(&text, name, b.faces.len());
+    let want = soup.volume6() / 6.0;
+    assert!((v - want).abs() <= rel * want, "{name}: volume {v} against the mesh's {want}");
+}
+
+/// A facet on the rim of a hole whose third corner lies nearer the rim's chord than the rim's arc bulges (half its
+/// sagitta): the arc that becomes the facet's edge with the hole must not cross the facet's other two edges. The
+/// facet's loop encloses its triangle, counter-clockwise from outside, and the solid reads back whole. (The same fault
+/// shows as an arc taken the long way round the facet's third corner, or as the arc bulging past the facet's other
+/// side when that side is an arc too.)
+#[test]
+#[ignore = "fault: a facet's side drawn as its curved neighbour's arc bulges past the facet's opposite corner, so the facet's loop crosses itself and runs against its normal"]
+fn a_facet_nearer_its_rim_than_the_rim_bulges_keeps_a_simple_loop() {
+    let n = 32;
+    let sagitta = 1.0 - (std::f64::consts::PI / n as f64).cos();
+    let (soup, surfaces) = plate_with_hole(n, 0.5 * sagitta, None);
+    let b = built(&soup, &surfaces).unwrap();
+    valid(&b).unwrap();
+    // the hole a true cylinder: less than the mesh's by its chords' segments, 6.5e-4 of the plate
+    reads_back_whole(&b, &soup, "a facet on the rim", 2e-3);
+}
+
+/// Two cylinders whose axes are a little apart in direction meet along two nearly straight curves. A closed border
+/// whose points go out along one of them and come back (a group of a few facets between the two, at a mesh too coarse
+/// to tell them apart) bounds no area there: no curve, not one retracing itself.
+#[test]
+#[ignore = "fault: points that run out along the curve two surfaces meet in and back again give a closed B-spline that retraces itself, a face of no area"]
+fn points_out_and_back_along_where_two_cylinders_meet_are_no_curve() {
+    let a = Surface::Cylinder {
+        axis: [0.9995615189344408, 0.0272869632819683, 0.01149745625440805],
+        point: [-36.29866899383543, -0.2983574078700611, 2.77223310307305],
+        radius: 3.697723740898,
+    };
+    let b = Surface::Cylinder {
+        axis: [0.9999999964421104, 6.011682966290054e-06, 8.414059007285388e-05],
+        point: [-395.970422946969, -0.001567764363426564, 1.693991380867334],
+        radius: 4.775799809114154,
+    };
+    let (p, r) = ([-37.170589447021484, -1.862272024154663, 6.123994827270508], [-35.69916534423828, -1.8625370264053345, 6.123881816864014]);
+    let m = brep::meeting(&a, &b, &[p, r, p], 1e-3, 0.5, &Watch::none());
+    let drawn = m.map(|m| {
+        let path = m.curve.drawn(m.points[m.points.len() - 1], &Watch::none());
+        (kind_name(&m.curve), path.windows(2).map(|w| norm(sub(w[1], w[0]))).sum::<f64>())
+    });
+    assert!(drawn.is_err(), "a curve out and back: {drawn:?}");
+}
+
+/// A spindle torus (major radius below the minor) cut by a plane across its axis at 38 degrees, at three points
+/// round a curve 0.8 across, given a tolerance of 0.013: the plane meets the torus in no circle, and the circle
+/// through the three points leaves the torus by 1.6 x the tolerance between them. The curve given is within the
+/// tolerance of both surfaces all along, as a B-spline is.
+#[test]
+#[ignore = "fault: a circle through the points two surfaces meet at is taken where it leaves one of them by more than the tolerance between the points"]
+fn a_plane_across_a_spindle_torus_meets_it_within_the_tolerance() {
+    let torus = Surface::Torus {
+        axis: [3.220770223839236E-1, 9.27515870059022E-1, -1.896857992601478E-1],
+        center: [4.626593380754939E1, 7.780515200259289E1, 6.473115226534856E1],
+        major: 5.007752529552611E1,
+        minor: 7.226694796908447E1,
+    };
+    let plane =
+        Surface::Plane { origin: [32.557316, 23.144901, 80.881104], normal: [7.195012486043475E-1, 6.510064789409725E-1, 2.418853398485777E-1] };
+    let pts = [[33.372631, 22.636391, 79.824501], [32.531437, 23.662117, 79.566055], [32.557316, 23.144901, 80.881104]];
+    let tol = 0.013;
+    let m = brep::meeting(&torus, &plane, &pts, tol, 0.5, &Watch::none()).unwrap();
+    let path = m.curve.drawn(m.points[m.points.len() - 1], &Watch::none());
+    let off = path.iter().map(|q| torus.distance(*q).abs().max(plane.distance(*q).abs())).fold(0.0, f64::max);
+    assert!(off <= tol, "{} drawn {off:.3e} off a surface, past {tol}", kind_name(&m.curve));
+}

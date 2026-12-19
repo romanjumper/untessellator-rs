@@ -176,16 +176,27 @@ The gears of the extended set, whose involute flanks no primitive holds, keep th
 read from the file's topology: no kernel checks that faces do not cross one another or that the solid is
 manifold in space.
 
-`ci/compare-solids.py [id...]` checks the solids against the gallery's original STEP in SolidCraft:
-- Each part is painted with its hints, and the original is opened with the rebuilt STEP inserted beside it.
-- Each original body is paired with the rebuilt body nearest it (centre of mass and volume).
-- Each pair is compared with `inspect.compare`: each surface's distance from the other both ways, material only in
-  one, and the volume difference.
+`ci/compare-solids.sh [id...]` checks the solids against the gallery's original STEP, from the two STEP texts and
+the mesh alone (`tests/gallery/solids.rs`, no CAD kernel):
+- Each part is painted as `untessellator --classic --solid` paints it, with its hints; its solid is written, read
+  back and measured, and the original read and measured beside it.
+- Each original body is paired with the rebuilt body nearest it (box and volume); faces are counted by kind.
+- Each mesh facet has its original face (the gallery's labels) and its face in ours (its group's surface, or its
+  own plane where it stayed a facet). Its corners and centre, moved onto one surface, are measured against the
+  other, both ways: the largest distance, the mean, and the area of facets beyond the tolerance. Facets whose
+  original face is on a B-spline, revolved or extruded surface are left out and counted.
+- Each edge's sampled points, where the facets about them lie on two faces of the other solid, are measured
+  against those two faces' surfaces, both ways (`edge_mm`, `orig_edge_mm`; reported, not judged).
 
 A part passes when its STEP is written with as many bodies as the original, all closed, within the tolerance both
-ways (default the larger of 1 µm and 1e-4 × the diagonal) and with no material only in one. The script writes
-`out/solid-compare.tsv` (`--tsv FILE`) and exits 1 on any failure. Options: `-j N` parts at once (default half the
-cores), `--tol MM`, and `--keep DIR` to keep each part's files. It is a report, not part of the gate.
+ways (default the larger of 1 µm and 1e-4 × the diagonal), and each body's volume the original's within the
+tolerance times its area. A part with nothing to measure against (its original a triangle mesh, or no facet on a
+surface of the original's) is skipped with the reason. There is no "material only in one": that needs a boolean
+of the two solids. Nor does a distance taken at the mesh's points see a face trimmed differently or faces crossing
+in space; `damaged_solids_fail` checks that a moved face, a changed radius, a face or body left out, a hole filled
+and a cone made a cylinder each fail. The script writes
+`out/solid-compare-local.tsv` (`--tsv FILE`) and exits 1 on any failure. Options: `-j N` parts at once (default
+half the cores), `--tol MM`, and `--keep DIR` to keep each part's STEP files. It is a report, not part of the gate.
 
 ## Validator
 
