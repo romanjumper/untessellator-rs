@@ -344,8 +344,9 @@ fn valid(b: &brep::Brep) -> Result<(), String> {
         if let Some(h) = half.filter(|h| !(*h > 0.0 && *h < std::f64::consts::FRAC_PI_2)) {
             bad.push(format!("face {i}: cone half angle {h}"));
         }
-        if f.loops.is_empty() {
-            bad.push(format!("face {i}: no loop"));
+        let closed = matches!(f.surface, FaceSurface::Sphere { .. } | FaceSurface::Torus { .. });
+        if f.loops.is_empty() && !(closed && b.faces.iter().filter(|g| g.shell == f.shell).count() == 1) {
+            bad.push(format!("face {i}: no loop, and not a whole sphere or torus alone in its shell"));
         }
     }
     // each edge used once each way, by faces of one body
@@ -418,6 +419,49 @@ fn valid(b: &brep::Brep) -> Result<(), String> {
             if let Some(p) = runs.windows(2).find(|p| p[0] == p[1]) {
                 bad.push(format!("face {i} loop {l}: edge {} twice the same way", p[0].0));
             }
+        }
+    }
+    // each loop runs with the face on its left seen from outside: on the surface's own parameters (u, v), whose
+    // cross is its normal, the face's area -(v du round its loops), signed by same_sense, is positive. On a plane
+    // each loop's own is judged, the largest's positive and the others' (holes) negative, but for a loop of no
+    // width (no area to tell a way round by). On a cylinder the loops' turns round the axis must cancel (a finite
+    // piece of it); on a cone those that do not close round the apex, which adds its edge of the square of
+    // parameters. On a sphere or torus either side of a loop is a face, the way round choosing which: nothing to
+    // judge there. Each edge run once each way, the loops of a shell all turn together, so one face judged in a
+    // shell judges it all.
+    for (i, f) in b.faces.iter().enumerate() {
+        if f.loops.iter().flatten().any(|&(e, _)| e >= b.edges.len()) {
+            continue;
+        }
+        let sense = if f.same_sense { 1.0 } else { -1.0 };
+        let paths: Vec<Vec<V3>> = f.loops.iter().map(|lp| drawn_loop(b, lp)).collect();
+        let measured: Vec<(f64, f64)> = paths.iter().map(|p| uv_area(&f.surface, p)).collect();
+        let turns: f64 = measured.iter().map(|m| m.1).sum();
+        let total = sense * measured.iter().map(|m| m.0).sum::<f64>();
+        match f.surface {
+            FaceSurface::Plane { .. } => {
+                let outer = (0..measured.len()).max_by(|&p, &q| measured[p].0.abs().total_cmp(&measured[q].0.abs()));
+                for (l, (&(a, _), p)) in measured.iter().zip(&paths).enumerate() {
+                    let length: f64 = (0..p.len()).map(|k| norm(sub(p[(k + 1) % p.len()], p[k]))).sum();
+                    if a.abs() > tol * length && (Some(l) == outer) != (sense * a > 0.0) {
+                        bad.push(format!("face {i} loop {l}: runs the wrong way round (area {:.3e} seen from outside)", sense * a));
+                    }
+                }
+            }
+            FaceSurface::Cylinder { .. } if turns.abs() > 1.0 => {
+                bad.push(format!("face {i}: its loops turn {turns:.3} round the cylinder's axis: no finite piece of it"));
+            }
+            FaceSurface::Cylinder { .. } if total <= 0.0 => {
+                bad.push(format!("face {i}: its loops run the wrong way round (area {total:.3e} on its parameters)"));
+            }
+            FaceSurface::Cone { radius, half_angle, .. } => {
+                let apex = -radius / half_angle.tan();
+                let area = total + sense * apex * turns;
+                if area <= 0.0 {
+                    bad.push(format!("face {i}: its loops run the wrong way round (area {area:.3e} on its parameters)"));
+                }
+            }
+            _ => {}
         }
     }
     // vertices apart, but for those at exactly one point no edge joins (a vertex per fan of facets round one mesh
@@ -587,6 +631,61 @@ fn face_area(b: &brep::Brep, f: usize) -> Option<f64> {
         }
     }
     Some(dot(area, frame.axis).abs())
+}
+
+/// A loop's drawn points, each edge run its way, the closing point left off.
+fn drawn_loop(b: &brep::Brep, lp: &[(usize, bool)]) -> Vec<V3> {
+    let w = Watch::none();
+    let mut pts = Vec::new();
+    for &(e, fw) in lp {
+        let edge = &b.edges[e];
+        let mut d = edge.curve.drawn(b.vertices[edge.end], &w);
+        if !fw {
+            d.reverse();
+        }
+        d.pop();
+        pts.extend(d);
+    }
+    pts
+}
+
+/// The area a closed path of points on a face's surface bounds on the surface's parameters (u, v), -(v du) round
+/// it, u's steps taken the short way round where u is an angle: positive where the path turns counter-clockwise
+/// about the surface's normal (a plane's axis; a cylinder's, cone's, sphere's or torus's outward); and how far u
+/// turns along it (a multiple of 2 pi where it is an angle).
+fn uv_area(s: &brep::FaceSurface, path: &[V3]) -> (f64, f64) {
+    use brep::FaceSurface::*;
+    let (frame, angle) = match s {
+        Plane { frame } => (frame, false),
+        Cylinder { frame, .. } | Cone { frame, .. } | Sphere { frame, .. } | Torus { frame, .. } => (frame, true),
+    };
+    let side = cross(frame.axis, frame.ref_dir);
+    let uv = |p: V3| {
+        let d = sub(p, frame.origin);
+        let (x, y, z) = (dot(d, frame.ref_dir), dot(d, side), dot(d, frame.axis));
+        match s {
+            Plane { .. } => (x, y),
+            Cylinder { .. } | Cone { .. } => (y.atan2(x), z),
+            Sphere { .. } => (y.atan2(x), z.atan2(x.hypot(y))),
+            Torus { major, .. } => (y.atan2(x), z.atan2(x.hypot(y) - major)),
+        }
+    };
+    let wrap = |d: f64| if angle { (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI } else { d };
+    // the torus's v is the angle round the tube: its steps the short way round too
+    let wrap_v = |d: f64| if matches!(s, Torus { .. }) { wrap(d) } else { d };
+    let n = path.len();
+    let (mut area, mut turn, mut v_at) = (0.0, 0.0, None);
+    for k in 0..n {
+        let (p, q) = (uv(path[k]), uv(path[(k + 1) % n]));
+        // v continuous along the path (unwrapped where it is an angle)
+        let v0 = v_at.unwrap_or(p.1);
+        let v1 = v0 + wrap_v(q.1 - p.1);
+        let du = wrap(q.0 - p.0);
+        area -= 0.5 * (v0 + v1) * du;
+        turn += du;
+        v_at = Some(v1);
+    }
+    (area, turn)
 }
 
 /// Pairs of distinct edges of one body that lie on each other: the same ends and the middles of their drawn paths
@@ -1139,10 +1238,46 @@ fn a_plate_with_two_pockets_meeting_at_a_corner_has_one_loop_round_both() {
     assert_volume(&b, 32.0 - 2.0 * frustum, 1e-9);
 }
 
-/// A whole sphere painted as one group is one face with no edge: valid (its face has a loop to bound it, as a STEP
-/// face needs one).
+/// A solid turned inside out loop by loop (every loop run backwards, each edge still used once each way, so only
+/// the loops' way round tells): valid finds its faces' loops the wrong way round, on its planes and its cylinder.
 #[test]
-#[ignore = "fault: a closed surface (whole sphere or torus) becomes a face with no loop at all"]
+fn valid_finds_loops_run_the_wrong_way_round() {
+    for name in ["ball-seat", "countersunk-plate"] {
+        let (mesh, painted) = painted(name);
+        let mut b = brep::build(&mesh, &painted).unwrap();
+        valid(&b).unwrap();
+        for f in &mut b.faces {
+            for lp in &mut f.loops {
+                lp.reverse();
+                for x in lp.iter_mut() {
+                    x.1 = !x.1;
+                }
+            }
+        }
+        let err = valid(&b).expect_err(name);
+        assert!(err.contains("the wrong way round"), "{name}: {err}");
+    }
+}
+
+/// A face that is the whole of its closed surface, as `whole` says it is: one body of one face with no loop, no edge
+/// and no vertex, valid; in STEP bounded all the same (`bound`: what bounds it there), and in SolidCraft (where found)
+/// one closed body of one face enclosing `volume`.
+fn assert_whole(b: &brep::Brep, name: &str, bound: &str, volume: f64) {
+    assert_eq!((b.bodies, b.faces.len(), b.surface_faces(), b.edges.len(), b.vertices.len()), (1, 1, 1, 0, 0), "{name}");
+    assert!(b.faces[0].loops.is_empty(), "{name}: the whole surface, no loop");
+    valid(b).unwrap();
+    let text = step::write(b, name);
+    assert!(text.contains(bound), "{name}: bounded by {bound}");
+    let Some(json) = solidcraft_eval(&text, name) else { return };
+    assert_eq!(json.matches("\"closed\":true").count(), 1, "{name}: one closed body: {json}");
+    assert_eq!(json.matches("\"closed\":").count(), 1, "{name}: one body: {json}");
+    assert!(json.contains("\"faces\":1,"), "{name}: one face: {json}");
+    let v = json_number(&json, "volume_mm3");
+    assert!((v - volume).abs() <= 1e-9 * volume, "{name}: volume {v}, the surface's {volume}");
+}
+
+/// A whole sphere painted as one group is one face, the whole sphere: in STEP bounded by a vertex loop at its pole.
+#[test]
 fn a_whole_sphere_is_one_valid_face() {
     let (r, m) = (10.0, 12);
     let profile: Vec<(f64, f64)> = (0..=m)
@@ -1153,13 +1288,11 @@ fn a_whole_sphere_is_one_valid_face() {
         .collect();
     let soup = revolve(&profile, 24, false, &|_, _| 0);
     let b = built(&soup, &[Some(Surface::Sphere { center: [0.0; 3], radius: r })]).unwrap();
-    assert_eq!((b.bodies, b.faces.len(), b.surface_faces(), b.edges.len()), (1, 1, 1, 0));
-    valid(&b).unwrap();
+    assert_whole(&b, "sphere", "VERTEX_LOOP(", 4.0 / 3.0 * std::f64::consts::PI * r.powi(3));
 }
 
-/// A whole torus painted as one group is one face with no edge: valid (its face bounded by loops, as a STEP face needs).
+/// A whole torus painted as one group is one face, the whole torus: in STEP bounded by its two seams.
 #[test]
-#[ignore = "fault: a closed surface (whole sphere or torus) becomes a face with no loop at all"]
 fn a_whole_torus_is_one_valid_face() {
     let (major, minor, m) = (10.0, 3.0, 12);
     let profile: Vec<(f64, f64)> = (0..m)
@@ -1170,8 +1303,7 @@ fn a_whole_torus_is_one_valid_face() {
         .collect();
     let soup = revolve(&profile, 24, true, &|_, _| 0);
     let b = built(&soup, &[Some(Surface::Torus { axis: [0.0, 0.0, 1.0], center: [0.0; 3], major, minor })]).unwrap();
-    assert_eq!((b.bodies, b.faces.len(), b.surface_faces(), b.edges.len()), (1, 1, 1, 0));
-    valid(&b).unwrap();
+    assert_whole(&b, "torus", "TOROIDAL_SURFACE(", 2.0 * std::f64::consts::PI.powi(2) * major * minor * minor);
 }
 
 /// Two unit cubes face to face, both touching faces meshed the same way or with their diagonals crossed, and two

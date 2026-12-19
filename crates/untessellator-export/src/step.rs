@@ -5,7 +5,7 @@
 use super::report::joined;
 use std::fmt::{self, Display, Write};
 use untessellator_core::brep::{Brep, EdgeCurve, FaceSurface, Frame};
-use untessellator_core::geom::V3;
+use untessellator_core::geom::{V3, add, cross, scale};
 
 /// The STEP file of the solid, its product named `name`.
 pub fn write(brep: &Brep, name: &str) -> String {
@@ -36,6 +36,9 @@ pub fn write(brep: &Brep, name: &str) -> String {
             let oes = joined(lp.iter().map(|&(e, fw)| Ref(w.add(format_args!("ORIENTED_EDGE('',*,*,#{},{})", edge_ent[e], b(fw))))), ",");
             let lp = w.add(format_args!("EDGE_LOOP('',({oes}))"));
             bounds.push(Ref(w.add(format_args!("FACE_BOUND('',#{lp},{})", b(!void)))));
+        }
+        if f.loops.is_empty() {
+            bounds.extend(w.whole(&f.surface, f.same_sense != void).map(Ref));
         }
         let af = w.add(format_args!("ADVANCED_FACE('',({}),#{surf},{})", joined(&bounds, ","), b(f.same_sense != void)));
         if let Some(sh) = shells.get_mut(f.shell) {
@@ -148,6 +151,39 @@ impl Step {
         let pds = self.pds;
         self.add(format_args!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
         self.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+    }
+
+    /// The bound of a face that is the whole of its closed surface (STEP gives every face one), its normal along
+    /// the surface's (`along`) or against it: a sphere's, a vertex loop at its pole; a torus's, its seams, the outer
+    /// parallel and the meridian through the reference direction, each run both ways round the square of its
+    /// parameters. None for a surface that is not closed.
+    fn whole(&mut self, s: &FaceSurface, along: bool) -> Option<usize> {
+        match s {
+            FaceSurface::Sphere { frame, radius } => {
+                let c = self.point(add(frame.origin, scale(frame.axis, *radius)));
+                let v = self.add(format_args!("VERTEX_POINT('',#{c})"));
+                let lp = self.add(format_args!("VERTEX_LOOP('',#{v})"));
+                Some(self.add(format_args!("FACE_BOUND('',#{lp},.T.)")))
+            }
+            FaceSurface::Torus { frame, major, minor } => {
+                let c = self.point(add(frame.origin, scale(frame.ref_dir, major + minor)));
+                let v = self.add(format_args!("VERTEX_POINT('',#{c})"));
+                // the parallel round the axis, and the meridian round the tube: both start at the vertex and run
+                // the way their parameter grows (the meridian's axis, the reference direction cross the axis)
+                let parallel = self.curve(&EdgeCurve::Circle { frame: *frame, radius: major + minor });
+                let tube =
+                    Frame { origin: add(frame.origin, scale(frame.ref_dir, *major)), axis: cross(frame.ref_dir, frame.axis), ref_dir: frame.ref_dir };
+                let meridian = self.curve(&EdgeCurve::Circle { frame: tube, radius: *minor });
+                let p = self.add(format_args!("EDGE_CURVE('',#{v},#{v},#{parallel},.T.)"));
+                let m = self.add(format_args!("EDGE_CURVE('',#{v},#{v},#{meridian},.T.)"));
+                let oes: Vec<Ref> = [(p, true), (m, true), (p, false), (m, false)]
+                    .map(|(e, fw)| Ref(self.add(format_args!("ORIENTED_EDGE('',*,*,#{e},{})", b(fw)))))
+                    .into();
+                let lp = self.add(format_args!("EDGE_LOOP('',({}))", joined(&oes, ",")));
+                Some(self.add(format_args!("FACE_BOUND('',#{lp},{})", b(along))))
+            }
+            _ => None,
+        }
     }
 
     fn surface(&mut self, s: &FaceSurface) -> usize {

@@ -50,6 +50,8 @@ pub enum EdgeCurve {
 pub struct Face {
     pub surface: FaceSurface,
     pub same_sense: bool,
+    /// Its boundary loops, each running with the face on its left seen from where its normal points. None: the face
+    /// is the whole of its closed surface (a sphere or a torus, alone in its shell).
     pub loops: Vec<Vec<(usize, bool)>>,
     pub body: usize,
     pub shell: usize,
@@ -1062,6 +1064,7 @@ fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<
         return Err(String::from("stopped"));
     }
     let void: Vec<bool> = watch.watched(&outside).map(|&o| o != NONE).collect();
+    held.set(vec_bytes(&plain) + vec_bytes(&outside) + vec_bytes(&void));
     for (t, _) in watch.watched(void.iter().enumerate()).filter(|(_, v)| **v) {
         tv[t].swap(1, 2);
     }
