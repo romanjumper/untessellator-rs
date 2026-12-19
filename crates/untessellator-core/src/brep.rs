@@ -142,8 +142,10 @@ struct Layout {
     on: Vec<Option<[Surface; 2]>>,
     /// Each edge between two faces on one surface: the polyline through its points.
     same: Vec<bool>,
-    /// Each edge's end vertices.
+    /// Each edge's end vertices in the mesh.
     ends: Vec<(usize, usize)>,
+    /// Each edge's end vertices in the solid: the fans round its mesh vertices (by each fan's first half-edge).
+    fan_ends: Vec<(usize, usize)>,
     /// Each face's loops of (edge, forward).
     loops: Vec<Vec<Vec<(usize, bool)>>>,
 }
@@ -222,7 +224,7 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
             cand_of.push(NONE);
         }
         // stopped, the layout may fail for want of what it did not reach: the watch says why first
-        let laid = lay_out(&verts, &tv, &twin, &body, tri_face, surfaces, tol, watch);
+        let laid = lay_out(&verts, &tv, &twin, tri_face, surfaces, tol, watch);
         watch.check()?;
         match laid? {
             Ok(l) => break l,
@@ -252,7 +254,6 @@ fn lay_out(
     verts: &[V3],
     tv: &[[u32; 3]],
     twin: &[usize],
-    body: &[usize],
     tri_face: Vec<usize>,
     surfaces: Vec<Option<Surface>>,
     tol: f64,
@@ -264,8 +265,10 @@ fn lay_out(
     let face = |h: usize| tri_face[h / 3];
     let boundary = |h: usize| face(h) != face(twin[h]);
 
-    // corners: where three faces of a body meet, every facet's vertices, and where a body's boundary forks (bodies
-    // that touch at a vertex share it, each with its own corners)
+    // corners: judged per fan, the facets round a vertex joined through the twins across the edges at it (bodies
+    // touching at a vertex, or one body pinched there, have a fan each, and each fan is a vertex of its own at the
+    // same point): every facet's vertices, and where three faces meet or the boundary forks, which is where the
+    // fan's boundary half-edges leaving the vertex are neither none nor two
     let nv = verts.len();
     let mut faces_at: Vec<Vec<usize>> = vec![Vec::new(); nv];
     for (t, v) in watch.watched(tv.iter().enumerate()) {
@@ -277,39 +280,68 @@ fn lay_out(
         }
     }
     let mut out: Vec<Vec<usize>> = vec![Vec::new(); nv];
-    // its tables by vertex (faces, boundary, corner, place) and by half-edge (edge), the lists two or so: charged
-    // once made, as they are made the same size each time
+    // its tables by vertex (faces, boundary, place) and by half-edge (edge, fan, the fan's leaving boundary and
+    // corner), the lists two or so: charged once made, as they are made the same size each time
     let mut held = watch.charge("the solid's layout");
-    let per_vertex = 2 * size_of::<Vec<usize>>() + 4 * size_of::<usize>() + size_of::<bool>() + size_of::<V3>();
-    if held.set(nv.saturating_mul(per_vertex) + tv.len() * 3 * size_of::<usize>()) {
+    let per_vertex = 2 * size_of::<Vec<usize>>() + 4 * size_of::<usize>() + size_of::<V3>();
+    let per_half_edge = 2 * size_of::<usize>() + size_of::<u32>() + size_of::<bool>();
+    if held.set(nv.saturating_mul(per_vertex) + (tv.len() * 3).saturating_mul(per_half_edge)) {
         return Err(stopped());
     }
     for h in watch.indices(tv.len() * 3).filter(|&h| boundary(h)) {
         out[he_from(h)].push(h);
     }
-    let mut face_body = vec![NONE; surfaces.len()];
-    for (t, &f) in watch.watched(tri_face.iter().enumerate()) {
-        face_body[f] = body[t];
+    // each half-edge's fan round the vertex it leaves: the first half-edge of it, turning from one facet to the next
+    // across the edge arriving at the vertex (every edge paired, the turn comes round to where it began)
+    let nh = tv.len() * 3;
+    let prev_in_facet = |h: usize| h / 3 * 3 + (h % 3 + 2) % 3;
+    let mut fan = vec![NONE; nh];
+    for c in watch.indices(nh) {
+        let mut g = c;
+        while fan[g] == NONE && !watch.ticks(1) {
+            fan[g] = c;
+            g = twin[prev_in_facet(g)];
+        }
     }
-    let mut corner: Vec<bool> = watch
-        .indices(nv)
-        .map(|v| {
-            faces_at[v].iter().any(|&f| surfaces[f].is_none()) || {
-                let mut bodies: Vec<usize> = faces_at[v].iter().map(|&f| face_body[f]).collect();
-                bodies.sort_unstable();
-                bodies.dedup();
-                bodies.iter().any(|&b| {
-                    let faces = faces_at[v].iter().filter(|&&f| face_body[f] == b).count();
-                    let leaving = out[v].iter().filter(|&&h| face_body[face(h)] == b).count();
-                    faces >= 3 || !(leaving == 0 || leaving == 2)
-                })
-            }
-        })
-        .collect();
-    // stopped: corner may be short
+    // a fan's boundary half-edges leaving its vertex, and whether it is a corner (by the fan's first half-edge)
+    let mut leaving = vec![0u32; nh];
+    let mut corner = vec![false; nh];
+    for h in watch.indices(nh) {
+        let r = fan[h];
+        if r == NONE {
+            continue;
+        }
+        if boundary(h) {
+            leaving[r] += 1;
+        }
+        corner[r] |= surfaces[face(h)].is_none();
+    }
+    for r in watch.indices(nh).filter(|&h| fan[h] == h) {
+        corner[r] |= !(leaving[r] == 0 || leaving[r] == 2);
+    }
+    // stopped: the fans may be partial
     if watch.stopped() {
         return Err(stopped());
     }
+    // the fan of a vertex a half-edge arrives at, and of the one it leaves
+    let fan_to = |h: usize| fan[h / 3 * 3 + (h % 3 + 1) % 3];
+    let next_in_facet = |h: usize| h / 3 * 3 + (h % 3 + 1) % 3;
+    // the boundary half-edge leaving the vertex half-edge h arrives at, turning round it through h's face's facets
+    // (on within the facet, then across each inner edge into its twin's facet): it keeps to h's fan and face
+    let turn = |h: usize| -> Option<usize> {
+        let mut g = next_in_facet(h);
+        // round one vertex: at most every half-edge once
+        for _ in 0..nh {
+            if boundary(g) {
+                return Some(g);
+            }
+            if watch.ticks(1) {
+                return None;
+            }
+            g = next_in_facet(twin[g]);
+        }
+        None
+    };
 
     // vertices moved onto every surface they lie on
     let mut pos = verts.to_vec();
@@ -346,11 +378,10 @@ fn lay_out(
         while !watch.ticks(1) {
             he_edge[h] = chains.len();
             he_edge[twin[h]] = chains.len();
-            let v = he_to(h);
-            if corner[v] {
+            if corner[fan_to(h)] {
                 break;
             }
-            h = *out[v].iter().find(|&&n| face(n) == f).ok_or("a boundary that does not continue")?;
+            h = turn(h).ok_or("a boundary that does not continue")?;
             pts.push(he_to(h));
         }
         chains.push(pts);
@@ -358,14 +389,14 @@ fn lay_out(
         ends_he.push((h0, h));
         Ok(())
     };
-    for h in watch.indices(tv.len() * 3) {
-        if boundary(h) && corner[he_from(h)] && he_edge[h] == NONE {
+    for h in watch.indices(nh) {
+        if boundary(h) && fan[h] != NONE && corner[fan[h]] && he_edge[h] == NONE {
             chain_from(h, &corner, &mut he_edge)?;
         }
     }
-    for h in watch.indices(tv.len() * 3) {
-        if boundary(h) && he_edge[h] == NONE {
-            corner[he_from(h)] = true; // a loop without corners: one of its vertices starts it
+    for h in watch.indices(nh) {
+        if boundary(h) && fan[h] != NONE && he_edge[h] == NONE {
+            corner[fan[h]] = true; // a loop without corners: one of its vertices starts it
             chain_from(h, &corner, &mut he_edge)?;
         }
     }
@@ -433,30 +464,21 @@ fn lay_out(
         by_face[fa].push((e, true));
         by_face[fb].push((e, false));
     }
+    // each chain's vertices at its ends: the mesh's, and the fans', which are the solid's
     let ends: Vec<(usize, usize)> = watch.watched(&chains).map(|c| (c[0], c[c.len() - 1])).collect();
+    let fan_ends: Vec<(usize, usize)> = watch.watched(&ends_he).map(|&(h0, h)| (fan[h0], fan_to(h))).collect();
     // stopped: ends may be short
     if watch.stopped() {
         return Err(stopped());
     }
-    let next_in_facet = |h: usize| h / 3 * 3 + (h % 3 + 1) % 3;
     // the half-edge a chain run its way in a face arrives by: forward its last, backward its first's twin
     let arrives = |(e, fw): (usize, bool)| if fw { ends_he[e].1 } else { twin[ends_he[e].0] };
     // the chain and way a loop leaves by after arriving by half-edge h
     let leaves = |h: usize| -> Option<(usize, bool)> {
         let f = face(h);
-        let mut g = next_in_facet(h);
-        // round one vertex: at most every half-edge once
-        for _ in 0..tv.len() * 3 {
-            if boundary(g) {
-                let e = *he_edge.get(g)?;
-                return (e != NONE && face(g) == f).then(|| (e, sides[e].0 == f));
-            }
-            if watch.ticks(1) {
-                return None;
-            }
-            g = next_in_facet(twin[g]);
-        }
-        None
+        let g = turn(h)?;
+        let e = *he_edge.get(g)?;
+        (e != NONE && face(g) == f).then(|| (e, sides[e].0 == f))
     };
     let mut loops: Vec<Vec<Vec<(usize, bool)>>> = vec![Vec::new(); nf];
     for f in watch.indices(nf) {
@@ -490,7 +512,7 @@ fn lay_out(
         }
     }
     let on = watch.watched(&sides).map(|&(fa, fb)| Some([geo[fa]?, geo[fb]?])).collect();
-    Ok(Ok(Layout { surfaces, tri_face, pos, edges, known, on, same, ends, loops }))
+    Ok(Ok(Layout { surfaces, tri_face, pos, edges, known, on, same, ends, fan_ends, loops }))
 }
 
 /// The solid from its layout: each edge's curve and each face's surface placed, the vertices numbered as the edges
@@ -500,14 +522,16 @@ fn assemble(tol: f64, tv: &[[u32; 3]], body: &[usize], bodies: usize, mut l: Lay
     let mut vertex_of = HashMap::new();
     let mut vertices = Vec::new();
     let mut edges = Vec::with_capacity(l.edges.len());
-    for ((((p, &(va, vb)), k), on), &one) in watch.watched(l.edges.iter().zip(&l.ends).zip(&l.known).zip(&l.on).zip(&l.same)) {
-        let mut vx = |v: usize| {
-            *vertex_of.entry(v).or_insert_with(|| {
+    let ends = l.ends.iter().zip(&l.fan_ends);
+    for ((((p, (&(va, vb), &(fa, fb))), k), on), &one) in watch.watched(l.edges.iter().zip(ends).zip(&l.known).zip(&l.on).zip(&l.same)) {
+        // a vertex per fan, where the mesh vertex is
+        let mut vx = |fan: usize, v: usize| {
+            *vertex_of.entry(fan).or_insert_with(|| {
                 vertices.push(l.pos[v]);
                 vertices.len() - 1
             })
         };
-        let (start, end) = (vx(va), vx(vb));
+        let (start, end) = (vx(fa, va), vx(fb, vb));
         let curve = match k {
             _ if one => polyline(p, watch),
             Some(k) => known_curve(k, p, watch),

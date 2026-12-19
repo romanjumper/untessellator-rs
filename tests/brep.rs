@@ -399,14 +399,29 @@ fn valid(b: &brep::Brep) -> Result<(), String> {
             }
         }
     }
-    // vertices apart
+    // vertices apart, but for those at exactly one point no edge joins (a vertex per fan of facets round one mesh
+    // vertex: bodies touching there, or one pinched); no vertex in two bodies
+    let joined: std::collections::HashSet<(usize, usize)> = b.edges.iter().map(|e| (e.start.min(e.end), e.start.max(e.end))).collect();
     for i in 0..b.vertices.len() {
         for j in i + 1..b.vertices.len() {
             let d = norm(sub(b.vertices[i], b.vertices[j]));
-            if d <= tol {
+            if d <= tol && (b.vertices[i] != b.vertices[j] || joined.contains(&(i, j))) {
                 bad.push(format!("vertices {i} and {j} {d:.3e} apart (tolerance {tol:.3e})"));
             }
         }
+    }
+    let mut vertex_bodies: Vec<Vec<usize>> = vec![vec![]; b.vertices.len()];
+    for f in &b.faces {
+        for &(e, _) in f.loops.iter().flatten().filter(|&&(e, _)| e < b.edges.len()) {
+            for v in [b.edges[e].start, b.edges[e].end].into_iter().filter(|&v| v < b.vertices.len()) {
+                if !vertex_bodies[v].contains(&f.body) {
+                    vertex_bodies[v].push(f.body);
+                }
+            }
+        }
+    }
+    for (v, bs) in vertex_bodies.iter().enumerate().filter(|(_, bs)| bs.len() > 1) {
+        bad.push(format!("vertex {v}: in bodies {bs:?}"));
     }
     // each edge: its curve through its vertices, long enough, on its faces' surfaces
     let near = |p: V3, q: V3| norm(sub(p, q)) <= tol;
@@ -891,9 +906,9 @@ fn vertices_at(b: &brep::Brep, p: V3) -> Vec<usize> {
 
 /// A plate of 4 x 4 unit cells, two square through-holes in it meeting at one corner (the material pinched along the
 /// line through it, two fans of facets round each end): that corner is two vertices on the top and on the bottom, one
-/// per fan, and each face's boundary three simple loops (the outline and one round each hole).
+/// per fan. The material is not joined there, so the holes are one opening: each face is bounded by its outline and
+/// one simple loop round both holes, through both vertices at the corner.
 #[test]
-#[ignore = "fault: the corner the holes share is one vertex of two fans (the material pinched along the line through it): each face's loop passes it twice"]
 fn a_plate_with_two_holes_meeting_at_a_corner_has_simple_loops() {
     let cells: Vec<[i32; 3]> = (0..4).flat_map(|i| (0..4).map(move |j| [i, j, 0])).filter(|c| *c != [1, 1, 0] && *c != [2, 2, 0]).collect();
     let (soup, surfaces) = by_planes(voxels(&cells));
@@ -902,14 +917,20 @@ fn a_plate_with_two_holes_meeting_at_a_corner_has_simple_loops() {
     valid(&b).unwrap();
     for (n, h) in [([0.0, 0.0, 1.0], 1.0), ([0.0, 0.0, -1.0], 0.0)] {
         let f = plane_face(&b, n, h);
-        assert_eq!(b.faces[f].loops.len(), 3, "the outline and one loop round each hole");
+        let corner = vertices_at(&b, [2.0, 2.0, h]);
+        assert_eq!(corner.len(), 2, "the shared corner, one vertex per fan");
+        let mut sizes: Vec<usize> = b.faces[f].loops.iter().map(Vec::len).collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [4, 8], "the outline, and one loop round both holes");
         for lp in &b.faces[f].loops {
             let mut vs = loop_vertices(&b, lp);
+            if lp.len() == 8 {
+                assert!(corner.iter().all(|v| vs.contains(v)), "round both holes through both vertices at the corner");
+            }
             vs.sort_unstable();
             assert!(vs.windows(2).all(|p| p[0] != p[1]), "a simple loop: {vs:?}");
         }
         assert!((face_area(&b, f).unwrap() - 14.0).abs() < 1e-9);
-        assert_eq!(vertices_at(&b, [2.0, 2.0, h]).len(), 2, "the shared corner, one vertex per fan");
     }
     assert_volume(&b, 14.0, 1e-9);
 }
@@ -1033,7 +1054,8 @@ fn a_whole_torus_is_one_valid_face() {
 }
 
 /// Two unit cubes face to face, both touching faces meshed the same way or with their diagonals crossed, and two
-/// touching at one corner only: two bodies of six faces each, valid, of volume 2.
+/// touching at one corner only: two bodies of six faces each, valid, of volume 2, with a vertex of each body at
+/// every point they share.
 #[test]
 fn cubes_touching_face_to_face_or_at_a_corner_are_two_valid_bodies() {
     let cases: Vec<(&str, Soup)> = vec![
@@ -1059,18 +1081,19 @@ fn cubes_touching_face_to_face_or_at_a_corner_are_two_valid_bodies() {
         assert_eq!((b.bodies, b.surface_faces(), b.facet_faces()), (2, 12, 0), "{name}");
         valid(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_volume(&b, 2.0, 1e-9);
+        assert_eq!(vertices_at(&b, [1.0; 3]).len(), 2, "{name}: the corner both touch at, a vertex of each");
     }
 }
 
 /// Two unit cubes sharing only an edge, joined by a bridge of three cubes above them: one body pinched along that
-/// edge, of 12 faces, valid, of volume 5.
+/// edge, of 12 faces, valid, of volume 5: the edge's lower end two vertices, one per fan of facets round it.
 #[test]
-#[ignore = "fault: the pinched edge's lower end is one vertex of both cones of the body: V - E + F - (L - F) = 1, odd"]
 fn a_body_pinched_along_an_edge_is_one_valid_body() {
     let (soup, surfaces) = by_planes(voxels(&[[0, 0, 0], [1, 1, 0], [0, 0, 1], [0, 1, 1], [1, 1, 1]]));
     let b = built(&soup, &surfaces).unwrap();
     assert_eq!((b.bodies, b.surface_faces(), b.facet_faces()), (1, 12, 0));
     valid(&b).unwrap();
+    assert_eq!(vertices_at(&b, [1.0, 1.0, 0.0]).len(), 2, "the pinched edge's lower end, a vertex per fan");
     assert_volume(&b, 5.0, 1e-9);
 }
 
