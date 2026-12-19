@@ -2,7 +2,10 @@
 //! for one with cavities), every face an ADVANCED_FACE on its surface, every edge an EDGE_CURVE on its line, circle
 //! or B-spline.
 
+mod measure;
 mod read;
+
+pub use measure::{BodyMeasure, Measure, edge_points, measure};
 
 pub use read::{BSplineCurve, BSplineSurface, Body, Bound, Curve, Edge, Face, Loop, Model, Shell, Surface, read};
 

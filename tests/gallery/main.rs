@@ -29,6 +29,7 @@ mod shared;
 mod step;
 #[path = "../common/timing.rs"]
 mod timing;
+mod volumes;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -102,6 +103,8 @@ struct Truth {
     merged: usize,
     /// Every distinct surface of the STEP's faces, those no triangle lies on included.
     all: Vec<Surface>,
+    /// The mesh's units to a millimetre of the STEP's (what puts it on the STEP's surfaces), where found.
+    unit: Option<f64>,
 }
 
 fn root() -> PathBuf {
@@ -183,18 +186,6 @@ fn same_surface(a: &Surface, b: &Surface, tol: f64) -> bool {
 
 /// Label every triangle with its face in the original STEP; none when the STEP is a triangle mesh (not annotated).
 fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
-    if step.is_mesh() {
-        let label = vec![usize::MAX; mesh.count];
-        return Ok(Truth {
-            label,
-            kind: Vec::new(),
-            surface: Vec::new(),
-            step_faces: step.faces.len(),
-            step_types: BTreeMap::new(),
-            merged: 0,
-            all: Vec::new(),
-        });
-    }
     // the STEP's length unit against the STL's (the files say metres, the meshes are in millimetres): the factor
     // that puts the most of a sample of triangles on some face's surface
     let tol = ON_FACE * mesh.diagonal;
@@ -208,6 +199,19 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
         .into_iter()
         .map(|k| (hits(k), k))
         .fold((0, f64::NAN), |best, c| if c.0 > best.0 { c } else { best });
+    if step.is_mesh() {
+        let label = vec![usize::MAX; mesh.count];
+        return Ok(Truth {
+            label,
+            kind: Vec::new(),
+            surface: Vec::new(),
+            step_faces: step.faces.len(),
+            step_types: BTreeMap::new(),
+            merged: 0,
+            all: Vec::new(),
+            unit: (!k.is_nan()).then_some(k),
+        });
+    }
     if k.is_nan() {
         return Err("no unit puts the mesh on the STEP's surfaces: the mesh is not of this STEP".into());
     }
@@ -306,7 +310,7 @@ fn label(mesh: &Mesh, step: &step::Step) -> Result<Truth, String> {
         merged += n.saturating_sub(pieces[i].max(1));
     }
     let all = surfaces.iter().map(|(s, _)| *s).collect();
-    Ok(Truth { label, kind, surface, step_faces: faces.len(), step_types, merged, all })
+    Ok(Truth { label, kind, surface, step_faces: faces.len(), step_types, merged, all, unit: Some(k) })
 }
 
 /// tests/truth.rs's score over the labelled triangles, plus the gallery's count criterion.
