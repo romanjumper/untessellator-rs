@@ -345,8 +345,8 @@ impl Budget {
 
 // ---- the watchdog -------------------------------------------------------------------------------------------------
 
-/// Stops the run when the part painting on the thread that started it hangs: no work for STALL seconds, or
-/// HANG x its budget. Started and dropped on that thread, around the painting.
+/// Stops the run when the part painting on the thread that started it hangs: no work for STALL seconds, or HANG x
+/// its ceiling (`budgeted` or `unbudgeted`). Started and dropped on that thread, around the painting.
 pub struct Watchdog {
     done: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -355,12 +355,26 @@ pub struct Watchdog {
 /// Without a counter or a thread clock (not Linux): the wall clock alone, this long.
 pub const UNKNOWN: f64 = 1800.0;
 
+/// The ceiling of a painting its budget stops: the budget.
+pub fn budgeted(triangles: u64) -> Option<Limit> {
+    budget(triangles as usize)
+}
+
+/// The ceiling of a painting no budget stops (the regions'): its reference's work, or the large parts' budget if that
+/// is more (a part with no reference yet included).
+pub fn unbudgeted(reference: Option<u64>) -> Option<Limit> {
+    match budget(usize::MAX)? {
+        Limit::Instructions(i) => Some(Limit::Instructions(i.max(reference.unwrap_or(0)))),
+        seconds => Some(seconds),
+    }
+}
+
 impl Watchdog {
-    pub fn start(name: &str, triangles: u64) -> Watchdog {
+    pub fn start(name: &str, ceiling: Option<Limit>) -> Watchdog {
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
         let name = name.to_string();
-        let limit = budget(triangles as usize);
+        let limit = ceiling;
         // the painting thread's progress, readable from the watchdog's: its counter (a copy of the descriptor), or
         // its CPU clock
         let counter = COUNTER.with(|c| c.as_ref().and_then(|f| f.try_clone().ok()));
@@ -401,7 +415,7 @@ impl Watchdog {
                         };
                         if let Some(h) = hang.filter(|h| n - f > *h) {
                             stop(format!(
-                                "still painting past {HANG} x its budget ({:.2e} of {:.2e}): a loop that never asks its watch",
+                                "still painting past {HANG} x its ceiling ({:.2e} of {:.2e}): a loop that never asks its watch",
                                 n - f,
                                 h / HANG
                             ));

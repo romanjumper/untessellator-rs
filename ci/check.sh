@@ -9,7 +9,7 @@
 #   ci/check.sh --freeform              also the parts whose original STEP has freeform faces (B-spline, revolution,
 #                                       extrusion, offset): left out by default, as no freeform surface is fitted
 #   ci/check.sh --group all --update    regenerate the baselines of the groups run (intended changes only: AGENTS.md);
-#                                       the work is checked as in any run, and over a limit nothing is written
+#                                       writes no work over a limit (the work in an update: docs/agents/testing.md)
 #   ci/check.sh --update-work           record the work even over its limits, marked accepted: only for a slowdown
 #                                       the user approved (AGENTS.md); with --update, the baselines too
 #   ci/check.sh --planes full           the plane check over every gallery and private part (default: simple, the ten

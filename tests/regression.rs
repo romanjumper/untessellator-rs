@@ -269,7 +269,7 @@ fn no_regression_against_the_baseline() {
         let name = name.as_str();
         // [done/total]: how far the run is
         let at = format!("[{:>3}/{}]", i + 1, order.len());
-        let watchdog = work::Watchdog::start(name, *triangles);
+        let watchdog = work::Watchdog::start(name, work::budgeted(*triangles));
         let path = testdata().join(format!("{name}.stl"));
         let (measured, spent) = work::on_one_thread(|| measure(name, &path, tolerances.get(name).copied()));
         drop(watchdog);
@@ -419,7 +419,7 @@ fn extended_against_the_baseline() {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some((triangles, name)) = parts.get(i) else { break };
-                    let watchdog = work::Watchdog::start(name, *triangles);
+                    let watchdog = work::Watchdog::start(name, work::budgeted(*triangles));
                     let (result, spent) = work::on_one_thread(|| measure(name, &files_of[name], tolerances.get(name.as_str()).copied()));
                     drop(watchdog);
                     // over its memory quota or CPU budget: a failure of its own, the run going on; updating, or

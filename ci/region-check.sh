@@ -6,7 +6,7 @@
 #
 #   ci/region-check.sh               its unit tests, then every gallery part; fails on anything worse than the baseline
 #   ci/region-check.sh --update      regenerate the baseline (an intended change only, see AGENTS.md); the work is
-#                                    checked as in any run, and over a limit nothing is written
+#                                    checked as in any run, and over a limit nothing is written (not the baseline)
 #   ci/region-check.sh --update-work record the work even over its limits, marked accepted: only for a slowdown the
 #                                    user approved
 #   GALLERY_ONLY=<id>,<id> ci/region-check.sh    some parts (never writes a baseline)

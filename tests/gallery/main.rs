@@ -689,7 +689,7 @@ fn run_set(set: &Set) {
                         }
                         *n += t;
                     }
-                    let watchdog = work::Watchdog::start(name, t);
+                    let watchdog = work::Watchdog::start(name, work::budgeted(t));
                     let (r, spent) = work::on_one_thread(|| run_part(&dir.join(name), &hints, None));
                     drop(watchdog);
                     *painting.0.lock().unwrap() -= t;

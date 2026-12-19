@@ -299,8 +299,8 @@ fn regions_against_the_baseline() {
     let dir = cache();
     let started = std::time::Instant::now();
     let results = each_part(&parts, |name| {
-        let triangles = step::mesh_path(&dir.join(name)).and_then(|m| groups::triangles(&m)).unwrap_or(0);
-        let watchdog = work::Watchdog::start(name, triangles);
+        // the regions paint with no budget: the ceiling is the part's reference, or the large parts' budget
+        let watchdog = work::Watchdog::start(name, work::unbudgeted(reference.parts.get(name).map(|p| p.0)));
         let r = region_part(&dir.join(name), &hints);
         drop(watchdog);
         r
