@@ -128,7 +128,7 @@ fn plane_part(dir: &Path, hints: &BTreeMap<String, hints::Hint>, recorded: Optio
                 continue;
             }
             step_planes += 1;
-            let mut held: HashMap<usize, usize> = HashMap::new();
+            let mut held: HashMap<usize, usize> = HashMap::default();
             for &t in tris {
                 if owner[t] != usize::MAX {
                     *held.entry(owner[t]).or_default() += 1;

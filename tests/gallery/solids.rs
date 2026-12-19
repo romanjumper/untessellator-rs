@@ -503,7 +503,7 @@ fn edges_against(row: &mut Row, mesh: &Mesh, truth: &Truth, on: &[Surface], ours
     }
     let h = 2.0 * typical;
     let cell = |p: V3| p.map(|c| (c / h).floor() as i64);
-    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::default();
     for (t, &c) in mesh.centroids.iter().enumerate() {
         grid.entry(cell(c)).or_default().push(t);
     }

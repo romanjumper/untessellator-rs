@@ -63,7 +63,7 @@ impl Step {
 pub fn parse(text: &str) -> Result<Step, String> {
     use untessellator::step::{Curve, Loop, Surface as S};
     let m = untessellator::step::read(text)?;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = untessellator::hashing::HashSet::default();
     let mut faces: Vec<&untessellator::step::Face> = m.faces.iter().filter(|f| f.advanced && seen.insert(f.record)).collect();
     faces.sort_by_key(|f| f.record);
     // a face that is a plane bounded by one loop of three straight edges

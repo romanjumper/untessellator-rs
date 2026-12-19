@@ -7,8 +7,9 @@ pub mod hints;
 pub mod shared;
 pub mod work;
 
-use std::collections::HashMap;
+// fixed hashing, as the core: a part's work (work.rs) repeats from run to run
 use std::path::{Path, PathBuf};
+use untessellator::hashing::HashMap;
 use untessellator::{mesh::Mesh, painting::Painted};
 
 pub fn testdata() -> PathBuf {
@@ -53,13 +54,13 @@ pub fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Score {
     assert_eq!(truth.seg_of.len(), mesh.count, "truth labels every triangle");
     let total: f64 = mesh.areas.iter().sum();
     let (mut clean, mut typed) = (0.0, 0.0);
-    let mut best_cover: HashMap<usize, f64> = HashMap::new();
-    let mut face_area: HashMap<usize, f64> = HashMap::new();
+    let mut best_cover: HashMap<usize, f64> = HashMap::default();
+    let mut face_area: HashMap<usize, f64> = HashMap::default();
     for t in 0..mesh.count {
         *face_area.entry(truth.seg_of[t]).or_default() += mesh.areas[t];
     }
     for g in &painted.groups {
-        let mut by_face: HashMap<usize, f64> = HashMap::new();
+        let mut by_face: HashMap<usize, f64> = HashMap::default();
         let mut area = 0.0;
         for &t in &g.tris {
             *by_face.entry(truth.seg_of[t]).or_default() += mesh.areas[t];

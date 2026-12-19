@@ -32,12 +32,14 @@ mod volumes;
 #[path = "../common/work.rs"]
 mod work;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+// fixed hashing, as the core: a part's work (work.rs) repeats from run to run
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use untessellator::geom::*;
+use untessellator::hashing::HashMap;
 use untessellator::mesh::Mesh;
 use untessellator::painting::Painted;
 use untessellator::stl;
@@ -327,7 +329,7 @@ fn score(mesh: &Mesh, painted: &Painted, truth: &Truth) -> Row {
     let (mut clean, mut typed) = (0.0, 0.0);
     let mut best_cover = vec![0.0f64; truth.kind.len()];
     for g in &painted.groups {
-        let mut by_face: HashMap<usize, f64> = HashMap::new();
+        let mut by_face: HashMap<usize, f64> = HashMap::default();
         let mut area = 0.0;
         for &t in &g.tris {
             if truth.label[t] != usize::MAX {
