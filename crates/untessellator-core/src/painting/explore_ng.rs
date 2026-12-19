@@ -107,6 +107,9 @@ struct Hypothesis {
     followed: usize,
     /// The facets beside its bin its surface does not hold.
     failed: HashSet<usize>,
+    /// The first facet of its bin that faces a side of its surface (bend_ng::side): the side the region lies on, asked of
+    /// that facet against the surface as it is now (a refit may turn a plane's normal round). None while each faces neither.
+    facing: Option<usize>,
     /// Facets its bin gained since it was last refitted (or such a fit refused), finished or forked: told to the recorder,
     /// nothing decided by it (whether its surface saw all of its bin: fitted_at).
     fresh: usize,
@@ -483,7 +486,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     fn join(&mut self, i: usize, n: &Near, bend: &Bend) {
         self.admitted(i, n, bend);
         let u = n.facet;
+        let faces = self.hyps[i].facing.is_none() && side(u, self.mesh, &self.hyps[i].surface) != 0;
         let h = &mut self.hyps[i];
+        if faces {
+            h.facing = Some(u);
+        }
         h.inside.insert(u);
         h.bin.push(u);
         h.area += self.mesh.areas[u];
@@ -806,6 +813,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             surface,
             evidence,
             inside: self.watch.watched(&bin).copied().collect(),
+            facing: self.watch.watched(&bin).copied().find(|&u| side(u, self.mesh, &surface) != 0),
             area: self.watch.watched(&bin).map(|&u| self.mesh.areas[u]).sum(),
             noise,
             spread: self.spread_of(&surface, &bin),
@@ -971,6 +979,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             surface: f.surface,
             evidence: f.evidence,
             inside: h.inside.clone(),
+            facing: h.facing,
             bin: h.bin.clone(),
             area: h.area,
             noise: if fitted.is_some() { self.noise_of(&f.surface, &h.bin, &h.inside) } else { h.noise },
@@ -1193,10 +1202,10 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     /// Facet `f`'s open neighbours hypothesis `i`'s surface holds, onto `near`; those it does not, tested once for each
     /// surface it takes (Hypothesis::failed). However sharply the edge bends, facet against facet: on a curve cut in uneven
     /// triangles an edge bends as far as its surface does there, so whether the two bend as the surface does decides
-    /// (Walk::bent). Only a neighbour facing no other side of the surface than the bin's facets beside it face (bend_ng::side):
-    /// one facing the other way bends across their edge as the surface does, folded back onto it, and is the back of a sheet or
-    /// the face of another body lying on it. Each facet beside it is asked, not only `f`: one standing across the surface
-    /// faces neither side, and would let a facet of either through.
+    /// (Walk::bent). Only a neighbour facing no other side of the surface than the region lies on (Hypothesis::facing): one
+    /// facing the other way bends across their edge as the surface does, folded back onto it, and is the back of a sheet or the
+    /// face of another body lying on it. The region's side, not `f`'s: a facet standing across the surface faces neither, and
+    /// would let a facet of either through.
     fn near_of_into(&mut self, i: usize, f: usize, near: &mut Candidates) {
         for k in 0..self.mesh.adjacency[f].len() {
             let u = self.mesh.adjacency[f][k].neighbor;
@@ -1215,8 +1224,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
             }
             // asked last, of what the surface holds alone
             let (m, h) = (self.mesh, &self.hyps[i]);
-            let faces = side(u, m, &h.surface);
-            if faces != 0 && m.adjacency[u].iter().any(|e| h.inside.contains(&e.neighbor) && side(e.neighbor, m, &h.surface) * faces < 0) {
+            if h.facing.is_some_and(|a| side(a, m, &h.surface) * side(u, m, &h.surface) < 0) {
                 self.told_missed(i, u, Missed::Side);
                 continue;
             }
