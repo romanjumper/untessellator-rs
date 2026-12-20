@@ -30,10 +30,12 @@
 //!   (each piece's facets in the order of their sides and areas), alike where every pair is. A curve cut in strips of
 //!   one quad each repeats strip by strip though a strip's two halves differ.
 //!
-//! A SIDE TOO SMALL to show anything of its own (one or two facets: a single facet, or the two halves of one quad, is a
-//! mesh's smallest flat piece) is judged by its neighbour alone where the neighbour shows its turning: the groups
+//! A SIDE WITH TOO FEW STEPS for a fit of its own shows nothing of its own: a step lies on an inside edge, so a side
+//! with no more inside edges than the shape operator's nine unknowns could not be fitted were every vertex inside it
+//! (a facet or two, a fan of a few). Where its neighbour shows its turning, the neighbour alone judges it: the groups
 //! merge where the neighbour turns into it as its shape predicts, within its allowance, whatever the pattern or the
-//! likeness says; else the junction is a border. A larger side that shows nothing keeps the rule above.
+//! likeness says; else the junction is a border. A side that could be fitted but shows no turning (a flat piece of
+//! many facets with no vertex inside it) keeps the rule above.
 //!
 //! Where both sides show their turning and it holds on both, the facets' shape changing across is no border: a face
 //! cut in rows of another width beyond a line is still one face. Elsewhere the turning and the pattern each can tell a
@@ -49,9 +51,9 @@
 //!
 //! Where it fails: a face cut so coarsely that it shows no vertex inside it and no row along its borders is read by its
 //! facets' likeness alone, and a face cut in uneven triangles is cut where its facets differ; a face whose fit scatters
-//! widely (coarse chords) reads inside against a neighbour that turns no more than its scatter. Pieces of three or
-//! more facets beside a face that shows its turning, but showing nothing themselves, stay apart where their pattern
-//! differs; flat pieces of different counts are not compared as wholes.
+//! widely (coarse chords) reads inside against a neighbour that turns no more than its scatter. A piece that could be
+//! fitted but shows nothing (more inside edges than the fit's unknowns, no vertex inside it) beside a face that shows
+//! its turning stays apart where its pattern differs; flat pieces of different counts are not compared as wholes.
 
 use super::borders::{self, LEAST_EDGES};
 use super::geom::{V3, cmp_f64, cross, dot, norm, normalize, scale, sub};
@@ -76,9 +78,6 @@ const UNKNOWNS: f64 = 9.0;
 const WELD: f64 = 1e-6;
 /// A mesh with no extent welds its corners to this many a unit, as borders::find does.
 const WELD_UNSCALED: f64 = 1e4;
-/// The most facets a side may hold and show nothing of its own: a single facet, or the two halves of one quad, is a
-/// mesh's smallest flat piece. Beside a side that shows its turning, such a side is judged by that turning alone.
-const SMALLEST_PIECE: f64 = 2.0;
 
 /// What decided a junction left between two regions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,8 +86,7 @@ pub enum Decided {
     Crease,
     /// A run at or under BEND_MAX beside a crease, where the turning of both sides did not hold across every run.
     BesideCrease,
-    /// The turning of a side too small to show anything of its own (no more than SMALLEST_PIECE facets), its neighbour's
-    /// alone: the neighbour's facets do not turn into the small side's as the neighbour's shape predicts.
+    /// The turning of a side with too few steps for a fit of its own (see the module), its neighbour's alone: the neighbour's facets do not turn into the small side's as the neighbour's shape predicts.
     Neighbour,
     /// The turning: a side's facets do not turn into the facets across as its shape predicts.
     Turning,
@@ -458,6 +456,8 @@ struct Fig {
     count: f64,
     /// Its vertices inside it.
     inner: f64,
+    /// Its inside edges (a crease left inside excepted): the most steps it could hold, were every vertex inside it.
+    edges: f64,
 }
 
 impl Fig {
@@ -473,6 +473,7 @@ impl Fig {
         self.nn += o.nn;
         self.count += o.count;
         self.inner += o.inner;
+        self.edges += o.edges;
     }
     fn step(&mut self, dc: V3, dn: V3) {
         for i in 0..3 {
@@ -485,6 +486,7 @@ impl Fig {
         self.count += 1.0;
     }
     fn edge(&mut self, e: &Ed) {
+        self.edges += 1.0;
         self.sc[0] += e.len;
         self.sc[1] += e.len * e.score;
         self.sc[2] += e.len * e.score * e.score;
@@ -533,6 +535,8 @@ struct Rd {
     unk: [f64; 2],
     shaped: [bool; 2],
     count: [f64; 2],
+    /// Each side's inside edges (Fig::edges).
+    sides_edges: [f64; 2],
     cross: f64,
     along: [f64; 2],
     insd: [f64; 2],
@@ -606,6 +610,13 @@ struct State {
     crease_in: Vec<bool>,
     held: Vec<bool>,
     junc: HashMap<(u32, u32), Vec<u32>>,
+    /// Each group's neighbours (the other group of each of its junctions), ascending.
+    adj: HashMap<u32, Vec<u32>>,
+    /// Per vertex: the last round in which facets of two merging groups met at it (0: none yet). A run's pattern read
+    /// in an earlier round is read again (see [`Patterns`]).
+    stamp: Vec<u32>,
+    /// The bytes of the members' and the junctions' lists, kept as they change.
+    lists: usize,
 }
 
 impl State {
@@ -648,14 +659,44 @@ impl State {
             }
         }
         watch.check()?;
-        Ok(State { parent: group.clone(), group, members, figs, interior, inside, counted, crease_in: vec![false; m], held: vec![false; nv], junc })
+        let mut adj: HashMap<u32, Vec<u32>> = HashMap::default();
+        for &(a, b) in watch.watched(junc.keys()) {
+            adj.entry(a).or_default().push(b);
+            adj.entry(b).or_default().push(a);
+        }
+        watch.check()?;
+        for v in watch.watched(adj.values_mut()) {
+            v.sort_unstable();
+        }
+        watch.check()?;
+        let lists = members.iter().map(vec_bytes).sum::<usize>() + junc.values().map(vec_bytes).sum::<usize>();
+        Ok(State {
+            parent: group.clone(),
+            group,
+            members,
+            figs,
+            interior,
+            inside,
+            counted,
+            crease_in: vec![false; m],
+            held: vec![false; nv],
+            junc,
+            adj,
+            stamp: vec![0; nv],
+            lists,
+        })
+    }
+
+    /// The neighbours of group `g`.
+    fn neighbours(&self, g: u32) -> &[u32] {
+        self.adj.get(&g).map_or(&[][..], |v| &v[..])
     }
 
     fn bytes(&self) -> usize {
         vec_bytes(&self.parent)
             + vec_bytes(&self.group)
             + vec_bytes(&self.members)
-            + self.members.iter().map(vec_bytes).sum::<usize>()
+            + self.lists
             + map_bytes(&self.figs)
             + vec_bytes(&self.interior)
             + vec_bytes(&self.inside)
@@ -663,13 +704,16 @@ impl State {
             + vec_bytes(&self.crease_in)
             + vec_bytes(&self.held)
             + map_bytes(&self.junc)
-            + self.junc.values().map(vec_bytes).sum::<usize>()
+            + map_bytes(&self.adj)
+            + self.adj.values().map(vec_bytes).sum::<usize>()
+            + vec_bytes(&self.stamp)
     }
 
     /// The groups of `pairs` merged: their figures summed, their junctions joined, the edges now inside a group counted
     /// (a crease among them a border of its own, no part of the figures) and the vertices now inside one with their
-    /// steps. The groups that changed.
-    fn merge(&mut self, t: &Topo, pairs: &[(u32, u32)], rimmed: &[bool], watch: &Watch) -> Result<HashSet<u32>, Error> {
+    /// steps. The vertices where facets of two of the groups merged meet are stamped with `round`. The groups that
+    /// changed.
+    fn merge(&mut self, t: &Topo, pairs: &[(u32, u32)], rimmed: &[bool], round: u32, watch: &Watch) -> Result<HashSet<u32>, Error> {
         let mut olds: Vec<u32> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
         olds.sort_unstable();
         olds.dedup();
@@ -688,44 +732,65 @@ impl State {
         for r in watch.watched(keys) {
             let Some(list) = roots.get(&r) else { continue };
             let mut fig = Fig::default();
-            let mut mem = Vec::new();
             for &o in list {
                 if let Some(f) = self.figs.remove(&o) {
                     fig.add(&f);
                 }
-                if let Some(m) = self.members.get_mut(o as usize) {
-                    mem.append(m);
-                    m.shrink_to_fit();
-                }
             }
-            if watch.ticks(mem.len()) {
+            // the largest group's list kept, the others' appended to it; only the facets not yet in group `r` change
+            // group, and every vertex of the appended facets is stamped (any vertex where facets of two of them meet
+            // has a facet of a group other than the largest)
+            let size = |o: u32| self.members.get(o as usize).map_or(0, Vec::len);
+            let big = list.iter().copied().fold(r, |b, o| if size(o) > size(b) { o } else { b });
+            let mut mem = self.members.get_mut(big as usize).map(std::mem::take).unwrap_or_default();
+            self.lists = self.lists.saturating_sub(vec_bytes(&mem));
+            let kept = mem.len();
+            for &o in list {
+                if o == big {
+                    continue;
+                }
+                let Some(m) = self.members.get_mut(o as usize).map(std::mem::take) else { continue };
+                self.lists = self.lists.saturating_sub(vec_bytes(&m));
+                if watch.ticks(m.len()) {
+                    break;
+                }
+                for &f in &m {
+                    for &v in t.vid.get(f as usize).map_or(&[][..], |c| &c[..]) {
+                        if let Some(x) = self.stamp.get_mut(v as usize) {
+                            *x = round;
+                        }
+                    }
+                }
+                mem.extend(m);
+            }
+            let from = if big == r { kept } else { 0 };
+            if watch.ticks(mem.len() - from) {
                 break;
             }
-            for &f in &mem {
+            for &f in &mem[from..] {
                 self.group[f as usize] = r;
             }
             self.figs.insert(r, fig);
+            self.lists += vec_bytes(&mem);
             if let Some(m) = self.members.get_mut(r as usize) {
                 *m = mem;
             }
             changed.insert(r);
         }
         watch.check()?;
-        let mut keys: Vec<(u32, u32)> = watch
-            .watched(self.junc.keys())
-            .copied()
-            .filter(|(a, b)| {
-                changed.contains(&self.group[*a as usize])
-                    || changed.contains(&self.group[*b as usize])
-                    || olds.binary_search(a).is_ok()
-                    || olds.binary_search(b).is_ok()
-            })
-            .collect();
+        // the junctions of the groups merged, found by their neighbours
+        let mut keys: Vec<(u32, u32)> = Vec::new();
+        for &o in watch.watched(&olds) {
+            keys.extend(self.neighbours(o).iter().map(|&n| (o.min(n), o.max(n))));
+        }
         watch.check()?;
         keys.sort_unstable();
+        keys.dedup();
+        let mut rekeyed: Vec<(u32, u32)> = Vec::new();
         let mut now_inside = Vec::new();
-        for k in watch.watched(keys) {
+        for &k in watch.watched(&keys) {
             let Some(es) = self.junc.remove(&k) else { continue };
+            self.lists = self.lists.saturating_sub(vec_bytes(&es));
             if watch.ticks(es.len()) {
                 break;
             }
@@ -747,7 +812,43 @@ impl State {
                 }
                 now_inside.extend(es);
             } else {
-                self.junc.entry((ra.min(rb), ra.max(rb))).or_default().extend(es);
+                let key = (ra.min(rb), ra.max(rb));
+                let list = self.junc.entry(key).or_default();
+                self.lists = self.lists.saturating_sub(vec_bytes(list));
+                list.extend(es);
+                self.lists += vec_bytes(list);
+                rekeyed.push(key);
+            }
+        }
+        watch.check()?;
+        // the neighbours: the groups merged lose theirs, their neighbours lose them, the junctions re-keyed are added
+        let mut outer: Vec<u32> = keys.iter().flat_map(|&(a, b)| [a, b]).filter(|x| olds.binary_search(x).is_err()).collect();
+        outer.sort_unstable();
+        outer.dedup();
+        for o in &olds {
+            self.adj.remove(o);
+        }
+        for &n in watch.watched(&outer) {
+            if let Some(v) = self.adj.get_mut(&n) {
+                v.retain(|x| olds.binary_search(x).is_err());
+            }
+        }
+        watch.check()?;
+        rekeyed.sort_unstable();
+        rekeyed.dedup();
+        let mut grown: Vec<u32> = Vec::new();
+        for &(a, b) in watch.watched(&rekeyed) {
+            self.adj.entry(a).or_default().push(b);
+            self.adj.entry(b).or_default().push(a);
+            grown.extend([a, b]);
+        }
+        watch.check()?;
+        grown.sort_unstable();
+        grown.dedup();
+        for &g in watch.watched(&grown) {
+            if let Some(v) = self.adj.get_mut(&g) {
+                v.sort_unstable();
+                v.dedup();
             }
         }
         watch.check()?;
@@ -788,8 +889,43 @@ impl State {
     }
 }
 
+/// The pattern read on each run (as [`matching`] reads it: the likeness across, and along on each side, the side of the
+/// run's first edge's facet `f` first) and the round it was read in. A run's pattern hangs only on its edges and on
+/// which facets lie on each side at their vertices: it is kept while no vertex of the run has had facets of two merging
+/// groups meet at it since (State::stamp), however the groups' figures change.
+#[derive(Default)]
+struct Patterns {
+    at: HashMap<Vec<u32>, (u32, f64, [f64; 2])>,
+    round: u32,
+    bytes: usize,
+}
+
+impl Patterns {
+    /// The bytes held.
+    fn bytes(&self) -> usize {
+        map_bytes(&self.at) + self.bytes
+    }
+
+    /// Only the readings still kept, of runs whose edges all lie between two groups, once they hold more than `room`.
+    fn prune(&mut self, s: &State, t: &Topo, room: usize, watch: &Watch) {
+        if self.bytes() <= room {
+            return;
+        }
+        let round = self.round;
+        self.at.retain(|run, x| {
+            !watch.ticks(run.len())
+                && run.iter().all(|&e| {
+                    let y = &t.edges[e as usize];
+                    !s.inside[e as usize] && s.stamp[y.a as usize] < x.0 && s.stamp[y.b as usize] < x.0
+                })
+                && x.0 <= round
+        });
+        self.bytes = self.at.keys().map(vec_bytes).sum();
+    }
+}
+
 /// A run read: its readings on each side (`ga`, `gb`) by the groups' figures.
-fn read(t: &Topo, s: &State, ga: u32, gb: u32, edges: &[u32], watch: &Watch) -> Rd {
+fn read(t: &Topo, s: &State, ga: u32, gb: u32, edges: &[u32], pat: &mut Patterns, watch: &Watch) -> Rd {
     let empty = Fig::default();
     let fs = [s.figs.get(&ga).unwrap_or(&empty), s.figs.get(&gb).unwrap_or(&empty)];
     let shapes = [fs[0].shape(), fs[1].shape()];
@@ -836,6 +972,7 @@ fn read(t: &Topo, s: &State, ga: u32, gb: u32, edges: &[u32], watch: &Watch) -> 
         r.h[k] = wmedian(&mut hs[k]);
         r.shaped[k] = shapes[k].is_some();
         r.count[k] = fs[k].count;
+        r.sides_edges[k] = fs[k].edges;
         r.facets[k] = fs[k].facets;
         r.insd[k] = fs[k].score_sd();
         r.unk[k] = if unk[k].is_empty() { 0.0 } else { wmedian(&mut unk[k]) };
@@ -847,7 +984,25 @@ fn read(t: &Topo, s: &State, ga: u32, gb: u32, edges: &[u32], watch: &Watch) -> 
             r.sd[k] = f64::NAN;
         }
     }
-    let (cross, along) = matching(t, &s.group, ga, gb, edges, watch);
+    // the pattern: read again only where a vertex of the run has had facets of two merging groups meet at it since
+    let a_first = edges.first().is_none_or(|&e| s.group.get(t.edges[e as usize].f) == Some(&ga));
+    let kept = |round: u32| {
+        edges.iter().all(|&e| {
+            let y = &t.edges[e as usize];
+            s.stamp[y.a as usize] < round && s.stamp[y.b as usize] < round
+        })
+    };
+    let (cross, along) = match pat.at.get(edges).filter(|x| kept(x.0)) {
+        Some(&(_, c, [x, y])) => (c, if a_first { [x, y] } else { [y, x] }),
+        None => {
+            let (c, al) = matching(t, &s.group, ga, gb, edges, watch);
+            let by_first = if a_first { al } else { [al[1], al[0]] };
+            if pat.at.insert(edges.to_vec(), (pat.round, c, by_first)).is_none() {
+                pat.bytes += std::mem::size_of_val(edges);
+            }
+            (c, al)
+        }
+    };
     r.cross = cross;
     r.along = along;
     r
@@ -903,9 +1058,10 @@ fn verdict(r: &Rd, corner: f64) -> Verdict {
         }
     }
     let [turn, pattern] = v.parts;
-    // a side of no more than SMALLEST_PIECE facets shows nothing of its own: beside a side that shows its turning, that
-    // turning decides, whatever the pattern or the facets' likeness says
-    if (0..2).any(|k| r.facets[k] <= SMALLEST_PIECE && r.shaped[1 - k]) {
+    // a side with too few steps for a fit of its own (no more inside edges than the fit's unknowns: it could not be
+    // fitted were every vertex inside it) shows nothing of its own: beside a side that shows its turning, that turning
+    // decides, whatever the pattern or the facets' likeness says
+    if (0..2).any(|k| !r.shaped[k] && r.sides_edges[k] <= UNKNOWNS && r.shaped[1 - k]) {
         v.d = quant(turn);
         v.small = true;
         return v;
@@ -970,7 +1126,7 @@ fn runs_of(t: &Topo, es: &[u32]) -> (Vec<Vec<u32>>, f64) {
 
 /// A junction read and judged: each run apart, the worst run's reading kept (the merge's key takes the most any run
 /// bends); beside a crease, every run must read inside by the turning of both sides.
-fn judge(t: &Topo, s: &State, a: u32, b: u32, es: &[u32], watch: &Watch) -> (Rd, Verdict, bool) {
+fn judge(t: &Topo, s: &State, a: u32, b: u32, es: &[u32], pat: &mut Patterns, watch: &Watch) -> (Rd, Verdict, bool) {
     if watch.ticks(es.len()) {
         return (Rd::default(), Verdict { d: f64::INFINITY, ..Default::default() }, false);
     }
@@ -979,7 +1135,7 @@ fn judge(t: &Topo, s: &State, a: u32, b: u32, es: &[u32], watch: &Watch) -> (Rd,
     let mut most = 0.0f64;
     let mut all_turn = true;
     for run in &runs {
-        let r = read(t, s, a, b, run, watch);
+        let r = read(t, s, a, b, run, pat, watch);
         let v = verdict(&r, t.corner);
         most = most.max(r.bend_max);
         all_turn &= r.shaped[0] && r.shaped[1] && v.told[0] && v.parts[0] <= 1.0;
@@ -1249,62 +1405,110 @@ pub fn regions(mesh: &Mesh, watch: &Watch) -> Result<Regions, Error> {
     let fixed = t.bytes() + vec_bytes(&rimmed);
     charge.set(fixed + s.bytes());
     watch.check()?;
-    let mut cache: HashMap<(u32, u32), (Rd, Verdict, bool)> = HashMap::default();
+    // the readings of every junction now, each group's surest key (of its junctions that read inside), the patterns
+    let mut reads: HashMap<(u32, u32), (Rd, Verdict, bool)> = HashMap::default();
+    let mut best: HashMap<u32, f64> = HashMap::default();
+    let mut pat = Patterns::default();
+    let key_of = |r: &Rd, v: &Verdict| (v.d <= 1.0).then(|| quant(v.d.max(r.bend_max / BEND_MAX)));
     let mut changed: Option<HashSet<u32>> = None;
     let mut rounds = 0;
     let mut merges = 0;
-    let last;
     loop {
         watch.check()?;
         rounds += 1;
-        let mut keys: Vec<(u32, u32)> = s.junc.keys().copied().collect();
-        keys.sort_unstable();
-        let mut best: HashMap<u32, f64> = HashMap::default();
-        let mut cands = Vec::new();
-        let mut now: Vec<((u32, u32), Rd, Verdict, bool)> = Vec::with_capacity(keys.len());
-        charge.set(fixed + s.bytes() + map_bytes(&cache) + vec_bytes(&keys) + vec_bytes(&now));
-        for (a, b) in watch.watched(keys) {
-            let fresh = changed.as_ref().is_none_or(|c| c.contains(&a) || c.contains(&b));
-            let (r, v, g) = match cache.remove(&(a, b)) {
-                Some(x) if !fresh => x,
-                _ => {
-                    let Some(es) = s.junc.get(&(a, b)) else { continue };
-                    judge(&t, &s, a, b, es, watch)
-                }
-            };
-            if v.d <= 1.0 {
-                // the surer first, and of two read alike, the one bending less
-                let key = quant(v.d.max(r.bend_max / BEND_MAX));
-                cands.push((a, b, key));
-                for x in [a, b] {
-                    let e = best.entry(x).or_insert(f64::INFINITY);
-                    *e = e.min(key);
-                }
+        pat.round = u32::try_from(rounds).unwrap_or(u32::MAX);
+        // the junctions read again: every one at first, then those of the groups that changed; the groups whose surest
+        // key may have moved: those and their neighbours. Any other junction reads as it did, and any other group keeps
+        // its key: no junction of theirs changed, and none of theirs was at the best of both its groups last round, or
+        // it would have merged.
+        let (fresh, touched): (Vec<(u32, u32)>, Vec<u32>) = match &changed {
+            None => {
+                let mut k: Vec<(u32, u32)> = s.junc.keys().copied().collect();
+                k.sort_unstable();
+                let mut g: Vec<u32> = s.adj.keys().copied().collect();
+                g.sort_unstable();
+                (k, g)
             }
-            now.push(((a, b), r, v, g));
+            Some(c) => {
+                let mut cs: Vec<u32> = c.iter().copied().collect();
+                cs.sort_unstable();
+                let (mut k, mut g) = (Vec::new(), Vec::new());
+                for &x in watch.watched(&cs) {
+                    g.push(x);
+                    for &n in s.neighbours(x) {
+                        k.push((x.min(n), x.max(n)));
+                        g.push(n);
+                    }
+                }
+                k.sort_unstable();
+                k.dedup();
+                g.sort_unstable();
+                g.dedup();
+                (k, g)
+            }
+        };
+        watch.check()?;
+        charge.set(fixed + s.bytes() + map_bytes(&reads) + map_bytes(&best) + pat.bytes() + vec_bytes(&fresh) + vec_bytes(&touched));
+        for &(a, b) in watch.watched(&fresh) {
+            let Some(es) = s.junc.get(&(a, b)) else { continue };
+            let x = judge(&t, &s, a, b, es, &mut pat, watch);
+            reads.insert((a, b), x);
         }
         watch.check()?;
-        charge.set(fixed + s.bytes() + map_bytes(&cache) + vec_bytes(&now) + map_bytes(&best) + vec_bytes(&cands));
+        for &x in watch.watched(&touched) {
+            let mut m = f64::INFINITY;
+            for &n in s.neighbours(x) {
+                if let Some((r, v, _)) = reads.get(&(x.min(n), x.max(n)))
+                    && let Some(k) = key_of(r, v)
+                {
+                    m = m.min(k);
+                }
+            }
+            best.insert(x, m);
+        }
         watch.check()?;
-        let at_best = |x: &u32, k: f64| best.get(x).is_some_and(|&b| k <= b);
-        let pairs: Vec<(u32, u32)> = cands.iter().filter(|(a, b, k)| at_best(a, *k) && at_best(b, *k)).map(|(a, b, _)| (*a, *b)).collect();
+        // the junctions keyed no worse than every other junction of both their groups: the surer first, and of two
+        // read alike, the one bending less
+        let at_best = |x: u32, k: f64| best.get(&x).is_some_and(|&b| k <= b);
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        for &x in watch.watched(&touched) {
+            for &n in s.neighbours(x) {
+                let key = (x.min(n), x.max(n));
+                if let Some((r, v, _)) = reads.get(&key)
+                    && let Some(k) = key_of(r, v)
+                    && at_best(x, k)
+                    && at_best(n, k)
+                {
+                    pairs.push(key);
+                }
+            }
+        }
+        watch.check()?;
+        pairs.sort_unstable();
+        pairs.dedup();
+        charge.set(fixed + s.bytes() + map_bytes(&reads) + map_bytes(&best) + pat.bytes() + vec_bytes(&pairs));
+        watch.check()?;
         if pairs.is_empty() {
-            last = now;
             break;
         }
         merges += pairs.len();
-        let merged_now: HashSet<(u32, u32)> = pairs.iter().copied().collect();
-        cache.clear();
-        for (key, r, v, g) in watch.watched(now) {
-            if !merged_now.contains(&key) {
-                cache.insert(key, (r, v, g));
+        // the junctions of the groups merging are read again next round, under their new keys
+        for &(a, b) in watch.watched(&pairs) {
+            for x in [a, b] {
+                for &n in s.neighbours(x) {
+                    reads.remove(&(x.min(n), x.max(n)));
+                }
+                best.remove(&x);
             }
         }
         watch.check()?;
-        drop(merged_now);
-        changed = Some(s.merge(&t, &pairs, &rimmed, watch)?);
+        changed = Some(s.merge(&t, &pairs, &rimmed, pat.round, watch)?);
+        pat.prune(&s, &t, 2 * s.lists + 4096, watch);
+        watch.check()?;
     }
-    drop(cache);
+    drop(best);
+    drop(pat);
+    let last: Vec<((u32, u32), Rd, Verdict, bool)> = reads.into_iter().map(|(k, (r, v, g))| (k, r, v, g)).collect();
     // the regions, numbered by their least facets (a group's number is its least facet)
     let region = s.group.clone();
     let count = s.figs.len();
@@ -1362,6 +1566,54 @@ pub fn regions(mesh: &Mesh, watch: &Watch) -> Result<Regions, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run between a side that shows its turning (100 steps, its facets turning across within a twentieth of a degree
+    /// of its shape) and a side that shows none, with `edges` inside edges; the facets along the run far likelier than
+    /// across (a pattern that tells a border on its own).
+    fn beside_a_fitted_side(edges: f64, miss: f64) -> Rd {
+        Rd {
+            edges: 3,
+            len: 3.0,
+            bend: 5.0,
+            bend_mad: 0.1,
+            bend_max: 5.0,
+            rounding: 0.01,
+            res: [miss, f64::NAN],
+            sd: [0.1, f64::NAN],
+            unk: [0.0, 0.0],
+            shaped: [true, false],
+            count: [100.0, 0.0],
+            sides_edges: [300.0, edges],
+            cross: 0.2,
+            along: [0.95, 0.95],
+            insd: [0.01, 0.01],
+            facets: [150.0, edges + 1.0],
+            h: [0.0, 0.0],
+            like: 0.2,
+            runs: 1,
+            crease_len: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_side_with_too_few_steps_for_a_fit_is_judged_by_its_neighbours_turning() {
+        // a fan of four (four inside edges): the neighbour's turning holds, the groups merge whatever the pattern says
+        let v = verdict(&beside_a_fitted_side(4.0, 0.05), 1e-6);
+        assert!(v.small && v.d <= 1.0, "{v:?}");
+        // as many inside edges as the fit's unknowns: still too few
+        let v = verdict(&beside_a_fitted_side(UNKNOWNS, 0.05), 1e-6);
+        assert!(v.small && v.d <= 1.0, "{v:?}");
+        // the neighbour does not turn into it as its shape predicts: a border
+        let v = verdict(&beside_a_fitted_side(4.0, 5.0), 1e-6);
+        assert!(v.small && v.d > 1.0, "{v:?}");
+    }
+
+    #[test]
+    fn a_side_that_could_be_fitted_but_shows_nothing_keeps_the_rule() {
+        // ten inside edges: steps enough, were its vertices inside it; the pattern tells the border
+        let v = verdict(&beside_a_fitted_side(UNKNOWNS + 1.0, 0.05), 1e-6);
+        assert!(!v.small && v.d > 1.0, "{v:?}");
+    }
 
     #[test]
     fn the_median_by_weight_takes_the_middle_weight() {
