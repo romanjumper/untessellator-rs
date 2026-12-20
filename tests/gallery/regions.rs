@@ -299,7 +299,7 @@ fn regions_against_the_baseline() {
     let dir = cache();
     let started = std::time::Instant::now();
     let results = each_part(&parts, |name| {
-        // the regions paint with no budget: the ceiling is the part's reference, or the large parts' budget
+        // the regions paint with no budget: the ceiling is sized by the part's reference, or the large parts' budget
         let watchdog = work::Watchdog::start(name, work::unbudgeted(reference.parts.get(name).map(|p| p.0)));
         let r = region_part(&dir.join(name), &hints);
         drop(watchdog);

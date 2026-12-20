@@ -69,10 +69,11 @@ limits, so no slack is added.
   validator bug, a mesh not of its STEP) still stops an update.
 - **Hangs**, never load: the tests' watchdog stops the run (a `TIMEOUT:` line, exit code 124) when a part's thread
   has done no work for 120 s of the wall clock (asleep, deadlocked: load slows a thread, never stops it) or has done
-  3 x its ceiling (a loop that never asks its watch): its budget, or for the regions, which paint with no budget,
-  its reference's work or the large budget, whichever is more. `ci/guard.sh` wraps every step of the scripts: it
-  stops a step whose processes used no CPU for 5 minutes, or more CPU-seconds than its limit x the cores (what it
-  could use on an idle machine). No step has a time limit.
+  more than its ceiling (a loop that never asks its watch): 3 x its budget; for the regions, which paint with no
+  budget, 3 x its reference's work or the large budget, whichever is more, and with no reference (a first run on an
+  empty cache) 10 x the large budget. `ci/guard.sh` wraps every step of the scripts: it stops a step whose processes
+  used no CPU for 5 minutes, or more CPU-seconds than its limit x the cores (what it could use on an idle machine).
+  No step has a time limit.
 - When the counter had to share the hardware (perf scales its count by its enabled over running times), the part's
   line says `(scaled)` and the set's notes count such parts.
 - **Without a counter** (a CI runner: `CI` set; another OS; no permission, `perf_event_paranoid` above 2; or

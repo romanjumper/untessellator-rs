@@ -42,6 +42,9 @@ pub const PART_NOTE: f64 = 1.25;
 /// The watchdog: no work for STALL seconds of the wall clock, or HANG x the part's budget, stops the run.
 pub const STALL: f64 = 120.0;
 pub const HANG: f64 = 3.0;
+/// The watchdog's ceiling for a painting no budget stops and no reference sizes yet (a first run on an empty cache),
+/// in large budgets: generous, as the regions' heaviest part already needs most of 3.
+pub const UNSIZED: f64 = 10.0;
 
 /// A part's budget by its group, in user-space instructions: 10, 20 and 60 CPU-seconds at the rate measured when they
 /// were set (5.8e9 instructions per CPU-second over the sets' parts, the gate's own runs on an idle machine), rounded
@@ -345,7 +348,7 @@ impl Budget {
 
 // ---- the watchdog -------------------------------------------------------------------------------------------------
 
-/// Stops the run when the part painting on the thread that started it hangs: no work for STALL seconds, or HANG x
+/// Stops the run when the part painting on the thread that started it hangs: no work for STALL seconds, or work past
 /// its ceiling (`budgeted` or `unbudgeted`). Started and dropped on that thread, around the painting.
 pub struct Watchdog {
     done: Arc<AtomicBool>,
@@ -355,18 +358,28 @@ pub struct Watchdog {
 /// Without a counter or a thread clock (not Linux): the wall clock alone, this long.
 pub const UNKNOWN: f64 = 1800.0;
 
-/// The ceiling of a painting its budget stops: the budget.
-pub fn budgeted(triangles: u64) -> Option<Limit> {
-    budget(triangles as usize)
+/// `limit` times `x`.
+fn times(limit: Limit, x: f64) -> Limit {
+    match limit {
+        Limit::Instructions(i) => Limit::Instructions((i as f64 * x) as u64),
+        Limit::Seconds(s) => Limit::Seconds(s * x),
+    }
 }
 
-/// The ceiling of a painting no budget stops (the regions'): its reference's work, or the large parts' budget if that
-/// is more (a part with no reference yet included).
+/// The ceiling of a painting its budget stops: HANG x its budget.
+pub fn budgeted(triangles: u64) -> Option<Limit> {
+    Some(times(budget(triangles as usize)?, HANG))
+}
+
+/// The ceiling of a painting no budget stops (the regions'): HANG x its reference's work, or x the large parts' budget
+/// if that is more; with no reference (a first run), UNSIZED x the large parts' budget.
 pub fn unbudgeted(reference: Option<u64>) -> Option<Limit> {
-    match budget(usize::MAX)? {
-        Limit::Instructions(i) => Some(Limit::Instructions(i.max(reference.unwrap_or(0)))),
-        seconds => Some(seconds),
-    }
+    let large = budget(usize::MAX)?;
+    Some(match (large, reference) {
+        (Limit::Instructions(i), Some(r)) => times(Limit::Instructions(i.max(r)), HANG),
+        (Limit::Seconds(_), Some(_)) => times(large, HANG),
+        (_, None) => times(large, UNSIZED),
+    })
 }
 
 impl Watchdog {
@@ -408,17 +421,13 @@ impl Watchdog {
                 };
                 match (first, now) {
                     (Some(f), Some(n)) => {
-                        let hang = match (limit, &counter) {
-                            (Some(Limit::Instructions(i)), Some(_)) => Some(HANG * i as f64),
-                            (Some(Limit::Seconds(s)), None) => Some(HANG * s),
+                        let ceiling = match (limit, &counter) {
+                            (Some(Limit::Instructions(i)), Some(_)) => Some(i as f64),
+                            (Some(Limit::Seconds(s)), None) => Some(s),
                             _ => None,
                         };
-                        if let Some(h) = hang.filter(|h| n - f > *h) {
-                            stop(format!(
-                                "still painting past {HANG} x its ceiling ({:.2e} of {:.2e}): a loop that never asks its watch",
-                                n - f,
-                                h / HANG
-                            ));
+                        if let Some(h) = ceiling.filter(|h| n - f > *h) {
+                            stop(format!("still painting past its ceiling ({:.2e} of {h:.2e}): a loop that never asks its watch", n - f));
                         }
                         if last.is_some_and(|l| n > l) {
                             (last, since) = (Some(n), Instant::now());
