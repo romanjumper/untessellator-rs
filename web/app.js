@@ -2125,7 +2125,7 @@ function showSurfaces(ids) {
 brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, lab, partSize: () => partSize, wideLines, facetsGeometry, surfacesOn: () => meet.on });
 
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
-edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, finish, status, escHtml, fmt, lab,
+edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
   facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState });
 stepButton();
 // started: the status says so (until now it read "Starting…", from the page)

@@ -5,7 +5,8 @@
 // says, the facets each operation changed coloured again. Leaving applies the edits: the painting edited becomes the
 // painting shown and kept, as a painting does (app.js's finish), so the report, the colourings, Surfaces, B-rep and
 // STEP take it. Taken from app.js as brep.js is: `editState(deps)` gives the state, app.js calls it where the page
-// changes.
+// changes. Its dashboard's Remove demoted faces unpaints the faces the painting's solid demoted to facets (B-rep's row
+// "faces demoted to facets"), the solid built first when it is not (app.js's solidBuild, the one STEP and B-rep use).
 import * as THREE from 'three';
 
 const NONE = 0xffffffff;
@@ -86,7 +87,7 @@ export function splitGeometry(pos) {
 }
 
 export function editState(d) {
-  const { $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, finish, status, escHtml, fmt, lab,
+  const { $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
     facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState } = d;
   const group = new THREE.Group();
   group.visible = false;
@@ -94,9 +95,10 @@ export function editState(d) {
   // `on`: the state entered; `k`: the instance the editing is in (the painting kept's, or one of its own from the
   // input: `from`); `owner`: each facet's region (NONE unpainted); `regions`: each region's record by its number;
   // `tool`, `kind` (a new region's, 0 Auto), `slide` (the brush's size); `said`: the last thing said; `stroke`: the
-  // brush's stroke under way; `busy`: an operation waiting for its answer
+  // brush's stroke under way; `busy`: an operation waiting for its answer; `building`: the solid being built for Remove
+  // demoted faces (busy meanwhile)
   const E = { on: false, k: null, from: null, n: 0, owner: null, regions: new Map(), tool: 'bucket', kind: 0, slide: Math.round(SLIDE.steps * (-1.7 - SLIDE.from) / (SLIDE.to - SLIDE.from)),
-    said: '', error: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [] };
+    said: '', error: false, building: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [] };
   // the state, for the page's walk-throughs
   window.untessellatorEdit = E;
   const panel = $('editPanel'), menu = $('editMenu');
@@ -202,14 +204,34 @@ export function editState(d) {
     panel.hidden = false;
     const tool = (t, label, title) => `<button data-tool="${t}" aria-pressed="${E.tool === t}" title="${title}">${label}</button>`;
     const r = radius();
-    const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : '';
+    const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : E.building ? 'Building the solid, to find the faces it demotes…' : '';
     panel.innerHTML = `<div class="dash-title"><b>Edit</b><span class="count">${E.opening ? '' : `${E.count} regions, ${E.unpainted} unpainted`}</span><button class="close" data-close title="Leave Edit: the edits applied, the painting edited shown">×</button></div>
       <div class="dash-row edit-tools" role="group" aria-label="Tool">${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}</div>
       <div class="edit-hint">${TOOLS[E.tool]}</div>
       <div class="dash-row"><label title="A new region's kind: Auto reads it from the facets (the NG walk on them alone)">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
       <div class="dash-row"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>
       <div class="dash-row"><button data-undo title="Undo (Ctrl+Z)"${E.undo ? '' : ' disabled'}>Undo</button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>Redo</button><span class="grow"></span><button data-clear title="Unpaint every facet (undoable)"${E.count ? '' : ' disabled'}>Clear all</button><button data-discard title="Back to the painting as it was on entering Edit (undoable)"${E.changed ? '' : ' disabled'}>Discard edits</button></div>
+      <div class="dash-row"><span class="grow"></span><button data-demoted>Remove demoted faces</button></div>
       <div class="edit-said${E.error ? ' error' : ''}">${escHtml(wait || E.said || (E.changed ? 'Edited: leaving applies the edits.' : 'Nothing changed yet.'))}</div>`;
+    demotedButton();
+  }
+  // Remove demoted faces: its label (the count once the solid is known), whether it is offered and why not (its title)
+  const ROW = 'B-rep\'s row "faces demoted to facets"';
+  function demotedButton() {
+    const b = panel.querySelector('[data-demoted]');
+    if (!b) return;
+    const k = E.k, n = k?.built?.info?.demoted;
+    const why = E.from === 'input' ? 'painting from nothing: there is no solid, so no face demoted'
+      : !k ? 'no painting kept'
+      : k.refused ? `the mesh is no solid (${k.refused}), so no face demoted`
+      : n === 0 ? `the solid demoted no face (${ROW} is empty)`
+      : E.building ? 'the solid is being built…'
+      : null;
+    b.disabled = why !== null || E.opening;
+    b.textContent = n > 0 ? `Remove demoted faces (${n})` : 'Remove demoted faces';
+    b.title = why !== null ? `Remove demoted faces: ${why}`
+      : `Unpaint the ${n > 0 ? `${n} ` : ''}faces the solid demoted to facets (${ROW}): faces on a surface whose neighbours' surfaces do not meet near the mesh. Each region that loses facets is fitted again, one left with none goes; a face whose region was changed since entering Edit is left. One step to undo; then repaint them with Bucket or Brush`
+        + (k.built ? '' : k.building ? '. The solid is being built: a click waits for it' : '. The solid is not built yet: a click builds it first (as STEP and B-rep do)');
   }
   panel.addEventListener('click', (e) => {
     const b = e.target.closest('button');
@@ -221,6 +243,7 @@ export function editState(d) {
     else if (v.redo !== undefined) op({ kind: 'editRedo' });
     else if (v.clear !== undefined) op({ kind: 'editClear' });
     else if (v.discard !== undefined) op({ kind: 'editDiscard' });
+    else if (v.demoted !== undefined) removeDemoted();
   });
   panel.addEventListener('change', (e) => { if (e.target.dataset.kind !== undefined) E.kind = +e.target.value; });
   panel.addEventListener('input', (e) => {
@@ -232,6 +255,30 @@ export function editState(d) {
   async function op(msg) {
     if (!E.on || E.opening || E.leaving || E.stroke || E.busy) return;
     take(await run(msg));
+  }
+
+  // Remove demoted faces: the solid of the painting entered on built first when it is not (the Edit state busy
+  // meanwhile, the status strip kept at its height), then the faces it demoted unpainted, one step
+  async function removeDemoted() {
+    if (!E.on || E.opening || E.leaving || E.stroke || E.busy || E.from !== 'painting' || !E.k) return;
+    const k = E.k, gen = E.gen;
+    if (!k.built && !k.refused) {
+      const el = $('status'), before = { html: el.innerHTML, cls: el.className }, ours = !k.building;
+      E.busy++; E.building = true;
+      render();
+      if (ours) el.style.minHeight = `${el.offsetHeight}px`;
+      try { await solidBuild(k); } finally {
+        if (ours) el.style.minHeight = '';
+        if (E.gen === gen) { E.busy--; E.building = false; }
+      }
+      // built for this alone: the painting's own status back (the dashboard says what was found)
+      if (ours && S.solid === k) { el.className = before.cls; el.innerHTML = before.html; }
+      if (!E.on || E.gen !== gen) return;
+      if (k.refused) { say(`No solid: ${k.refused}`, true); return; }
+      if (!k.built) { say('No solid: no answer', true); return; }
+      if (!(k.built.info.demoted > 0)) { say('The solid demoted no face: nothing to unpaint.', false); return; }
+    }
+    op({ kind: 'editRemoveDemoted' });
   }
 
   // ── where the pointer is ─────────────────────────────────────────────────
@@ -441,6 +488,8 @@ export function editState(d) {
       : `Edit: ${w}`;
     // a state no more offered (an experiment's view, a painting started): left, the edits applied
     if (E.on && w !== null && !E.leaving) leave();
+    // the solid built or refused meanwhile: Remove demoted faces says so
+    if (E.on) demotedButton();
   }
   async function enter() {
     if (E.on || why() !== null) return;
@@ -448,7 +497,7 @@ export function editState(d) {
     if (brep.on) brep.leave();
     E.from = S.report ? 'painting' : 'input';
     const gen = E.gen;
-    Object.assign(E, { on: true, opening: true, said: '', error: false, changed: false, count: 0, unpainted: 0, undo: 0, redo: 0, stroke: null, times: [] });
+    Object.assign(E, { on: true, opening: true, building: false, said: '', error: false, changed: false, count: 0, unpainted: 0, undo: 0, redo: 0, stroke: null, times: [] });
     $('edit').setAttribute('aria-pressed', 'true');
     build();
     root.visible = false;
@@ -530,6 +579,7 @@ export function editState(d) {
   function teardown() {
     E.on = false;
     E.leaving = null;
+    E.building = false;
     E.stroke = null;
     // the requests still unanswered are this editing's, not the next one's
     E.gen++;

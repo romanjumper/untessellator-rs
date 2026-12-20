@@ -279,7 +279,8 @@ async function manualWith(module, bytes, a) {
 // the Edit state (web/wasm/src/edit.rs): `editStart` opens the painting kept (`painted`) for editing; `editOpen` the
 // file's bytes on a new instance of `module`, nothing painted, which keeps the painting once applied (`painted`); then
 // each operation on it by its kind (`editBucket`, `editBrush` with `samples` (four numbers each: the facet and the
-// point hit), `editStrokeEnd`, `editRemove`, `editRetype`, `editUndo`, `editRedo`, `editClear`, `editDiscard`):
+// point hit), `editStrokeEnd`, `editRemove`, `editRetype`, `editUndo`, `editRedo`, `editClear`, `editDiscard`,
+// `editRemoveDemoted`: the faces the solid built last demoted to facets unpainted):
 // { info, changes (two u32 a facet changed: its number and its region now; u32::MAX unpainted), secs } or { error };
 // a brush's samples in one answer, the regions their calls said all in `info.regions`. `editApply` answers as a
 // painting does (paintingOf); `editClose` lets the editing go
@@ -327,6 +328,7 @@ async function editWith(a) {
       editRedo: () => w.edit_redo(),
       editClear: () => w.edit_clear(),
       editDiscard: () => w.edit_discard(),
+      editRemoveDemoted: () => w.edit_remove_demoted(),
     }[a.kind];
     if (!call) return { error: `no such edit: ${a.kind}` };
     const failed = call();

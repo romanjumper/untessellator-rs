@@ -85,8 +85,9 @@
 //!
 //! The Edit state (edit.rs): the painting kept edited by hand (`edit_from_painting`), or the input painted by hand
 //! from nothing (`edit_open(tol, face)`), each operation one step to undo (`edit_bucket`, `edit_brush` and
-//! `edit_stroke_end`, `edit_remove`, `edit_retype`, `edit_clear`, `edit_discard`, `edit_undo`, `edit_redo`; the facets
-//! each changed in `edit_ptr`/`edit_len`), then `edit_apply()`: the regions made a painting, its outputs set as
+//! `edit_stroke_end`, `edit_remove`, `edit_retype`, `edit_clear`, `edit_discard`, `edit_undo`, `edit_redo`, and
+//! `edit_remove_demoted`: the faces the solid built last demoted to facets unpainted; the facets each changed in
+//! `edit_ptr`/`edit_len`), then `edit_apply()`: the regions made a painting, its outputs set as
 //! `paint` sets them and kept for its solid in place of the painting kept (`edit_close()`: nothing applied).
 //!
 //! The debug build (the `steps` feature: pkg/untessellator_web_debug.wasm) adds `steps(..)`: the painting recorded
@@ -168,6 +169,8 @@ struct State {
     // the painting kept edited by hand (edit.rs), and the facets its last operation changed
     edit: Option<edit::Editor>,
     edit_changes: Vec<u8>,
+    // which painting is kept: counted up each time one is, so what was drawn from one is never taken for another's
+    kept_serial: u64,
     // the debug build's recording (debug.rs)
     #[cfg(feature = "steps")]
     steps: Vec<u8>,
@@ -199,12 +202,20 @@ static STATE: Mutex<State> = Mutex::new(State {
     kept: None,
     step: Vec::new(),
     faults: Faults { vertices: Vec::new(), corners: Vec::new(), pairs: Vec::new() },
-    solid: Solid { edges: Vec::new(), vertices: Vec::new(), facets: Vec::new(), demotions: Vec::new(), gaps: gap::Basis::empty() },
+    solid: Solid {
+        edges: Vec::new(),
+        vertices: Vec::new(),
+        facets: Vec::new(),
+        demotions: Vec::new(),
+        gaps: gap::Basis::empty(),
+        demoted: edit::Demoted::empty(),
+    },
     defects: Vec::new(),
     gap_facets: Vec::new(),
     gap_vectors: Vec::new(),
     edit: None,
     edit_changes: Vec::new(),
+    kept_serial: 0,
     #[cfg(feature = "steps")]
     steps: Vec::new(),
     #[cfg(feature = "steps")]
@@ -273,8 +284,10 @@ fn shown(st: &mut State, out: Result<Output, String>) -> u32 {
     match out {
         Ok(Output { glb, report, info, clouds, overlaps, sharing, kept }) => {
             st.kept = Some(kept);
-            // the solid built last was another painting's: its gaps are not this one's
+            st.kept_serial = st.kept_serial.wrapping_add(1);
+            // the solid built last was another painting's: its gaps and its faces demoted are not this one's
             st.solid.gaps = gap::Basis::empty();
+            st.solid.demoted = edit::Demoted::empty();
             st.glb = glb;
             st.clouds = clouds;
             st.overlaps = overlaps;
@@ -313,6 +326,8 @@ pub extern "C" fn solid() -> u32 {
             st.step = text.into_bytes();
             st.info = info.into_bytes();
             st.solid = solid;
+            // built from the painting kept now (the same one put back above)
+            st.solid.demoted.serial = Some(st.kept_serial);
             st.defects = Vec::new();
             0
         }
@@ -1019,6 +1034,7 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
     };
     let mut solid = solid_drawn(&b, &watch);
     solid.gaps = gap::basis(&b, painted);
+    solid.demoted = edit::Demoted::of(&b);
     // the volumes to compare: the mesh's as the builder closed it, the solid's as read back from its faces (null where
     // it was not read back or a body's volume could not be measured)
     let num = |x: f64| if x.is_finite() { format!("{x:e}") } else { "null".to_string() };
@@ -1074,6 +1090,8 @@ pub struct Solid {
     demotions: Vec<u8>,
     /// What the gaps between the mesh's facets and its faces are measured from ([`gap::gaps_of`]).
     gaps: gap::Basis,
+    /// The mesh's facets of each face demoted, for the Edit state to unpaint ([`edit::Demoted`]).
+    demoted: edit::Demoted,
 }
 
 /// Where the painting kept goes wrong, little-endian records (brep::conflicts_located): `vertices` the border

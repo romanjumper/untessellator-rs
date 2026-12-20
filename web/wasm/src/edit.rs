@@ -12,7 +12,15 @@
 //!   region left with none gone; a new region fitted as `kind` (refused: the stroke undone), or as the kind the NG walk
 //!   reads on the stroke's facets alone (`kind` 0, Auto; that fit refused: the walk's own surface);
 //! - `edit_remove(region)`, `edit_retype(region, kind, seed)` (refused: nothing changed, why said), `edit_clear()`,
-//!   `edit_discard()` (back to the painting as it was opened), `edit_undo()`, `edit_redo()`.
+//!   `edit_discard()` (back to the painting as it was opened), `edit_undo()`, `edit_redo()`;
+//! - `edit_remove_demoted()`: the faces the solid of the painting opened demoted to facets (brep's demotions: faces
+//!   on a surface whose neighbours' surfaces do not meet near the mesh) unpainted, as the eraser unpaints them, each
+//!   region that lost facets fitted again, one left with none gone. Only a face whose facets are all still in the
+//!   region that held them when the painting was opened, that region still on the surface it had then: a face whose
+//!   region changed since is left, and said. Refused when no solid was built of the painting opened (lib.rs's
+//!   `solid()`, while it is kept), or the editor was opened from the input. Info adds `demoted`: `faces` (the solid's
+//!   demoted), `unpainted` (faces), `facets` (unpainted), `left` (faces whose region changed), `already` (faces with
+//!   no facet painted).
 //!
 //! A region a hand made holds its facets within the mesh's tolerance; one taken from the painting keeps its own.
 //! `edit_apply()` makes the regions a painting (painting::painted: each region's connected parts a group on its
@@ -31,6 +39,7 @@
 
 use super::manual::{Opened, num, numbers, opened, surface_json};
 use super::{Basis, Kept, State, esc, painting_output, state};
+use untessellator_core::brep::Brep;
 use untessellator_core::cloud::Cloud;
 use untessellator_core::fit_ng::{fit_region_why, refit_region_why};
 use untessellator_core::measurements::{self, FaceTol};
@@ -91,9 +100,48 @@ pub struct Editor {
     undo: Vec<Step>,
     redo: Vec<Step>,
     stroke: Option<Stroke>,
+    /// The painting kept it was opened from (lib.rs's count of paintings kept); none from the input.
+    serial: Option<u64>,
     // the brush's facets seen, by the call's stamp
     seen: Vec<u32>,
     stamp: u32,
+}
+
+/// The faces a solid demoted to facets (Brep::demotions), each as the mesh's facets it lies on (ascending), and which
+/// painting kept the solid was built from (lib.rs's count of paintings kept; none: not known, so never used).
+#[derive(Debug, Default)]
+pub struct Demoted {
+    pub(crate) serial: Option<u64>,
+    faces: Vec<Vec<usize>>,
+}
+
+impl Demoted {
+    /// None: no solid built.
+    pub const fn empty() -> Demoted {
+        Demoted { serial: None, faces: Vec::new() }
+    }
+
+    /// The faces `b` demoted, each as the facets of its mesh whose face (Brep::facet_face) is one of the facet faces
+    /// it became; the painting it was built from not known yet.
+    pub fn of(b: &Brep) -> Demoted {
+        let mut which = vec![NONE; b.faces.len()];
+        for (k, d) in b.demotions.iter().enumerate() {
+            for &f in &d.faces {
+                if let Some(w) = which.get_mut(f) {
+                    *w = k;
+                }
+            }
+        }
+        let mut faces = vec![Vec::new(); b.demotions.len()];
+        for (t, &f) in b.facet_face.iter().enumerate() {
+            if let Some(&k) = which.get(f)
+                && let Some(list) = faces.get_mut(k)
+            {
+                list.push(t);
+            }
+        }
+        Demoted { serial: None, faces }
+    }
 }
 
 /// What an operation did: its changes and what it says.
@@ -125,6 +173,7 @@ impl Editor {
             undo: Vec::new(),
             redo: Vec::new(),
             stroke: None,
+            serial: None,
             seen: vec![0; count],
             stamp: 0,
         }
@@ -407,7 +456,8 @@ pub extern "C" fn edit_from_painting() -> u32 {
         st.info = "{\"error\":\"no painting kept: paint again\"}".as_bytes().to_vec();
         return 1;
     };
-    let ed = from_painting(k);
+    let mut ed = from_painting(k);
+    ed.serial = Some(st.kept_serial);
     let said = format!("{} regions from the painting, {} facets unpainted", ed.alive(), ed.unpainted);
     opened_answer(&mut st, ed, said)
 }
@@ -795,6 +845,105 @@ fn discard(_mesh: &Mesh, ed: &mut Editor) -> Result<Done, String> {
     Ok(Done { step: record(ed, step), said: "the edits discarded".into(), extra: String::new(), changed: true })
 }
 
+/// The faces the solid of the painting opened demoted to facets, unpainted (see the module): one step.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_remove_demoted() -> u32 {
+    // the solid's list taken out for the call (the editor's call takes the state), put back after
+    let demoted = std::mem::take(&mut state().solid.demoted);
+    let out = with_editor(|m, ed| remove_demoted(m, ed, &demoted));
+    state().solid.demoted = demoted;
+    out
+}
+
+/// `n` and `one`, or its plural with an s.
+fn counted(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+fn remove_demoted(mesh: &Mesh, ed: &mut Editor, demoted: &Demoted) -> Result<Done, String> {
+    no_stroke(ed)?;
+    if ed.from_input || ed.serial.is_none() {
+        return Err("painted from nothing: there is no solid, so no face demoted".into());
+    }
+    if demoted.serial != ed.serial {
+        return Err("no solid built of the painting opened: build it first".into());
+    }
+    let n = demoted.faces.len();
+    let tally = |unpainted: usize, facets: usize, left: usize, already: usize| {
+        format!(",\"demoted\":{{\"faces\":{n},\"unpainted\":{unpainted},\"facets\":{facets},\"left\":{left},\"already\":{already}}}")
+    };
+    if n == 0 {
+        return Ok(Done {
+            step: Step::default(),
+            said: "the solid demoted no face: nothing changed".into(),
+            extra: tally(0, 0, 0, 0),
+            changed: true,
+        });
+    }
+    // each face's facets painted now, all still in the region that held them when opened, on the surface it had then;
+    // else the face is left (its region changed since), or has none painted (already unpainted)
+    let (owner, regions) = &ed.opened;
+    let unchanged = |r: usize| match (regions.get(r), ed.regions.get(r)) {
+        (Some(Some(then)), Some(Some(now))) => then.surface.is_some() && then.surface == now.surface && then.tol == now.tol,
+        _ => false,
+    };
+    let mut taken: Vec<usize> = Vec::new();
+    let (mut faces, mut left, mut already) = (0, 0, 0);
+    for tris in &demoted.faces {
+        let painted: Vec<usize> = tris.iter().copied().filter(|&t| ed.owner.get(t).is_some_and(|&r| r != NONE)).collect();
+        if tris.iter().any(|&t| t >= ed.owner.len()) {
+            return Err("the solid's facets are not the mesh's: build it again".into());
+        }
+        if painted.is_empty() {
+            already += 1;
+        } else if painted.iter().all(|&t| ed.owner[t] == owner.get(t).copied().unwrap_or(NONE) && unchanged(ed.owner[t])) {
+            faces += 1;
+            taken.extend(painted);
+        } else {
+            left += 1;
+        }
+    }
+    let mut rest = Vec::new();
+    if left > 0 {
+        rest.push(format!("{left} left, {} changed since", if left == 1 { "its region" } else { "their regions" }));
+    }
+    if already > 0 {
+        rest.push(format!("{already} already unpainted"));
+    }
+    if taken.is_empty() {
+        let said = format!("no demoted face to unpaint: {}; nothing changed", rest.join("; "));
+        return Ok(Done { step: Step::default(), said, extra: tally(0, 0, left, already), changed: true });
+    }
+    // unpainted as the eraser's stroke does it, then the stroke ended: the regions that lost facets fitted again, one
+    // left with none gone, the whole one step
+    let mut stroke = Stroke::default();
+    for &t in &taken {
+        let from = ed.owner[t];
+        ed.set_owner(t, NONE, &mut stroke.step);
+        if !stroke.touched.contains(&from) {
+            stroke.touched.push(from);
+        }
+    }
+    ed.stroke = Some(stroke);
+    let done = stroke_end(mesh, ed, 0)?;
+    // the regions refitted each said; those gone counted when they are many
+    const GONE: &str = " left with no facets: gone";
+    let (gone, refit): (Vec<&str>, Vec<&str>) = done.said.split("; ").partition(|p| p.ends_with(GONE));
+    let mut parts: Vec<String> = refit.iter().map(|p| p.to_string()).collect();
+    if gone.len() > 3 {
+        parts.push(format!("{} regions{GONE}", gone.len()));
+    } else {
+        parts.extend(gone.iter().map(|p| p.to_string()));
+    }
+    let mut said = format!("{} unpainted: {} ({})", counted(faces, "demoted face"), counted(taken.len(), "facet"), parts.join("; "));
+    for r in rest {
+        said.push_str("; ");
+        said.push_str(&r);
+    }
+    Ok(Done { step: done.step, said, extra: tally(faces, taken.len(), left, already), changed: true })
+}
+
 /// The last step undone (`back`) or the last undone done again.
 fn undo_redo(ed: &mut Editor, back: bool) -> Result<Done, String> {
     no_stroke(ed)?;
@@ -1133,5 +1282,131 @@ mod tests {
         assert!(out.info.contains("\"edited\":"), "{}", out.info);
         let solid = super::super::solid_of(Some(&out.kept), b"scratch", None);
         assert!(solid.is_ok(), "{:?}", solid.err());
+    }
+
+    /// A unit cube, two facets a side (top, bottom, y = 0, y = 1, x = 0, x = 1), painted by hand on the sides' planes,
+    /// the top's lifted `lift` x the mesh's tolerance: kept as a painting is.
+    fn cube_kept(lift: f64) -> Kept {
+        use untessellator_core::painting::{Group, Painted};
+        let c = |i: usize| [if i & 1 == 0 { 0.0 } else { 1.0 }, if i & 2 == 0 { 0.0 } else { 1.0 }, if i & 4 == 0 { 0.0 } else { 1.0 }];
+        // each side's corners, counter-clockwise seen from outside
+        let sides = [[4, 5, 7, 6], [0, 2, 3, 1], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        let p: Vec<f64> = sides.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).flat_map(|t| t.map(c).concat()).collect();
+        let mesh = Mesh::new(p).expect("a cube");
+        let top = 1.0 + lift * mesh.exact();
+        let plane = |origin: [f64; 3], normal: [f64; 3]| Surface::Plane { origin, normal };
+        let surfaces = [
+            plane([0.0, 0.0, top], [0.0, 0.0, 1.0]),
+            plane([0.0; 3], [0.0, 0.0, -1.0]),
+            plane([0.0; 3], [0.0, -1.0, 0.0]),
+            plane([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
+            plane([0.0; 3], [-1.0, 0.0, 0.0]),
+            plane([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        ];
+        let groups: Vec<Group> = surfaces
+            .iter()
+            .enumerate()
+            .map(|(id, s)| Group { id, tris: vec![2 * id, 2 * id + 1], surface: Some(*s), max_deviation: 0.0, tol: None })
+            .collect();
+        let painted = Painted { fills: 6, owner: (0..12).map(|t| t / 2).collect(), groups, unpainted: 0 };
+        Kept { mesh, painted, face_tol: FaceTol::Chord, basis: Basis::default() }
+    }
+
+    /// The faces demoted in the solid of `k`, as built for the page, said to be of painting `serial`.
+    fn demoted_of(k: &Kept, serial: u64) -> Demoted {
+        let built = super::super::solid_of(Some(k), b"cube", None).expect("a solid");
+        let mut d = built.solid.demoted;
+        d.serial = Some(serial);
+        d
+    }
+
+    fn opened_as(k: &Kept, serial: u64) -> Editor {
+        let mut ed = opened_on(k);
+        ed.serial = Some(serial);
+        ed
+    }
+
+    #[test]
+    fn the_faces_demoted_are_unpainted_and_only_they() {
+        // the top's plane a thousand tolerances above its facets: the top demoted, alone
+        let k = cube_kept(1000.0);
+        let demoted = demoted_of(&k, 7);
+        assert_eq!(demoted.faces, vec![vec![0, 1]]);
+        let mut ed = opened_as(&k, 7);
+        let before = snapshot(&ed);
+        let done = remove_demoted(&k.mesh, &mut ed, &demoted).expect("done");
+        assert!(done.said.starts_with("1 demoted face unpainted: 2 facets (Plane 1 left with no facets: gone)"), "{}", done.said);
+        // the top's facets unpainted, its region gone, nothing else changed
+        assert!((0..12).all(|t| (ed.owner[t] == NONE) == (t < 2) && (t < 2 || ed.owner[t] == before.0[t])));
+        assert!(ed.regions[0].is_none() && ed.regions[1..] == before.1[1..]);
+        assert_eq!((ed.unpainted, ed.undo.len()), (2, 1));
+        let (bytes, info) = answer(&ed, &done, false);
+        assert!(bytes.len() == 16 && info.contains("\"gone\":[0]"), "{info}");
+        assert!(info.contains("\"demoted\":{\"faces\":1,\"unpainted\":1,\"facets\":2,\"left\":0,\"already\":0}"), "{info}");
+        // one step: undone exactly, done again
+        undoes(&mut ed, &before);
+        // once undone, again: and a second time nothing is left
+        remove_demoted(&k.mesh, &mut ed, &demoted).expect("done");
+        let again = remove_demoted(&k.mesh, &mut ed, &demoted).expect("said");
+        assert!(again.said == "no demoted face to unpaint: 1 already unpainted; nothing changed" && ed.undo.len() == 1, "{}", again.said);
+    }
+
+    #[test]
+    fn a_demoted_face_whose_region_changed_is_left() {
+        let k = cube_kept(1000.0);
+        let demoted = demoted_of(&k, 3);
+        let mut ed = opened_as(&k, 3);
+        // the top refitted on its own facets first: on another plane now
+        retype(&k.mesh, &mut ed, 0.0, 1, -1.0).expect("retyped");
+        assert!(ed.regions[0] != ed.opened.1[0]);
+        let before = snapshot(&ed);
+        let undo = ed.undo.len();
+        let done = remove_demoted(&k.mesh, &mut ed, &demoted).expect("said");
+        assert_eq!(done.said, "no demoted face to unpaint: 1 left, its region changed since; nothing changed");
+        assert!(snapshot(&ed) == before && ed.undo.len() == undo && done.step.facets.is_empty());
+        // undone: the region as opened, the face unpainted again
+        undo_redo(&mut ed, true).expect("undone");
+        let done = remove_demoted(&k.mesh, &mut ed, &demoted).expect("done");
+        assert!(done.said.starts_with("1 demoted face unpainted"), "{}", done.said);
+    }
+
+    #[test]
+    fn a_face_demoted_within_a_region_leaves_the_rest_fitted_again() {
+        let k = cube_kept(0.0);
+        let mut ed = opened_as(&k, 1);
+        // a demoted face of one facet in the side y = 0 (and the top's, whose region the side's refit leaves as it
+        // was), as a solid could list them
+        let demoted = Demoted { serial: Some(1), faces: vec![vec![4], vec![0, 1]] };
+        let before = snapshot(&ed);
+        let done = remove_demoted(&k.mesh, &mut ed, &demoted).expect("done");
+        println!("{}", done.said);
+        assert!(done.said.starts_with("2 demoted faces unpainted: 3 facets ("), "{}", done.said);
+        assert!(done.said.contains("Plane 3 fitted again on 1 facets") || done.said.contains("Plane 3 kept its surface"), "{}", done.said);
+        assert!(ed.owner[4] == NONE && ed.owner[5] == 2 && ed.regions[2].is_some() && ed.unpainted == 3);
+        undoes(&mut ed, &before);
+        // many regions gone: counted, not each said
+        let many = Demoted { serial: Some(1), faces: vec![vec![0, 1], vec![2, 3], vec![6, 7], vec![8, 9]] };
+        let done = remove_demoted(&k.mesh, &mut ed, &many).expect("done");
+        assert_eq!(done.said, "4 demoted faces unpainted: 8 facets (4 regions left with no facets: gone)");
+        undoes(&mut ed, &before);
+    }
+
+    #[test]
+    fn no_demotion_changes_nothing_and_a_stale_list_is_refused() {
+        // the cube's planes on its facets: nothing demoted
+        let k = cube_kept(0.0);
+        let demoted = demoted_of(&k, 5);
+        assert!(demoted.faces.is_empty());
+        let mut ed = opened_as(&k, 5);
+        let before = snapshot(&ed);
+        let done = remove_demoted(&k.mesh, &mut ed, &demoted).expect("said");
+        assert!(done.said == "the solid demoted no face: nothing changed" && snapshot(&ed) == before && ed.undo.is_empty(), "{}", done.said);
+        // the list of another painting's solid, of none, or an editor opened from the input: refused
+        let other = demoted_of(&cube_kept(1000.0), 6);
+        assert!(remove_demoted(&k.mesh, &mut ed, &other).is_err());
+        assert!(remove_demoted(&k.mesh, &mut ed, &Demoted::empty()).is_err());
+        let mut input = Editor::new(None, 12, FaceTol::Chord, Basis::default());
+        assert!(remove_demoted(&k.mesh, &mut input, &Demoted { serial: None, faces: vec![vec![0]] }).is_err());
+        assert!(snapshot(&ed) == before);
     }
 }
