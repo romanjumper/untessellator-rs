@@ -1,6 +1,6 @@
 // Untessellator in the browser: open an STL (or OpenCTM), preview it, paint it with the core crate built for
 // WebAssembly (worker.js, pkg/untessellator_web.wasm) at the tolerances given or read from the mesh, and show the
-// painting by group, type, fit verdict, deviation and face distance, as the command line's report viewer does.
+// painting by group, type, fit verdict, deviation and face distance.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -78,7 +78,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape' || e.key === 'Home') { frameAgain(); e.preventDefault(); }
 });
 
-// ── navigation, the report viewer's ─────────────────────────────────────────
+// ── navigation ──────────────────────────────────────────────────────────────
 // Orbit (free, trackball-like) about the point of the part under the cursor (the nearest one the ray meets), or about the view's centre over
 // empty space. OrbitControls keeps pan (the right button); its own rotation, always about its target, is off. Camera
 // and target turn together about the pivot, so the target stays in front of the camera and the view does not jump.
@@ -169,7 +169,7 @@ function clearRoot() {
   root.clear();
 }
 
-// ── colours (the report viewer's) ───────────────────────────────────────────
+// ── colours ─────────────────────────────────────────────────────────────────
 // a type's colour (export::report::type_rgb)
 const TYPE_RGB = { plane: [0.25, 0.50, 0.93], cylinder: [0.11, 0.67, 0.58], cone: [0.62, 0.35, 0.85], sphere: [0.98, 0.76, 0.20], torus: [0.95, 0.35, 0.48], freeform: [0.55, 0.38, 0.27], unpainted: [0.6, 0.6, 0.62] };
 const typeColor = (t) => new THREE.Color().setRGB(...(TYPE_RGB[t ?? 'freeform'] ?? TYPE_RGB.freeform), THREE.SRGBColorSpace);
@@ -585,7 +585,7 @@ function setMode(mode) {
   legend();
 }
 
-// ── the surface view: the selected group's whole surface, half transparent (the report viewer's Surface view) ─
+// ── the surface view: the selected group's whole surface, half transparent ──
 const surfaceShow = new THREE.Group();
 scene.add(surfaceShow);
 const SURFACE_MAT = new THREE.MeshStandardMaterial({ color: 0xffc685, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false, roughness: 0.6 });
@@ -940,14 +940,15 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
   if (manual.on && lab.view === 'manual') { manualClick(e); return; }
   if (lab.view === 'borders') { bordersClick(e); return; }
-  if (manual.on) return;
+  // any other experiment's view (planes, likeness, the debugger): the painting behind it is not picked in
+  if (lab.view || manual.on) return;
   if (!S.report) return;
   const r = renderer.domElement.getBoundingClientRect();
   ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ptr, camera);
   const hit = ray.intersectObjects(S.meshes, false)[0];
   const here = regionsAt(hit);
-  if (S.mode === 'surface' && !lab.view) {
+  if (S.mode === 'surface') {
     // a point for the pair picking them, else the group in or out of those chosen (beside the part: nothing)
     if (!hit) return;
     if (meet.picking) meet.picked.set(meet.picking, [...(meet.picked.get(meet.picking) ?? []), hit.point.toArray()]);
@@ -1297,7 +1298,6 @@ function flowAsked() {
 // their own coloured as it is found; with Debug each walk is recorded and its events listed. Manual again, Clear or a
 // view above ends it
 const manual = { on: false, worker: null, owner: null, regions: [], busy: false, debug: false, geo: null, opened: null, view: 'group', faceGeo: null };
-const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'starved', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended', 'deviated', 'overtaken', 'forked', 'outgrown'];
 function manualStop() {
   manual.worker?.terminate();
   // the split geometry (Face distance) and the plain one: either may be off the mesh now
@@ -1552,7 +1552,7 @@ function manualTrace(out) {
       case 'explore_verdict': say = `verdict at ${a}: ${sub ? kind(sub - 1) : 'none'} (${str(b)})`; break;
       case 'explore_ended': say = `ended: ${kind(sub)} on ${a} facets, grown over ${c}`; break;
       case 'explore_checkpoint': say = `checkpoint at ${a}: ${b} open, ${c} orphans`; break;
-      case 'explore_hypothesis': say = `hypothesis ${a} ${kind(sub & 0xff)} ${CHANGES[sub >> 8] ?? sub >> 8}${d !== NONE ? ` by ${d}` : ''} (bin ${b} of ${c})`; break;
+      case 'explore_hypothesis': say = `hypothesis ${a} ${kind(sub & 0xff)} ${info.changes[sub >> 8] ?? sub >> 8}${d !== NONE ? ` by ${d}` : ''} (bin ${b} of ${c})`; break;
       case 'phase': say = `${str(a)} ${sub ? 'begun' : 'ended'}`; break;
       default: say = `sub ${sub} a ${opt(a)} b ${opt(b)} c ${opt(c)} d ${opt(d)} x ${x} y ${y}`;
     }

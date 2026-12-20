@@ -16,7 +16,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 
 - `wasm/`: the `untessellator-web` crate (a workspace of its own), the core and export crates' painting behind a few
   functions exported by name with plain numbers, so the page needs no glue: `input(len)` (where to write the file),
-  `paint(tol, face)` (mm; 0: auto), and each output's pointer and length (`glb_*`, `report_*`, `info_*`). The steps
+  `paint(tol, face, flow)` (mm; 0: auto; `flow` the pipeline, below), and each output's pointer and length (`glb_*`,
+  `report_*`, `info_*`). The steps
   are the command line's: the tolerances from the mesh's bends, the tolerance game, the painting, the measurements,
   the report (JSON) and the painted mesh (glTF binary, with each corner's deviation and face distances).
 - `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker.
@@ -25,6 +26,13 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 - `index.html`, `app.js`, `style.css`: the page: a bar on top (the name and build, Open, the tolerances, the pipeline
   (NG by default, or Classic), Paint, the status, the theme), the preview below it filling the window, the view modes on a bar over it and the chosen mode's
   panel (its key, the summary, the steps) on its left; a light and a dark theme (the system's, until one is chosen).
+  - **Surface** (a view mode): the groups chosen (a click adds one, or takes it out), each one's whole fitted surface
+    half transparent, and for each two the curve their surfaces meet in, as the core makes a solid's edge
+    (`brep::meeting`): along the border the two share, or along points picked on the part. The module's `meet(tol,
+    reach)` (`meet.rs`), in a worker of its own.
+  - **Points** (a toggle on the mode bar): each region's sparse cloud (`cloud.rs`, from `clouds_ptr`/`clouds_len`),
+    coloured by region.
+- `debugger.js`: the step-by-step debugger (debug mode, below), loaded only when it is used; the one-file page has none.
 - Experimental features: a bar of their own under the top bar, shown with the flask button (remembered). Each shows
   its result in a view of its own (the painting hidden, not lost) and the side panel; Clear, or any mode, goes back.
   - **Planes (PD)**: the plane detection alone (`plane_detection.rs`), no painting, as the CI's plane check runs it:
@@ -45,6 +53,19 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     each class's chains and length. Painting is neither run nor changed. The module's `borders()` (`border_lines_ptr`/
     `border_lines_len`: six f32 an edge, the chains' edges one chain's after the other; `border_chains_ptr`/
     `border_chains_len`: nine f32 a chain).
+  - **Manual**: painting by hand (`manual.rs`): the mesh opened once (`manual_open(tol, face)`: its tolerances found as
+    the flow finds them), then each facet clicked explored from (`manual_explore(facet, explorer, record)`: one walk,
+    Classic or NG as chosen on the top bar), its facets a region of their own, left to the walks after it.
+    `manual_reset()` starts again. With debug mode each walk is recorded, listed, and can be played back in the debugger.
+  - **Debug mode** (a switch, served pages only): Paint records the painting decision by decision and plays it back
+    in `debugger.js`, on the mesh with a timeline. It runs the debug module, `pkg/untessellator_web_debug.wasm` (the
+    crate's `steps` feature, `debug.rs`, built by `build.sh` beside the other): `steps(tol, face, flow, from, to, sample,
+    most)`, the events in `steps_ptr`/`steps_len` (40 bytes each), their facet lists and the clock's readings, and the
+    info with the names the events are read by (codes, kinds, refusals, the hypotheses' changes).
+  - **regions overlap**, **weak regions fence** (switches, NG only, painting and manual): the NG walks may take the
+    facets other regions hold (`ExplorerNg::overlap`); the weak regions fence the walks after them (on by default,
+    `ExplorerNg::weak_fences`). They go to the module in `flow`: 0 Classic, 1 NG, 2 NG overlapping, plus 4 when weak
+    regions do not fence.
 
 The painting runs on one thread, as the CLI's does; WebAssembly makes it somewhat slower.
 

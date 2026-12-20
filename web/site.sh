@@ -7,8 +7,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 out="${1:-$here/site}"
 "$here/build.sh"
 mkdir -p "$out/pkg" "$out/vendor"
-cp "$here/index.html" "$here/app.js" "$here/worker.js" "$here/style.css" "$out/"
-cp "$here/pkg/untessellator_web.wasm" "$here/pkg/build.json" "$out/pkg/"
+# the page's scripts and modules by pattern (the debugger and its debug module included), so a new one needs no edit here
+cp "$here/index.html" "$here"/*.js "$here/style.css" "$out/"
+cp "$here"/pkg/*.wasm "$here/pkg/build.json" "$out/pkg/"
 cp -r "$here/vendor/three" "$out/vendor/"
 cp "$here/dist/untessellator.html" "$out/untessellator.html"
 # no Jekyll on the files as they are

@@ -123,7 +123,8 @@ pub extern "C" fn input(len: usize) -> usize {
 }
 
 /// What the page asks of the flow: the tolerances, each where given, and the flow by its number (1: the NG flow; 2: the same,
-/// its regions free to overlap, painting::ExplorerNg::overlap).
+/// its regions free to overlap, painting::ExplorerNg::overlap; else the classic), plus 4 when the NG flow's weak regions
+/// do not fence the walks after them (painting::ExplorerNg::weak_fences off).
 fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options {
     let settings = painting::Settings { face_tol: face, overlap: flow & 3 == 2, weak_fences: flow & 4 == 0, ..painting::Settings::default() };
     Options { tol, settings, solid: false, flow: if matches!(flow & 3, 1 | 2) { Flow::Ng } else { Flow::Classic } }
@@ -132,7 +133,7 @@ fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options {
 /// Paints the input: `tol` the point tolerance (mm; 0 or less: read from the mesh's bends, then the tolerance game),
 /// `face` the face tolerance (mm; 0 or less: each chord's own sag, at least the floor read from the bends). 0 when
 /// painted (glb, report and info set), 1 on an error (info: {"error": ...}). `flow`: 1 the NG flow, 2 the same with
-/// regions that may overlap, else the classic (asked).
+/// regions that may overlap, else the classic; plus 4: the weak regions do not fence (asked).
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
 pub extern "C" fn paint(tol: f64, face: f64, flow: u32) -> u32 {

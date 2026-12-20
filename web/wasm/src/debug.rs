@@ -9,8 +9,8 @@
 //! - `step_lists_ptr`/`step_lists_len`: the facet lists some events name (u32 each), by offset and length; and a
 //!   surface's numbers (`surfaced`: nine f64, each two u32 little-endian, low first).
 //! - `step_times_ptr`/`step_times_len`: the clock's readings, two f64 each: the sequence number and the seconds.
-//! - the info (JSON): the codes' names, the kinds', the reasons', the strings the events name by index (stages'
-//!   numbers and names, verdicts), how many events there were and whether the window was cut short.
+//! - the info (JSON): the codes' names, the kinds', the reasons', the hypotheses' changes', the strings the events name
+//!   by index (stages' numbers and names, verdicts), how many events there were and whether the window was cut short.
 
 use super::{asked, esc, page_clock, run_with_watch, state};
 use untessellator_core::steps::{Among, By, ClearTest, CloudChange, Deciding, Event, Given, Missed, Refused, Steps, Window};
@@ -55,6 +55,25 @@ pub const CODES: [&str; 33] = [
 ];
 const KINDS: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
 const REFUSED: [&str; 6] = ["taken", "degenerate", "bend", "crease", "off", "soft"];
+/// A hypothesis's changes' names (steps::Change, in order: the `explore_hypothesis` event's change).
+const CHANGES: [&str; 16] = [
+    "born",
+    "proven",
+    "refitted",
+    "refit refused",
+    "finished",
+    "fed",
+    "dominated",
+    "refuted",
+    "pruned",
+    "won",
+    "extended",
+    "deviated",
+    "overtaken",
+    "forked",
+    "outgrown",
+    "fork rejected",
+];
 const NONE: u32 = u32::MAX;
 
 fn kind(k: Kind) -> u16 {
@@ -449,7 +468,8 @@ pub fn encoded(events: &[(u64, Event)]) -> (Vec<u8>, Vec<u8>, Vec<String>) {
 }
 
 /// The recording `recorded` kept for the page (steps, step_lists, step_times), and what it needs to read them: the
-/// info's fields (JSON, no braces: the events counted and kept, the codes', kinds' and refusals' names, the strings).
+/// info's fields (JSON, no braces: the events counted and kept, the codes', kinds', refusals' and changes' names, the
+/// strings).
 pub(crate) fn kept(st: &mut super::State, recorded: &untessellator_core::steps::Recorded) -> String {
     let (events, lists, strings) = encoded(&recorded.events);
     st.steps = events;
@@ -457,13 +477,14 @@ pub(crate) fn kept(st: &mut super::State, recorded: &untessellator_core::steps::
     st.step_times = recorded.times.iter().flat_map(|&(s, t)| [(s as f64).to_le_bytes(), t.to_le_bytes()]).flatten().collect();
     let names = |xs: &[&str]| xs.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(",");
     format!(
-        "\"count\":{},\"kept\":{},\"truncated\":{},\"codes\":[{}],\"kinds\":[{}],\"refused\":[{}],\"strings\":[{}]",
+        "\"count\":{},\"kept\":{},\"truncated\":{},\"codes\":[{}],\"kinds\":[{}],\"refused\":[{}],\"changes\":[{}],\"strings\":[{}]",
         recorded.count,
         recorded.events.len(),
         recorded.truncated,
         names(&CODES),
         names(&KINDS),
         names(&REFUSED),
+        names(&CHANGES),
         strings.iter().map(|s| format!("\"{}\"", esc(s))).collect::<Vec<_>>().join(",")
     )
 }
@@ -516,5 +537,37 @@ mod tests {
         // the first event: a stage begun, numbered 0
         assert_eq!(st.steps[..8], 0u64.to_le_bytes());
         assert_eq!(st.steps[8..10], 0u16.to_le_bytes());
+        assert!(info.contains("\"changes\":[\"born\","), "{info}");
+    }
+
+    #[test]
+    fn every_change_named() {
+        use untessellator_core::steps::Change::{self, *};
+        let all = [
+            Born,
+            Proven,
+            Refitted,
+            RefitRefused,
+            Starved,
+            Fed,
+            Dominated,
+            Refuted,
+            Pruned,
+            Won,
+            Extended,
+            Deviated,
+            Overtaken,
+            Forked,
+            Outgrown,
+            ForkRejected,
+        ];
+        // no wildcard: a new change fails to compile here until it is in `all` (and so in CHANGES)
+        let last = |c: Change| match c {
+            Born | Proven | Refitted | RefitRefused | Starved | Fed | Dominated | Refuted | Pruned | Won | Extended | Deviated | Overtaken
+            | Forked | Outgrown => false,
+            ForkRejected => true,
+        };
+        assert!(all.iter().enumerate().all(|(i, &c)| c as usize == i && last(c) == (i + 1 == all.len())));
+        assert_eq!(CHANGES.len(), all.len(), "a change without a name in CHANGES");
     }
 }

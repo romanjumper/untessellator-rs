@@ -20,11 +20,9 @@ const CHUNK = 400000; // events recorded at a time past the last loaded
 export async function start(ctx) {
   const { THREE, $, S, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab } = ctx;
   const labRun = ctx.recorded ? async () => ctx.recorded : ctx.labRun;
-  // steps::Change, in order
   const LEVELS = ['very unlikely', 'possible', 'likely', 'highly likely'];
   // what its bin shows of hypothesis `h`'s surface: a plane's facets, else its places and their arc
   const seenOf = (h) => (h.kind === 'plane' ? `${h.snap.places} facets` : `${h.snap.nEff.toFixed(2)} effective places of ${h.snap.places} along its curvature, over ${h.snap.arc.toFixed(1)}°${Number.isNaN(h.snap.taper) ? '' : `, its radius changing by ${h.snap.taper.toFixed(2)} × how far they lie off it${h.snap.taper >= 3 ? '' : ' (under 3: it may as well be a cylinder, so only possible)'}`}`);
-  const CHANGES = ['born', 'proven', 'refitted', 'refit refused', 'finished', 'fed', 'dominated', 'refuted', 'pruned', 'won', 'extended', 'deviated', 'overtaken', 'forked', 'outgrown', 'fork rejected'];
   const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
   const tol = num('tol'), face = num('face'), flow = ctx.flowAsked();
 
@@ -35,7 +33,8 @@ export async function start(ctx) {
   const info = index.info;
   const count = info.count;
   const C = Object.fromEntries(info.codes.map((n, i) => [n, i]));
-  const K = info.kinds, R = info.refused;
+  // steps::Change's names, in order (debug.rs)
+  const K = info.kinds, R = info.refused, CHANGES = info.changes;
   const T = new Float64Array(index.times);
   let tSeq = new Float64Array(T.length / 2), tAt = new Float64Array(T.length / 2);
   for (let i = 0; i < tSeq.length; i++) { tSeq[i] = T[2 * i]; tAt[i] = T[2 * i + 1]; }
