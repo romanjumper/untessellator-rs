@@ -1,0 +1,553 @@
+// The Edit state: a painting made or changed by hand, with a dashboard of its own beside the Surfaces and B-rep ones.
+// The editing is the module's (web/wasm/src/edit.rs), in the instance that keeps the painting shown (the worker that
+// painted, or the page's own thread), or, with only a file open, in a new one that opens it and keeps the painting
+// made. While editing, the page draws one mesh of the input, each facet coloured by its region as the bar's colouring
+// says, the facets each operation changed coloured again. Leaving applies the edits: the painting edited becomes the
+// painting shown and kept, as a painting does (app.js's finish), so the report, the colourings, Surfaces, B-rep and
+// STEP take it. Taken from app.js as brep.js is: `editState(deps)` gives the state, app.js calls it where the page
+// changes.
+import * as THREE from 'three';
+
+const NONE = 0xffffffff;
+// the kinds by their numbers in the module's calls (0: Auto)
+const KINDS = ['auto', 'plane', 'cylinder', 'cone', 'sphere', 'torus'];
+const TOOLS = {
+  bucket: 'Click an unpainted facet: one walk over the unpainted facets makes it a region. Right-click a region for its menu.',
+  eraser: 'Drag on the part to unpaint. [ and ] size the eraser; Alt-drag or middle-drag orbits.',
+};
+// the eraser's radius, by the slider (0 to 1000), x the part's diagonal: logarithmic, 1e-3.5 to 1e-0.5
+const SLIDE = { from: -3.5, to: -0.5, steps: 1000 };
+
+// the signed distance of (x, y, z) from surface s ({ kind, p, cos, sin }: surface.rs's Surface::distance, as the
+// debugger measures)
+export function surfDist(s, x, y, z) {
+  const p = s.p;
+  switch (s.kind) {
+    case 'plane': return (x - p[0]) * p[3] + (y - p[1]) * p[4] + (z - p[2]) * p[5];
+    case 'sphere': return Math.hypot(x - p[0], y - p[1], z - p[2]) - p[3];
+    default: {
+      const dx = x - p[3], dy = y - p[4], dz = z - p[5], t = dx * p[0] + dy * p[1] + dz * p[2];
+      const rx = dx - t * p[0], ry = dy - t * p[1], rz = dz - t * p[2], r = Math.hypot(rx, ry, rz);
+      if (s.kind === 'cylinder') return r - p[6];
+      if (s.kind === 'cone') return r * s.cos - t * s.sin;
+      if (r < 1e-12) return Math.hypot(t, p[6]) - p[7];
+      return Math.hypot(dx - (p[6] * rx) / r, dy - (p[6] * ry) / r, dz - (p[6] * rz) / r) - p[7];
+    }
+  }
+}
+// a surface as surfDist measures from it: the module's numbers (`p`) of a kind
+export const surfOf = (kind, p) => (kind ? { kind, p, cos: Math.cos(p[6]), sin: Math.sin(p[6]) } : null);
+
+// facet `f`'s colours in `c.colors` as the colouring `c.view` asks (Plain, Group, Type, Deviation, Face distance): its
+// three corners, or under Face distance its twelve (the facet split in four through its edges' midpoints, as
+// splitGeometry makes it). `s` its region's surface (surfOf; null: none yet), `held` whether a region holds it, `col`
+// its region's own colour (Group). The facets no region holds in the preview's grey. For manual painting and Edit
+// alike; `c`: { view, pos (the facets' corners, three a facet), colors, diag (the part's diagonal), tmp (a Color),
+// PREVIEW, NO_SURFACE, typeColor, heatAt, HEAT }
+export function colourFacet(c, f, s, held, col) {
+  const { view, pos, colors } = c, per = view === 'face' ? 12 : 3;
+  const flat = (k) => { for (let q = 0; q < per; q++) colors.setXYZ(per * f + q, k.r, k.g, k.b); };
+  if (view === 'mesh') { flat(c.PREVIEW); return; }
+  if (view === 'type') { flat(s ? c.typeColor(s.kind) : c.PREVIEW); return; }
+  if (view !== 'deviation' && view !== 'face') { flat(held && col ? col : c.PREVIEW); return; }
+  if (!s) { flat(held ? c.NO_SURFACE : c.PREVIEW); return; }
+  const corner = (k) => [pos.getX(3 * f + k), pos.getY(3 * f + k), pos.getZ(3 * f + k)];
+  const tmp = c.tmp;
+  if (view === 'deviation') {
+    for (let k = 0; k < 3; k++) {
+      const d = Math.abs(surfDist(s, ...corner(k)));
+      c.heatAt(d > 0 ? Math.max(-12, Math.log10(d / c.diag)) : -12, c.HEAT.deviation, tmp);
+      colors.setXYZ(3 * f + k, tmp.r, tmp.g, tmp.b);
+    }
+    return;
+  }
+  const [a, b, e] = [0, 1, 2].map(corner), mid = (u, v) => [(u[0] + v[0]) / 2, (u[1] + v[1]) / 2, (u[2] + v[2]) / 2];
+  const at = [a, mid(a, b), mid(e, a), mid(a, b), b, mid(b, e), mid(e, a), mid(b, e), e, mid(a, b), mid(b, e), mid(e, a)];
+  for (let q = 0; q < 12; q++) {
+    c.heatAt(Math.log10(Math.max(Math.abs(surfDist(s, ...at[q])), 1e-30)), c.HEAT.face, tmp);
+    colors.setXYZ(12 * f + q, tmp.r, tmp.g, tmp.b);
+  }
+}
+// the Face distance view's geometry of facets `pos` (three corners a facet): each facet split in four through its edges'
+// midpoints, twelve corners, with a colour each
+export function splitGeometry(pos) {
+  const n = pos.count / 3, P = new Float32Array(n * 36), v = (f, k) => new THREE.Vector3().fromBufferAttribute(pos, 3 * f + k);
+  let w = 0;
+  for (let f = 0; f < n; f++) {
+    const a = v(f, 0), b = v(f, 1), c = v(f, 2), ab = a.clone().lerp(b, 0.5), bc = b.clone().lerp(c, 0.5), ca = c.clone().lerp(a, 0.5);
+    for (const q of [a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca]) { q.toArray(P, w); w += 3; }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 36), 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export function editState(d) {
+  const { $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, finish, status, escHtml, fmt, lab,
+    facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState } = d;
+  const group = new THREE.Group();
+  group.visible = false;
+  scene.add(group);
+  // `on`: the state entered; `k`: the instance the editing is in (the painting kept's, or one of its own from the
+  // input: `from`); `owner`: each facet's region (NONE unpainted); `regions`: each region's record by its number;
+  // `tool`, `kind` (a new region's, 0 Auto), `slide` (the eraser's size); `said`: the last thing said; `stroke`: the
+  // eraser's stroke under way; `busy`: an operation waiting for its answer
+  const E = { on: false, k: null, from: null, n: 0, owner: null, regions: new Map(), tool: 'bucket', kind: 0, slide: Math.round(SLIDE.steps * (-1.7 - SLIDE.from) / (SLIDE.to - SLIDE.from)),
+    said: '', error: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [] };
+  // the state, for the page's walk-throughs
+  window.untessellatorEdit = E;
+  const panel = $('editPanel'), menu = $('editMenu');
+  const diag = () => E.geo?.boundingBox?.getSize(new THREE.Vector3()).length() || 1;
+  const radius = () => diag() * Math.pow(10, SLIDE.from + (SLIDE.to - SLIDE.from) * E.slide / SLIDE.steps);
+
+  // ── the module ───────────────────────────────────────────────────────────
+  // one request to the instance editing (one after the other: keptRun's queue), counted while it waits
+  function run(msg) {
+    E.busy++;
+    return keptRun(E.k, msg).then((out) => { E.busy--; return out; }, (err) => { E.busy--; return { error: String(err?.message ?? err) }; });
+  }
+  // an answer taken in: the facets it changed and the regions it said, coloured again; what it said, in the dashboard
+  function take(out, quiet = false) {
+    if (out.error) { say(out.error, true); return false; }
+    const i = out.info, ch = new Uint32Array(out.changes ?? new ArrayBuffer(0)), touched = new Set();
+    for (let j = 0; j + 1 < ch.length; j += 2) { E.owner[ch[j]] = ch[j + 1]; touched.add(ch[j]); }
+    // the regions whose surface changed: all their facets coloured again (their kind, their distances)
+    const resurfaced = new Set();
+    for (const r of i.regions ?? []) {
+      const old = E.regions.get(r.region);
+      if (!old || old.kind !== r.kind || String(old.p) !== String(r.p)) resurfaced.add(r.region);
+      E.regions.set(r.region, { ...r, s: surfOf(r.kind, r.p), col: old?.col ?? (r.group != null ? groupColorOf(r.group) : planeColor(r.region)) });
+    }
+    for (const r of i.gone ?? []) E.regions.delete(r);
+    if (resurfaced.size && S.mode !== 'mesh' && S.mode !== 'group') for (let f = 0; f < E.n; f++) if (resurfaced.has(E.owner[f])) touched.add(f);
+    for (const k of ['count', 'unpainted', 'undo', 'redo']) if (i[k] != null) E[k] = i[k];
+    if (i.changed != null) E.changed = i.changed;
+    recolour(touched);
+    if (!quiet && i.said) say(i.said, false);
+    else render();
+    return true;
+  }
+  function say(text, error) { E.said = text; E.error = error; render(); }
+
+  // ── drawing ──────────────────────────────────────────────────────────────
+  // the input's facets, each its colour, the facets' edges as the Edges toggle says, the eraser's ring
+  function build() {
+    E.geo = facetsGeometry();
+    E.geo.computeBoundingBox();
+    const n = E.geo.getAttribute('position').count / 3;
+    E.n = n;
+    E.geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(9 * n), 3));
+    E.mesh = new THREE.Mesh(E.geo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+    E.mesh.raycast = () => {};
+    // picked on the facets as read (the split ones of Face distance are four a facet)
+    E.pick = new THREE.Mesh(E.geo);
+    E.edges = new THREE.LineSegments(new THREE.WireframeGeometry(E.geo), new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
+    E.edges.visible = $('edges').checked; E.edges.raycast = () => {};
+    E.ring = new THREE.Mesh(new THREE.RingGeometry(0.92, 1, 64), new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity: 0.9 }));
+    const halo = new THREE.Mesh(new THREE.RingGeometry(1, 1.06, 64), new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity: 0.6 }));
+    E.ring.add(halo);
+    E.ring.renderOrder = halo.renderOrder = 998;
+    E.ring.visible = false; E.ring.raycast = () => {}; halo.raycast = () => {};
+    group.add(E.mesh, E.edges, E.ring);
+    E.owner = new Uint32Array(n).fill(NONE);
+  }
+  function unbuild() {
+    group.traverse((o) => { o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
+    group.clear();
+    E.faceGeo?.dispose();
+    Object.assign(E, { geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, owner: null });
+    E.regions = new Map();
+  }
+  // the facets `which` coloured again (all: null), as the bar's colouring says
+  function recolour(which = null) {
+    if (!E.mesh) return;
+    const view = S.mode;
+    if (view === 'face' && !E.faceGeo) { E.faceGeo = splitGeometry(E.geo.getAttribute('position')); which = null; }
+    const geo = view === 'face' ? E.faceGeo : E.geo;
+    if (E.mesh.geometry !== geo) { E.mesh.geometry = geo; which = null; }
+    if (E.view !== view) { E.view = view; which = null; }
+    const colors = geo.getAttribute('color');
+    const c = { view, pos: E.geo.getAttribute('position'), colors, diag: diag(), tmp: new THREE.Color(), PREVIEW, NO_SURFACE, typeColor: kindColour, heatAt, HEAT };
+    const one = (f) => { const r = E.regions.get(E.owner[f]); colourFacet(c, f, r?.s ?? null, !!r, r?.col); };
+    const per = (view === 'face' ? 12 : 3) * 3;
+    if (which === null) {
+      for (let f = 0; f < E.n; f++) one(f);
+      colors.clearUpdateRanges?.();
+    } else {
+      if (!which.size) return;
+      let lo = Infinity, hi = -1;
+      for (const f of which) { one(f); if (f < lo) lo = f; if (f > hi) hi = f; }
+      // only the facets changed sent to the screen again
+      colors.clearUpdateRanges?.();
+      colors.addUpdateRange?.(lo * per, (hi - lo + 1) * per);
+    }
+    colors.needsUpdate = true;
+  }
+  const kinds = new Map();
+  const kindColour = (k) => { if (!kinds.has(k)) kinds.set(k, typeColor(k)); return kinds.get(k); };
+
+  // ── the dashboard ────────────────────────────────────────────────────────
+  const name = (r) => { const v = E.regions.get(r), k = v?.kind ?? 'region'; return `${k[0].toUpperCase()}${k.slice(1)} ${r + 1}`; };
+  function render() {
+    if (!E.on) { panel.hidden = true; return; }
+    panel.hidden = false;
+    const tool = (t, label, title) => `<button data-tool="${t}" aria-pressed="${E.tool === t}" title="${title}">${label}</button>`;
+    const r = radius();
+    const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : '';
+    panel.innerHTML = `<div class="dash-title"><b>Edit</b><span class="count">${E.opening ? '' : `${E.count} regions, ${E.unpainted} unpainted`}</span><button class="close" data-close title="Leave Edit: the edits applied, the painting edited shown">×</button></div>
+      <div class="dash-row edit-tools" role="group" aria-label="Tool">${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}</div>
+      <div class="edit-hint">${TOOLS[E.tool]}</div>
+      <div class="dash-row"><label class="edit-size" title="The eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>
+      <div class="dash-row"><button data-undo title="Undo (Ctrl+Z)"${E.undo ? '' : ' disabled'}>Undo</button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>Redo</button><span class="grow"></span><button data-clear title="Unpaint every facet (undoable)"${E.count ? '' : ' disabled'}>Clear all</button><button data-discard title="Back to the painting as it was on entering Edit (undoable)"${E.changed ? '' : ' disabled'}>Discard edits</button></div>
+      <div class="edit-said${E.error ? ' error' : ''}">${escHtml(wait || E.said || (E.changed ? 'Edited: leaving applies the edits.' : 'Nothing changed yet.'))}</div>`;
+  }
+  panel.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b || b.disabled) return;
+    const v = b.dataset;
+    if (v.close !== undefined) { leave(); return; }
+    if (v.tool) { E.tool = v.tool; E.ring && (E.ring.visible = false); render(); return; }
+    if (v.undo !== undefined) op({ kind: 'editUndo' });
+    else if (v.redo !== undefined) op({ kind: 'editRedo' });
+    else if (v.clear !== undefined) op({ kind: 'editClear' });
+    else if (v.discard !== undefined) op({ kind: 'editDiscard' });
+  });
+  panel.addEventListener('input', (e) => {
+    if (e.target.dataset.size === undefined) return;
+    E.slide = +e.target.value;
+    panel.querySelector('.edit-size + .n').textContent = `${fmt(radius())} mm`;
+  });
+  // one operation (not while a stroke or another waits): its answer taken in
+  async function op(msg) {
+    if (!E.on || E.opening || E.leaving || E.stroke || E.busy) return;
+    take(await run(msg));
+  }
+
+  // ── where the pointer is ─────────────────────────────────────────────────
+  const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+  // the facet under (x, y) (client pixels) and the point hit: { facet, point, normal } or null
+  function hitAt(x, y) {
+    if (!E.pick) return null;
+    const r = renderer.domElement.getBoundingClientRect();
+    ptr.set(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const h = ray.intersectObject(E.pick, false)[0];
+    return h && h.faceIndex != null ? { facet: h.faceIndex, point: h.point, normal: h.face.normal } : null;
+  }
+  // the eraser's ring on the part at `hit`, its radius, facing the facet's normal
+  function ringAt(hit) {
+    if (!E.ring) return;
+    const show = !!hit && E.tool === 'eraser' && !E.leaving;
+    E.ring.visible = show;
+    if (!show) return;
+    const n = hit.normal.clone().normalize();
+    E.ring.position.copy(hit.point).addScaledVector(n, 1e-4 * diag());
+    E.ring.lookAt(hit.point.clone().add(n));
+    E.ring.scale.setScalar(radius());
+    E.ring.material.color.set(E.tool === 'eraser' ? 0xff6b6b : 0xffffff);
+  }
+
+  // ── the eraser ───────────────────────────────────────────────────────────
+  // a left press with the eraser on the part (no Alt): a stroke begins, the press taken from the orbit
+  // (app.js asks here first); false: not ours
+  function press(e) {
+    if (!E.on || e.button !== 0 || e.altKey || E.tool !== 'eraser') return false;
+    const hit = hitAt(e.clientX, e.clientY);
+    if (!hit) return false;
+    if (E.opening || E.leaving || E.stroke || E.busy) return true;
+    const target = -2;
+    E.rays = [];
+    E.stroke = { target, samples: [], sent: false, last: [e.clientX, e.clientY], up: false, moves: 0, t0: performance.now() };
+    sample(hit);
+    try { renderer.domElement.setPointerCapture(e.pointerId); } catch { /* none */ }
+    pump();
+    return true;
+  }
+  function sample(hit) { E.stroke.samples.push(hit.facet, hit.point.x, hit.point.y, hit.point.z); }
+  // the pointer moved: the ring follows it; in a stroke, the points between the last one and here sampled (a fast drag
+  // leaves no gaps: a sample every third of the ring's width on the screen)
+  function move(e) {
+    if (!E.on) return;
+    if (E.tool !== 'eraser' && !E.stroke) return;
+    const t0 = performance.now();
+    const hit = hitAt(e.clientX, e.clientY);
+    ringAt(hit);
+    const st = E.stroke;
+    if (!st || st.up) return;
+    const [x0, y0] = st.last, dx = e.clientX - x0, dy = e.clientY - y0, len = Math.hypot(dx, dy);
+    let px = 8;
+    if (hit) {
+      const r = renderer.domElement.getBoundingClientRect(), dist = camera.position.distanceTo(hit.point);
+      px = Math.max(2, (radius() / (dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)))) * r.height / 2 / 3);
+    }
+    const steps = Math.max(1, Math.ceil(len / px));
+    for (let i = 1; i < steps; i++) { const h = hitAt(x0 + (dx * i) / steps, y0 + (dy * i) / steps); if (h) sample(h); }
+    if (hit) sample(hit);
+    st.last = [e.clientX, e.clientY];
+    st.moves++;
+    // the time the move took here (its rays), for the page's walk-throughs
+    E.rays.push(performance.now() - t0);
+    pump();
+  }
+  // the samples gathered sent, one request at a time (the next gathers while one waits); once the button is up and all
+  // are answered, the stroke ended: the regions it changed fitted again
+  async function pump() {
+    const st = E.stroke;
+    if (!st || st.sent) return;
+    if (st.samples.length) {
+      const samples = st.samples;
+      st.samples = [];
+      st.sent = true;
+      const t0 = performance.now();
+      const out = await run({ kind: 'editBrush', samples, radius: radius(), target: st.target });
+      E.times.push({ samples: samples.length / 4, module: out.secs ?? null, round: (performance.now() - t0) / 1000 });
+      const t1 = performance.now();
+      take(out, true);
+      E.times.at(-1).colour = (performance.now() - t1) / 1000;
+      st.sent = false;
+      if (out.error) st.failed = true;
+      pump();
+      return;
+    }
+    if (!st.up) return;
+    st.sent = true;
+    const out = await run({ kind: 'editStrokeEnd', type: E.kind });
+    E.stroke = null;
+    take(out);
+  }
+  function release(e, any = false) {
+    const st = E.stroke;
+    if (!st || st.up || (!any && e.button !== 0)) return;
+    st.up = true;
+    pump();
+  }
+
+  // ── clicks: the bucket, the region menu ──────────────────────────────────
+  let down = null;
+  function pointerDown(e) {
+    if (!E.on) return;
+    down = { x: e.clientX, y: e.clientY, button: e.button };
+    if (e.button === 0 || e.button === 2) hideMenu();
+  }
+  function pointerUp(e) {
+    if (!E.on) return;
+    release(e);
+    const was = down;
+    down = null;
+    if (!was || was.button !== e.button || Math.hypot(e.clientX - was.x, e.clientY - was.y) > 4) return;
+    if (e.button === 2) { openMenu(e); return; }
+    if (e.button === 0 && E.tool === 'bucket' && !e.altKey) {
+      const hit = hitAt(e.clientX, e.clientY);
+      if (hit) op({ kind: 'editBucket', facet: hit.facet });
+    }
+  }
+  function openMenu(e) {
+    const hit = hitAt(e.clientX, e.clientY);
+    if (!hit) return;
+    const r = E.owner[hit.facet], v = E.regions.get(r);
+    if (!v) { say(`Facet ${hit.facet} is unpainted: no region to change.`, false); return; }
+    menu.innerHTML = `<div class="edit-menu-head"><b>${escHtml(name(r))}</b><br>${v.facets} facets, worst deviation ${fmt(v.worst)} mm</div>
+      <div class="edit-menu-sub">Change type</div>
+      <div class="edit-menu-kinds">${KINDS.slice(1).concat('auto').map((k) => `<button data-retype="${KINDS.indexOf(k)}"${k === v.kind ? ' aria-pressed="true"' : ''}>${k[0].toUpperCase()}${k.slice(1)}</button>`).join('')}</div>
+      <button data-remove>Remove region</button>`;
+    menu.dataset.region = r; menu.dataset.facet = hit.facet;
+    const box = menu.parentElement.getBoundingClientRect();
+    menu.hidden = false;
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    menu.style.left = `${Math.min(e.clientX - box.left, box.width - w - 4)}px`;
+    menu.style.top = `${Math.min(e.clientY - box.top, box.height - h - 4)}px`;
+  }
+  function hideMenu() { menu.hidden = true; }
+  menu.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const region = +menu.dataset.region, facet = +menu.dataset.facet;
+    hideMenu();
+    if (b.dataset.remove !== undefined) op({ kind: 'editRemove', region });
+    else if (b.dataset.retype !== undefined) op({ kind: 'editRetype', region, type: +b.dataset.retype, facet });
+  });
+  const canvas = renderer.domElement;
+  canvas.addEventListener('pointerdown', pointerDown);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', pointerUp);
+  canvas.addEventListener('pointercancel', (e) => { release(e, true); down = null; });
+  canvas.addEventListener('pointerleave', () => { if (E.ring && !E.stroke) E.ring.visible = false; });
+  // the browser's own menu: none over the part while editing (a right click opens the region's)
+  canvas.addEventListener('contextmenu', (e) => { if (E.on) e.preventDefault(); });
+  addEventListener('keydown', (e) => {
+    if (!E.on || e.target.closest?.('input, textarea, select')) return;
+    const key = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'y')) {
+      e.preventDefault();
+      op({ kind: key === 'y' || e.shiftKey ? 'editRedo' : 'editUndo' });
+    } else if (e.key === '[' || e.key === ']') {
+      E.slide = Math.max(0, Math.min(SLIDE.steps, E.slide + (e.key === ']' ? 50 : -50)));
+      render();
+    } else if (e.key === 'Escape') hideMenu();
+  });
+  $('edges').addEventListener('change', (e) => { if (E.edges) E.edges.visible = e.target.checked; });
+
+  // where facet `f`'s centroid is on the screen (client pixels), and whether that facet is the one seen there: for the
+  // page's walk-throughs
+  E.screenOf = (f) => {
+    const pos = E.geo?.getAttribute('position');
+    if (!pos) return null;
+    const c = new THREE.Vector3();
+    for (let k = 0; k < 3; k++) c.add(new THREE.Vector3().fromBufferAttribute(pos, 3 * f + k));
+    c.divideScalar(3).project(camera);
+    const r = renderer.domElement.getBoundingClientRect(), x = (c.x + 1) / 2 * r.width + r.left, y = (1 - c.y) / 2 * r.height + r.top;
+    return [x, y, c.z < 1 && x > r.left + 2 && x < r.right - 320 && y > r.top + 60 && y < r.bottom - 2 && hitAt(x, y)?.facet === f];
+  };
+  // the time (ms) a pick at (x, y) takes, the mean of `n`: for the page's walk-throughs
+  E.pickTime = (x, y, n = 50) => { const t0 = performance.now(); for (let i = 0; i < n; i++) hitAt(x, y); return (performance.now() - t0) / n; };
+  // a facet of region `r` (NONE: an unpainted one) seen on the screen, the nearest the middle of its facets: [x, y, facet]
+  E.seenOf = (r, skip = 1) => {
+    for (let f = 0; f < E.n; f += skip) {
+      if (E.owner[f] !== r) continue;
+      const at = E.screenOf(f);
+      if (at?.[2]) return [at[0], at[1], f];
+    }
+    return null;
+  };
+
+  // ── entering and leaving ─────────────────────────────────────────────────
+  // why Edit is not offered now (null: it is)
+  function why() {
+    return S.running ? 'not while a painting runs'
+      : !S.bytes ? 'once a file is open'
+      : lab.view === 'debug' || debugApplies() ? 'not in debug mode'
+      : lab.view ? 'in the painting only (← Back to it)'
+      : S.report && !S.solid ? 'paint again (the painting shown is no longer kept)'
+      : null;
+  }
+  function button() {
+    const b = $('edit'), w = why();
+    b.disabled = w !== null || !!E.leaving;
+    b.title = w === null
+      ? `Edit: paint by hand ${S.report ? 'the painting shown' : 'the part, from nothing'}: Bucket and Eraser, a right click for a region's menu. Leaving applies the edits`
+      : `Edit: ${w}`;
+    // a state no more offered (an experiment's view, a painting started): left, the edits applied
+    if (E.on && w !== null && !E.leaving) leave();
+  }
+  async function enter() {
+    if (E.on || why() !== null) return;
+    meetLeave();
+    if (brep.on) brep.leave();
+    E.from = S.report ? 'painting' : 'input';
+    Object.assign(E, { on: true, opening: true, said: '', error: false, changed: false, count: 0, unpainted: 0, undo: 0, redo: 0, stroke: null, times: [] });
+    $('edit').setAttribute('aria-pressed', 'true');
+    build();
+    root.visible = false;
+    group.visible = true;
+    barState();
+    recolour();
+    render();
+    let out;
+    if (E.from === 'painting') {
+      E.k = S.solid;
+      out = await run({ kind: 'editStart' });
+    } else {
+      // a new instance of its own: it opens the file, and keeps the painting made once applied
+      let worker = null;
+      try { worker = newWorker(); } catch { /* the page's own thread */ }
+      if (!worker && !self.untessellatorEdit) { if (ONE) (0, eval)(ONE.worker); }
+      E.k = { worker, here: !worker };
+      out = await run({ kind: 'editOpen', bytes: S.bytes.slice(), module: await wasmModule(), tol: fieldNum('tol'), face: fieldNum('face') });
+      if (!out.error && out.info.facets !== E.n) out = { error: `the preview has ${E.n} facets, the module ${out.info.facets}` };
+    }
+    E.opening = false;
+    if (!E.on) return;
+    if (out.error || !take(out)) { say(`Edit failed: ${out.error ?? 'no answer'}`, true); drop(); status(`Edit failed: ${out.error ?? 'no answer'}`, 'error'); return; }
+    E.changed = false;
+    say(E.from === 'painting' ? `${E.count} regions from the painting, ${E.unpainted} facets unpainted.` : `Opened: ${E.n} facets, nothing painted. Tolerances: ${out.info.tolerances}.`, false);
+  }
+  // left: the edits applied (when any) as the painting shown and kept; true when left. An apply that fails stays in Edit
+  function leave(apply = true) {
+    if (!E.on) return Promise.resolve(true);
+    if (E.leaving) return E.leaving;
+    // set before its body runs (a leave with nothing to wait for would otherwise end before it is set)
+    E.leaving = Promise.resolve().then(async () => {
+      button(); render(); ringAt(null); hideMenu();
+      // the stroke and the requests under way answered first
+      while (E.stroke || E.busy) await (E.k?.queue ?? Promise.resolve()).catch(() => {}).then(() => new Promise((r) => setTimeout(r, 10)));
+      if (apply && E.changed) {
+        const el = $('status');
+        el.style.minHeight = `${el.offsetHeight}px`;
+        const t0 = performance.now();
+        const out = await run({ kind: 'editApply' });
+        el.style.minHeight = '';
+        if (out.error) {
+          E.leaving = null;
+          say(`Not applied: ${out.error}`, true);
+          button();
+          return false;
+        }
+        const asked = E.from === 'painting' && S.shown ? { tol: S.shown.tol, face: S.shown.face, flow: S.shown.flow } : { tol: fieldNum('tol'), face: fieldNum('face'), flow: flowAsked() };
+        // the painting kept is the edited one now, in the same instance: its solid built before is stale
+        if (E.from === 'painting') solidAgain(E.k); else solidKeep(E.k.worker);
+        const k = E.k;
+        E.k = null;
+        out.secs = (performance.now() - t0) / 1000;
+        teardown();
+        await finish(out, asked);
+        const ed = out.info.edited ?? {};
+        status(`Edited by hand: ${ed.regions ?? 0} regions changed, ${ed.unpainted ?? 0} facets unpainted.`);
+        void k;
+      } else {
+        if (E.k) run({ kind: 'editClose' });
+        if (E.from === 'input') stopOwn();
+        teardown();
+      }
+      return true;
+    });
+    return E.leaving;
+  }
+  // the instance the editing from the input made, let go (nothing applied)
+  function stopOwn() {
+    const k = E.k;
+    E.k = null;
+    if (!k) return;
+    k.worker?.terminate();
+    if (k.here) self.untessellatorForget?.();
+  }
+  function teardown() {
+    E.on = false;
+    E.leaving = null;
+    E.stroke = null;
+    hideMenu();
+    unbuild();
+    group.visible = false;
+    root.visible = !lab.view;
+    $('edit').setAttribute('aria-pressed', 'false');
+    panel.hidden = true;
+    barState();
+    setMode(S.mode);
+  }
+  // let go at once, nothing applied (a new file, a new painting: the instance goes with them)
+  function drop() {
+    if (!E.on) return;
+    if (E.from === 'input') stopOwn();
+    E.k = null;
+    teardown();
+  }
+  // before a painting started from the bar: the edits not applied, or a painting edited by hand shown, given up only
+  // when the user says so; false: not painted
+  function mayPaint() {
+    if (E.on && E.changed && !confirm('Paint again? The edits not applied yet are lost.')) return false;
+    if (!E.on && S.edited && !confirm('The painting shown was edited by hand. Paint again and lose the edits?')) return false;
+    drop();
+    return true;
+  }
+  // a click on Surfaces, B-rep, STEP or Back while editing: the edits applied first, then the click as ever
+  for (const id of ['surfaces', 'brep', 'step', 'back']) {
+    $(id).addEventListener('click', (e) => {
+      if (!E.on) return;
+      e.stopImmediatePropagation();
+      leave().then((left) => { if (left && id !== 'back') $(id).click(); });
+    }, true);
+  }
+  $('edit').addEventListener('click', () => (E.on ? leave() : enter()));
+  return { press, button, recolour: () => recolour(), mayPaint, drop, leave, enter, get on() { return E.on; } };
+}

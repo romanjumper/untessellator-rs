@@ -32,6 +32,7 @@ for name, path in modules.items():
 # the page's own modules beside app.js, mapped by the relative name app.js imports them by (resolved against the page,
 # as an inline module's import is)
 sources['./brep.js'] = (web / 'brep.js').read_text(encoding='utf-8')
+sources['./edit.js'] = (web / 'edit.js').read_text(encoding='utf-8')
 
 page = (web / 'index.html').read_text(encoding='utf-8')
 style = (web / 'style.css').read_text(encoding='utf-8')

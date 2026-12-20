@@ -108,6 +108,7 @@ body.empty .modebar, body.empty .side { display: none; }
 /* each state its own accent: its button pressed and its dashboard's top */
 #surfaces, .meet { --accent: #e6007a; }
 #brep, .brep { --accent: #a3540c; }
+#edit, .editp { --accent: #2f8a3b; }
 
 .side { flex: none; width: 300px; overflow-y: auto; padding: 10px 12px; background: var(--panel); border-right: 1px solid var(--line); z-index: 1; }
 .side[hidden] { display: none; }
@@ -228,3 +229,20 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .brep-step button { padding: 0 4px; font-variant-numeric: tabular-nums; }
 .brep-said { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--text); }
 .brep-times { margin-top: 6px; color: var(--faint); }
+/* the Edit state's dashboard and its region menu */
+.edit-tools { margin: 6px 0 2px; }
+.edit-tools button { flex: 1; padding: 2px 6px; }
+.edit-hint { color: var(--muted); margin: 2px 0 4px; }
+.edit-size { display: flex; align-items: center; gap: 6px; flex: 1; }
+.edit-size input { flex: 1; min-width: 0; }
+.dash-row .grow { flex: 1; }
+.editp .n { font-variant-numeric: tabular-nums; }
+.edit-said { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--text); min-height: 2.6em; }
+.edit-said.error { color: var(--error); }
+.edit-menu { position: absolute; z-index: 5; min-width: 190px; padding: 6px 8px; background: var(--float); border: 1px solid var(--line); border-top: 3px solid #2f8a3b; border-radius: 8px; box-shadow: 0 2px 10px var(--shadow); color: var(--text); }
+.edit-menu[hidden] { display: none; }
+.edit-menu-head { margin-bottom: 4px; }
+.edit-menu-sub { color: var(--muted); margin: 4px 0 2px; }
+.edit-menu-kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin-bottom: 6px; }
+.edit-menu button { padding: 1px 6px; font-size: 12px; line-height: 18px; }
+.edit-menu button[aria-pressed="true"] { background: var(--hi); border-color: var(--hi); color: #fff; }

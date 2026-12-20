@@ -9,6 +9,7 @@ import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { brepState } from './brep.js';
+import { editState, colourFacet, surfOf, splitGeometry } from './edit.js';
 
 const $ = (id) => document.getElementById(id);
 window.untessellatorReady = true;
@@ -108,7 +109,10 @@ function pickPoint(e) {
   return navRay.intersectObject(root, true).find((h) => h.object.isMesh)?.point;
 }
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  // the Edit state's eraser takes a left press on the part (edit.js); while editing, the middle button orbits too
+  if (edit?.press(e)) return;
+  if (e.button === 1 && edit?.on) e.preventDefault();
+  if (!(e.button === 0 || (e.button === 1 && edit?.on)) || e.ctrlKey || e.metaKey || e.shiftKey) return;
   pressed = [e.clientX, e.clientY];
   const pivot = pickPoint(e) ?? controls.target.clone();
   orbit = { x: e.clientX, y: e.clientY, pivot };
@@ -206,6 +210,8 @@ const PREVIEW = new THREE.Color(0xc9c3d1);
 const S = { file: null, bytes: null, report: null, info: null, secs: 0, mode: 'group', meshes: [], preview: null, worker: null, picked: null, running: false, shown: null, framed: null, pickRay: null, solid: null };
 // the B-rep state (brep.js), made once the page's script has run through (at its end)
 let brep = null;
+// the Edit state (edit.js), made alike
+let edit = null;
 
 // `warn`: a yellow warning sign before the text (the text itself stays plain text)
 function status(text, kind = '', warn = false) {
@@ -232,6 +238,8 @@ async function open(file) {
     return;
   }
   if (!bytes.length) { status(`${file.name}: the file is empty (0 bytes read).`, 'error'); return; }
+  // a painting being edited by hand goes with the file it was of
+  edit?.drop();
   S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; S.overlaps = null; S.sharing = []; S.whole = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null;
   S.shown = null; S.pickRay = null; S.previewError = null; meetReset(); meetLeave();
   $('fileName').textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
@@ -363,12 +371,13 @@ function paintButton() {
 for (const id of ['tol', 'face']) {
   $(id).addEventListener('input', paintButton);
   // Enter in a tolerance field paints
-  $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter' && S.bytes && !S.running) { e.preventDefault(); paint(); } });
+  $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter' && S.bytes && !S.running) { e.preventDefault(); if (edit.mayPaint()) paint(); } });
 }
 for (const id of ['flow', 'labOverlap', 'labWeakFence', 'labDebug']) $(id).addEventListener('change', paintButton);
 $('paint').addEventListener('click', () => {
   if (S.running) { stopWorker(); liveEnd(true); status('Cancelled.'); return; }
-  paint();
+  // a painting edited by hand (or being edited) is given up only when the user says so
+  if (edit.mayPaint()) paint();
 });
 // the one-file page (web/build.sh's dist/untessellator.html) carries the module and the worker inside it
 // (window.UNTESSELLATOR: the module in base64, the worker's source); served, the worker is worker.js beside the page
@@ -442,6 +451,8 @@ async function finish(out, asked) {
   if (error) { failed(error); return; }
   S.shown = { file: S.file, ...asked };
   S.report = report; S.info = info; S.secs = secs; S.clouds = out.clouds ? new DataView(out.clouds) : null;
+  // a painting edited by hand (the Edit state): Paint asks before it is lost
+  S.edited = !!info.edited;
   S.overlaps = out.overlaps ? new Float32Array(out.overlaps) : null;
   S.sharing = sharingOf(out);
   await showPainting(glb);
@@ -523,6 +534,12 @@ function solidKeep(worker) {
   S.solid = { worker, here: !worker, building: false, built: null, refused: null };
   stepButton();
 }
+// the painting kept replaced by its edit in the same instance (the Edit state): the solid built before is stale
+function solidAgain(k) {
+  S.solid = { worker: k.worker, here: k.here, building: false, built: null, refused: null };
+  solidRow();
+  stepButton();
+}
 function solidDrop() {
   const k = S.solid;
   if (!k) return;
@@ -537,6 +554,8 @@ function solidDrop() {
 function stepButton() {
   const b = $('step'), k = S.solid;
   const why = S.running ? 'not while a painting runs'
+    // while editing: a click leaves Edit, the edits applied, and goes on with the painting edited (edit.js)
+    : edit?.on ? null
     : !k ? (S.report ? 'paint again (the painting shown is no longer kept for its solid: another was started, or a file opened)' : 'once painted')
     : lab.view === 'debug' ? 'the debugger\'s recording is shown, not a painting (← Back to the painting)'
     : k.building ? 'the solid is being built…'
@@ -544,10 +563,11 @@ function stepButton() {
     : null;
   b.disabled = why !== null;
   b.title = why === null
-    ? `Download the painted part as a STEP solid (AP214): each group on its surface becomes a face${k.built ? ' (built: downloads again at once)' : ''}`
+    ? `Download the painted part as a STEP solid (AP214): each group on its surface becomes a face${k?.built ? ' (built: downloads again at once)' : edit?.on ? ' (the edits applied first)' : ''}`
     : `STEP: ${why}`;
   // the B-rep state: for the same painting, built or not, refused or not; in the painting's view only
   brep?.button(S.running || !k || lab.view === 'debug' ? why : lab.view ? 'in the painting only (← Back to it)' : null);
+  edit?.button();
 }
 // `n` bytes for people
 const sizeText = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} kB`);
@@ -580,7 +600,9 @@ function solidRow() {
 function keptRun(k, msg) {
   const run = () => {
     if (k.here) {
-      const call = msg.kind === 'solid' ? self.untessellatorSolid && (() => self.untessellatorSolid(msg.name)) : self.untessellatorFaults;
+      const call = msg.kind === 'solid' ? self.untessellatorSolid && (() => self.untessellatorSolid(msg.name))
+        : msg.kind.startsWith('edit') ? self.untessellatorEdit && (() => self.untessellatorEdit(msg))
+        : self.untessellatorFaults;
       if (!call) return Promise.resolve({ error: 'no painting kept on the page\'s thread' });
       // a moment for the status to show before the page is still
       return new Promise((r) => setTimeout(r, 50)).then(call);
@@ -786,15 +808,17 @@ const pressMode = (mode) => { for (const b of modeButtons) b.setAttribute('aria-
 // greyed in the experiments of their own colours; Surfaces in the painting only, once painted
 function barState() {
   const own = !!lab.view && lab.view !== 'manual' && lab.view !== 'debug';
-  const regions = lab.view === 'manual' || lab.view === 'debug' || S.meshes.length > 0;
+  const regions = lab.view === 'manual' || lab.view === 'debug' || S.meshes.length > 0 || !!edit?.on;
   for (const b of modeButtons) b.disabled = own || (b.dataset.mode !== 'mesh' && !regions);
   $('colour').classList.toggle('off', own);
   $('colour').title = own ? 'This view has colours of its own: the colouring returns with the painting' : '';
   // the colour shown: plain before any painting, else the one chosen
   pressMode(own ? null : regions ? S.mode : 'mesh');
-  $('surfaces').disabled = !!lab.view || !S.report;
+  $('surfaces').disabled = !!lab.view || (!S.report && !edit?.on);
   $('surfaces').title = lab.view ? 'Surfaces: in the painting only (← Back to it)' : !S.report ? 'Surfaces: once painted' : 'Surfaces: click groups to choose them; their whole fitted surfaces are drawn, and the curves each two meet in';
-  $('viewName').hidden = $('back').hidden = $('backSep').hidden = !lab.view;
+  // an experiment's view: its name and the way back; the Edit state (its button pressed names it): the way back
+  $('viewName').hidden = !lab.view;
+  $('back').hidden = $('backSep').hidden = !lab.view && !edit?.on;
   // the STEP button: none in the debugger's view
   stepButton();
 }
@@ -812,6 +836,7 @@ for (const b of modeButtons) b.addEventListener('click', () => {
   if (b.disabled) return;
   S.mode = b.dataset.mode;
   pressMode(S.mode);
+  if (edit?.on) edit.recolour();
   if (lab.view === 'manual') manualSetView();
   else if (lab.view === 'debug') lab.setView?.(S.mode);
   else if (!lab.view) setMode(S.mode);
@@ -1173,7 +1198,8 @@ function summarize() {
     <tr><td>Groups</td><td>${r.groups.length}${types ? ` (${types})` : ''}, ${r.unpainted} unpainted</td></tr>
     <tr><td>On surface</td><td>${pct(d.on)} of the area, doubtful ${pct(d.maybe)}, likely wrong ${pct(d.off)}, none ${pct(d.none)}</td></tr>
     <tr><td>Deviation</td><td>worst ${fmt(d.worstRel)}, RMS ${fmt(d.rmsRel)} of the diagonal (${fmt(r.diagonal)} mm)</td></tr>
-    <tr><td>Time</td><td>${S.secs.toFixed(1)} s</td></tr></table>`;
+    <tr><td>Time</td><td>${S.secs.toFixed(1)} s</td></tr>${i.edited ? `
+    <tr><td>Edited</td><td>by hand: ${i.edited.regions} regions changed, ${i.edited.unpainted} facets unpainted${i.edited.from === 'input' ? ', painted from nothing' : ''}</td></tr>` : ''}</table>`;
   $('used').innerHTML = `Tolerances used: point ${fmt(i.tol)} mm (${fmt(i.tolRel)} of the diagonal${i.tolGiven ? ', as given' : ', auto'}),
     face ${i.faceTol ? fmt(i.faceTol) + ' mm' : `each chord's sag${i.faceFloor ? ', at least ' + fmt(i.faceFloor) + ' mm' : ''}`}`;
   $('detailRows').innerHTML = `<table>
@@ -1214,6 +1240,8 @@ let down = null;
 renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
 renderer.domElement.addEventListener('pointerup', (e) => {
   if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+  // the Edit state takes its own clicks (edit.js)
+  if (edit?.on) return;
   if (manual.on && lab.view === 'manual') { manualClick(e); return; }
   if (lab.view === 'borders') { bordersClick(e); return; }
   if (lab.view === 'regions') { regionsClick(e); return; }
@@ -1713,76 +1741,27 @@ async function manualClick(e) {
   const trace = out.steps ? manualTrace(out) : null;
   const p = out.info.p ?? [];
   const rec = out.steps ? { steps: out.steps, lists: out.lists, times: out.times ?? new ArrayBuffer(0), info: { ...out.info, facets: manual.owner.length } } : null;
-  manual.regions[region] = { ...out.info, trace, rec, before, s: { kind: out.info.kind, p, on: manual.opened.tol, cos: Math.cos(p[6]), sin: Math.sin(p[6]) } };
+  manual.regions[region] = { ...out.info, trace, rec, before, s: { ...surfOf(out.info.kind, p), on: manual.opened.tol } };
   manualRepaint();
   labStatus(`Manual: region ${region + 1}, ${out.info.weak ? 'weak ' : ''}${out.info.kind} on ${facets.length} facets from facet ${seed} (${out.info.explorer}), ${out.info.seconds.toFixed(3)} s${trace ? `, ${trace.length} events` : ''}.`);
   manualPanel();
 }
-// the signed distance of (x, y, z) from surface s ({ kind, p, cos, sin }: surface.rs's Surface::distance, as the
-// debugger measures)
-function surfDist(s, x, y, z) {
-  const p = s.p;
-  switch (s.kind) {
-    case 'plane': return (x - p[0]) * p[3] + (y - p[1]) * p[4] + (z - p[2]) * p[5];
-    case 'sphere': return Math.hypot(x - p[0], y - p[1], z - p[2]) - p[3];
-    default: {
-      const dx = x - p[3], dy = y - p[4], dz = z - p[5], t = dx * p[0] + dy * p[1] + dz * p[2];
-      const rx = dx - t * p[0], ry = dy - t * p[1], rz = dz - t * p[2], r = Math.hypot(rx, ry, rz);
-      if (s.kind === 'cylinder') return r - p[6];
-      if (s.kind === 'cone') return r * s.cos - t * s.sin;
-      if (r < 1e-12) return Math.hypot(t, p[6]) - p[7];
-      return Math.hypot(dx - (p[6] * rx) / r, dy - (p[6] * ry) / r, dz - (p[6] * rz) / r) - p[7];
-    }
-  }
-}
 // the manual mesh coloured as the bar's colouring asks (Plain, Group, Type, Deviation, Face distance): each region by its
-// surface; the facets in none the preview's grey (no surface's under Deviation and Face)
+// surface; the facets in none the preview's grey (no surface's under Deviation and Face); edit.js's colourFacet, as the
+// Edit state colours its regions
 function manualRepaint() {
   const mesh = labRoot.children.find((o) => o.isMesh);
   if (!mesh || !manual.geo || !manual.owner) return;
   const view = S.mode, geo = manual.geo, pos = geo.getAttribute('position'), n = manual.owner.length;
   if (!geo.boundingBox) geo.computeBoundingBox();
   const diag = geo.boundingBox.getSize(new THREE.Vector3()).length() || 1;
-  if (view === 'face' && !manual.faceGeo) {
-    const P = new Float32Array(n * 36), v = (f, k) => new THREE.Vector3().fromBufferAttribute(pos, 3 * f + k);
-    let w = 0;
-    for (let f = 0; f < n; f++) {
-      const a = v(f, 0), b = v(f, 1), c = v(f, 2), ab = a.clone().lerp(b, 0.5), bc = b.clone().lerp(c, 0.5), ca = c.clone().lerp(a, 0.5);
-      for (const q of [a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca]) { q.toArray(P, w); w += 3; }
-    }
-    manual.faceGeo = new THREE.BufferGeometry();
-    manual.faceGeo.setAttribute('position', new THREE.BufferAttribute(P, 3));
-    manual.faceGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 36), 3));
-    manual.faceGeo.computeVertexNormals();
-  }
+  if (view === 'face' && !manual.faceGeo) manual.faceGeo = splitGeometry(pos);
   mesh.geometry = view === 'face' ? manual.faceGeo : geo;
-  const colors = mesh.geometry.getAttribute('color'), per = view === 'face' ? 12 : 3;
-  const corner = (f, k) => [pos.getX(3 * f + k), pos.getY(3 * f + k), pos.getZ(3 * f + k)];
-  const flat = (f, c) => { for (let k = 0; k < per; k++) colors.setXYZ(per * f + k, c.r, c.g, c.b); };
-  const tmp = new THREE.Color(), mid = (u, v) => [(u[0] + v[0]) / 2, (u[1] + v[1]) / 2, (u[2] + v[2]) / 2];
+  const colors = mesh.geometry.getAttribute('color');
+  const c = { view, pos, colors, diag, tmp: new THREE.Color(), PREVIEW, NO_SURFACE, typeColor, heatAt, HEAT };
   for (let f = 0; f < n; f++) {
-    const g = manual.regions[manual.owner[f]] ?? null, s = g?.s;
-    if (view === 'mesh') { flat(f, PREVIEW); continue; }
-    if (view === 'type') { flat(f, s ? typeColor(s.kind) : PREVIEW); continue; }
-    if (view === 'deviation' || view === 'face') {
-      if (!s) { flat(f, g ? NO_SURFACE : PREVIEW); continue; }
-      if (view === 'deviation') {
-        for (let k = 0; k < 3; k++) {
-          const d = Math.abs(surfDist(s, ...corner(f, k)));
-          heatAt(d > 0 ? Math.max(-12, Math.log10(d / diag)) : -12, HEAT.deviation, tmp);
-          colors.setXYZ(3 * f + k, tmp.r, tmp.g, tmp.b);
-        }
-      } else {
-        const [a, b, c] = [0, 1, 2].map((q) => corner(f, q));
-        const at = [a, mid(a, b), mid(c, a), mid(a, b), b, mid(b, c), mid(c, a), mid(b, c), c, mid(a, b), mid(b, c), mid(c, a)];
-        for (let q = 0; q < 12; q++) {
-          heatAt(Math.log10(Math.max(Math.abs(surfDist(s, ...at[q])), 1e-30)), HEAT.face, tmp);
-          colors.setXYZ(12 * f + q, tmp.r, tmp.g, tmp.b);
-        }
-      }
-      continue;
-    }
-    flat(f, g ? planeColor(g.region) : PREVIEW);
+    const g = manual.regions[manual.owner[f]] ?? null;
+    colourFacet(c, f, g?.s ?? null, !!g, g ? planeColor(g.region) : null);
   }
   colors.needsUpdate = true;
 }
@@ -2135,5 +2114,10 @@ function showSurfaces(ids) {
   if (meet.on) meetChanged(); else meetEnter();
 }
 brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, lab, partSize: () => partSize, wideLines });
+
+// ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
+edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, finish, status, escHtml, fmt, lab,
+  facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState });
+stepButton();
 // started: the status says so (until now it read "Starting…", from the page)
 status('Ready: open an STL or OpenCTM file, or try the sample bracket.');

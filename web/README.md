@@ -61,8 +61,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     the painting kept, as `paint` leaves its outputs; `edit_close()` applies nothing. A manual region holds its facets
     within the mesh's tolerance; one taken from the painting keeps its own.
 - `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker. The
-  worker that painted is kept, idle, while its painting is shown, for the painting's solid (on the page's own thread
-  when no worker could start). So the module's memory of the last painting (the mesh and its groups) stays allocated
+  worker that painted is kept, idle, while its painting is shown, for the painting's solid and its editing by hand
+  (on the page's own thread when no worker could start); Edit from nothing starts one of its own, kept as the
+  painter's once its edits are applied. So the module's memory of the last painting (the mesh and its groups) stays allocated
   until the next painting or file: the price of not painting again for the solid.
   While it paints, the module tells the page what it is doing (`env.tell`: each step as it begins and ends, how far
   a counted stage is), and the page shows the running step and the steps done, each with its time.
@@ -99,7 +100,29 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     mesh that is no solid, its open edges, edges of more than two facets, edges two facets run the same way and facets
     lying on another. The faults' markers show through the part. A click on one says what it is, with a button that
     chooses its groups in Surfaces. Hidden in the experiments' views and the debugger.
+  - **Edit** (the bar, beside B-rep; `edit.js`): painting by hand, with a dashboard of its own under the others. Enabled
+    once a file is open (not while a painting runs, in debug mode or in an experiment's view). With a painting shown it
+    starts from it (each group on a surface a region, the facets of the groups with none unpainted), in the instance
+    that keeps the painting; with only a file open it starts from nothing: the file opened in a new instance as Manual
+    opens it (the Point and Face fields, else found as the flow finds them), which keeps the painting once applied.
+    Entering leaves Surfaces and B-rep. The page draws one mesh of the input, each facet coloured as the bar's
+    colouring asks (Plain, Group, Type, Deviation, Face distance, by each region's surface), the facets an operation
+    changed coloured again. Tools: **Bucket** (a click on an unpainted facet: one NG walk over the unpainted facets, its
+    facets a new region; on a painted facet it says whose), **Eraser** (a left drag on the part unpaints the facets
+    under a ring drawn on the part: those whose centroids lie within its radius of the point hit, reached from it
+    across shared edges, so never the far side of a thin wall). Once a stroke ends, each region that lost facets is
+    fitted again as its kind from its surface (refused: its surface kept, and said); a region left with none goes. A
+    right click (no drag) on a region opens its menu: its name, facets and worst deviation; Change type (Plane to
+    Torus, or Auto; refused: why, nothing changed) and Remove region. The ring's size: a logarithmic slider, `[` and
+    `]`. Undo and redo (Ctrl+Z, Ctrl+Shift+Z, the buttons): a stroke, a fill, a removal, a retype, Clear all and
+    Discard edits are a step each. Navigation while editing: the right button pans and the wheel zooms as ever; a left
+    drag orbits, but pressed on the part with the Eraser it unpaints (orbit then from empty space, with Alt,
+    or with the middle button). Leaving (its ×, ← Back, Surfaces, B-rep or STEP) applies the edits: the painting edited
+    becomes the painting shown and kept, as a painting does (its summary says how many regions changed and how many
+    facets are unpainted), and Surfaces, B-rep and STEP take it, the solid built before dropped; left with no change,
+    nothing is replaced. Paint on a painting edited by hand asks first.
 - `brep.js`: the B-rep state (above), a module app.js imports (in the one-file page, through its import map).
+- `edit.js`: the Edit state (above), imported alike; it also holds the per-facet colouring Manual uses.
 - `debugger.js`: the step-by-step debugger (debug mode, below), loaded only when it is used; the one-file page has none.
 - Experimental features: a bar of their own under the top bar, shown with the flask button (remembered). Each shows
   its result in a view of its own (the painting hidden, not lost) and the side panel, named on the bar over the preview;
