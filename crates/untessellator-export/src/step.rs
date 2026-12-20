@@ -3,7 +3,7 @@
 //! or B-spline.
 //!
 //! A face that winds round its closed surface (a band round a cylinder, cone, sphere or torus, a cap round a sphere's
-//! pole or a cone's apex) is written with a seam, as STEP's writers give one and its readers expect: one edge along
+//! pole or a cone's or spindle torus's apex) is written with a seam, as STEP's writers give one and its readers expect: one edge along
 //! the surface's closing direction used twice in the face's one loop, once each way (`seams`). The seams are the
 //! file's, not the solid's: the `Brep` is written as it is otherwise, its edges split only where a seam ends on one.
 

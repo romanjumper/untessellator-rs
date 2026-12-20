@@ -222,6 +222,19 @@ fn half_torus(rm: f64, r: f64) -> Brep {
     h.brep()
 }
 
+/// The top of a spindle torus (major `rm` < minor `r`, its tube across the axis) above its parallel at tube angle
+/// `v` (outer part, under the apex's angle), up to the apex: a ring dipping to the axis, closed by the disc at
+/// the parallel's height.
+fn spindle_top(rm: f64, r: f64, v: f64) -> Brep {
+    let mut h = Hand::default();
+    let (rho, z) = (rm + r * v.cos(), r * v.sin());
+    let p = h.vertex(at(rho, 0.0, z));
+    let e = h.circle([0.0, 0.0, z], Z, rho, p, p);
+    h.face(FaceSurface::Torus { frame: Frame::new([0.0; 3], Z, X), major: rm, minor: r }, true, vec![vec![(e, true)]]);
+    h.face(plane(z, false), true, vec![vec![(e, false)]]);
+    h.brep()
+}
+
 /// A quarter of a torus's tube (major `rm`, minor `r`) round z from angle 0 to a quarter turn, closed by two discs.
 fn elbow(rm: f64, r: f64) -> Brep {
     let mut h = Hand::default();
@@ -470,6 +483,38 @@ fn a_torus_band_round_its_axis_gets_a_seam_round_its_tube() {
     let v = PI * r * r / 2.0 * TAU * (rm + 4.0 * r / (3.0 * PI));
     let a = PI * r * TAU * (rm + 2.0 * r / PI) + TAU * rm * 2.0 * r;
     assert!(close(volume, v) && close(area, a), "{volume} {v} {area} {a}");
+}
+
+/// A spindle torus's cap round its axis, up to its apex: a seam along the tube's meridian from the rim's vertex
+/// to a new vertex at the apex, out and back.
+#[test]
+fn a_spindle_torus_cap_gets_a_seam_to_its_apex() {
+    let (rm, r, v0) = (1.0, 2.0, PI / 3.0);
+    let (text, seams, volume, area) = read_back(&spindle_top(rm, r, v0), "spindle");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    let h = (r * r - rm * rm).sqrt();
+    let apex = text.lines().any(|l| {
+        l.contains("CARTESIAN_POINT") && {
+            let c: Vec<f64> = l.split("',(").nth(1).unwrap_or("").trim_end_matches("));").split(',').filter_map(|x| x.parse().ok()).collect();
+            c.len() == 3 && c[0] == 0.0 && c[1] == 0.0 && (c[2] - h).abs() < 1e-12
+        }
+    });
+    assert!(apex, "the apex at height {h}: {text}");
+    let side = face_loops(&text, "TOROIDAL_SURFACE");
+    assert_eq!((side.len(), side[0].len(), seams_in(&side[0]).len()), (1, 3, 1));
+    // turned round the axis: the profile from the rim (v0) up over the top to the apex (pi - v0); the volume
+    // between it and the disc, the integral of pi rho^2 dz along it; its area, of 2 pi rho ds, and the disc's
+    let n = 20_000;
+    let (mut v, mut a) = (0.0, 0.0);
+    for k in 0..n {
+        let t = v0 + (PI - 2.0 * v0) * (k as f64 + 0.5) / n as f64;
+        let dt = (PI - 2.0 * v0) / n as f64;
+        let rho = rm + r * t.cos();
+        v += PI * rho * rho * r * t.cos() * dt;
+        a += TAU * rho * r * dt;
+    }
+    a += PI * (rm + r * v0.cos()).powi(2);
+    assert!((volume - v).abs() <= 1e-7 * v && (area - a).abs() <= 1e-7 * a, "{volume} {v} {area} {a}");
 }
 
 /// A quarter elbow, a torus's tube between two of its meridians: a seam round the axis (an arc of a parallel).

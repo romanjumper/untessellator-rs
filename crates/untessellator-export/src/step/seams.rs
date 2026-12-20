@@ -1,21 +1,21 @@
 //! Seam edges for the faces that wind round their closed surface, as STEP's writers give them and its readers expect.
 //!
 //! A face on a cylinder, cone, sphere or torus may go all the way round the surface: a band between two loops that
-//! each wind once round its axis, a cap whose one loop winds round a sphere's axis or a cone's (the pole or apex
-//! inside it), or, on a torus, a band whose loops wind round its tube. Such a face is legal bounded by those loops
+//! each wind once round its axis, a cap whose one loop winds round a sphere's axis, a cone's or a spindle torus's
+//! (a pole or apex inside it), or, on a torus, a band whose loops wind round its tube. Such a face is legal bounded by those loops
 //! alone, but in the surface's parameters (u round the axis, v across) its loops are not closed: the convention is a
 //! seam, one edge along the surface's closing direction (a ruling LINE of a cylinder or cone, an arc of a sphere's
 //! meridian, an arc of a torus's tube meridian round the axis or of its parallel round the tube) used twice in the
 //! face's loop, once each way. The band's two loops become one: the first from the seam's end on it round to it,
 //! the seam, the second from the seam's other end round to it, the seam back; a cap's loop: round from the seam's
-//! end, the seam out to the pole (a new vertex), and back.
+//! end, the seam out to the pole or apex (a new vertex), and back.
 //!
 //! Which faces: a loop winds where its angle round the surface's axis (or round a torus's tube) sums to a whole turn
 //! along its edges, sampled along their curves (more closely where they pass near the axis). The face lies on the
 //! left of its loops seen from its normal: in the surface's (u, v), whose normal u x v points out of the surface,
 //! above (higher v) a loop running +u when the face has the surface's sense, below when it has not; left of a loop
 //! running +v is lower u. A loop with a vertex on a pole (a cone's apex, a sphere's pole) has its seam there already
-//! and is not counted.
+//! (a spindle torus's apexes too) and is not counted.
 //!
 //! Where a seam goes: along a closing line (a value of the winding angle) that each of the two loops crosses once
 //! and no other loop of the face reaches: each rim's stretches that turn back over one another (or run along the
@@ -32,8 +32,8 @@
 //! tolerance), where the loop's angle turns slowest: one beside a stretch swinging round close to the pole is one a
 //! reader may fail to follow; else from where the middle of the widest clear range crosses it. The same solid gives
 //! the same file. A face whose loops wind otherwise (more than once, round both the axis and the tube, more than two
-//! of them, a single one round a cylinder or a torus, a cap whose loop has the face away from its pole) or where no
-//! closing line is clear is left as it is, and counted.
+//! of them, a single one round a cylinder or a ring torus, a cap whose loop has the face away from its pole or lies
+//! on a spindle torus's inner part) or where no closing line is clear is left as it is, and counted.
 
 use std::f64::consts::{PI, TAU};
 use untessellator_core::brep::{Brep, EdgeCurve, FaceSurface, Frame};
@@ -215,13 +215,41 @@ impl Round {
         dot(sub(p, self.o), self.z)
     }
 
-    /// The poles a loop passing through has its seam at already: a cone's apex, a sphere's two.
+    /// The poles a loop passing through has its seam at already: a cone's apex, a sphere's two, the two apexes
+    /// of a spindle torus (its tube wider than its ring, crossing the axis).
     fn poles(&self) -> Vec<V3> {
         match self.kind {
             Kind::Cone(apex) => vec![apex],
             Kind::Sphere(r) => vec![sub(self.o, scale(self.z, r)), add(self.o, scale(self.z, r))],
+            Kind::Torus { .. } => self.apex_height().map_or(vec![], |h| vec![sub(self.o, scale(self.z, h)), add(self.o, scale(self.z, h))]),
             _ => vec![],
         }
+    }
+
+    /// A spindle torus's apexes' height above its centre: where its tube's meridian, turned round the axis, meets
+    /// the axis (the tube angle v0 with major + minor cos v0 = 0).
+    fn apex_height(&self) -> Option<f64> {
+        match self.kind {
+            Kind::Torus { major, minor } if minor > major && major >= 0.0 => Some((minor * minor - major * major).sqrt()),
+            _ => None,
+        }
+    }
+
+    /// Whether `pts` lie on a spindle torus's outer part (the tube on the far side of the axis from its centre's
+    /// side, v within ±v0), nearer it than the inner part crossing the axis.
+    fn outer(&self, pts: &[(V3, usize)]) -> bool {
+        let Kind::Torus { major, minor } = self.kind else { return false };
+        let off = |sign: f64| {
+            pts.iter()
+                .map(|&(p, _)| {
+                    let q = sub(p, self.o);
+                    let h = dot(q, self.z);
+                    let rho = norm(sub(q, scale(self.z, h)));
+                    ((rho - sign * major).hypot(h) - minor).abs()
+                })
+                .sum::<f64>()
+        };
+        off(1.0) < off(-1.0)
     }
 
     /// The radial unit direction at angle `u` round the axis.
@@ -930,6 +958,15 @@ impl Sealed<'_> {
                     return None;
                 }
                 apex
+            }
+            Kind::Torus { .. } => {
+                // a spindle torus's outer part runs in v from one apex (-v0) round the outside to the other (v0):
+                // a loop round the axis on it bounds the cap up to the apex the face lies towards in v
+                let h = round.apex_height()?;
+                if !round.outer(&pts) {
+                    return None;
+                }
+                add(round.o, scale(round.z, h * s as f64))
             }
             _ => return None,
         };
