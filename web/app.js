@@ -202,7 +202,7 @@ const PREVIEW = new THREE.Color(0xc9c3d1);
 // painting, Manual and the debugger, and across paintings; `shown`: the inputs of the painting shown (its file, tol,
 // face, flow), to tell when the fields differ; `framed`: the file the camera was framed on; `pickRay`: the ray the
 // group picked was clicked along (and its place among the regions there), to pick it again after a repaint
-const S = { file: null, bytes: null, report: null, info: null, secs: 0, mode: 'group', meshes: [], preview: null, worker: null, picked: null, running: false, shown: null, framed: null, pickRay: null };
+const S = { file: null, bytes: null, report: null, info: null, secs: 0, mode: 'group', meshes: [], preview: null, worker: null, picked: null, running: false, shown: null, framed: null, pickRay: null, solid: null };
 
 // `warn`: a yellow warning sign before the text (the text itself stays plain text)
 function status(text, kind = '', warn = false) {
@@ -532,7 +532,7 @@ function solidDrop() {
 function stepButton() {
   const b = $('step'), k = S.solid;
   const why = S.running ? 'not while a painting runs'
-    : !k ? 'once painted'
+    : !k ? (S.report ? 'paint again (the painting shown is no longer kept for its solid: another was started, or a file opened)' : 'once painted')
     : lab.view === 'debug' ? 'the debugger\'s recording is shown, not a painting (← Back to the painting)'
     : k.building ? 'the solid is being built…'
     : k.refused ? `no solid for this painting: ${k.refused}`

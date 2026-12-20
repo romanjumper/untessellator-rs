@@ -825,8 +825,8 @@ mod tests {
         }
         let out = super::run(&data, &super::asked(None, None, 1), None, &|_: &str| {}).expect("painted all the same");
         let e = super::solid_of(Some(&out.kept), b"open", None).expect_err("no solid");
-        assert!(!e.is_empty() && !e.contains("no painting"), "{e}");
-        println!("refused: {e}");
+        // the builder's reason
+        assert!(e.contains("not closed"), "{e}");
     }
 
     #[test]
