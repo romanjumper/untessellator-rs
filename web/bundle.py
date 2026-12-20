@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The one-file page: web/dist/untessellator.html, opened from disk with no server. Everything goes inside it: the
-style, three.js (each module's source, loaded through an import map of Blob URLs made when the page starts), the
-WebAssembly module (base64), the worker's source (started from a Blob) and the start screen's sample part (base64). Run by web/build.sh after the build."""
+style, three.js and the page's own modules (each module's source, loaded through an import map of Blob URLs made when
+the page starts), the WebAssembly module (base64), the worker's source (started from a Blob) and the start screen's
+sample part (base64). Run by web/build.sh after the build."""
 import base64
 import json
 import pathlib
@@ -28,6 +29,9 @@ for name, path in modules.items():
     for line in ('LineSegments2', 'LineSegmentsGeometry', 'LineMaterial'):
         text = text.replace(f"'../lines/{line}.js'", f"'three/addons/lines/{line}.js'").replace(f"'./{line}.js'", f"'three/addons/lines/{line}.js'")
     sources[name] = text
+# the page's own modules beside app.js, mapped by the relative name app.js imports them by (resolved against the page,
+# as an inline module's import is)
+sources['./brep.js'] = (web / 'brep.js').read_text(encoding='utf-8')
 
 page = (web / 'index.html').read_text(encoding='utf-8')
 style = (web / 'style.css').read_text(encoding='utf-8')

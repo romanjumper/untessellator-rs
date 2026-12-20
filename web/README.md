@@ -23,7 +23,25 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   the report (JSON) and the painted mesh (glTF binary, with each corner's deviation and face distances). A painting
   that succeeded is kept (its mesh and groups) for `solid()`: the solid built from it as the command line's `--solid`
   builds it, its STEP text in `step_*` and the info (the solid's counts, the read-back summary); the STEP's name goes in
-  through `input(len)`. Nothing is painted again for it.
+  through `input(len)`. Nothing is painted again for it. For the B-rep state, `solid()` also leaves what the solid is
+  made of, and `faults()` judges the painting's borders against its surfaces; each buffer of little-endian records,
+  let go with the painting kept:
+  - `faults()` (`brep::conflicts_located`, no shell built, so an open mesh too; the info: the counts by the report's
+    `borders` names, `misplacedBy` in mm): `fault_vertices_*` the border vertices not on both surfaces, 40 bytes each
+    (u32 class: 0 near tangent, 1 off the intersection, 2 the surfaces do not meet; two u32 groups; where, three f32;
+    where the two surfaces meet and how far, four f32, NaN but for class 1); `fault_corners_*` the corners not closing,
+    32 bytes (where, three f32; u32 its groups' count; its first four groups, u32 each, u32::MAX past the count);
+    `fault_pairs_*` the neighbours one surface holds whole, 12 bytes (two u32 groups; u32 flags: 1 of one kind, 2 held
+    within the mesh's tolerance, 4 facing along too).
+  - `solid()` built: `solid_edges_*` each edge drawn as segments, 32 bytes (its ends, six f32; u32 kind: 0 line, 1
+    circle, 2 B-spline; u32 its edge); `solid_vertices_*` three f32 a vertex; `solid_facets_*` the faces left as
+    facets, 44 bytes a triangle (nine f32; u32 0 a face on a surface demoted, 1 a facet with no trusted surface; u32 its
+    demotion, or its face); `solid_demotions_*` 16 bytes a face demoted (where its neighbours' surfaces missed, three
+    f32, NaN when not known; u32 its facet faces). The info adds `demotedFacets` and `vertices`.
+  - `solid()` refused: `defects_*` where the mesh is no solid (`brep::defects_located`), 40 bytes (u32 class: 0 an
+    open edge, 1 an edge of more than two facets, 2 an edge two facets run the same way, 3 a facet lying on another, 4
+    one lying on another the same way round; nine f32: an edge's ends and NaN, or a facet's corners); empty when the
+    refusal is of another kind.
 - `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker. The
   worker that painted is kept, idle, while its painting is shown, for the painting's solid (on the page's own thread
   when no worker could start). So the module's memory of the last painting (the mesh and its groups) stays allocated
@@ -49,6 +67,20 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     their surfaces meet in, as the core makes a solid's edge (`brep::meeting`): along the border the two share, or
     along points picked on the part. The module's `meet(tol, reach)` (`meet.rs`), in a worker of its own. Leaving it
     hides them and keeps the choice; a new painting or Clear empties it.
+  - **B-rep** (the bar, beside Surfaces; `brep.js`): what the solid is made of and where its making goes wrong, drawn
+    over the part with a dashboard of its own under Surfaces' (both may be on). Enabled when the STEP button's painting
+    is there; it stays on across paintings and fills itself again for each. Entering asks the worker that painted for
+    the borders against the surfaces (`faults()`), then for the solid through the same build the STEP button uses (one
+    build for both: a STEP click after it downloads at once, and the other way round). The dashboard: the read-back
+    summary or why there is no solid, then a row a class (a checkbox, its colour, its count, and ‹ k of n › to frame
+    the camera on each, the worst first where measured): the border vertices off the intersection (a line to where the
+    surfaces meet), those where the surfaces do not meet, the corners not closing, one face painted as two (the pair's
+    border thick), the near-tangent vertices not judged; the solid's edges as lines, circles and B-splines (bright in
+    front of the part, faint behind), its vertices, the faces demoted to facets and the facets with no surface; for a
+    mesh that is no solid, its open edges, edges of more than two facets, edges two facets run the same way and facets
+    lying on another. The faults' markers show through the part. A click on one says what it is, with a button that
+    chooses its groups in Surfaces. Hidden in the experiments' views and the debugger.
+- `brep.js`: the B-rep state (above), a module app.js imports (in the one-file page, through its import map).
 - `debugger.js`: the step-by-step debugger (debug mode, below), loaded only when it is used; the one-file page has none.
 - Experimental features: a bar of their own under the top bar, shown with the flask button (remembered). Each shows
   its result in a view of its own (the painting hidden, not lost) and the side panel, named on the bar over the preview;

@@ -8,6 +8,7 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { brepState } from './brep.js';
 
 const $ = (id) => document.getElementById(id);
 window.untessellatorReady = true;
@@ -36,7 +37,7 @@ const root = new THREE.Group();
 scene.add(root);
 // the wide lines' materials (their width is in pixels: they need the canvas's size)
 const wideLines = new Set();
-const draw = () => { surfaceShow.visible = root.visible && !lab.view; renderer.render(scene, camera); };
+const draw = () => { surfaceShow.visible = brepShow.visible = root.visible && !lab.view; renderer.render(scene, camera); };
 // the preview's size changed (the window, the side panel shown or hidden, the status strip's lines). A canvas sized is
 // emptied, and the observer runs after the frame's drawing: drawn again here, or the frame is shown empty (a blink);
 // a change under a pixel sizes nothing
@@ -203,6 +204,8 @@ const PREVIEW = new THREE.Color(0xc9c3d1);
 // face, flow), to tell when the fields differ; `framed`: the file the camera was framed on; `pickRay`: the ray the
 // group picked was clicked along (and its place among the regions there), to pick it again after a repaint
 const S = { file: null, bytes: null, report: null, info: null, secs: 0, mode: 'group', meshes: [], preview: null, worker: null, picked: null, running: false, shown: null, framed: null, pickRay: null, solid: null };
+// the B-rep state (brep.js), made once the page's script has run through (at its end)
+let brep = null;
 
 // `warn`: a yellow warning sign before the text (the text itself stays plain text)
 function status(text, kind = '', warn = false) {
@@ -442,6 +445,8 @@ async function finish(out, asked) {
   S.overlaps = out.overlaps ? new Float32Array(out.overlaps) : null;
   S.sharing = sharingOf(out);
   await showPainting(glb);
+  // the painting kept is the one shown (the B-rep state draws over it from now on)
+  if (S.solid) { S.solid.shown = true; brep?.sync(); }
   // each tolerance field left empty shows what was found for it
   const short = (x) => String(+Number(x).toPrecision(3));
   if (!asked.tol) $('tol').placeholder = `auto: ${short(info.tol)}`;
@@ -541,6 +546,8 @@ function stepButton() {
   b.title = why === null
     ? `Download the painted part as a STEP solid (AP214): each group on its surface becomes a face${k.built ? ' (built: downloads again at once)' : ''}`
     : `STEP: ${why}`;
+  // the B-rep state: for the same painting, built or not, refused or not; in the painting's view only
+  brep?.button(S.running || !k || lab.view === 'debug' ? why : lab.view ? 'in the painting only (← Back to it)' : null);
 }
 // `n` bytes for people
 const sizeText = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} kB`);
@@ -568,23 +575,35 @@ function solidRow() {
     ? `${i.demoted > 0 || i.readBack == null || !i.closed ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml(i.solid)}; read back: ${escHtml(i.readBack ?? `failed (${i.readBackError})`)}`
     : k?.refused ? `none: ${escHtml(k.refused)}` : '';
 }
-// the solid built by the worker kept (or here, on the page's thread): { step, info, secs } or { error, broken }
-function solidRun(k, name) {
-  if (k.here) {
-    if (!self.untessellatorSolid) return Promise.resolve({ error: 'no painting kept on the page\'s thread' });
-    // a moment for the status to show before the page is still
-    return new Promise((r) => setTimeout(r, 50)).then(() => self.untessellatorSolid(name));
-  }
-  return new Promise((done) => {
-    k.worker.onmessage = (e) => done(e.data);
-    k.worker.onerror = (e) => { e.preventDefault?.(); done({ error: e.message ?? 'the worker failed', broken: true }); };
-    k.worker.postMessage({ kind: 'solid', name });
+// a request (`msg`: `kind` 'solid' with its `name`, or 'faults') to the worker kept (or here, on the page's thread),
+// one after the other: { step, info, secs, ... } or { error, broken }
+function keptRun(k, msg) {
+  const run = () => {
+    if (k.here) {
+      const call = msg.kind === 'solid' ? self.untessellatorSolid && (() => self.untessellatorSolid(msg.name)) : self.untessellatorFaults;
+      if (!call) return Promise.resolve({ error: 'no painting kept on the page\'s thread' });
+      // a moment for the status to show before the page is still
+      return new Promise((r) => setTimeout(r, 50)).then(call);
+    }
+    if (!k.worker) return Promise.resolve({ error: 'the worker that kept the painting failed: paint again' });
+    return new Promise((done) => {
+      k.worker.onmessage = (e) => done(e.data);
+      k.worker.onerror = (e) => { e.preventDefault?.(); done({ error: e.message ?? 'the worker failed', broken: true }); };
+      k.worker.postMessage(msg);
+    });
+  };
+  const asked = (k.queue ?? Promise.resolve()).then(run).catch((err) => ({ error: String(err?.message ?? err), broken: true })).then((out) => {
+    // a worker the request broke is of no more use
+    if (out.broken && k.worker) { k.worker.terminate(); k.worker = null; }
+    return out;
   });
+  k.queue = asked;
+  return asked;
 }
-$('step').addEventListener('click', async () => {
-  const k = S.solid;
-  if (!k || k.building || k.refused || S.running || lab.view === 'debug') return;
-  if (k.built) { solidSave(k.built); return; }
+// the solid of the painting kept, built once for whoever asks first (the STEP button, the B-rep state), the status
+// counting the seconds meanwhile: the module's answer; `built` or `refused` set (with where the mesh is no solid)
+function solidBuild(k) {
+  if (k.asked) return k.asked;
   const file = S.file.name, name = file.replace(/\.[^.]*$/, '') || 'part', t0 = performance.now();
   k.building = true;
   stepButton();
@@ -593,23 +612,28 @@ $('step').addEventListener('click', async () => {
     if (S.solid !== k || !k.building) { clearInterval(tick); return; }
     status(`Building the solid of ${file}… ${((performance.now() - t0) / 1000).toFixed(0)} s`, 'busy');
   }, 1000);
-  let out;
-  try { out = await solidRun(k, name); } catch (err) { out = { error: String(err?.message ?? err), broken: true }; }
-  clearInterval(tick);
-  // the painting let go meanwhile (a new one, a new file): nothing to say
-  if (S.solid !== k) return;
-  k.building = false;
-  if (out.error) {
-    k.refused = out.error;
-    // a worker the request broke is of no more use
-    if (out.broken && k.worker) { k.worker.terminate(); k.worker = null; }
-    status(`No solid: ${out.error}`, 'error');
-  } else {
-    k.built = { blob: new Blob([out.step], { type: 'application/step' }), name: `${name}.step`, info: out.info };
-    solidSave(k.built);
-  }
-  solidRow();
-  stepButton();
+  k.asked = keptRun(k, { kind: 'solid', name }).then((out) => {
+    clearInterval(tick);
+    // the painting let go meanwhile (a new one, a new file): nothing to say
+    if (S.solid !== k) return out;
+    k.building = false;
+    if (out.error) {
+      k.refused = out.error;
+      k.defects = out.defects;
+      status(`No solid: ${out.error}`, 'error');
+    } else k.built = { blob: new Blob([out.step], { type: 'application/step' }), name: `${name}.step`, info: out.info, out };
+    solidRow();
+    stepButton();
+    return out;
+  });
+  return k.asked;
+}
+$('step').addEventListener('click', async () => {
+  const k = S.solid;
+  if (!k || k.building || k.refused || S.running || lab.view === 'debug') return;
+  if (k.built) { solidSave(k.built); return; }
+  await solidBuild(k);
+  if (S.solid === k && k.built) solidSave(k.built);
 });
 
 // ── the painting shown ──────────────────────────────────────────────────────
@@ -753,7 +777,7 @@ $('edges').addEventListener('change', (e) => { for (const o of [...root.children
 
 // ── the views ───────────────────────────────────────────────────────────────
 // The bar over the preview: how the mesh is coloured (one choice, S.mode, shared by the painting, Manual and the
-// debugger), the view toggles (Edges, Points), the Surfaces state, the side panel's button; at its left end the name of
+// debugger), the view toggles (Edges, Points), the Surfaces and B-rep states, the side panel's button; at its left end the name of
 // an experiment's view and the way back from it
 const modeButtons = [...document.querySelectorAll('#modes button[data-mode]')];
 const COLOUR_NAMES = { mesh: 'Plain', group: 'Group', type: 'Type', deviation: 'Deviation', face: 'Face distance' };
@@ -1071,14 +1095,14 @@ function meetPanel(pairs) {
   $('meetCount').textContent = `${n} of ${all}${more ? ` + ${more} overlapped` : ''}`;
   const sw = (id) => `<span class="sw" style="background:#${groupColorOf(id).getHexString(THREE.SRGBColorSpace)}"></span>`;
   const name = (id) => groupOf(id)?.name ?? `group ${id}`;
-  $('meetChosen').innerHTML = meet.chosen.map((id) => `<div class="meet-row">${sw(id)}<span>${name(id)}${groupOf(id)?.surface ? '' : ' (no surface)'}</span><button data-drop="${id}" title="Leave it out">×</button></div>`).join('') || 'None yet: click groups on the part.';
+  $('meetChosen').innerHTML = meet.chosen.map((id) => `<div class="dash-row">${sw(id)}<span>${name(id)}${groupOf(id)?.surface ? '' : ' (no surface)'}</span><button data-drop="${id}" title="Leave it out">×</button></div>`).join('') || 'None yet: click groups on the part.';
   const said = (m) => (m.error ? `<span class="error">${m.error}</span>`
     : `${m.curve === 'circle' ? `circle, radius ${fmt(m.radius)}` : m.curve === 'line' ? `line, ${fmt(m.length)} long` : `B-spline, ${m.control} control points`} · ${m.points.length / 3} points`);
   $('meetPairs').innerHTML = pairs.map((p) => {
     const met = meet.curves.get(p.key) ?? [], on = meet.picking === p.key;
     const what = p.lines.length ? (met.length ? met.map(said).join('<br>') : '…') : 'no shared border: pick points';
-    return `<div class="meet-pair"><div class="meet-row">${sw(p.a)}<span>${name(p.a)} × ${name(p.b)}</span>${sw(p.b)}</div>${what}
-      <div class="meet-row"><button data-pick="${p.key}" aria-pressed="${on}" title="Click points on the part near where the two meet, in order along it: the curve is made along them instead of the border's. One is enough for a circle">${on ? 'Picking…' : 'Pick points'}</button>${p.picked ? `<span></span><span>${p.picked} picked</span><button data-undo="${p.key}" title="Take the last point back">Undo</button><button data-unpick="${p.key}" title="Back to the border's points">Reset</button>` : ''}</div></div>`;
+    return `<div class="meet-pair"><div class="dash-row">${sw(p.a)}<span>${name(p.a)} × ${name(p.b)}</span>${sw(p.b)}</div>${what}
+      <div class="dash-row"><button data-pick="${p.key}" aria-pressed="${on}" title="Click points on the part near where the two meet, in order along it: the curve is made along them instead of the border's. One is enough for a circle">${on ? 'Picking…' : 'Pick points'}</button>${p.picked ? `<span></span><span>${p.picked} picked</span><button data-undo="${p.key}" title="Take the last point back">Undo</button><button data-unpick="${p.key}" title="Back to the border's points">Reset</button>` : ''}</div></div>`;
   }).join('') || (meet.chosen.length > MEET_APART ? 'None of them side by side.' : 'Choose two surfaces or more.');
 }
 $('meet').addEventListener('click', (e) => {
@@ -1118,6 +1142,7 @@ function meetLeave() {
 }
 $('surfaces').addEventListener('click', () => (meet.on ? meetLeave() : meetEnter()));
 $('meetClose').addEventListener('click', meetLeave);
+
 
 function legend() {
   const el = $('legend'), r = S.report;
@@ -1194,6 +1219,8 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   // any other experiment's view (planes, likeness, the debugger): the painting behind it is not picked in
   if (lab.view || manual.on) return;
   if (!S.report) return;
+  // the B-rep state: a marker clicked is said in its dashboard; elsewhere, the click as ever
+  if (brep.click(e)) return;
   const r = renderer.domElement.getBoundingClientRect();
   ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ptr, camera);
@@ -1982,5 +2009,15 @@ function wideSegments(pos, col, width, order) {
   lines.userData.wide = mat;
   return lines;
 }
+// ── the B-rep state (brep.js): what the solid is made of and where its making goes wrong, over the part ──
+const brepShow = new THREE.Group();
+scene.add(brepShow);
+// the groups `ids` chosen in Surfaces, and Surfaces on
+function showSurfaces(ids) {
+  meet.chosen = [...ids];
+  meet.picking = null;
+  if (meet.on) meetChanged(); else meetEnter();
+}
+brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, lab, partSize: () => partSize, wideLines });
 // started: the status says so (until now it read "Starting…", from the page)
 status('Ready: open an STL or OpenCTM file, or try the sample bracket.');
