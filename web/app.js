@@ -325,10 +325,13 @@ addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', (e) => { e.preventDefault(); opening(e.dataTransfer.files[0]); });
 
 // ── painting (in the worker) ────────────────────────────────────────────────
+// the running painting's worker ended, and the painting kept for its solid let go (stopWorker is called as a painting
+// starts, a file opens, a painting is cancelled or fails)
 function stopWorker() {
   S.worker?.terminate();
   S.worker = null;
   S.running = false;
+  solidDrop();
   paintButton();
 }
 // the numbers in the tolerance fields (0: empty, automatic)
@@ -350,6 +353,9 @@ function paintButton() {
   b.classList.toggle('running', S.running);
   b.classList.toggle('primary', !S.running && (differs || !shown));
   b.classList.toggle('stale', !S.running && differs);
+  // the STEP button gives way in narrow windows beside the longest words (style.css)
+  $('step').classList.toggle('beside-long', text === 'Paint + debug');
+  stepButton();
 }
 for (const id of ['tol', 'face']) {
   $(id).addEventListener('input', paintButton);
@@ -467,7 +473,12 @@ async function paint() {
     $('paint').disabled = true;
     status(`Painting ${S.file.name} on the page's thread (no worker could start; the page is still until it ends)…`, 'busy');
     await new Promise((r) => setTimeout(r, 50));
-    try { await finish(await paintHere(module, S.bytes.slice(), tol, face, flow), asked); } catch (err) { liveEnd(true); failed(err.message ?? err); }
+    try {
+      const out = await paintHere(module, S.bytes.slice(), tol, face, flow);
+      // painted: the instance kept here, for the solid
+      if (!out.error) solidKeep(null);
+      await finish(out, asked);
+    } catch (err) { liveEnd(true); failed(err.message ?? err); }
     S.running = false;
     paintButton();
   };
@@ -482,7 +493,14 @@ async function paint() {
     if (e.data.event) { if (S.worker === worker) told(e.data.event); return; }
     clearInterval(tick);
     if (S.worker !== worker) return;
-    stopWorker();
+    // painted: the worker kept, idle, for the painting's solid; a failed painting's ended
+    if (e.data.error) stopWorker();
+    else {
+      S.worker = null;
+      S.running = false;
+      solidKeep(worker);
+      paintButton();
+    }
     await finish(e.data, asked);
   };
   // a worker that fails before it answers (refused on a page opened from disk): the page's own thread instead
@@ -490,6 +508,109 @@ async function paint() {
   // a copy: the bytes stay here for the next painting
   worker.postMessage({ bytes: S.bytes.slice(), tol, face, flow, module });
 }
+
+// ── the painting's solid, as STEP ───────────────────────────────────────────
+// The worker that painted (null: the painting ran on the page's thread) keeps the painting while it is shown, so the
+// solid is built from it when asked, never painted again: `building` while it is, `built` the file once built
+// (downloaded again at once), `refused` why there is none (until the next painting)
+function solidKeep(worker) {
+  solidDrop();
+  S.solid = { worker, here: !worker, building: false, built: null, refused: null };
+  stepButton();
+}
+function solidDrop() {
+  const k = S.solid;
+  if (!k) return;
+  S.solid = null;
+  k.worker?.terminate();
+  if (k.here) self.untessellatorForget?.();
+  solidRow();
+  stepButton();
+}
+// the STEP button: enabled once painted, for the painting shown (the fields may differ, an experiment's view may be
+// over it); disabled, saying why, while a painting runs or the solid is built, when it was refused, or in the debugger
+function stepButton() {
+  const b = $('step'), k = S.solid;
+  const why = S.running ? 'not while a painting runs'
+    : !k ? 'once painted'
+    : lab.view === 'debug' ? 'the debugger\'s recording is shown, not a painting (← Back to the painting)'
+    : k.building ? 'the solid is being built…'
+    : k.refused ? `no solid for this painting: ${k.refused}`
+    : null;
+  b.disabled = why !== null;
+  b.title = why === null
+    ? `Download the painted part as a STEP solid (AP214): each group on its surface becomes a face${k.built ? ' (built: downloads again at once)' : ''}`
+    : `STEP: ${why}`;
+}
+// `n` bytes for people
+const sizeText = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} kB`);
+// the file built downloaded, and said on one line: its name, size and the read-back summary; a warning sign when faces
+// were demoted to facets or the solid did not read back closed
+function solidSave(built) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(built.blob);
+  a.download = built.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  const i = built.info, line = (t) => t.replace(/\s*\n\s*/g, '; ');
+  const back = i.readBack != null ? line(i.readBack) : `not read back (${line(i.readBackError ?? 'no reason given')})`;
+  const demoted = i.demoted > 0 ? `; ${i.demoted} faces as facets` : '';
+  status(`Saved ${built.name} (${sizeText(built.blob.size)}): ${back}${demoted}`, '', i.demoted > 0 || i.readBack == null || !i.closed);
+}
+// the Details block's Solid row: the solid built (the command line's solid: line and the read-back summary) or why
+// there is none; hidden before it was asked for
+function solidRow() {
+  const row = $('solidRow');
+  if (!row) return;
+  const k = S.solid, i = k?.built?.info;
+  row.hidden = !i && !k?.refused;
+  row.lastElementChild.innerHTML = i
+    ? `${i.demoted > 0 || i.readBack == null || !i.closed ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml(i.solid)}; read back: ${escHtml(i.readBack ?? `failed (${i.readBackError})`)}`
+    : k?.refused ? `none: ${escHtml(k.refused)}` : '';
+}
+// the solid built by the worker kept (or here, on the page's thread): { step, info, secs } or { error, broken }
+function solidRun(k, name) {
+  if (k.here) {
+    if (!self.untessellatorSolid) return Promise.resolve({ error: 'no painting kept on the page\'s thread' });
+    // a moment for the status to show before the page is still
+    return new Promise((r) => setTimeout(r, 50)).then(() => self.untessellatorSolid(name));
+  }
+  return new Promise((done) => {
+    k.worker.onmessage = (e) => done(e.data);
+    k.worker.onerror = (e) => { e.preventDefault?.(); done({ error: e.message ?? 'the worker failed', broken: true }); };
+    k.worker.postMessage({ kind: 'solid', name });
+  });
+}
+$('step').addEventListener('click', async () => {
+  const k = S.solid;
+  if (!k || k.building || k.refused || S.running || lab.view === 'debug') return;
+  if (k.built) { solidSave(k.built); return; }
+  const file = S.file.name, name = file.replace(/\.[^.]*$/, '') || 'part', t0 = performance.now();
+  k.building = true;
+  stepButton();
+  status(`Building the solid of ${file}…`, 'busy');
+  const tick = setInterval(() => {
+    if (S.solid !== k || !k.building) { clearInterval(tick); return; }
+    status(`Building the solid of ${file}… ${((performance.now() - t0) / 1000).toFixed(0)} s`, 'busy');
+  }, 1000);
+  let out;
+  try { out = await solidRun(k, name); } catch (err) { out = { error: String(err?.message ?? err), broken: true }; }
+  clearInterval(tick);
+  // the painting let go meanwhile (a new one, a new file): nothing to say
+  if (S.solid !== k) return;
+  k.building = false;
+  if (out.error) {
+    k.refused = out.error;
+    // a worker the request broke is of no more use
+    if (out.broken && k.worker) { k.worker.terminate(); k.worker = null; }
+    status(`No solid: ${out.error}`, 'error');
+  } else {
+    k.built = { blob: new Blob([out.step], { type: 'application/step' }), name: `${name}.step`, info: out.info };
+    solidSave(k.built);
+  }
+  solidRow();
+  stepButton();
+});
 
 // ── the painting shown ──────────────────────────────────────────────────────
 async function showPainting(glb) {
@@ -650,6 +771,8 @@ function barState() {
   $('surfaces').disabled = !!lab.view || !S.report;
   $('surfaces').title = lab.view ? 'Surfaces: in the painting only (← Back to it)' : !S.report ? 'Surfaces: once painted' : 'Surfaces: click groups to choose them; their whole fitted surfaces are drawn, and the curves each two meet in';
   $('viewName').hidden = $('back').hidden = $('backSep').hidden = !lab.view;
+  // the STEP button: none in the debugger's view
+  stepButton();
 }
 // the bar and the colouring after a file opened or a painting shown
 function setModes() {
@@ -1029,7 +1152,9 @@ function summarize() {
   $('used').innerHTML = `Tolerances used: point ${fmt(i.tol)} mm (${fmt(i.tolRel)} of the diagonal${i.tolGiven ? ', as given' : ', auto'}),
     face ${i.faceTol ? fmt(i.faceTol) + ' mm' : `each chord's sag${i.faceFloor ? ', at least ' + fmt(i.faceFloor) + ' mm' : ''}`}`;
   $('detailRows').innerHTML = `<table>
-    <tr><td>Outline</td><td>${fmt(r.outline.turns)} turns, perimeter ${fmt(r.outline.perimeter)}</td></tr>${bordersRows(r.borders)}</table>${stepsList(i.steps ?? [])}`;
+    <tr><td>Outline</td><td>${fmt(r.outline.turns)} turns, perimeter ${fmt(r.outline.perimeter)}</td></tr>${bordersRows(r.borders)}
+    <tr id="solidRow" hidden><td>Solid</td><td></td></tr></table>${stepsList(i.steps ?? [])}`;
+  solidRow();
   $('details').hidden = false;
   // a warning on the borders shown on the collapsed Details too
   $('details').querySelector('summary').innerHTML = `Details${r.borders?.faults?.length ? ' <span class="warn-sign">⚠</span>' : ''}`;

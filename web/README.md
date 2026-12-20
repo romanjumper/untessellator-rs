@@ -20,13 +20,20 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   `paint(tol, face, flow)` (mm; 0: auto; `flow` the pipeline, below), and each output's pointer and length (`glb_*`,
   `report_*`, `info_*`). The steps
   are the command line's: the tolerances from the mesh's bends, the tolerance game, the painting, the measurements,
-  the report (JSON) and the painted mesh (glTF binary, with each corner's deviation and face distances).
-- `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker.
+  the report (JSON) and the painted mesh (glTF binary, with each corner's deviation and face distances). A painting
+  that succeeded is kept (its mesh and groups) for `solid()`: the solid built from it as the command line's `--solid`
+  builds it, its STEP text in `step_*` and the info (the solid's counts, the read-back summary); the STEP's name goes in
+  through `input(len)`. Nothing is painted again for it.
+- `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker. The
+  worker that painted is kept, idle, while its painting is shown, for the painting's solid (on the page's own thread
+  when no worker could start). So the module's memory of the last painting (the mesh and its groups) stays allocated
+  until the next painting or file: the price of not painting again for the solid.
   While it paints, the module tells the page what it is doing (`env.tell`: each step as it begins and ends, how far
   a counted stage is), and the page shows the running step and the steps done, each with its time.
 - `index.html`, `app.js`, `style.css`: the page: a bar on top (the name, the build its tooltip; Open, the tolerances,
   the pipeline (NG by default, or Classic), one button that reads Paint, Repaint when the fields differ from the painting
-  shown, Paint + debug in debug mode, or Cancel while it runs; the theme), the status on a strip of its own under it, the
+  shown, Paint + debug in debug mode, or Cancel while it runs; STEP, the painting shown as a STEP solid, AP214, built on the
+  first click and downloaded, again at once on the next, its summary in the status and in Details; the theme), the status on a strip of its own under it, the
   side panel docked on the left (the view's name, its colour key, the group picked, the result, then Details: the
   tolerances used, outline, borders, neighbours, the steps) and the preview in the rest, with a bar over it. Before any
   file, a start card (Open, or the sample bracket, `pkg/SampleBracket.stl`: copied from `testdata/` by `build.sh`,

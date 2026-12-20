@@ -13,6 +13,14 @@
 //! Those regions themselves, the largest first, are the info's `sharing`, and `sharing_ptr`/`sharing_len` their facets: each
 //! region's one after the other (u32 each, ascending; as many as its `triangles`).
 //!
+//! The solid of the last painting, when asked: a painting that succeeded keeps its mesh and its groups (a failed one, or
+//! any new `paint`, lets them go). `solid()` then builds the solid of the painting kept (untessellator_core::brep, as
+//! the command line's `--solid`), writes it as STEP (AP214: each group on its surface a face) and reads the text back
+//! for its summary: `step_ptr`/`step_len`, the STEP text (UTF-8), and the info (JSON: the solid's bodies, faces on
+//! surfaces and as facets, those demoted, edges and curves by kind, the command line's `solid:` line, and the read-back
+//! summary or its error). The STEP's product name is passed through the input buffer: `input(len)`, the name's UTF-8
+//! bytes written there, then `solid()` (empty or not UTF-8: "part"). Nothing is painted again.
+//!
 //! `triangles()` reads the input alone (STL or OpenCTM) for the page's preview: `triangles_ptr`/`triangles_len`, each
 //! facet's three corners as nine little-endian f32, in the order every other output counts the facets.
 //!
@@ -44,7 +52,8 @@
 //! Exported by name, with plain numbers only, so no glue is needed: the page asks for an input buffer
 //! (`input(len)`: where to write the file's bytes in the module's memory), writes the file there, calls
 //! `paint(tol, face, flow)`, then reads each output by its pointer and length (`glb_ptr`/`glb_len`, `report_ptr`/
-//! `report_len`, `info_ptr`/`info_len`). Every buffer stays where it is until the next call that changes it.
+//! `report_len`, `info_ptr`/`info_len`); for its solid, `solid()` and `step_ptr`/`step_len`. Every buffer stays where
+//! it is until the next call that changes it.
 #![deny(unsafe_code)]
 
 #[cfg(feature = "steps")]
@@ -55,8 +64,14 @@ pub mod meet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::pipeline::{self, Flow, Options, Untessellated};
 use untessellator_core::watch::{Progress, Watch};
-use untessellator_core::{bends, borders, mesh::Mesh, painting, plane_detection};
-use untessellator_export::{ctm, report, stl};
+use untessellator_core::{bends, borders, brep, mesh::Mesh, painting, plane_detection};
+use untessellator_export::{ctm, report, step, stl};
+
+/// What the solid of a painting needs, kept from the painting (brep::build_watched takes them).
+pub struct Kept {
+    mesh: Mesh,
+    painted: painting::Painted,
+}
 
 /// The buffers the page reads and writes.
 struct State {
@@ -76,6 +91,9 @@ struct State {
     border_chains: Vec<u8>,
     // the last manual walk's facets (manual.rs)
     manual: Vec<u8>,
+    // the last painting, while it succeeded and no other was asked for, for its solid; the solid's STEP text
+    kept: Option<Kept>,
+    step: Vec<u8>,
     // the debug build's recording (debug.rs)
     #[cfg(feature = "steps")]
     steps: Vec<u8>,
@@ -101,6 +119,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     border_lines: Vec::new(),
     border_chains: Vec::new(),
     manual: Vec::new(),
+    kept: None,
+    step: Vec::new(),
     #[cfg(feature = "steps")]
     steps: Vec::new(),
     #[cfg(feature = "steps")]
@@ -133,16 +153,23 @@ fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options {
 /// Paints the input: `tol` the point tolerance (mm; 0 or less: read from the mesh's bends, then the tolerance game),
 /// `face` the face tolerance (mm; 0 or less: each chord's own sag, at least the floor read from the bends). 0 when
 /// painted (glb, report and info set), 1 on an error (info: {"error": ...}). `flow`: 1 the NG flow, 2 the same with
-/// regions that may overlap, else the classic; plus 4: the weak regions do not fence (asked).
+/// regions that may overlap, else the classic; plus 4: the weak regions do not fence (asked). The last painting kept
+/// for its solid is let go first; this one is kept when it succeeds.
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
 pub extern "C" fn paint(tol: f64, face: f64, flow: u32) -> u32 {
     let given = |x: f64| (x.is_finite() && x > 0.0).then_some(x);
-    let data = std::mem::take(&mut state().input);
+    let data = {
+        let mut st = state();
+        st.kept = None;
+        st.step = Vec::new();
+        std::mem::take(&mut st.input)
+    };
     let out = run(&data, &asked(given(tol), given(face), flow), Some(&page_clock), &page_tell);
     let mut st = state();
     match out {
-        Ok(Output { glb, report, info, clouds, overlaps, sharing }) => {
+        Ok(Output { glb, report, info, clouds, overlaps, sharing, kept }) => {
+            st.kept = Some(kept);
             st.glb = glb;
             st.clouds = clouds;
             st.overlaps = overlaps;
@@ -157,6 +184,33 @@ pub extern "C" fn paint(tol: f64, face: f64, flow: u32) -> u32 {
             st.overlaps = Vec::new();
             st.sharing = Vec::new();
             st.report = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
+            1
+        }
+    }
+}
+
+/// The solid of the painting kept ([`solid_of`]), its STEP product named by the input buffer's bytes (UTF-8; empty or
+/// not UTF-8: "part"): 0 when built (step and info set), 1 on an error (info: {"error": ...}; no painting kept, or the
+/// builder's reason the mesh is no solid).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn solid() -> u32 {
+    let (name, kept) = {
+        let mut st = state();
+        (std::mem::take(&mut st.input), st.kept.take())
+    };
+    let out = solid_of(kept.as_ref(), &name, Some(&page_clock));
+    let mut st = state();
+    st.kept = kept;
+    match out {
+        Ok((text, info)) => {
+            st.step = text.into_bytes();
+            st.info = info.into_bytes();
+            0
+        }
+        Err(e) => {
+            st.step = Vec::new();
             st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
             1
         }
@@ -291,6 +345,7 @@ getters! {
     border_lines_ptr, border_lines_len, border_lines;
     border_chains_ptr, border_chains_len, border_chains;
     manual_ptr, manual_len, manual;
+    step_ptr, step_len, step;
 }
 // the debug build's recording (debug.rs)
 #[cfg(feature = "steps")]
@@ -519,6 +574,8 @@ pub struct Output {
     clouds: Vec<u8>,
     overlaps: Vec<u8>,
     sharing: Vec<u8>,
+    // what the solid needs, kept for it
+    kept: Kept,
 }
 
 pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Sync)>, tell: &(dyn Fn(&str) + Sync)) -> Result<Output, String> {
@@ -581,7 +638,65 @@ pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Syn
     );
     let clouds = clouds_of(&mesh, &regions, &painted.owner);
     let facets = sharing.iter().flat_map(|v| &v.support).flat_map(|&t| u32::try_from(t).unwrap_or(u32::MAX).to_le_bytes()).collect();
-    Ok(Output { glb, report, info, clouds, overlaps: overlaps_of(&mesh, &sharing), sharing: facets })
+    let overlaps = overlaps_of(&mesh, &sharing);
+    Ok(Output { glb, report, info, clouds, overlaps, sharing: facets, kept: Kept { mesh, painted } })
+}
+
+/// The solid of the painting `kept` (none: an error), as the command line's `--solid` makes it: built
+/// (brep::build_watched; an error with the builder's reason when the mesh is no solid), written as STEP, its product
+/// named `name` (UTF-8; empty or not UTF-8: "part"), and read back from the text. The STEP text and the info (JSON: the
+/// bodies, the faces on surfaces and as facets, those demoted, the edges and their curves by kind, `solid` the command
+/// line's `solid:` line, `readBack` the read-back summary or `readBackError` why it could not be read, and `closed`:
+/// read back as bodies all closed). The watch as a painting's: no quota, the page's clock.
+pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<(String, String), String> {
+    let Some(Kept { mesh, painted }) = kept else { return Err("no painting kept: paint first".into()) };
+    let name = std::str::from_utf8(name).ok().filter(|s| !s.is_empty()).unwrap_or("part");
+    let never = || false;
+    let quiet = |_: Progress<'_>| {};
+    let watch = Watch::new(&never, &quiet);
+    let watch = match clock {
+        Some(c) => watch.with_clock(c),
+        None => watch,
+    };
+    let b = brep::build_watched(mesh, painted, &watch).map_err(|e| e.to_string())?;
+    let text = step::write(&b, name);
+    // the solid as the file holds it, read back from the text written
+    let measured = step::read(&text).map(|m| step::measure(&m));
+    let curves = b.curve_counts();
+    let line = format!(
+        "{}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines)",
+        if b.bodies == 1 { "1 body".to_string() } else { format!("{} bodies", b.bodies) },
+        b.surface_faces(),
+        b.facet_faces(),
+        if b.demoted > 0 {
+            format!(" ({} faces as facets: their neighbours' surfaces miss their corners or edges)", b.demoted)
+        } else {
+            String::new()
+        },
+        b.edges.len(),
+        curves[0],
+        curves[1],
+        curves[2]
+    );
+    let (closed, read_back) = match &measured {
+        Ok(m) => {
+            (!m.bodies.is_empty() && m.bodies.iter().all(|v| v.closed), format!("\"readBack\":\"{}\",\"readBackError\":null", esc(&m.summary())))
+        }
+        Err(e) => (false, format!("\"readBack\":null,\"readBackError\":\"{}\"", esc(e))),
+    };
+    let info = format!(
+        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"demoted\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed}}}",
+        b.bodies,
+        b.surface_faces(),
+        b.facet_faces(),
+        b.demoted,
+        b.edges.len(),
+        curves[0],
+        curves[1],
+        curves[2],
+        esc(&line)
+    );
+    Ok((text, info))
 }
 
 /// The regions' sparse clouds as the page draws them: each point its facet's centroid (three f32), its region (u32) and
@@ -656,7 +771,7 @@ mod tests {
         let clock = || ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as f64;
         let events = std::sync::Mutex::new(Vec::new());
         let tell = |e: &str| events.lock().unwrap().push(e.to_string());
-        let super::Output { glb, report, info, clouds, overlaps, sharing } =
+        let super::Output { glb, report, info, clouds, overlaps, sharing, .. } =
             super::run(data, &super::asked(None, None, 0), Some(&clock), &tell).expect("painted");
         // the regions' clouds: 20 bytes a point, some points, each at most 64 to a region
         assert!(!clouds.is_empty() && clouds.len().is_multiple_of(20));
@@ -671,6 +786,62 @@ mod tests {
         let events = events.into_inner().unwrap();
         assert!(events.first().is_some_and(|e| e.starts_with("{\"t\":\"begun\",\"n\":\"1\"")));
         assert!(events.last().is_some_and(|e| e.starts_with("{\"t\":\"step\",\"n\":\"6\"")));
+    }
+
+    #[test]
+    fn builds_the_solid_of_the_painting_kept() {
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let out = super::run(data, &super::asked(None, None, 1), None, &|_: &str| {}).expect("painted");
+        let (text, info) = super::solid_of(Some(&out.kept), b"SampleBracket", None).expect("a solid");
+        assert!(text.starts_with("ISO-10303-21;") && text.contains("FILE_NAME('SampleBracket.step'"));
+        // one closed body of 24 faces, read back from the text
+        let read = super::step::measure(&super::step::read(&text).expect("read back"));
+        assert_eq!(read.bodies.len(), 1);
+        assert!(read.bodies[0].closed);
+        assert_eq!(read.bodies[0].faces.values().sum::<usize>(), 24);
+        assert!(info.contains("\"bodies\":1,") && info.contains("\"closed\":true") && info.contains("\"readBackError\":null"));
+        assert!(info.contains("\"readBack\":\"1 body, closed, 24 faces"), "{info}");
+        // the solid line as the command line prints it
+        assert!(info.contains("\"solid\":\"1 body, "), "{info}");
+    }
+
+    #[test]
+    fn no_solid_before_any_painting() {
+        let e = super::solid_of(None, b"part", None).expect_err("nothing painted");
+        assert!(e.contains("no painting"), "{e}");
+    }
+
+    #[test]
+    fn refuses_the_solid_of_an_open_mesh_painted() {
+        // the sample bracket with its first facet left out: a hole, no closed solid
+        let positions = super::stl::parse(include_bytes!("../../../testdata/SampleBracket.stl")).expect("read");
+        let kept = &positions[9..];
+        let mut data = vec![0u8; 80];
+        data.extend(u32::try_from(kept.len() / 9).expect("count").to_le_bytes());
+        for facet in kept.chunks(9) {
+            data.extend([0u8; 12]);
+            data.extend(facet.iter().flat_map(|&x| (x as f32).to_le_bytes()));
+            data.extend([0u8; 2]);
+        }
+        let out = super::run(&data, &super::asked(None, None, 1), None, &|_: &str| {}).expect("painted all the same");
+        let e = super::solid_of(Some(&out.kept), b"open", None).expect_err("no solid");
+        assert!(!e.is_empty() && !e.contains("no painting"), "{e}");
+        println!("refused: {e}");
+    }
+
+    #[test]
+    fn names_the_solid_with_any_letters() {
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let out = super::run(data, &super::asked(None, None, 1), None, &|_: &str| {}).expect("painted");
+        for name in ["O'Brien's bracket ä\\1", "äö", ""] {
+            let (text, _) = super::solid_of(Some(&out.kept), name.as_bytes(), None).expect("a solid");
+            let read = super::step::read(&text).expect("read back");
+            assert_eq!(super::step::measure(&read).bodies.len(), 1, "{name}");
+            println!("{name:?}: {}", text.lines().find(|l| l.starts_with("FILE_NAME")).unwrap_or(""));
+        }
+        // not UTF-8: "part"
+        let (text, _) = super::solid_of(Some(&out.kept), &[0xff, 0xfe], None).expect("a solid");
+        assert!(text.contains("FILE_NAME('part.step'"));
     }
 
     #[test]

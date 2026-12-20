@@ -141,7 +141,12 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .live li .said { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }
 
 /* narrow windows: the buttons' words dropped, their icons kept */
-@media (max-width: 1100px) { .modebar button span, .modebar .toggle span, .top .iconlink span, .lab button span { display: none; } .top { gap: 8px; } .top .group { padding-left: 8px; } .tols input { width: 124px; } .unit, .pipe span { display: none; } .file { max-width: 110px; } .side { width: 260px; } }
+@media (max-width: 1100px) { .modebar button span, .modebar .toggle span, .top .iconlink span, .lab button span, #step span { display: none; } .top { gap: 8px; } .top .group { padding-left: 8px; } .tols input { width: 124px; } .unit, .pipe span { display: none; } .file { max-width: 110px; } .side { width: 260px; } }
+/* the STEP button, its icon alone, as narrow as the bar's other icon buttons; where the Paint button's words are long
+   (Paint + debug) or the window narrower still, the bar's controls would run into each other (below 930 px they do
+   already): the STEP button goes */
+@media (max-width: 1100px) { #step { padding: 4px 7px; } #step.beside-long { display: none; } }
+@media (max-width: 1019px) { #step { display: none; } }
 #theme .sun { display: none; }
 :root[data-theme="dark"] #theme .sun { display: block; }
 :root[data-theme="dark"] #theme .moon { display: none; }

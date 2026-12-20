@@ -1,7 +1,8 @@
 // The painting, off the page's thread: the WebAssembly module (from web/wasm) given the file's bytes and the
 // tolerances, its outputs sent back. The page sends the module compiled (the one-file page has it inside); served,
 // it may send none, and the worker fetches pkg/untessellator_web.wasm. A fresh instance each painting, so the memory
-// of the last one is let go; the page stops a painting by ending this worker.
+// of the last one is let go; the page stops a painting by ending this worker. The instance that painted is kept, the
+// worker idle, while its painting is shown: asked (`kind: 'solid'`), it builds the painting's solid as STEP.
 let compiled = null;
 
 async function moduleOf(given) {
@@ -14,9 +15,15 @@ async function moduleOf(given) {
   return compiled;
 }
 
+// the instance that painted last, while its painting succeeded: it keeps the painting for its solid (`solidWith`); a
+// new painting lets it go
+let painted = null;
+
 // the painting on an instance of `module`: { glb, report, info, secs } or { error }; `told` is given each event the
-// module tells as it runs (env.tell: a step begun or ended, a note, how far the painting is)
+// module tells as it runs (env.tell: a step begun or ended, a note, how far the painting is). The instance is kept
+// when it painted (`painted`)
 async function paintWith(module, bytes, tol, face, flow, told = () => {}) {
+  painted = null;
   let w = null;
   const env = {
     // the page's clock for the steps' times (seconds): the core reads none of its own
@@ -42,7 +49,32 @@ async function paintWith(module, bytes, tol, face, flow, told = () => {}) {
   const overlaps = take(w.overlaps_ptr(), w.overlaps_len()).buffer;
   // those regions' facets, one region's after the other (u32; info.sharing tells each)
   const sharing = take(w.sharing_ptr(), w.sharing_len()).buffer;
+  painted = w;
   return { glb: glb.buffer, report, info, secs, clouds, overlaps, sharing };
+}
+
+// the solid of the painting kept (`painted`), its STEP product named `name`: { step (the STEP text's UTF-8 bytes, a
+// buffer), info, secs } or { error }; nothing is painted again
+function solidWith(name) {
+  const w = painted;
+  if (!w) return { error: 'no painting kept for its solid: paint again' };
+  const bytes = new TextEncoder().encode(name ?? '');
+  const t0 = performance.now();
+  let failed;
+  try {
+    const at = w.input(bytes.length);
+    new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+    failed = w.solid();
+  } catch (err) {
+    // a trap (the module stopped): the instance is of no more use
+    painted = null;
+    return { error: String(err?.message ?? err), broken: true };
+  }
+  const secs = (performance.now() - t0) / 1000;
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the solid could not be built' };
+  return { step: take(w.step_ptr(), w.step_len()).buffer, info, secs };
 }
 
 // experimental: the plane detection alone (PD) on an instance of `module`: { owner (each facet's plane, a Uint32Array's
@@ -200,6 +232,12 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   self.onmessage = async (e) => {
     const { bytes, tol, face, flow, module, kind } = e.data;
     try {
+      // the solid of the painting this worker made (kept idle for it since)
+      if (kind === 'solid') {
+        const out = solidWith(e.data.name);
+        self.postMessage(out, out.step ? [out.step] : []);
+        return;
+      }
       if (kind) {
         const [out, moved] = await labWith(kind, await moduleOf(module), bytes, e.data);
         self.postMessage(out, moved);
@@ -215,5 +253,8 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
 } else {
   // on the page's own thread (no worker could start): the same painting, called directly
   self.untessellatorPaint = paintWith;
+  self.untessellatorSolid = solidWith;
+  // a new file: the painting kept on the page's thread let go
+  self.untessellatorForget = () => { painted = null; };
   self.untessellatorLab = async (kind, module, bytes, a) => (await labWith(kind, module, bytes, a))[0];
 }
