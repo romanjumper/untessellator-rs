@@ -36,16 +36,26 @@ const root = new THREE.Group();
 scene.add(root);
 // the wide lines' materials (their width is in pixels: they need the canvas's size)
 const wideLines = new Set();
+const draw = () => { surfaceShow.visible = root.visible && !lab.view; renderer.render(scene, camera); };
+// the preview's size changed (the window, the side panel shown or hidden, the status strip's lines). A canvas sized is
+// emptied, and the observer runs after the frame's drawing: drawn again here, or the frame is shown empty (a blink);
+// a change under a pixel sizes nothing
+let sized = '';
 function resize() {
-  const w = view.clientWidth, h = view.clientHeight;
+  const w = view.clientWidth, h = view.clientHeight, now = `${w}x${h}`;
+  if (now === sized) return;
+  sized = now;
   renderer.setSize(w, h, false);
   for (const m of wideLines) m.resolution.set(w, h);
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
+  if (started) draw();
 }
+// the scene's parts are made further down: nothing is drawn before the page's script has run through
+let started = false;
 new ResizeObserver(resize).observe(view);
 resize();
-renderer.setAnimationLoop(() => { controls.update(); surfaceShow.visible = root.visible && !lab.view; renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { started = true; controls.update(); draw(); });
 
 // the camera on the part: looking at its middle from a little above, the whole of it in view
 // the part's size (its box's diagonal), for the camera's near plane and the closest zoom
