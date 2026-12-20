@@ -108,15 +108,18 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     Entering leaves Surfaces and B-rep. The page draws one mesh of the input, each facet coloured as the bar's
     colouring asks (Plain, Group, Type, Deviation, Face distance, by each region's surface), the facets an operation
     changed coloured again. Tools: **Bucket** (a click on an unpainted facet: one NG walk over the unpainted facets, its
-    facets a new region; on a painted facet it says whose), **Eraser** (a left drag on the part unpaints the facets
-    under a ring drawn on the part: those whose centroids lie within its radius of the point hit, reached from it
-    across shared edges, so never the far side of a thin wall). Once a stroke ends, each region that lost facets is
-    fitted again as its kind from its surface (refused: its surface kept, and said); a region left with none goes. A
+    facets a new region; on a painted facet it says whose), **Brush** (a left drag on the part paints the facets under
+    a ring drawn on the part: those whose centroids lie within its radius of the point hit, reached from it across
+    shared edges, so never the far side of a thin wall; pressed on a region it grows it, on unpainted facets or with
+    Shift it starts a new one, of the kind chosen in the dashboard, or Auto: the kind the NG walk reads on the
+    stroke's facets alone; it takes the facets other regions hold), **Eraser** (a left drag unpaints them). Once a
+    stroke ends, each region that gained or lost facets is fitted again as its kind from its surface (refused: its
+    surface kept, and said); a region left with none goes; a new region whose kind is refused undoes the stroke. A
     right click (no drag) on a region opens its menu: its name, facets and worst deviation; Change type (Plane to
     Torus, or Auto; refused: why, nothing changed) and Remove region. The ring's size: a logarithmic slider, `[` and
     `]`. Undo and redo (Ctrl+Z, Ctrl+Shift+Z, the buttons): a stroke, a fill, a removal, a retype, Clear all and
     Discard edits are a step each. Navigation while editing: the right button pans and the wheel zooms as ever; a left
-    drag orbits, but pressed on the part with the Eraser it unpaints (orbit then from empty space, with Alt,
+    drag orbits, but pressed on the part with the Brush or the Eraser it paints (orbit then from empty space, with Alt,
     or with the middle button). Leaving (its ×, ← Back, Surfaces, B-rep or STEP) applies the edits: the painting edited
     becomes the painting shown and kept, as a painting does (its summary says how many regions changed and how many
     facets are unpainted), and Surfaces, B-rep and STEP take it, the solid built before dropped; left with no change,

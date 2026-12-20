@@ -13,9 +13,10 @@ const NONE = 0xffffffff;
 const KINDS = ['auto', 'plane', 'cylinder', 'cone', 'sphere', 'torus'];
 const TOOLS = {
   bucket: 'Click an unpainted facet: one walk over the unpainted facets makes it a region. Right-click a region for its menu.',
+  brush: 'Drag on the part to paint: pressed on a region it grows, on unpainted facets (or with Shift) a new region. [ and ] size the brush; Alt-drag or middle-drag orbits.',
   eraser: 'Drag on the part to unpaint. [ and ] size the eraser; Alt-drag or middle-drag orbits.',
 };
-// the eraser's radius, by the slider (0 to 1000), x the part's diagonal: logarithmic, 1e-3.5 to 1e-0.5
+// the brush's radius, by the slider (0 to 1000), x the part's diagonal: logarithmic, 1e-3.5 to 1e-0.5
 const SLIDE = { from: -3.5, to: -0.5, steps: 1000 };
 
 // the signed distance of (x, y, z) from surface s ({ kind, p, cos, sin }: surface.rs's Surface::distance, as the
@@ -92,8 +93,8 @@ export function editState(d) {
   scene.add(group);
   // `on`: the state entered; `k`: the instance the editing is in (the painting kept's, or one of its own from the
   // input: `from`); `owner`: each facet's region (NONE unpainted); `regions`: each region's record by its number;
-  // `tool`, `kind` (a new region's, 0 Auto), `slide` (the eraser's size); `said`: the last thing said; `stroke`: the
-  // eraser's stroke under way; `busy`: an operation waiting for its answer
+  // `tool`, `kind` (a new region's, 0 Auto), `slide` (the brush's size); `said`: the last thing said; `stroke`: the
+  // brush's stroke under way; `busy`: an operation waiting for its answer
   const E = { on: false, k: null, from: null, n: 0, owner: null, regions: new Map(), tool: 'bucket', kind: 0, slide: Math.round(SLIDE.steps * (-1.7 - SLIDE.from) / (SLIDE.to - SLIDE.from)),
     said: '', error: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [] };
   // the state, for the page's walk-throughs
@@ -132,7 +133,7 @@ export function editState(d) {
   function say(text, error) { E.said = text; E.error = error; render(); }
 
   // ── drawing ──────────────────────────────────────────────────────────────
-  // the input's facets, each its colour, the facets' edges as the Edges toggle says, the eraser's ring
+  // the input's facets, each its colour, the facets' edges as the Edges toggle says, the brush's ring
   function build() {
     E.geo = facetsGeometry();
     E.geo.computeBoundingBox();
@@ -197,9 +198,10 @@ export function editState(d) {
     const r = radius();
     const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : '';
     panel.innerHTML = `<div class="dash-title"><b>Edit</b><span class="count">${E.opening ? '' : `${E.count} regions, ${E.unpainted} unpainted`}</span><button class="close" data-close title="Leave Edit: the edits applied, the painting edited shown">×</button></div>
-      <div class="dash-row edit-tools" role="group" aria-label="Tool">${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}</div>
+      <div class="dash-row edit-tools" role="group" aria-label="Tool">${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}</div>
       <div class="edit-hint">${TOOLS[E.tool]}</div>
-      <div class="dash-row"><label class="edit-size" title="The eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>
+      <div class="dash-row"><label title="A new region's kind: Auto reads it from the facets (the NG walk on them alone)">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
+      <div class="dash-row"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>
       <div class="dash-row"><button data-undo title="Undo (Ctrl+Z)"${E.undo ? '' : ' disabled'}>Undo</button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>Redo</button><span class="grow"></span><button data-clear title="Unpaint every facet (undoable)"${E.count ? '' : ' disabled'}>Clear all</button><button data-discard title="Back to the painting as it was on entering Edit (undoable)"${E.changed ? '' : ' disabled'}>Discard edits</button></div>
       <div class="edit-said${E.error ? ' error' : ''}">${escHtml(wait || E.said || (E.changed ? 'Edited: leaving applies the edits.' : 'Nothing changed yet.'))}</div>`;
   }
@@ -214,6 +216,7 @@ export function editState(d) {
     else if (v.clear !== undefined) op({ kind: 'editClear' });
     else if (v.discard !== undefined) op({ kind: 'editDiscard' });
   });
+  panel.addEventListener('change', (e) => { if (e.target.dataset.kind !== undefined) E.kind = +e.target.value; });
   panel.addEventListener('input', (e) => {
     if (e.target.dataset.size === undefined) return;
     E.slide = +e.target.value;
@@ -236,10 +239,10 @@ export function editState(d) {
     const h = ray.intersectObject(E.pick, false)[0];
     return h && h.faceIndex != null ? { facet: h.faceIndex, point: h.point, normal: h.face.normal } : null;
   }
-  // the eraser's ring on the part at `hit`, its radius, facing the facet's normal
+  // the brush's ring on the part at `hit`, its radius, facing the facet's normal
   function ringAt(hit) {
     if (!E.ring) return;
-    const show = !!hit && E.tool === 'eraser' && !E.leaving;
+    const show = !!hit && (E.tool === 'brush' || E.tool === 'eraser') && !E.leaving;
     E.ring.visible = show;
     if (!show) return;
     const n = hit.normal.clone().normalize();
@@ -249,15 +252,17 @@ export function editState(d) {
     E.ring.material.color.set(E.tool === 'eraser' ? 0xff6b6b : 0xffffff);
   }
 
-  // ── the eraser ───────────────────────────────────────────────────────────
-  // a left press with the eraser on the part (no Alt): a stroke begins, the press taken from the orbit
+  // ── the brush ────────────────────────────────────────────────────────────
+  // a left press with the brush or the eraser on the part (no Alt): a stroke begins, the press taken from the orbit
   // (app.js asks here first); false: not ours
   function press(e) {
-    if (!E.on || e.button !== 0 || e.altKey || E.tool !== 'eraser') return false;
+    if (!E.on || e.button !== 0 || e.altKey || (E.tool !== 'brush' && E.tool !== 'eraser')) return false;
     const hit = hitAt(e.clientX, e.clientY);
     if (!hit) return false;
     if (E.opening || E.leaving || E.stroke || E.busy) return true;
-    const target = -2;
+    // the brush pressed on a region grows it; on an unpainted facet, or with Shift, it starts a new one
+    const held = E.owner[hit.facet];
+    const target = E.tool === 'eraser' ? -2 : e.shiftKey || held === NONE ? -1 : held;
     E.rays = [];
     E.stroke = { target, samples: [], sent: false, last: [e.clientX, e.clientY], up: false, moves: 0, t0: performance.now() };
     sample(hit);
@@ -270,7 +275,7 @@ export function editState(d) {
   // leaves no gaps: a sample every third of the ring's width on the screen)
   function move(e) {
     if (!E.on) return;
-    if (E.tool !== 'eraser' && !E.stroke) return;
+    if (E.tool !== 'brush' && E.tool !== 'eraser' && !E.stroke) return;
     const t0 = performance.now();
     const hit = hitAt(e.clientX, e.clientY);
     ringAt(hit);
@@ -426,7 +431,7 @@ export function editState(d) {
     const b = $('edit'), w = why();
     b.disabled = w !== null || !!E.leaving;
     b.title = w === null
-      ? `Edit: paint by hand ${S.report ? 'the painting shown' : 'the part, from nothing'}: Bucket and Eraser, a right click for a region's menu. Leaving applies the edits`
+      ? `Edit: paint by hand ${S.report ? 'the painting shown' : 'the part, from nothing'}: Bucket, Brush and Eraser, a right click for a region's menu. Leaving applies the edits`
       : `Edit: ${w}`;
     // a state no more offered (an experiment's view, a painting started): left, the edits applied
     if (E.on && w !== null && !E.leaving) leave();

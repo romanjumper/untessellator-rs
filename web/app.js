@@ -109,7 +109,7 @@ function pickPoint(e) {
   return navRay.intersectObject(root, true).find((h) => h.object.isMesh)?.point;
 }
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  // the Edit state's eraser takes a left press on the part (edit.js); while editing, the middle button orbits too
+  // the Edit state's brush and eraser take a left press on the part (edit.js); while editing, the middle button orbits too
   if (edit?.press(e)) return;
   if (e.button === 1 && edit?.on) e.preventDefault();
   if (!(e.button === 0 || (e.button === 1 && edit?.on)) || e.ctrlKey || e.metaKey || e.shiftKey) return;
