@@ -1,8 +1,8 @@
 //! Seam edges for the faces that wind round their closed surface, as STEP's writers give them and its readers expect.
 //!
 //! A face on a cylinder, cone, sphere or torus may go all the way round the surface: a band between two loops that
-//! each wind once round its axis, a cap whose one loop winds round a sphere's axis, a cone's or a spindle torus's
-//! (a pole or apex inside it), or, on a torus, a band whose loops wind round its tube. Such a face is legal bounded by those loops
+//! each wind once round its axis, a cap whose one loop winds round a sphere's axis or a cone's (a pole or apex inside
+//! it), or, on a torus, a band whose loops wind round its tube. Such a face is legal bounded by those loops
 //! alone, but in the surface's parameters (u round the axis, v across) its loops are not closed: the convention is a
 //! seam, one edge along the surface's closing direction (a ruling LINE of a cylinder or cone, an arc of a sphere's
 //! meridian, an arc of a torus's tube meridian round the axis or of its parallel round the tube) used twice in the
@@ -39,8 +39,11 @@
 //! tolerance), where the loop's angle turns slowest: one beside a stretch swinging round close to the pole is one a
 //! reader may fail to follow; else from where the middle of the widest clear range crosses it. The same solid gives
 //! the same file. A face whose loops wind otherwise (more than once, round both the axis and the tube, more than two
-//! of them, a single one round a cylinder or a ring torus, a cap whose loop has the face away from its pole or lies
-//! on a spindle torus's inner part) or where no closing line is clear is left as it is, and counted.
+//! of them, a single one round a cylinder or a torus, a cap whose loop has the face away from its pole) or where no
+//! closing line is clear is left as it is, and counted. A cap round a spindle torus's apex is among those left: a
+//! reader takes such a torus for its tube's arc turned round the axis, apex to apex, and a seam out to the apex,
+//! though closed in the torus's own (u, v), is one it reads back only from some of the loop's vertices, failing its
+//! check (and healing the part, slowly) from others, with nothing in the geometry to tell which.
 
 use std::f64::consts::{PI, TAU};
 use untessellator_core::brep::{Brep, EdgeCurve, FaceSurface, Frame};
@@ -240,23 +243,6 @@ impl Round {
             Kind::Torus { major, minor } if minor > major && major >= 0.0 => Some((minor * minor - major * major).sqrt()),
             _ => None,
         }
-    }
-
-    /// Whether `pts` lie on a spindle torus's outer part (the tube on the far side of the axis from its centre's
-    /// side, v within ±v0), nearer it than the inner part crossing the axis.
-    fn outer(&self, pts: &[(V3, usize)]) -> bool {
-        let Kind::Torus { major, minor } = self.kind else { return false };
-        let off = |sign: f64| {
-            pts.iter()
-                .map(|&(p, _)| {
-                    let q = sub(p, self.o);
-                    let h = dot(q, self.z);
-                    let rho = norm(sub(q, scale(self.z, h)));
-                    ((rho - sign * major).hypot(h) - minor).abs()
-                })
-                .sum::<f64>()
-        };
-        off(1.0) < off(-1.0)
     }
 
     /// `p` turned to angle `at` (`way`): round the axis, or round a torus's tube in its meridian plane; its height
@@ -511,14 +497,17 @@ impl Sealed<'_> {
         Wind { turns, pole, lost }
     }
 
-    /// The stretches along which loop `lp`'s angle `way` runs one way, and those along which it stays.
+    /// The stretches along which loop `lp`'s angle `way` runs one way, and those along which it stays (within the
+    /// tolerance of one closing line).
     fn pieces(&self, round: &Round, way: Way, pts: &[V3], tol: f64) -> Vec<Piece> {
         let mut out: Vec<Piece> = Vec::new();
         let Some(&p0) = pts.first() else { return out };
         let mut un = round.angle(way, p0);
         let mut piece = Piece { lo: un, hi: un, still: false, pts: vec![(un, round.radius(way, p0))] };
         let mut dir = 0i8;
-        let mut still_from = p0;
+        // where the loop last left a closing line by more than the tolerance: that point, its angle (unwrapped)
+        // and its radius
+        let (mut still_from, mut still_un, mut still_r) = (p0, un, round.radius(way, p0));
         let eps = 1e-12;
         // the loop closed: its first point again at its end
         for &p in pts.iter().skip(1).chain(std::iter::once(&p0)) {
@@ -536,15 +525,21 @@ impl Sealed<'_> {
                 let last = piece.pts.last().copied().unwrap_or((un, r));
                 out.push(std::mem::replace(&mut piece, Piece { lo: un, hi: un, still: false, pts: vec![last] }));
             }
-            if s == 0 {
-                // a stretch whose angle stays: blocked where it is longer than the tolerance
+            if s != 0 {
+                dir = s;
+            }
+            // a stretch that keeps within the tolerance of the closing line it left from (its angle the same, or
+            // off it by no more than the tolerance across): blocked where it runs longer than the tolerance. A seam
+            // there would run along the loop's own edge, or a hair beside it.
+            let side = (un + d - still_un).abs() * r.min(still_r);
+            if side <= tol {
                 if norm(sub(p, still_from)) > tol {
-                    out.push(Piece { lo: un, hi: un, still: true, pts: vec![(un, r.min(round.radius(way, still_from)))] });
-                    still_from = p;
+                    let (lo, hi) = (still_un.min(un + d), still_un.max(un + d));
+                    out.push(Piece { lo, hi, still: true, pts: vec![(lo, r.min(still_r)), (hi, r.min(still_r))] });
+                    (still_from, still_un, still_r) = (p, un + d, r);
                 }
             } else {
-                still_from = p;
-                dir = s;
+                (still_from, still_un, still_r) = (p, un + d, r);
             }
             un += d;
             piece.lo = piece.lo.min(un);
@@ -996,8 +991,8 @@ impl Sealed<'_> {
     }
 
     /// The seam of a cap, face `fi` whose one loop `li` winds round the axis with the face on its side `s` (+1:
-    /// the growing v): from a vertex of the loop to the pole there (a sphere's) or the apex (a cone's or a spindle
-    /// torus's), a new vertex. As in `band`, a split or move `settle` made stays should a later step fail.
+    /// the growing v): from a vertex of the loop to the pole there (a sphere's) or the apex (a cone's), a new
+    /// vertex. As in `band`, a split or move `settle` made stays should a later step fail.
     fn cap(&mut self, fi: usize, li: usize, s: i64, round: &Round, w: &mut Work) -> Option<()> {
         let tol = w.tol;
         let loops = self.loops.get(fi)?.clone();
@@ -1013,15 +1008,7 @@ impl Sealed<'_> {
                 }
                 apex
             }
-            Kind::Torus { .. } => {
-                // a spindle torus's outer part runs in v from one apex (-v0) round the outside to the other (v0):
-                // a loop round the axis on it bounds the cap up to the apex the face lies towards in v
-                let h = round.apex_height()?;
-                if !round.outer(&pts) {
-                    return None;
-                }
-                add(round.o, scale(round.z, h * s as f64))
-            }
+            // a torus: a loop round its axis bounds a cap only on a spindle torus, round an apex, left (see above)
             _ => return None,
         };
         let arcs = self.blocked(round, Way::Axis, &loops, &[li], tol)?;

@@ -534,23 +534,68 @@ fn a_torus_band_round_its_axis_gets_a_seam_round_its_tube() {
     assert!(close(volume, v) && close(area, a), "{volume} {v} {area} {a}");
 }
 
-/// A spindle torus's cap round its axis, up to its apex: a seam along the tube's meridian from the rim's vertex
-/// to a new vertex at the apex, out and back.
+/// A cylinder of radius `r` up to a disc at height `h`, its bottom stepped: at height 0 from angle 0 to `b`, at
+/// height 1 from `b` round to 2 pi, the two steps' radial walls at `b` and at 0; the bottom rim's rise at 0 a hair
+/// (`hair` radians) short of the ruling, the top rim's vertex `hair` past it.
+fn stepped(r: f64, h: f64, b: f64, hair: f64) -> Brep {
+    let mut k = Hand::default();
+    let (o0, o1) = (k.vertex([0.0; 3]), k.vertex([0.0, 0.0, 1.0]));
+    let (p0a, p0b, p1b, p1a) = (k.vertex(at(r, 0.0, 0.0)), k.vertex(at(r, b, 0.0)), k.vertex(at(r, b, 1.0)), k.vertex(at(r, -hair, 1.0)));
+    let t = k.vertex(at(r, hair, h));
+    let lo = k.circle([0.0; 3], Z, r, p0a, p0b);
+    let rise_b = k.line(p0b, p1b);
+    let hi = k.circle([0.0, 0.0, 1.0], Z, r, p1b, p1a);
+    let fall_0 = k.line(p1a, p0a);
+    let (r0a, r0b, r1b, r1a, axis) = (k.line(o0, p0a), k.line(o0, p0b), k.line(o1, p1b), k.line(o1, p1a), k.line(o0, o1));
+    let top = k.circle([0.0, 0.0, h], Z, r, t, t);
+    let side = FaceSurface::Cylinder { frame: Frame::new([0.0; 3], Z, X), radius: r };
+    k.face(side, true, vec![vec![(lo, true), (rise_b, true), (hi, true), (fall_0, true)], vec![(top, false)]]);
+    k.face(plane(0.0, false), true, vec![vec![(r0b, true), (lo, false), (r0a, false)]]);
+    k.face(plane(1.0, false), true, vec![vec![(r1a, true), (hi, false), (r1b, false)]]);
+    let wall = |a: f64, n: V3| FaceSurface::Plane { frame: Frame::new([0.0; 3], n, [a.cos(), a.sin(), 0.0]) };
+    k.face(wall(b, [-b.sin(), b.cos(), 0.0]), true, vec![vec![(rise_b, false), (r0b, false), (axis, true), (r1b, true)]]);
+    k.face(wall(0.0, [0.0, -1.0, 0.0]), true, vec![vec![(fall_0, false), (r1a, false), (axis, false), (r0a, true)]]);
+    k.face(plane(h, true), true, vec![vec![(top, true)]]);
+    k.brep()
+}
+
+/// A rim's stretch that runs along the closing direction a hair off one ruling (within the tolerance) blocks that
+/// angle as one exactly on it does: the seam is not put along it, overlapping the rim's own edge, but where the
+/// widest clear range's middle crosses the rims.
 #[test]
-fn a_spindle_torus_cap_gets_a_seam_to_its_apex() {
+fn a_rim_running_a_hair_off_a_ruling_keeps_the_seam_off_it() {
+    let (r, h, b, hair) = (5.0, 10.0, PI / 2.0, 2e-8);
+    let (text, seams, volume, area) = read_back(&stepped(r, h, b, hair), "stepped");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    let side = face_loops(&text, "CYLINDRICAL_SURFACE");
+    let seam = seams_in(&side[0]);
+    assert_eq!((side.len(), seam.len()), (1, 1));
+    // the seam's line: its angle the middle of the clear range from b round to 2 pi, away from both walls
+    let ent = |n: usize| text.lines().find_map(|l| l.strip_prefix(&format!("#{n}="))).unwrap().to_string();
+    let refs = |s: &str| -> Vec<usize> {
+        s.split('#').skip(1).map(|r| r.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap()).collect()
+    };
+    // EDGE_CURVE('',#start,#end,#curve,.T.), LINE('',#point,#vector)
+    let line = ent(refs(&ent(seam[0]))[2]);
+    assert!(line.starts_with("LINE("), "{line}");
+    let point = ent(refs(&line)[0]);
+    let c: Vec<f64> = point.split("',(").nth(1).unwrap().trim_end_matches("));").split(',').map(|x| x.parse().unwrap()).collect();
+    let angle = c[1].atan2(c[0]).rem_euclid(TAU);
+    assert!((angle - 1.25 * PI).abs() < 1e-6, "the seam at {angle}");
+    let v = PI * r * r * (h - 1.0) + 0.5 * r * r * b;
+    let a = r * (b * h + (TAU - b) * (h - 1.0)) + 0.5 * r * r * TAU + 2.0 * r + PI * r * r;
+    assert!((volume - v).abs() <= 1e-6 * v && (area - a).abs() <= 1e-6 * a, "{volume} {v} {area} {a}");
+}
+
+/// A spindle torus's cap round its axis, up to its apex: left with its loop alone and counted (a reader follows a
+/// seam out to such an apex only from some of the loop's vertices); the file still reads back as the solid.
+#[test]
+fn a_spindle_torus_cap_is_left_with_its_loop_and_counted() {
     let (rm, r, v0) = (1.0, 2.0, PI / 3.0);
     let (text, seams, volume, area) = read_back(&spindle_top(rm, r, v0), "spindle");
-    assert_eq!(seams, Seams { added: 1, left: 0 });
-    let h = (r * r - rm * rm).sqrt();
-    let apex = text.lines().any(|l| {
-        l.contains("CARTESIAN_POINT") && {
-            let c: Vec<f64> = l.split("',(").nth(1).unwrap_or("").trim_end_matches("));").split(',').filter_map(|x| x.parse().ok()).collect();
-            c.len() == 3 && c[0] == 0.0 && c[1] == 0.0 && (c[2] - h).abs() < 1e-12
-        }
-    });
-    assert!(apex, "the apex at height {h}: {text}");
+    assert_eq!(seams, Seams { added: 0, left: 1 });
     let side = face_loops(&text, "TOROIDAL_SURFACE");
-    assert_eq!((side.len(), side[0].len(), seams_in(&side[0]).len()), (1, 3, 1));
+    assert_eq!((side.len(), side[0].len(), seams_in(&side[0]).len()), (1, 1, 0));
     // turned round the axis: the profile from the rim (v0) up over the top to the apex (pi - v0); the volume
     // between it and the disc, the integral of pi rho^2 dz along it; its area, of 2 pi rho ds, and the disc's
     let n = 20_000;
