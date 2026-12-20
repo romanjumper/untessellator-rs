@@ -63,6 +63,16 @@
 //! (degrees; NaN for a side unknown), and how far the bend across may differ from each side's and agree. The info: the
 //! count and length of each class, the edges left out, the seconds.
 //!
+//! Experimental: `regions()` reads the regions between the mesh's borders by merging (untessellator_core::merged).
+//! `region_owner_ptr`/`region_owner_len`: each facet's region (u32, the regions numbered from 0 in the order of their least
+//! facets); `region_stats_ptr`/`region_stats_len`: two little-endian f32 a region, its facets and its area;
+//! `region_lines_ptr`/`region_lines_len`: seven f32 an edge drawn, its two ends and its kind (0 a crease between two
+//! regions, bending past BEND_MAX; 1 a border at or under it; 2 a crease left inside a region). The info: the regions,
+//! the length of each kind, and each junction between two regions as an array: the two regions, its length, the length at
+//! or under BEND_MAX and over it, its median bend, the turning and the pattern against their allowances (null where they
+//! tell nothing), the likeness across, what decided it (into `decided`), each side's facets and whether it shows its
+//! turning (1, 0).
+//!
 //! Experimental: manual painting (manual.rs): `manual_open(tol, face)`, then `manual_explore(facet, explorer,
 //! record)` for each facet clicked (`manual_ptr`/`manual_len`: its walk's facets), `manual_reset()`.
 //! `meet(tol, reach)`: the curve two surfaces meet in (see meet.rs).
@@ -85,7 +95,7 @@ pub mod meet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::pipeline::{self, Flow, Options, Untessellated};
 use untessellator_core::watch::{Progress, Watch};
-use untessellator_core::{bends, borders, brep, mesh::Mesh, painting, plane_detection};
+use untessellator_core::{bends, borders, brep, merged, mesh::Mesh, painting, plane_detection};
 use untessellator_export::{ctm, report, step, stl};
 
 /// What the solid of a painting needs, kept from the painting (brep::build_watched takes them), and its face tolerance
@@ -112,6 +122,9 @@ struct State {
     like_outlines: Vec<u8>,
     border_lines: Vec<u8>,
     border_chains: Vec<u8>,
+    region_owner: Vec<u8>,
+    region_stats: Vec<u8>,
+    region_lines: Vec<u8>,
     // the last manual walk's facets (manual.rs)
     manual: Vec<u8>,
     // the last painting, while it succeeded and no other was asked for, for its solid; the solid's STEP text
@@ -145,6 +158,9 @@ static STATE: Mutex<State> = Mutex::new(State {
     like_outlines: Vec::new(),
     border_lines: Vec::new(),
     border_chains: Vec::new(),
+    region_owner: Vec::new(),
+    region_stats: Vec::new(),
+    region_lines: Vec::new(),
     manual: Vec::new(),
     kept: None,
     step: Vec::new(),
@@ -381,6 +397,33 @@ pub extern "C" fn borders() -> u32 {
     }
 }
 
+/// Experimental: the regions between the input's borders ([`regions_of`]): 0 when read (region_owner, region_stats,
+/// region_lines and info set), 1 on an error (info: {"error": ...}).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn regions() -> u32 {
+    let data = std::mem::take(&mut state().input);
+    let out = mesh_of(&data).and_then(|mesh| regions_of(&mesh, Some(&page_clock)));
+    let floats = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let mut st = state();
+    match out {
+        Ok((owner, stats, lines, info)) => {
+            st.region_owner = owner.iter().flat_map(|x| x.to_le_bytes()).collect();
+            st.region_stats = floats(&stats);
+            st.region_lines = floats(&lines);
+            st.info = info.into_bytes();
+            0
+        }
+        Err(e) => {
+            st.region_owner = Vec::new();
+            st.region_stats = Vec::new();
+            st.region_lines = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
+            1
+        }
+    }
+}
+
 macro_rules! getters {
     ($($ptr:ident, $len:ident, $($field:ident).+;)*) => {$(
         #[doc = concat!("The address of the last painting's ", stringify!($($field).+), ".")]
@@ -411,6 +454,9 @@ getters! {
     like_outlines_ptr, like_outlines_len, like_outlines;
     border_lines_ptr, border_lines_len, border_lines;
     border_chains_ptr, border_chains_len, border_chains;
+    region_owner_ptr, region_owner_len, region_owner;
+    region_stats_ptr, region_stats_len, region_stats;
+    region_lines_ptr, region_lines_len, region_lines;
     manual_ptr, manual_len, manual;
     step_ptr, step_len, step;
     defects_ptr, defects_len, defects;
@@ -529,6 +575,87 @@ pub fn borders_of(mesh: &Mesh, clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Resu
         classes.join(",")
     );
     Ok((lines, chains, info))
+}
+
+/// The regions of `mesh` read by merging (untessellator_core::merged::regions), for the page: each facet's region (numbered
+/// from 0 in the order of their least facets), each region's facets and area, the edges drawn (seven f32 each: the two
+/// ends, the kind: 0 a crease between regions, 1 a border at or under BEND_MAX, 2 a crease inside a region) and the
+/// info (JSON: see the module).
+#[allow(clippy::type_complexity, reason = "the owners, the regions' numbers, the lines and the info")]
+pub fn regions_of(mesh: &Mesh, clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<(Vec<u32>, Vec<f32>, Vec<f32>, String), String> {
+    let started = clock.map(|c| c());
+    let found = merged::regions(mesh, &Watch::none()).map_err(|e| e.to_string())?;
+    let seconds = clock.zip(started).map(|(c, t0)| c() - t0);
+    // the regions numbered from 0 by their least facets (a region's own number)
+    let mut ids: Vec<u32> = found.region.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    let index = |g: u32| ids.binary_search(&g).map_or(u32::MAX, |i| i as u32);
+    let owner: Vec<u32> = found.region.iter().map(|&g| index(g)).collect();
+    let mut stats = vec![0.0f32; 2 * ids.len()];
+    for (f, &k) in owner.iter().enumerate() {
+        if let Some(s) = stats.get_mut(2 * k as usize..2 * k as usize + 2) {
+            s[0] += 1.0;
+            s[1] += mesh.areas.get(f).copied().unwrap_or(0.0) as f32;
+        }
+    }
+    let mut lines = Vec::new();
+    let mut length = [0.0f64; 3];
+    for e in &found.edges {
+        let [f, g] = e.facets;
+        let between = found.region.get(f) != found.region.get(g);
+        let kind = match (between, e.bend.abs() > painting::BEND_MAX, e.crease_inside) {
+            (true, true, _) => 0,
+            (true, false, _) => 1,
+            (false, _, true) => 2,
+            _ => continue,
+        };
+        lines.extend(e.ends.iter().flatten().map(|&x| x as f32));
+        lines.push(kind as f32);
+        length[kind] += e.length;
+    }
+    let opt = |x: Option<f64>| x.filter(|v| v.is_finite()).map_or("null".to_string(), |v| format!("{v:.4}"));
+    let junctions: Vec<String> = found
+        .junctions
+        .iter()
+        .map(|j| {
+            let decided = merged::Decided::ALL.iter().position(|&d| d == j.decided).unwrap_or(0);
+            format!(
+                "[{},{},{:.6},{:.6},{:.6},{:.4},{},{},{:.4},{decided},{},{},{},{}]",
+                index(j.regions[0]),
+                index(j.regions[1]),
+                j.length,
+                j.under,
+                j.crease,
+                if j.bend.is_finite() { j.bend } else { 0.0 },
+                opt(j.turning),
+                opt(j.pattern),
+                if j.likeness.is_finite() { j.likeness } else { 0.0 },
+                j.facets[0],
+                j.facets[1],
+                u8::from(j.shaped[0]),
+                u8::from(j.shaped[1])
+            )
+        })
+        .collect();
+    let decided: Vec<String> = merged::Decided::ALL.iter().map(|d| format!("\"{}\"", d.name())).collect();
+    let info = format!(
+        "{{\"facets\":{},\"regions\":{},\"atoms\":{},\"rounds\":{},\"merges\":{},\"bendMax\":{},\"likeLeast\":{},\"length\":[{:.6},{:.6},{:.6}],\"seconds\":{},\"decided\":[{}],\"junctions\":[{}]}}",
+        mesh.count,
+        found.count,
+        found.atoms,
+        found.rounds,
+        found.merges,
+        painting::BEND_MAX,
+        painting::LIKE_LEAST,
+        length[0],
+        length[1],
+        length[2],
+        seconds.map_or("null".into(), |s| format!("{s:.4}")),
+        decided.join(","),
+        junctions.join(",")
+    );
+    Ok((owner, stats, lines, info))
 }
 
 /// [`detect_planes`] on `mesh`: the mesh at its tolerance, the planes (the largest first), each facet's plane, the info.

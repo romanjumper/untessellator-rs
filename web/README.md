@@ -106,6 +106,14 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     each class's chains and length. Painting is neither run nor changed. The module's `borders()` (`border_lines_ptr`/
     `border_lines_len`: six f32 an edge, the chains' edges one chain's after the other; `border_chains_ptr`/
     `border_chains_len`: nine f32 a chain).
+  - **Regions**: the regions between the mesh's borders, read before any painting by merging groups of facets
+    (`merged.rs`, experimental; no flow uses it): each region in its own colour, its borders over it (creases past 30°
+    black, borders at or under it magenta, creases ending inside a region yellow); a click picks the region under the
+    point, and the panel gives its facets and area and, for each neighbour, the junction's length, bend, turning,
+    pattern and likeness and which part of the rule decided it; a key with the regions and the length of each kind.
+    The module's `regions()` (`region_owner_ptr`/`region_owner_len`: a u32 a facet; `region_stats_ptr`/
+    `region_stats_len`: two f32 a region, its facets and area; `region_lines_ptr`/`region_lines_len`: seven f32 an
+    edge drawn, its ends and its kind).
   - **Manual**: painting by hand (`manual.rs`): the mesh opened once (`manual_open(tol, face)`: its tolerances found as
     the flow finds them), then each facet clicked explored from (`manual_explore(facet, explorer, record)`: one walk,
     Classic or NG as chosen on the top bar), its facets a region of their own, left to the walks after it.

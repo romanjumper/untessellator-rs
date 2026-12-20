@@ -32,6 +32,7 @@ pub mod fit_ng;
 pub mod geom;
 pub mod hashing;
 pub mod measurements;
+pub mod merged;
 pub mod mesh;
 pub mod painting;
 pub mod pipeline;

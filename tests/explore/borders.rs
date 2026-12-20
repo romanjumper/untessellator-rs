@@ -49,7 +49,7 @@ fn tally(b: &Borders) -> Vec<(Class, usize, usize)> {
 
 /// A box of side `side`, each face a plane cut in `cuts` x `cuts` quads (each in two facets), its facets facing out; and
 /// each facet's face.
-fn cube(side: f64, cuts: usize) -> (Soup, Vec<usize>) {
+pub(crate) fn cube(side: f64, cuts: usize) -> (Soup, Vec<usize>) {
     let p = shapes::plane(side, side, cuts, cuts);
     let s = side;
     let faces: [Box<dyn Fn([f64; 3]) -> [f64; 3]>; 6] = [
@@ -99,7 +99,7 @@ fn a_box_has_twelve_creases_and_nothing_else() {
 /// The facets of a plate `w` x `h` x `t` with a round hole through its middle (radius `r`, in `chords`), each plane cut
 /// from border to border (its top and bottom a ring of facets from the hole's rim to the outline, its four sides two
 /// facets each, the hole's wall one row of quads); and each facet's face: 0 top, 1 bottom, 2 to 5 the sides, 6 the hole.
-fn plate(w: f64, h: f64, t: f64, r: f64, chords: usize) -> (Soup, Vec<usize>) {
+pub(crate) fn plate(w: f64, h: f64, t: f64, r: f64, chords: usize) -> (Soup, Vec<usize>) {
     let (cx, cy) = (0.5 * w, 0.5 * h);
     let corners = [(w, h), (0.0, h), (0.0, 0.0), (w, 0.0)];
     // the corners' angles about the hole's centre, rising from the first

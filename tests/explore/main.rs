@@ -5,6 +5,7 @@
 mod bend;
 mod borders;
 mod face_tol;
+mod merged;
 mod ng;
 #[cfg(feature = "steps")]
 mod ng_trace;

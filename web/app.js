@@ -1216,6 +1216,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
   if (manual.on && lab.view === 'manual') { manualClick(e); return; }
   if (lab.view === 'borders') { bordersClick(e); return; }
+  if (lab.view === 'regions') { regionsClick(e); return; }
   // any other experiment's view (planes, likeness, the debugger): the painting behind it is not picked in
   if (lab.view || manual.on) return;
   if (!S.report) return;
@@ -1338,7 +1339,7 @@ try { labShown(!!localStorage.getItem('untessellator-lab')); } catch { labShown(
 $('labToggle').addEventListener('click', () => { labShown($('lab').hidden); paintButton(); });
 // the experiments report in the status strip too, their messages named by them
 const labStatus = (text, kind = '') => status(text, kind);
-const LAB_BUTTONS = ['labPlanes', 'labLikeness', 'labLikeBorders', 'labBorders', 'labManual'];
+const LAB_BUTTONS = ['labPlanes', 'labLikeness', 'labLikeBorders', 'labBorders', 'labRegions', 'labManual'];
 // the experiment's button pressed (none: null)
 function labPressed(id) {
   lab.button = id;
@@ -1369,8 +1370,11 @@ function labOpened() {
   $('labLikeBorders').disabled = false;
   $('labManual').disabled = false;
   $('labBorders').disabled = false;
+  $('labRegions').disabled = false;
   brd.file = null;
   brd.picked = -1;
+  rgn.file = null;
+  rgn.picked = -1;
 }
 // debug mode: the debugger's module is not in the one-file page
 $('labDebug').disabled = !!ONE;
@@ -1991,6 +1995,118 @@ function bordersPanel() {
     ${picked}`);
   $('brdHideInside').addEventListener('change', (e) => { brd.hideInside = e.target.checked; if (brd.picked >= 0 && !borderShown(brd.picked)) brd.picked = -1; bordersLines(); bordersPanel(); });
   $('brdLong').addEventListener('change', (e) => { brd.long = e.target.checked; if (brd.picked >= 0 && !borderShown(brd.picked)) brd.picked = -1; bordersLines(); bordersPanel(); });
+}
+
+// ── Regions (experimental): the regions between the mesh's borders, read before any painting by merging groups of facets
+// (merged.rs): each region in its own colour, its borders over it by kind; a click shows the region and its junctions
+const REGION_LINES = [
+  { label: 'Crease (past the bend limit)', color: '#111111', width: 2.6 },
+  { label: 'Border at or under the bend limit', color: '#e6007e', width: 3.2 },
+  { label: 'Crease ending inside a region', color: '#ffd400', width: 3.6 },
+];
+// what each part of the rule tells, for the junctions' list
+const DECIDED_SAYS = {
+  'crease': 'every edge bends past the bend limit',
+  'beside a crease': 'a run beside a crease, and the turning did not hold on both sides of every run',
+  "the neighbour's turning": 'one side too small to show anything (one or two facets): its neighbour does not turn into it as its shape predicts',
+  'turning': 'a side does not turn into the facets across as its shape predicts',
+  'pattern': 'the facets across are less alike than those along it',
+  'unlike facets': 'nothing reads there, and the facets across are not alike',
+};
+// the last reading (for `file`), the region picked (-1: none), each region's junctions (indices into info.junctions)
+const rgn = { file: null, out: null, picked: -1, of: null, drawn: [] };
+$('labRegions').addEventListener('click', async () => {
+  if (!S.bytes) return;
+  if (lab.view === 'regions') { labClear(); return; }
+  if (rgn.file !== S.file || !rgn.out) {
+    $('labRegions').disabled = true;
+    labStatus(`Reading the regions of ${S.file.name}…`, 'busy');
+    let out;
+    try { out = await labRun('regions', {}); } catch (err) { out = { error: err.message ?? String(err) }; }
+    $('labRegions').disabled = false;
+    if (out.error) { labStatus(`Regions failed: ${out.error}`, 'error'); return; }
+    rgn.out = { owner: new Uint32Array(out.owner), stats: new Float32Array(out.stats), lines: new Float32Array(out.lines), info: out.info, secs: out.secs };
+    rgn.of = Array.from({ length: out.info.regions }, () => []);
+    out.info.junctions.forEach((j, i) => { rgn.of[j[0]]?.push(i); rgn.of[j[1]]?.push(i); });
+    rgn.file = S.file;
+    rgn.picked = -1;
+  }
+  showRegions();
+});
+function showRegions() {
+  if (!labMesh(rgn.out.owner, 'Regions')) return;
+  lab.view = 'regions';
+  labPressed('labRegions');
+  regionsColors();
+  regionsLines();
+  regionsPanel();
+  const { info } = rgn.out;
+  labStatus(`Regions: ${info.regions} regions of ${info.facets} facets, in ${rgn.out.secs.toFixed(2)} s.`);
+}
+// each region its own colour; the one picked lighter, the others dimmed
+function regionsColors() {
+  const geo = labRoot.children[0]?.geometry;
+  if (!geo) return;
+  const col = geo.getAttribute('color'), owner = rgn.out.owner, c = new THREE.Color(), white = new THREE.Color(0xffffff), grey = new THREE.Color(0x9a9a9a);
+  for (let f = 0; f < owner.length; f++) {
+    c.copy(planeColor(owner[f]));
+    if (rgn.picked >= 0) { if (owner[f] === rgn.picked) c.lerp(white, 0.35); else c.lerp(grey, 0.6); }
+    for (let k = 0; k < 3; k++) col.setXYZ(3 * f + k, c.r, c.g, c.b);
+  }
+  col.needsUpdate = true;
+}
+function regionsLines() {
+  for (const o of rgn.drawn) { labRoot.remove(o); wideLines.delete(o.userData.wide); o.geometry.dispose(); o.material.dispose(); }
+  rgn.drawn = [];
+  const lines = rgn.out.lines, n = lines.length / 7, per = REGION_LINES.map(() => []);
+  for (let i = 0; i < n; i++) { const p = per[lines[7 * i + 6]]; if (p) for (let k = 0; k < 6; k++) p.push(lines[7 * i + k]); }
+  // creases first, under the borders at or under the bend limit, the creases inside regions over both
+  per.forEach((p, k) => {
+    if (!p.length) return;
+    const l = wideSegments(new Float32Array(p), new THREE.Color(REGION_LINES[k].color), REGION_LINES[k].width, 3 + k);
+    labRoot.add(l);
+    rgn.drawn.push(l);
+  });
+}
+function regionsClick(e) {
+  const mesh = labRoot.children[0];
+  if (!mesh || !rgn.out) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  const hit = ray.intersectObject(mesh, false)[0];
+  rgn.picked = hit && hit.faceIndex != null ? rgn.out.owner[hit.faceIndex] ?? -1 : -1;
+  regionsColors();
+  regionsPanel();
+}
+function regionsPanel() {
+  const { info, stats } = rgn.out;
+  const num = (x) => Number(x.toPrecision(4)).toLocaleString('en-US', { maximumSignificantDigits: 4 });
+  const opt = (x) => (x == null ? 'tells nothing' : `${x.toFixed(2)} of its allowance`);
+  const legend = REGION_LINES.map((k, i) => `${swatch(k.color)}<span>${k.label}</span><span>${num(info.length[i])} long</span>`).join('');
+  let picked = '<div class="small">Click on the part: the region under the point is picked.</div>';
+  if (rgn.picked >= 0) {
+    const g = rgn.picked, js = rgn.of[g] ?? [];
+    const rows = js.map((i) => info.junctions[i]).sort((a, b) => b[2] - a[2]).slice(0, 40).map((j) => {
+      const me = j[0] === g ? 0 : 1, other = j[1 - me], d = info.decided[j[9]];
+      const sides = `${j[10 + me]} facets here${j[12 + me] ? ' (turning shown)' : ''}, ${j[11 - me]} there${j[13 - me] ? ' (turning shown)' : ''}`;
+      const head = `<div style="margin-top:6px">${swatch(planeColor(other))} <b>region ${other + 1}</b>: ${num(j[2])} long`;
+      // a junction all crease reads no run: its length alone
+      if (d === 'crease') return `${head}, every edge past the bend limit: <b>a crease</b></div>`;
+      return `${head} (${num(j[3])} at or under the bend limit, ${num(j[4])} past it)<br>
+        bend ${j[5].toFixed(2)}° (median of its worst run), turning ${opt(j[6])}, pattern ${opt(j[7])}, likeness ${j[8].toFixed(2)}<br>
+        ${sides}<br>decided by <b>${d}</b>: ${DECIDED_SAYS[d] ?? ''}</div>`;
+    }).join('');
+    picked = `<div class="small" style="margin-top:8px"><b>Region ${g + 1}</b> ${swatch(planeColor(g))}: ${stats[2 * g]} facets, area ${num(stats[2 * g + 1])}<br>
+      ${js.length} neighbours${js.length > 40 ? ', the 40 longest junctions shown' : ''}:${rows}</div>`;
+  }
+  labPanel('Regions', `<div class="small">The regions between the mesh's borders, read before any painting: facets joined where they bend no more
+    than the rounding (${info.atoms} groups), then groups merged, the surest first, where the junction between them reads inside a face: by the turning
+    each side shows, the pattern of the facets along it (where a side shows nothing, its neighbour's turning alone), or, where nothing reads, the facets
+    across alike (${info.likeLeast} or more). Edges past ${info.bendMax}° are creases. ${info.merges} merges in ${info.rounds} rounds.<br>
+    <b>${info.regions} regions</b> of ${info.facets} facets. Read in ${rgn.out.secs.toFixed(2)} s.</div>
+    <div class="key">${legend}</div>
+    ${picked}`);
 }
 
 // segments `pos` (six numbers each), coloured `col` (one colour: a THREE.Color; else six numbers a segment), `width`
