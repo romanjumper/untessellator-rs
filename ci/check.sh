@@ -152,7 +152,8 @@ if [[ -z $only ]]; then
   step "web page: its crate (web/wasm) formatted, linted natively and for the browser, both builds; its scripts parse"
   # web/wasm is a workspace of its own (web/build.sh), so the steps above do not reach it; the page's module and its
   # debug module (the steps feature) each linted (clippy: a check, no codegen) natively with the tests and for
-  # wasm32-unknown-unknown, every warning an error
+  # wasm32-unknown-unknown, every warning an error; the tests run once, on the debug build (it has every test of the
+  # other and its own: built once, not twice)
   web=web/wasm/Cargo.toml
   cargo fmt --check --manifest-path "$web" || fail "run cargo fmt --manifest-path $web"
   for features in "" steps; do
@@ -167,8 +168,7 @@ if [[ -z $only ]]; then
   for f in web/app.js web/debugger.js; do
     node --input-type=module --check <"$f" || fail "$f does not parse as an ES module"
   done
-  tests "web page: its crate" 120 --manifest-path "$web" --
-  tests "web page: its crate's debug build (the steps feature)" 120 --manifest-path "$web" --features steps --
+  tests "web page: its crate (the debug build: the steps feature)" 120 --manifest-path "$web" --features steps --
 else
   step "build"
   RUSTFLAGS="-D warnings" cargo build --release --workspace --tests || fail "build"
