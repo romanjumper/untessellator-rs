@@ -407,7 +407,8 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   self.untessellatorSolid = solidWith;
   self.untessellatorFaults = faultsWith;
   self.untessellatorGaps = gapsWith;
-  self.untessellatorEdit = async (a) => editWith({ ...a, module: a.kind === 'editOpen' ? await moduleOf(a.module) : null });
+  // (not untessellatorEdit: that is the Edit state's own, edit.js)
+  self.untessellatorEditing = async (a) => editWith({ ...a, module: a.kind === 'editOpen' ? await moduleOf(a.module) : null });
   // a new file: the painting kept on the page's thread let go
   self.untessellatorForget = () => { painted = null; };
   self.untessellatorLab = async (kind, module, bytes, a) => (await labWith(kind, module, bytes, a))[0];

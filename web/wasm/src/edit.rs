@@ -1379,7 +1379,6 @@ mod tests {
         let demoted = Demoted { serial: Some(1), faces: vec![vec![4], vec![0, 1]] };
         let before = snapshot(&ed);
         let done = remove_demoted(&k.mesh, &mut ed, &demoted).expect("done");
-        println!("{}", done.said);
         assert!(done.said.starts_with("2 demoted faces unpainted: 3 facets ("), "{}", done.said);
         assert!(done.said.contains("Plane 3 fitted again on 1 facets") || done.said.contains("Plane 3 kept its surface"), "{}", done.said);
         assert!(ed.owner[4] == NONE && ed.owner[5] == 2 && ed.regions[2].is_some() && ed.unpainted == 3);

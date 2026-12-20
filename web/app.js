@@ -609,7 +609,7 @@ function keptRun(k, msg) {
   const run = () => {
     if (k.here) {
       const call = msg.kind === 'solid' ? self.untessellatorSolid && (() => self.untessellatorSolid(msg.name))
-        : msg.kind.startsWith('edit') ? self.untessellatorEdit && (() => self.untessellatorEdit(msg))
+        : msg.kind.startsWith('edit') ? self.untessellatorEditing && (() => self.untessellatorEditing(msg))
         : msg.kind === 'gaps' ? self.untessellatorGaps
         : self.untessellatorFaults;
       if (!call) return Promise.resolve({ error: 'no painting kept on the page\'s thread' });

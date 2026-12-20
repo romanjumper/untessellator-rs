@@ -513,7 +513,7 @@ export function editState(d) {
       // a new instance of its own: it opens the file, and keeps the painting made once applied
       let worker = null;
       try { worker = newWorker(); } catch { /* the page's own thread */ }
-      if (!worker && !self.untessellatorEdit) { if (ONE) (0, eval)(ONE.worker); }
+      if (!worker && !self.untessellatorEditing) { if (ONE) (0, eval)(ONE.worker); }
       E.k = { worker, here: !worker };
       out = await run({ kind: 'editOpen', bytes: S.bytes.slice(), module: await wasmModule(), tol: fieldNum('tol'), face: fieldNum('face') });
       if (!out.error && out.info.facets !== E.n) out = { error: `the preview has ${E.n} facets, the module ${out.info.facets}` };
