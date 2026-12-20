@@ -2,7 +2,8 @@
 // tolerances, its outputs sent back. The page sends the module compiled (the one-file page has it inside); served,
 // it may send none, and the worker fetches pkg/untessellator_web.wasm. A fresh instance each painting, so the memory
 // of the last one is let go; the page stops a painting by ending this worker. The instance that painted is kept, the
-// worker idle, while its painting is shown: asked (`kind: 'solid'`), it builds the painting's solid as STEP.
+// worker idle, while its painting is shown: asked (`kind: 'solid'`), it builds the painting's solid as STEP; asked
+// (`kind: 'faults'`), it says where the painting's borders lie off its surfaces.
 let compiled = null;
 
 async function moduleOf(given) {
@@ -54,7 +55,8 @@ async function paintWith(module, bytes, tol, face, flow, told = () => {}) {
 }
 
 // the solid of the painting kept (`painted`), its STEP product named `name`: { step (the STEP text's UTF-8 bytes, a
-// buffer), info, secs } or { error }; nothing is painted again
+// buffer), edges, vertices, facets, demotions (what the solid is made of: web/wasm/src/lib.rs, Solid), info, secs } or
+// { error, defects (where the mesh is no solid; empty when that is not why) }; nothing is painted again
 function solidWith(name) {
   const w = painted;
   if (!w) return { error: 'no painting kept for its solid: paint again' };
@@ -73,8 +75,40 @@ function solidWith(name) {
   const secs = (performance.now() - t0) / 1000;
   const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
   const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
-  if (failed) return { error: info.error ?? 'the solid could not be built' };
-  return { step: take(w.step_ptr(), w.step_len()).buffer, info, secs };
+  if (failed) return { error: info.error ?? 'the solid could not be built', defects: take(w.defects_ptr(), w.defects_len()).buffer, secs };
+  return {
+    step: take(w.step_ptr(), w.step_len()).buffer,
+    edges: take(w.solid_edges_ptr(), w.solid_edges_len()).buffer,
+    vertices: take(w.solid_vertices_ptr(), w.solid_vertices_len()).buffer,
+    facets: take(w.solid_facets_ptr(), w.solid_facets_len()).buffer,
+    demotions: take(w.solid_demotions_ptr(), w.solid_demotions_len()).buffer,
+    info,
+    secs,
+  };
+}
+// the buffers of an answer of solidWith or faultsWith, to hand over
+const solidMoved = (out) => [out.step, out.edges, out.vertices, out.facets, out.demotions, out.defects, out.corners, out.pairs, out.points].filter(Boolean);
+
+// where the painting kept (`painted`) goes wrong: its borders against its surfaces (no shell built, so an open mesh
+// too): { points (the border vertices off their surfaces), corners, pairs (web/wasm/src/lib.rs, Faults), info, secs }
+// or { error }
+function faultsWith() {
+  const w = painted;
+  if (!w) return { error: 'no painting kept: paint again' };
+  const t0 = performance.now();
+  let failed;
+  try { failed = w.faults(); } catch (err) { painted = null; return { error: String(err?.message ?? err), broken: true }; }
+  const secs = (performance.now() - t0) / 1000;
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the borders could not be judged' };
+  return {
+    points: take(w.fault_vertices_ptr(), w.fault_vertices_len()).buffer,
+    corners: take(w.fault_corners_ptr(), w.fault_corners_len()).buffer,
+    pairs: take(w.fault_pairs_ptr(), w.fault_pairs_len()).buffer,
+    info,
+    secs,
+  };
 }
 
 // experimental: the plane detection alone (PD) on an instance of `module`: { owner (each facet's plane, a Uint32Array's
@@ -233,9 +267,9 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
     const { bytes, tol, face, flow, module, kind } = e.data;
     try {
       // the solid of the painting this worker made (kept idle for it since)
-      if (kind === 'solid') {
-        const out = solidWith(e.data.name);
-        self.postMessage(out, out.step ? [out.step] : []);
+      if (kind === 'solid' || kind === 'faults') {
+        const out = kind === 'solid' ? solidWith(e.data.name) : faultsWith();
+        self.postMessage(out, solidMoved(out));
         return;
       }
       if (kind) {
@@ -254,6 +288,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   // on the page's own thread (no worker could start): the same painting, called directly
   self.untessellatorPaint = paintWith;
   self.untessellatorSolid = solidWith;
+  self.untessellatorFaults = faultsWith;
   // a new file: the painting kept on the page's thread let go
   self.untessellatorForget = () => { painted = null; };
   self.untessellatorLab = async (kind, module, bytes, a) => (await labWith(kind, module, bytes, a))[0];

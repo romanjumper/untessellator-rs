@@ -20,6 +20,26 @@
 //! surfaces and as facets, those demoted, edges and curves by kind, the command line's `solid:` line, and the read-back
 //! summary or its error). The STEP's product name is passed through the input buffer: `input(len)`, the name's UTF-8
 //! bytes written there, then `solid()` (empty or not UTF-8: "part"). Nothing is painted again.
+//! Built, `solid()` also leaves what the solid is made of for the page's B-rep view (little-endian records, see
+//! [`Solid`]): `solid_edges_ptr`/`solid_edges_len` each edge drawn as segments (32 bytes: its two ends, six f32; its
+//! curve's kind, u32: 0 line, 1 circle, 2 B-spline; its edge, u32), `solid_vertices_ptr`/`_len` (three f32 a vertex),
+//! `solid_facets_ptr`/`_len` the faces left as facets (44 bytes a triangle: nine f32 corners; u32 0 a face on a surface
+//! demoted, 1 a facet with no trusted surface; u32 its demotion, or for 1 its face), `solid_demotions_ptr`/`_len`
+//! (16 bytes a face demoted: where its neighbours' surfaces missed, three f32, NaN when not known; its facet faces,
+//! u32); the info adds `demotedFacets` and `vertices`. Refused, `defects_ptr`/`defects_len` say where the mesh is no
+//! solid (brep::defects_located; 40 bytes a defect: u32 0 an open edge, 1 an edge of more than two facets, 2 an edge
+//! two facets run the same way, 3 a facet lying on another, 4 one lying on another the same way round; nine f32, an
+//! edge's two ends and NaN, or a facet's corners); empty when the refusal is of another kind.
+//!
+//! `faults()` judges the painting kept's borders against its surfaces (brep::conflicts_located, as the report's
+//! `borders` counts them; no shell built, so an open mesh too): the info (JSON) the counts by the report's names
+//! (`misplacedBy` in mm), and the records (see [`Faults`]): `fault_vertices_ptr`/`_len` the border vertices not on
+//! both surfaces (40 bytes: u32 0 near tangent, 1 off the intersection, 2 the surfaces do not meet; its two groups, u32
+//! each; where it is, three f32; where the two surfaces meet and how far, four f32, NaN but for 1),
+//! `fault_corners_ptr`/`_len` the corners not closing (32 bytes: three f32; its groups' count, u32; its first four
+//! groups, u32 each, u32::MAX past the count), `fault_pairs_ptr`/`_len` the neighbours one surface holds whole (12
+//! bytes: two groups, u32 each; u32 flags: 1 of one kind, 2 held within the mesh's tolerance, 4 facing along too).
+//! Every one of these buffers is let go with the painting kept.
 //!
 //! `triangles()` reads the input alone (STL or OpenCTM) for the page's preview: `triangles_ptr`/`triangles_len`, each
 //! facet's three corners as nine little-endian f32, in the order every other output counts the facets.
@@ -67,10 +87,12 @@ use untessellator_core::watch::{Progress, Watch};
 use untessellator_core::{bends, borders, brep, mesh::Mesh, painting, plane_detection};
 use untessellator_export::{ctm, report, step, stl};
 
-/// What the solid of a painting needs, kept from the painting (brep::build_watched takes them).
+/// What the solid of a painting needs, kept from the painting (brep::build_watched takes them), and its face tolerance
+/// for the borders against the surfaces (brep::conflicts_located).
 pub struct Kept {
     mesh: Mesh,
     painted: painting::Painted,
+    face_tol: untessellator_core::measurements::FaceTol,
 }
 
 /// The buffers the page reads and writes.
@@ -94,6 +116,10 @@ struct State {
     // the last painting, while it succeeded and no other was asked for, for its solid; the solid's STEP text
     kept: Option<Kept>,
     step: Vec<u8>,
+    // where the painting kept goes wrong (faults()), what its solid is made of (solid()), where its mesh is no solid
+    faults: Faults,
+    solid: Solid,
+    defects: Vec<u8>,
     // the debug build's recording (debug.rs)
     #[cfg(feature = "steps")]
     steps: Vec<u8>,
@@ -121,6 +147,9 @@ static STATE: Mutex<State> = Mutex::new(State {
     manual: Vec::new(),
     kept: None,
     step: Vec::new(),
+    faults: Faults { vertices: Vec::new(), corners: Vec::new(), pairs: Vec::new() },
+    solid: Solid { edges: Vec::new(), vertices: Vec::new(), facets: Vec::new(), demotions: Vec::new() },
+    defects: Vec::new(),
     #[cfg(feature = "steps")]
     steps: Vec::new(),
     #[cfg(feature = "steps")]
@@ -131,6 +160,17 @@ static STATE: Mutex<State> = Mutex::new(State {
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl State {
+    /// The painting kept let go, and every buffer drawn from it.
+    fn forget(&mut self) {
+        self.kept = None;
+        self.step = Vec::new();
+        self.faults = Faults::default();
+        self.solid = Solid::default();
+        self.defects = Vec::new();
+    }
 }
 
 /// A buffer of `len` bytes for the input file: its address in the module's memory (the page writes the file there).
@@ -161,8 +201,7 @@ pub extern "C" fn paint(tol: f64, face: f64, flow: u32) -> u32 {
     let given = |x: f64| (x.is_finite() && x > 0.0).then_some(x);
     let data = {
         let mut st = state();
-        st.kept = None;
-        st.step = Vec::new();
+        st.forget();
         std::mem::take(&mut st.input)
     };
     let out = run(&data, &asked(given(tol), given(face), flow), Some(&page_clock), &page_tell);
@@ -204,13 +243,40 @@ pub extern "C" fn solid() -> u32 {
     let mut st = state();
     st.kept = kept;
     match out {
-        Ok((text, info)) => {
+        Ok(Built { text, info, solid }) => {
             st.step = text.into_bytes();
+            st.info = info.into_bytes();
+            st.solid = solid;
+            st.defects = Vec::new();
+            0
+        }
+        Err(Refused { why, defects }) => {
+            st.step = Vec::new();
+            st.solid = Solid::default();
+            st.defects = defects;
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&why)).into_bytes();
+            1
+        }
+    }
+}
+
+/// Where the painting kept goes wrong ([`faults_of`]): 0 when judged (faults' buffers and info set), 1 on an error
+/// (info: {"error": ...}; no painting kept).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn faults() -> u32 {
+    let kept = state().kept.take();
+    let out = faults_of(kept.as_ref());
+    let mut st = state();
+    st.kept = kept;
+    match out {
+        Ok((faults, info)) => {
+            st.faults = faults;
             st.info = info.into_bytes();
             0
         }
         Err(e) => {
-            st.step = Vec::new();
+            st.faults = Faults::default();
             st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
             1
         }
@@ -315,18 +381,18 @@ pub extern "C" fn borders() -> u32 {
 }
 
 macro_rules! getters {
-    ($($ptr:ident, $len:ident, $field:ident;)*) => {$(
-        #[doc = concat!("The address of the last painting's ", stringify!($field), ".")]
+    ($($ptr:ident, $len:ident, $($field:ident).+;)*) => {$(
+        #[doc = concat!("The address of the last painting's ", stringify!($($field).+), ".")]
         #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
         #[unsafe(no_mangle)]
         pub extern "C" fn $ptr() -> usize {
-            state().$field.as_ptr() as usize
+            state().$($field).+.as_ptr() as usize
         }
-        #[doc = concat!("The length (bytes) of the last painting's ", stringify!($field), ".")]
+        #[doc = concat!("The length (bytes) of the last painting's ", stringify!($($field).+), ".")]
         #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
         #[unsafe(no_mangle)]
         pub extern "C" fn $len() -> usize {
-            state().$field.len()
+            state().$($field).+.len()
         }
     )*};
 }
@@ -346,6 +412,16 @@ getters! {
     border_chains_ptr, border_chains_len, border_chains;
     manual_ptr, manual_len, manual;
     step_ptr, step_len, step;
+    defects_ptr, defects_len, defects;
+}
+getters! {
+    fault_vertices_ptr, fault_vertices_len, faults.vertices;
+    fault_corners_ptr, fault_corners_len, faults.corners;
+    fault_pairs_ptr, fault_pairs_len, faults.pairs;
+    solid_edges_ptr, solid_edges_len, solid.edges;
+    solid_vertices_ptr, solid_vertices_len, solid.vertices;
+    solid_facets_ptr, solid_facets_len, solid.facets;
+    solid_demotions_ptr, solid_demotions_len, solid.demotions;
 }
 // the debug build's recording (debug.rs)
 #[cfg(feature = "steps")]
@@ -639,7 +715,7 @@ pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Syn
     let clouds = clouds_of(&mesh, &regions, &painted.owner);
     let facets = sharing.iter().flat_map(|v| &v.support).flat_map(|&t| u32::try_from(t).unwrap_or(u32::MAX).to_le_bytes()).collect();
     let overlaps = overlaps_of(&mesh, &sharing);
-    Ok(Output { glb, report, info, clouds, overlaps, sharing: facets, kept: Kept { mesh, painted } })
+    Ok(Output { glb, report, info, clouds, overlaps, sharing: facets, kept: Kept { mesh, painted, face_tol: settings.face_tol() } })
 }
 
 /// The solid of the painting `kept` (none: an error), as the command line's `--solid` makes it: built
@@ -647,9 +723,12 @@ pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Syn
 /// named `name` (UTF-8; empty or not UTF-8: "part"), and read back from the text. The STEP text and the info (JSON: the
 /// bodies, the faces on surfaces and as facets, those demoted, the edges and their curves by kind, `solid` the command
 /// line's `solid:` line, `readBack` the read-back summary or `readBackError` why it could not be read, and `closed`:
-/// read back as bodies all closed). The watch as a painting's: no quota, the page's clock.
-pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<(String, String), String> {
-    let Some(Kept { mesh, painted }) = kept else { return Err("no painting kept: paint first".into()) };
+/// read back as bodies all closed), and what the solid is made of for the page to draw ([`Solid`]); refused, why, and
+/// where the mesh is no solid when the builder says it ([`Refused`]). The watch as a painting's: no quota, the page's
+/// clock.
+pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<Built, Refused> {
+    let refused = |why: String| Refused { why, defects: Vec::new() };
+    let Some(Kept { mesh, painted, .. }) = kept else { return Err(refused("no painting kept: paint first".into())) };
     let name = std::str::from_utf8(name).ok().filter(|s| !s.is_empty()).unwrap_or("part");
     let never = || false;
     let quiet = |_: Progress<'_>| {};
@@ -658,7 +737,15 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         Some(c) => watch.with_clock(c),
         None => watch,
     };
-    let b = brep::build_watched(mesh, painted, &watch).map_err(|e| e.to_string())?;
+    let b = match brep::build_watched(mesh, painted, &watch) {
+        Ok(b) => b,
+        Err(e @ untessellator_core::watch::Error::Refused(_)) => {
+            // where the mesh is no solid, as far as its defects say (none for a refusal of another kind)
+            let defects = brep::defects_located(mesh, &watch).map(|d| defects_bytes(&d)).unwrap_or_default();
+            return Err(Refused { why: e.to_string(), defects });
+        }
+        Err(e) => return Err(refused(e.to_string())),
+    };
     let text = step::write(&b, name);
     // the solid as the file holds it, read back from the text written
     let measured = step::read(&text).map(|m| step::measure(&m));
@@ -684,19 +771,196 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         }
         Err(e) => (false, format!("\"readBack\":null,\"readBackError\":\"{}\"", esc(e))),
     };
+    let solid = solid_drawn(&b, &watch);
     let info = format!(
-        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"demoted\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed}}}",
+        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"demoted\":{},\"demotedFacets\":{},\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed}}}",
         b.bodies,
         b.surface_faces(),
         b.facet_faces(),
         b.demoted,
+        b.demotions.iter().map(|d| d.faces.len()).sum::<usize>(),
+        b.vertices.len(),
         b.edges.len(),
         curves[0],
         curves[1],
         curves[2],
         esc(&line)
     );
-    Ok((text, info))
+    Ok(Built { text, info, solid })
+}
+
+/// A solid built ([`solid_of`]): its STEP text, the info (JSON), and what it is made of for the page.
+#[derive(Debug)]
+pub struct Built {
+    pub text: String,
+    pub info: String,
+    pub solid: Solid,
+}
+
+/// No solid ([`solid_of`]): why, and where the mesh is no solid ([`defects_bytes`]; empty when that is not why).
+#[derive(Debug)]
+pub struct Refused {
+    pub why: String,
+    pub defects: Vec<u8>,
+}
+
+/// A solid as the page draws it, little-endian records: `edges` each edge's curve as segments (32 bytes a segment: its
+/// two ends, six f32; its curve's kind, u32: 0 a line, 1 a circle, 2 a B-spline; its edge, u32), `vertices` (three
+/// f32 each), `facets` the faces left as facets (44 bytes a face's triangle: its corners, nine f32; u32 0 a face on
+/// a surface demoted, 1 a facet with no trusted surface; u32 its demotion, or for 1 its face), `demotions` (16 bytes
+/// a demotion: where its neighbours' surfaces missed, three f32, NaN when not known; its facet faces, u32).
+#[derive(Default, Debug)]
+pub struct Solid {
+    edges: Vec<u8>,
+    vertices: Vec<u8>,
+    facets: Vec<u8>,
+    demotions: Vec<u8>,
+}
+
+/// Where the painting kept goes wrong, little-endian records (brep::conflicts_located): `vertices` the border
+/// vertices not on both their surfaces (40 bytes: u32 0 near tangent, 1 off the intersection, 2 the surfaces do not
+/// meet; its two groups, u32 each; where it is, three f32; where the two surfaces meet and how far, four f32, NaN but
+/// for 1), `corners` those not closing (32 bytes: where, three f32; its groups' count, u32; the first four groups, u32
+/// each, u32::MAX past the count), `pairs` the neighbours one surface holds whole (12 bytes: the two groups, u32 each;
+/// u32 flags: 1 of one kind, 2 held within the mesh's tolerance, 4 facing along too).
+#[derive(Default)]
+pub struct Faults {
+    vertices: Vec<u8>,
+    corners: Vec<u8>,
+    pairs: Vec<u8>,
+}
+
+fn put_f32(out: &mut Vec<u8>, xs: &[f64]) {
+    for &x in xs {
+        out.extend((x as f32).to_le_bytes());
+    }
+}
+
+fn put_u32(out: &mut Vec<u8>, x: usize) {
+    out.extend(u32::try_from(x).unwrap_or(u32::MAX).to_le_bytes());
+}
+
+/// A group's id as a record holds it (u32; u32::MAX for none).
+fn group_u32(id: i64) -> usize {
+    usize::try_from(id).unwrap_or(usize::MAX)
+}
+
+/// The solid's records for the page ([`Solid`]): each edge drawn (EdgeCurve::drawn), its vertices, its facet faces
+/// each as a fan of triangles over its outer loop's vertices.
+fn solid_drawn(b: &brep::Brep, watch: &Watch) -> Solid {
+    let mut s = Solid::default();
+    for (e, edge) in b.edges.iter().enumerate() {
+        let kind = match edge.curve {
+            brep::EdgeCurve::Line { .. } => 0,
+            brep::EdgeCurve::Circle { .. } => 1,
+            brep::EdgeCurve::BSpline { .. } => 2,
+        };
+        let path = edge.curve.drawn(b.vertices.get(edge.end).copied().unwrap_or([0.0; 3]), watch);
+        for w in path.windows(2) {
+            put_f32(&mut s.edges, &[w[0], w[1]].concat());
+            put_u32(&mut s.edges, kind);
+            put_u32(&mut s.edges, e);
+        }
+    }
+    for v in &b.vertices {
+        put_f32(&mut s.vertices, v);
+    }
+    // each facet face's demotion, where it was one
+    let mut of = vec![None; b.faces.len()];
+    for (k, d) in b.demotions.iter().enumerate() {
+        for &f in &d.faces {
+            if let Some(o) = of.get_mut(f) {
+                *o = Some(k);
+            }
+        }
+        put_f32(&mut s.demotions, &d.at.unwrap_or([f64::NAN; 3]));
+        put_u32(&mut s.demotions, d.faces.len());
+    }
+    for (f, face) in b.faces.iter().enumerate().filter(|(_, face)| face.fit.is_none()) {
+        let Some(lp) = face.loops.first() else { continue };
+        let corner = |&(e, fw): &(usize, bool)| b.edges.get(e).and_then(|e| b.vertices.get(if fw { e.start } else { e.end }).copied());
+        let ring: Vec<[f64; 3]> = lp.iter().filter_map(corner).collect();
+        let (class, which) = of[f].map_or((1, f), |k| (0, k));
+        for k in 1..ring.len().saturating_sub(1) {
+            put_f32(&mut s.facets, &[ring[0], ring[k], ring[k + 1]].concat());
+            put_u32(&mut s.facets, class);
+            put_u32(&mut s.facets, which);
+        }
+    }
+    s
+}
+
+/// Where a mesh is no solid as the page draws it: 40 bytes a defect, little-endian: u32 0 an open edge, 1 an edge of
+/// more than two facets, 2 an edge two facets run the same way, 3 a facet lying on another, 4 one lying on another the
+/// same way round; nine f32: an edge's two ends (the third point NaN), a facet's three corners.
+fn defects_bytes(d: &brep::Defects) -> Vec<u8> {
+    let mut out = Vec::new();
+    let nan = [f64::NAN; 3];
+    for (class, edges) in [(0, &d.open), (1, &d.crowded), (2, &d.same_way)] {
+        for e in edges {
+            put_u32(&mut out, class);
+            put_f32(&mut out, &[e[0], e[1], nan].concat());
+        }
+    }
+    for (c, same) in &d.stacked {
+        put_u32(&mut out, if *same { 4 } else { 3 });
+        put_f32(&mut out, &c.concat());
+    }
+    out
+}
+
+/// Where the painting `kept` goes wrong (none kept: an error): the borders against its surfaces located
+/// (brep::conflicts_located, as the report counts them), the records ([`Faults`]) and the info (JSON: the counts as
+/// the report's `borders` names them, `misplacedBy` in mm). No shell is built: an open mesh is judged too.
+pub fn faults_of(kept: Option<&Kept>) -> Result<(Faults, String), String> {
+    let Some(Kept { mesh, painted, face_tol }) = kept else { return Err("no painting kept: paint first".into()) };
+    let (c, l) = brep::conflicts_located(mesh, painted, *face_tol, &Watch::none()).map_err(|e| e.to_string())?;
+    let mut f = Faults::default();
+    for v in &l.vertices {
+        let class = match v.fault {
+            brep::VertexFault::Tangent => 0,
+            brep::VertexFault::Misplaced => 1,
+            brep::VertexFault::Unclosed => 2,
+        };
+        put_u32(&mut f.vertices, class);
+        put_u32(&mut f.vertices, group_u32(v.groups[0]));
+        put_u32(&mut f.vertices, group_u32(v.groups[1]));
+        put_f32(&mut f.vertices, &v.at);
+        let meet = v.meet.unwrap_or([f64::NAN; 3]);
+        let by = v.meet.map_or(f64::NAN, |m| untessellator_core::geom::norm(untessellator_core::geom::sub(m, v.at)));
+        put_f32(&mut f.vertices, &[meet[0], meet[1], meet[2], by]);
+    }
+    for k in &l.corners {
+        put_f32(&mut f.corners, &k.at);
+        put_u32(&mut f.corners, k.groups.len());
+        for i in 0..4 {
+            put_u32(&mut f.corners, k.groups.get(i).map_or(usize::MAX, |&g| group_u32(g)));
+        }
+    }
+    for p in &l.pairs {
+        put_u32(&mut f.pairs, group_u32(p.groups[0]));
+        put_u32(&mut f.pairs, group_u32(p.groups[1]));
+        put_u32(&mut f.pairs, usize::from(p.same_kind) | usize::from(p.within) << 1 | usize::from(p.facing) << 2);
+    }
+    let num = |x: f64| if x.is_finite() { format!("{x:e}") } else { "null".to_string() };
+    let info = format!(
+        "{{\"vertices\":{},\"on\":{},\"tangent\":{},\"misplaced\":{},\"misplacedBy\":{},\"unclosed\":{},\"corners\":{},\"cornersUnclosed\":{},\"pairs\":{},\"heldReach\":{},\"heldReachSameKind\":{},\"heldTolerance\":{},\"heldFacing\":{},\"faults\":[{}]}}",
+        c.border,
+        c.on,
+        c.tangent,
+        c.misplaced,
+        num(c.misplaced_by),
+        c.unclosed,
+        c.corners,
+        c.corners_unclosed,
+        c.pairs,
+        c.mergeable,
+        c.mergeable_same_kind,
+        c.mergeable_exact,
+        c.mergeable_faces,
+        c.faults().iter().map(|f| format!("\"{}\"", esc(f))).collect::<Vec<_>>().join(",")
+    );
+    Ok((f, info))
 }
 
 /// The regions' sparse clouds as the page draws them: each point its facet's centroid (three f32), its region (u32) and
@@ -792,7 +1056,7 @@ mod tests {
     fn builds_the_solid_of_the_painting_kept() {
         let data = include_bytes!("../../../testdata/SampleBracket.stl");
         let out = super::run(data, &super::asked(None, None, 1), None, &|_: &str| {}).expect("painted");
-        let (text, info) = super::solid_of(Some(&out.kept), b"SampleBracket", None).expect("a solid");
+        let super::Built { text, info, solid } = super::solid_of(Some(&out.kept), b"SampleBracket", None).expect("a solid");
         assert!(text.starts_with("ISO-10303-21;") && text.contains("FILE_NAME('SampleBracket.step'"));
         // one closed body of 24 faces, read back from the text
         let read = super::step::measure(&super::step::read(&text).expect("read back"));
@@ -803,12 +1067,98 @@ mod tests {
         assert!(info.contains("\"readBack\":\"1 body, closed, 24 faces"), "{info}");
         // the solid line as the command line prints it
         assert!(info.contains("\"solid\":\"1 body, "), "{info}");
+        // what it is made of: every edge drawn (its segments' edges each one of them, every one there), every vertex
+        let b = untessellator_core::brep::build(&out.kept.mesh, &out.kept.painted).expect("a solid");
+        assert!(info.contains(&format!("\"vertices\":{},\"edges\":{},", b.vertices.len(), b.edges.len())), "{info}");
+        assert_eq!(solid.vertices.len(), 12 * b.vertices.len());
+        assert!(!solid.edges.is_empty() && solid.edges.len().is_multiple_of(32));
+        let edge = |r: &[u8]| u32::from_le_bytes([r[28], r[29], r[30], r[31]]) as usize;
+        let mut seen: Vec<usize> = solid.edges.chunks(32).map(edge).collect();
+        seen.dedup();
+        assert_eq!(seen, (0..b.edges.len()).collect::<Vec<_>>());
+        // its faces as facets, as many triangles as the info says, none demoted
+        assert_eq!(solid.facets.len(), 44 * b.facet_faces());
+        assert!(info.contains("\"demoted\":0,\"demotedFacets\":0,") && solid.demotions.is_empty(), "{info}");
+    }
+
+    /// A cube of two facets a face, painted by hand, its top on a plane far above its facets: that face demoted, its two
+    /// facets drawn as a demotion's, where its surfaces missed on the top.
+    #[test]
+    fn draws_the_faces_demoted() {
+        use untessellator_core::surface::Surface;
+        let quads: [[[f64; 3]; 4]; 6] = [
+            [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]],
+            [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
+            [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]],
+            [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
+            [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]],
+            [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
+        ];
+        let normals = [[0., 0., -1.], [0., 0., 1.], [0., -1., 0.], [0., 1., 0.], [-1., 0., 0.], [1., 0., 0.]];
+        let p: Vec<f64> = quads.iter().flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]]).flatten().collect();
+        let mesh = super::Mesh::new(p).expect("a mesh");
+        let groups = (0..6)
+            .map(|k| super::painting::Group {
+                id: k,
+                tris: vec![2 * k, 2 * k + 1],
+                surface: Some(Surface::Plane {
+                    origin: if k == 1 { [0., 0., 1.0 + 1000.0 * mesh.exact()] } else { quads[k][0] },
+                    normal: normals[k],
+                }),
+                max_deviation: 0.0,
+                tol: None,
+            })
+            .collect();
+        let painted = super::painting::Painted { fills: 6, groups, owner: (0..12).map(|t| t / 2).collect(), unpainted: 0 };
+        let kept = super::Kept { mesh, painted, face_tol: untessellator_core::measurements::FaceTol::Chord };
+        let super::Built { info, solid, .. } = super::solid_of(Some(&kept), b"cube", None).expect("a solid");
+        assert!(info.contains("\"demoted\":1,\"demotedFacets\":2,"), "{info}");
+        // two triangles, demotion 0's; the demotion where it was given up, on the top, of two facet faces
+        assert_eq!(solid.facets.len(), 2 * 44);
+        for r in solid.facets.chunks(44) {
+            assert_eq!(&r[36..44], &[0, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        let f = |i: usize| f32::from_le_bytes([solid.demotions[i], solid.demotions[i + 1], solid.demotions[i + 2], solid.demotions[i + 3]]);
+        assert_eq!(solid.demotions.len(), 16);
+        assert_eq!((f(8), solid.demotions[12]), (1.0, 2));
+        // the borders against the surfaces, judged within a facet's reach: the top's corners close there
+        let (faults, info) = super::faults_of(Some(&kept)).expect("judged");
+        assert!(info.contains("\"corners\":8,\"cornersUnclosed\":0,"), "{info}");
+        assert!(faults.corners.is_empty() && faults.vertices.is_empty());
     }
 
     #[test]
     fn no_solid_before_any_painting() {
         let e = super::solid_of(None, b"part", None).expect_err("nothing painted");
+        assert!(e.why.contains("no painting") && e.defects.is_empty(), "{e:?}");
+        let e = super::faults_of(None).err().expect("nothing painted");
         assert!(e.contains("no painting"), "{e}");
+    }
+
+    /// The borders against the surfaces of the sample painted: the counts the report gives, as many records as they
+    /// count, each of them where its two groups (or more) are.
+    #[test]
+    fn locates_the_faults_of_the_painting_kept() {
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let out = super::run(data, &super::asked(None, None, 1), None, &|_: &str| {}).expect("painted");
+        let (faults, info) = super::faults_of(Some(&out.kept)).expect("judged");
+        let borders = out.report.split("\"borders\": ").nth(1).and_then(|r| r.split("},").next()).expect("the report's borders");
+        let count = |json: &str, key: &str| -> usize {
+            let at = json.find(&format!("\"{key}\":")).unwrap_or_else(|| panic!("{key} in {json}")) + key.len() + 3;
+            json[at..].split([',', '}']).next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{key} in {json}"))
+        };
+        for key in ["vertices", "on", "tangent", "misplaced", "unclosed", "corners", "cornersUnclosed", "pairs", "heldReach", "heldFacing"] {
+            assert_eq!(count(&info, key), count(borders, key), "{key}: {info} against {borders}");
+        }
+        let off = count(&info, "tangent") + count(&info, "misplaced") + count(&info, "unclosed");
+        assert_eq!(faults.vertices.len(), 40 * off);
+        assert_eq!(faults.corners.len(), 32 * count(&info, "cornersUnclosed"));
+        assert_eq!(faults.pairs.len(), 12 * count(&info, "heldReach"));
+        let groups = out.kept.painted.groups.len() as u32;
+        for r in faults.vertices.chunks(40) {
+            let u = |i: usize| u32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]);
+            assert!(u(0) <= 2 && u(4) < groups && u(8) < groups, "{r:?}");
+        }
     }
 
     #[test]
@@ -825,8 +1175,13 @@ mod tests {
         }
         let out = super::run(&data, &super::asked(None, None, 1), None, &|_: &str| {}).expect("painted all the same");
         let e = super::solid_of(Some(&out.kept), b"open", None).expect_err("no solid");
-        // the builder's reason
-        assert!(e.contains("not closed"), "{e}");
+        // the builder's reason, and where: the three edges round the hole
+        assert!(e.why.contains("not closed"), "{e:?}");
+        assert_eq!(e.defects.len(), 3 * 40);
+        assert!(e.defects.chunks(40).all(|r| r[..4] == [0, 0, 0, 0] && f32::from_le_bytes([r[28], r[29], r[30], r[31]]).is_nan()));
+        // its borders judged all the same: no shell is built for them
+        let (_, info) = super::faults_of(Some(&out.kept)).expect("judged");
+        assert!(info.starts_with("{\"vertices\":"), "{info}");
     }
 
     #[test]
@@ -834,13 +1189,13 @@ mod tests {
         let data = include_bytes!("../../../testdata/SampleBracket.stl");
         let out = super::run(data, &super::asked(None, None, 1), None, &|_: &str| {}).expect("painted");
         for name in ["O'Brien's bracket ä\\1", "äö", ""] {
-            let (text, _) = super::solid_of(Some(&out.kept), name.as_bytes(), None).expect("a solid");
+            let text = super::solid_of(Some(&out.kept), name.as_bytes(), None).expect("a solid").text;
             let read = super::step::read(&text).expect("read back");
             assert_eq!(super::step::measure(&read).bodies.len(), 1, "{name}");
             println!("{name:?}: {}", text.lines().find(|l| l.starts_with("FILE_NAME")).unwrap_or(""));
         }
         // not UTF-8: "part"
-        let (text, _) = super::solid_of(Some(&out.kept), &[0xff, 0xfe], None).expect("a solid");
+        let text = super::solid_of(Some(&out.kept), &[0xff, 0xfe], None).expect("a solid").text;
         assert!(text.contains("FILE_NAME('part.step'"));
     }
 
