@@ -131,8 +131,11 @@ def run_part(part, hint, args):
         bodies = res.get("bodies", [])
         row["bodies"] = len(bodies)
         row["closed"] = sum(1 for b in bodies if b.get("closed"))
-        row["volume"] = "%.6g" % sum(b.get("volume_mm3", 0.0) for b in bodies)
-        row["area"] = "%.6g" % sum(b.get("area_mm2", 0.0) for b in bodies)
+        # a body SolidCraft gives no volume or area (an open one, say) leaves the part's blank
+        for key, field in (("volume", "volume_mm3"), ("area", "area_mm2")):
+            values = [b.get(field) for b in bodies]
+            if all(isinstance(v, (int, float)) for v in values):
+                row[key] = "%.6g" % sum(values)
         row["result"] = "ok" if not row["warnings"] else "warned"
     except (OSError, json.JSONDecodeError):
         row["result"] = row["result"] or "no-report"
