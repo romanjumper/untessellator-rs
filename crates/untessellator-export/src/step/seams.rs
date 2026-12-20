@@ -17,10 +17,10 @@
 //! running +v is lower u. A loop with a vertex on a pole (a cone's apex, a sphere's pole) has its seam there already
 //! (a spindle torus's apexes too) and is not counted.
 //!
-//! Where a seam goes: along a closing line (a value of the winding angle) that each of the two loops crosses once
-//! and no other loop of the face reaches: each rim's stretches that turn back over one another (or run along the
-//! closing direction), and every other loop's whole range of angles, are blocked, each widened at its ends by the
-//! tolerance at the distance from the axis there. A band's seam, the first of these that does in the loops' order:
+//! Where a seam goes: along a closing line (a value of the winding angle) that each of the two loops crosses once and
+//! no other loop of the face reaches: each rim's stretches that turn back over one another and its edges that run along
+//! a closing line end to end, and every other loop's whole range of angles, are blocked, each widened at its ends by
+//! the tolerance at the distance from the axis there. A band's seam, the first of these that does in the loops' order:
 //! 1. a vertex of each loop on the same closing line, within the tolerance: no vertex and no edge split;
 //! 2. else a vertex of one loop and the point the closing line through it crosses the other: a loop that is a
 //!    single closed edge whose vertex nothing else uses has that vertex moved there (its circle started there);
@@ -37,13 +37,13 @@
 //!
 //! A cap's seam leaves its loop from the clear vertex farthest from the axis (the first of those as far, within the
 //! tolerance), where the loop's angle turns slowest: one beside a stretch swinging round close to the pole is one a
-//! reader may fail to follow; else from where the middle of the widest clear range crosses it. The same solid gives
-//! the same file. A face whose loops wind otherwise (more than once, round both the axis and the tube, more than two
-//! of them, a single one round a cylinder or a torus, a cap whose loop has the face away from its pole) or where no
+//! reader may fail to follow; else from where the middle of the widest clear range crosses it. The same solid gives the
+//! same file. A face whose loops wind otherwise (more than once, round both the axis and the tube, more than two of
+//! them, a single one round a cylinder or a torus, a cap whose loop has the face away from its pole) or where no
 //! closing line is clear is left as it is, and counted. A cap round a spindle torus's apex is among those left: a
-//! reader takes such a torus for its tube's arc turned round the axis, apex to apex, and a seam out to the apex,
-//! though closed in the torus's own (u, v), is one it reads back only from some of the loop's vertices, failing its
-//! check (and healing the part, slowly) from others, with nothing in the geometry to tell which.
+//! reader takes such a torus for its tube's arc turned round the axis, apex to apex, and a seam out to the apex, though
+//! closed in the torus's own (u, v), is one it reads back only from some of the loop's vertices, failing its check (and
+//! healing the part, slowly) from others, with nothing in the geometry to tell which.
 
 use std::f64::consts::{PI, TAU};
 use untessellator_core::brep::{Brep, EdgeCurve, FaceSurface, Frame};
@@ -402,7 +402,8 @@ impl Sealed<'_> {
     }
 
     /// The parameters (0 to 1) edge `e` is sampled at: enough that its angle round any axis it does not pass near
-    /// moves by a small step.
+    /// moves by a small step. A spline is sampled span by span, its knots among the samples: a polyline's corners
+    /// (where it may turn back round the axis) are on it.
     fn ts(&self, e: &Edge) -> Vec<f64> {
         let n = match self.curves.get(e.curve).map(Src::curve) {
             Some(EdgeCurve::Line { .. }) => 8,
@@ -412,8 +413,25 @@ impl Sealed<'_> {
                 ((sweep / (PI / 64.0)).ceil() as usize).clamp(4, 128)
             }
             Some(EdgeCurve::BSpline { knots, .. }) => {
-                let spans = knots.windows(2).filter(|w| w[1] > w[0] && w[1] > e.span[0] && w[0] < e.span[1]).count();
-                (spans * 8).clamp(8, 1 << 14)
+                let [s0, s1] = e.span;
+                let width = s1 - s0;
+                // the spans inside the edge's, as parts of it (0 to 1)
+                let spans: Vec<(f64, f64)> = knots
+                    .windows(2)
+                    .filter(|w| w[1] > w[0] && w[1] > s0 && w[0] < s1)
+                    .map(|w| ((w[0].max(s0) - s0) / width, (w[1].min(s1) - s0) / width))
+                    .collect();
+                if width > 0.0 && !spans.is_empty() && spans.len() * 8 <= 1 << 14 {
+                    let mut out = vec![0.0];
+                    for (a, b) in spans {
+                        out.extend((1..=8).map(|k| a + (b - a) * k as f64 / 8.0));
+                    }
+                    if let Some(last) = out.last_mut() {
+                        *last = 1.0;
+                    }
+                    return out;
+                }
+                (spans.len() * 8).clamp(8, 1 << 14)
             }
             None => 0,
         };
@@ -497,20 +515,24 @@ impl Sealed<'_> {
         Wind { turns, pole, lost }
     }
 
-    /// The stretches along which loop `lp`'s angle `way` runs one way, and those along which it stays (within the
-    /// tolerance of one closing line).
-    fn pieces(&self, round: &Round, way: Way, pts: &[V3], tol: f64) -> Vec<Piece> {
+    /// The stretches along which a loop's angle `way` runs one way, from its points `pts` (each with its use), and
+    /// its edges that run along a closing line (`still`): each whose points all stay within the tolerance of the
+    /// closing line through its start, end to end, and that is longer than the tolerance. A seam on that line would
+    /// run along the edge, or a hair beside it; an edge that only sets off along a closing line and leaves it (one
+    /// grazing a seam from the vertex they share) is not one.
+    fn pieces(&self, round: &Round, way: Way, pts: &[(V3, usize)], tol: f64) -> Vec<Piece> {
         let mut out: Vec<Piece> = Vec::new();
-        let Some(&p0) = pts.first() else { return out };
+        let Some(&(p0, k0)) = pts.first() else { return out };
         let mut un = round.angle(way, p0);
         let mut piece = Piece { lo: un, hi: un, still: false, pts: vec![(un, round.radius(way, p0))] };
         let mut dir = 0i8;
-        // where the loop last left a closing line by more than the tolerance: that point, its angle (unwrapped)
-        // and its radius
-        let (mut still_from, mut still_un, mut still_r) = (p0, un, round.radius(way, p0));
+        // the edge being followed: its use, first point, angle there (unwrapped), the largest distance across from
+        // the closing line through it so far, and its least radius
+        let (mut use_k, mut use_from, mut use_un, mut use_side, mut use_r) = (k0, p0, un, 0.0_f64, round.radius(way, p0));
         let eps = 1e-12;
-        // the loop closed: its first point again at its end
-        for &p in pts.iter().skip(1).chain(std::iter::once(&p0)) {
+        // the loop closed: its first point again at its end (the last use's end)
+        let closing = (p0, usize::MAX);
+        for &(p, k) in pts.iter().skip(1).chain(std::iter::once(&closing)) {
             let d = wrap(round.angle(way, p) - un);
             let r = round.radius(way, p);
             let s = if d > eps {
@@ -528,20 +550,17 @@ impl Sealed<'_> {
             if s != 0 {
                 dir = s;
             }
-            // a stretch that keeps within the tolerance of the closing line it left from (its angle the same, or
-            // off it by no more than the tolerance across): blocked where it runs longer than the tolerance. A seam
-            // there would run along the loop's own edge, or a hair beside it.
-            let side = (un + d - still_un).abs() * r.min(still_r);
-            if side <= tol {
-                if norm(sub(p, still_from)) > tol {
-                    let (lo, hi) = (still_un.min(un + d), still_un.max(un + d));
-                    out.push(Piece { lo, hi, still: true, pts: vec![(lo, r.min(still_r)), (hi, r.min(still_r))] });
-                    (still_from, still_un, still_r) = (p, un + d, r);
-                }
-            } else {
-                (still_from, still_un, still_r) = (p, un + d, r);
-            }
             un += d;
+            // this point ends the edge being followed (it is the next use's first, or the loop's end)
+            use_side = use_side.max((un - use_un).abs() * r.min(use_r));
+            use_r = use_r.min(r);
+            if k != use_k {
+                if use_side <= tol && norm(sub(p, use_from)) > tol {
+                    let (lo, hi) = (use_un.min(un), use_un.max(un));
+                    out.push(Piece { lo, hi, still: true, pts: vec![(lo, use_r), (hi, use_r)] });
+                }
+                (use_k, use_from, use_un, use_side, use_r) = (k, p, un, 0.0, r);
+            }
             piece.lo = piece.lo.min(un);
             piece.hi = piece.hi.max(un);
             piece.pts.push((un, r));
@@ -551,13 +570,13 @@ impl Sealed<'_> {
     }
 
     /// The angles a seam may not take on a face between its rims `rims` (its loops winding round): every other
-    /// loop's range, and where a rim covers an angle more than once or runs along the closing direction; each
+    /// loop's range, and where a rim covers an angle more than once or has an edge along a closing line; each
     /// widened at its ends by the tolerance at the radius there.
     fn blocked(&self, round: &Round, way: Way, loops: &[Vec<(usize, bool)>], rims: &[usize], tol: f64) -> Option<Vec<Arc>> {
         let pad = |r: f64| if r > tol { (tol / r).min(PI) } else { PI };
         let mut arcs = Vec::new();
         for (li, lp) in loops.iter().enumerate() {
-            let pts: Vec<V3> = self.loop_points(lp, round, tol)?.into_iter().map(|(p, _)| p).collect();
+            let pts = self.loop_points(lp, round, tol)?;
             let pieces = self.pieces(round, way, &pts, tol);
             let ends = |p: &Piece, lo: f64, hi: f64| Arc::new(lo, hi, pad(p.r_at(lo)), pad(p.r_at(hi)));
             if !rims.contains(&li) {

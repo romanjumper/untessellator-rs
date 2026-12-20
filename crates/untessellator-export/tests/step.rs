@@ -587,6 +587,57 @@ fn a_rim_running_a_hair_off_a_ruling_keeps_the_seam_off_it() {
     assert!((volume - v).abs() <= 1e-6 * v && (area - a).abs() <= 1e-6 * a, "{volume} {v} {area} {a}");
 }
 
+/// A cone from its apex at the origin (radius `t` a unit up) to a stepped top: at height `h1` from angle 0 to `b`, at
+/// `h0` from `b` round to 2 pi, the step's radial walls at 0 and at `b` meeting the cone along two of its rulings.
+fn stepped_cone(t: f64, h0: f64, h1: f64, b: f64) -> Brep {
+    let mut k = Hand::default();
+    let (c0, c1) = (k.vertex([0.0, 0.0, h0]), k.vertex([0.0, 0.0, h1]));
+    let (v0, v1) = (k.vertex(at(t * h1, 0.0, h1)), k.vertex(at(t * h1, b, h1)));
+    let (v2, v3) = (k.vertex(at(t * h0, b, h0)), k.vertex(at(t * h0, 0.0, h0)));
+    let a1 = k.circle([0.0, 0.0, h1], Z, t * h1, v0, v1);
+    let a0 = k.circle([0.0, 0.0, h0], Z, t * h0, v2, v3);
+    let (ruling_b, ruling_0) = (k.line(v1, v2), k.line(v3, v0));
+    let (t0, t1, b2, b3, axis) = (k.line(c1, v0), k.line(c1, v1), k.line(c0, v2), k.line(c0, v3), k.line(c0, c1));
+    let side = FaceSurface::Cone { frame: Frame::new([0.0, 0.0, 1.0], Z, X), radius: t, half_angle: t.atan() };
+    k.face(side, true, vec![vec![(ruling_0, false), (a0, false), (ruling_b, false), (a1, false)]]);
+    k.face(plane(h1, true), true, vec![vec![(t0, true), (a1, true), (t1, false)]]);
+    k.face(plane(h0, true), true, vec![vec![(b2, true), (a0, true), (b3, false)]]);
+    let wall = |a: f64, n: V3| FaceSurface::Plane { frame: Frame::new([0.0; 3], n, [a.cos(), a.sin(), 0.0]) };
+    k.face(wall(b, [-b.sin(), b.cos(), 0.0]), true, vec![vec![(t1, true), (ruling_b, true), (b2, false), (axis, true)]]);
+    k.face(wall(0.0, [0.0, -1.0, 0.0]), true, vec![vec![(ruling_0, true), (t0, false), (axis, false), (b3, true)]]);
+    k.brep()
+}
+
+/// A cap whose loop has edges along two of the cone's rulings: their angles are blocked as a band's rim's are, so
+/// the seam to the apex does not run along either (overlapping the loop's own edge) but leaves the loop where the
+/// middle of the widest clear range crosses it.
+#[test]
+fn a_cap_seam_never_runs_along_a_ruling_edge_of_its_loop() {
+    let (t, h0, h1, b) = (0.5, 2.0, 3.0, PI / 2.0);
+    let (text, seams, volume, _) = read_back(&stepped_cone(t, h0, h1, b), "stepped-cone");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    let side = face_loops(&text, "CONICAL_SURFACE");
+    let seam = seams_in(&side[0]);
+    assert_eq!((side.len(), seam.len()), (1, 1));
+    let ent = |n: usize| text.lines().find_map(|l| l.strip_prefix(&format!("#{n}="))).unwrap().to_string();
+    let refs = |s: &str| -> Vec<usize> {
+        s.split('#').skip(1).map(|r| r.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap()).collect()
+    };
+    // EDGE_CURVE('',#start,#end,#curve,.T.): the seam's end off the apex, at the clear range's middle
+    let ends: Vec<Vec<f64>> = refs(&ent(seam[0]))[..2]
+        .iter()
+        .map(|&v| {
+            let point = ent(refs(&ent(v))[0]);
+            point.split("',(").nth(1).unwrap().trim_end_matches("));").split(',').map(|x| x.parse().unwrap()).collect()
+        })
+        .collect();
+    let rim = ends.iter().find(|c| c[0].hypot(c[1]) > 1e-9).unwrap();
+    let angle = rim[1].atan2(rim[0]).rem_euclid(TAU);
+    assert!((angle - (b + TAU) / 2.0).abs() < 1e-6, "the seam at {angle}");
+    let v = b / TAU * PI * t * t * h1.powi(3) / 3.0 + (TAU - b) / TAU * PI * t * t * h0.powi(3) / 3.0;
+    assert!((volume - v).abs() <= 1e-6 * v, "{volume} {v}");
+}
+
 /// A spindle torus's cap round its axis, up to its apex: left with its loop alone and counted (a reader follows a
 /// seam out to such an apex only from some of the loop's vertices); the file still reads back as the solid.
 #[test]
