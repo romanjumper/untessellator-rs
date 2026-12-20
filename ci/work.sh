@@ -12,7 +12,8 @@
 #                                the part (tests/common/work.rs).
 #
 # The cache: ${UNTESSELLATOR_CACHE:-$HOME/.cache/untessellator}/work/<key>/<set>.tsv (part, instructions), outside
-# every clone. commits/<sha> remembers each commit's key (a commit never changes).
+# every clone. commits/<machine>/<sha> remembers each commit's key on this toolchain and CPU (a commit never changes;
+# its key changes with them).
 
 work_cache="${UNTESSELLATOR_CACHE:-$HOME/.cache/untessellator}/work"
 
@@ -21,8 +22,11 @@ work_cache="${UNTESSELLATOR_CACHE:-$HOME/.cache/untessellator}/work"
 work_paths='^(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?|\.cargo/.+|src/.+|tests/.+|crates/[^/]+/(Cargo\.toml|build\.rs|src/.+)|ci/hints\.tsv|ci/([a-z]+-)?baseline\.tsv|ci/region/[a-z-]+baseline\.tsv|ci/(testdata|extended)\.sha256|ci/gallery-extract\.sh)$'
 work_subs='^(gallery|stls_collection|stls_collection_private)$' # their commits (gitlinks) stand for their files
 
-work_machine() { # the toolchain and the CPU
-  { rustc -vV; grep -m1 'model name' /proc/cpuinfo 2>/dev/null || uname -m; } | sha256sum | cut -c1-12
+work_machine() { # the toolchain and the CPU, worked out once per shell
+  if [[ -z "${work_machine_id:-}" ]]; then
+    work_machine_id=$({ rustc -vV; grep -m1 'model name' /proc/cpuinfo 2>/dev/null || uname -m; } | sha256sum | cut -c1-12)
+  fi
+  echo "$work_machine_id"
 }
 
 work_list() { # <commit>|--tree: "<object> <path>" of every file and submodule that decides the work, sorted
@@ -43,7 +47,7 @@ work_list() { # <commit>|--tree: "<object> <path>" of every file and submodule t
 work_key() { # <commit>|--tree
   local memo
   if [[ "$1" != --tree ]]; then
-    memo="$work_cache/commits/$(git rev-parse "$1^{commit}")"
+    memo="$work_cache/commits/$(work_machine)/$(git rev-parse "$1^{commit}")"
     if [[ -f "$memo" ]]; then cat "$memo"; return; fi
   fi
   local k; k=$( { work_list "$1"; work_machine; } | sha256sum | cut -c1-24)
@@ -53,6 +57,7 @@ work_key() { # <commit>|--tree
 
 work_env() { # the records this run compares with and writes (see the top); WORK_DEPTH: the ancestors looked at
   local own c k before="" seen=" "
+  work_machine_id=$(work_machine) # once, here: the keys below are worked out in subshells
   own=$(work_key --tree)
   export UNTESSELLATOR_WORK_RECORD="$work_cache/$own"
   UNTESSELLATOR_WORK_FROM=$(git rev-parse --short HEAD)
