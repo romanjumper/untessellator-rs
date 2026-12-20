@@ -152,9 +152,11 @@ on a solid's faces, say).
   arc of a meridian or of a parallel) used once each way in the face's one loop, between vertices of its loops on the
   same closing line (a vertex a hair off it seated on it), else from one to where that line crosses the other (that
   loop's single circle started there, or its edge split there), or to a new vertex at the pole; never along (or a hair
-  beside) an edge of a loop that runs along the closing direction. The seams are the file's: the model has none. A face
-  whose loops wind otherwise (a cap round a spindle torus's apex among them: readers follow a seam to it only from some
-  vertices), or where no closing line is clear of its other loops, is written with its loops alone and counted.
+  beside) an edge of a loop that runs along the closing direction. A sphere's face whose circles go round another line
+  through its centre than its frame's axis is written on its sphere turned to that line, seamed about it. The seams are
+  the file's: the model has none. A face whose loops wind otherwise (a cap round a spindle torus's apex among them:
+  readers follow a seam to it only from some vertices), or where no closing line is clear of its other loops, is written
+  with its loops alone and counted.
 
 The STEP written is then read back from its text (`step::read`) and measured (`step::measure`), and the solid
 reported as the file holds it: its bodies and voids, whether each is closed (every edge used once each way in its

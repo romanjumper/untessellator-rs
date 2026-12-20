@@ -502,6 +502,40 @@ fn a_sphere_zone_gets_a_meridian_seam() {
     assert!(close(volume, v) && close(area, a), "{volume} {v} {area} {a}");
 }
 
+/// The same zone on a sphere whose frame's axis is x, square to the zone's: the sphere is written turned to the
+/// zone's axis (z), and the seam is a meridian about it.
+#[test]
+fn a_sphere_zone_about_another_axis_is_seamed_on_its_sphere_turned() {
+    let (r, z0, z1) = (5.0, -3.0, 4.0);
+    let mut b = zone(r, z0, z1);
+    b.faces[0].surface = FaceSurface::Sphere { frame: Frame::new([0.0; 3], X, Z), radius: r };
+    let (text, seams, volume, area) = read_back(&b, "zone-turned");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    let side = face_loops(&text, "SPHERICAL_SURFACE");
+    assert_eq!((side.len(), side[0].len(), seams_in(&side[0]).len()), (1, 4, 1));
+    // the sphere's placement: its axis the zone's
+    let sphere = entities(&text, "SPHERICAL_SURFACE")[0];
+    let placement: usize = sphere.split('#').nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
+    let axis_ref: usize = text
+        .lines()
+        .find(|l| l.starts_with(&format!("#{placement}=")))
+        .unwrap()
+        .split('#')
+        .nth(3)
+        .unwrap()
+        .split(',')
+        .next()
+        .unwrap()
+        .trim_end_matches(')')
+        .parse()
+        .unwrap();
+    let axis = text.lines().find(|l| l.starts_with(&format!("#{axis_ref}="))).unwrap();
+    assert!(axis.contains("DIRECTION('',(0.,0.,1."), "{axis}");
+    let v = PI * (r * r * (z1 - z0) - (z1 * z1 * z1 - z0 * z0 * z0) / 3.0);
+    let a = 2.0 * PI * r * (z1 - z0) + PI * (r * r - z0 * z0) + PI * (r * r - z1 * z1);
+    assert!(close(volume, v) && close(area, a), "{volume} {v} {area} {a}");
+}
+
 /// A sphere's cap, above its rim or below it: a seam from the rim's vertex to the pole on its side, a new vertex.
 #[test]
 fn a_sphere_cap_gets_a_seam_to_its_pole() {

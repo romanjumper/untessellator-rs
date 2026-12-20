@@ -86,7 +86,7 @@ fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams) {
         edge_ent.push(Some(w.add(format_args!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)"))));
     }
     let mut shells: Vec<Vec<usize>> = vec![Vec::new(); brep.shells.len()];
-    for (f, loops) in brep.faces.iter().zip(&sealed.loops) {
+    for (fi, (f, loops)) in brep.faces.iter().zip(&sealed.loops).enumerate() {
         // a void's closed shell is written facing out of its cavity, as STEP's closed shells face, and turned round
         // by the ORIENTED_CLOSED_SHELL that makes it a void: each face's sense and loops reversed
         let void = brep.shells.get(f.shell).is_some_and(|sh| sh.void);
@@ -98,7 +98,12 @@ fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams) {
         if written.is_empty() && !loops.is_empty() {
             continue;
         }
-        let surf = w.surface(&f.surface);
+        // a sphere turned to the axis its face's loops go round (its seam's)
+        let turned = match (&f.surface, sealed.frames.get(fi).copied().flatten()) {
+            (FaceSurface::Sphere { radius, .. }, Some(frame)) => Some(FaceSurface::Sphere { frame, radius: *radius }),
+            _ => None,
+        };
+        let surf = w.surface(turned.as_ref().unwrap_or(&f.surface));
         let mut bounds = Vec::with_capacity(written.len());
         for lp in &written {
             let oes = joined(lp.iter().map(|&(x, fw)| Ref(w.add(format_args!("ORIENTED_EDGE('',*,*,#{x},{})", b(fw))))), ",");

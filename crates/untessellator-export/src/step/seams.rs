@@ -11,11 +11,14 @@
 //! end, the seam out to the pole or apex (a new vertex), and back.
 //!
 //! Which faces: a loop winds where its angle round the surface's axis (or round a torus's tube) sums to a whole turn
-//! along its edges, sampled along their curves (more closely where they pass near the axis). The face lies on the
-//! left of its loops seen from its normal: in the surface's (u, v), whose normal u x v points out of the surface,
-//! above (higher v) a loop running +u when the face has the surface's sense, below when it has not; left of a loop
-//! running +v is lower u. A loop with a vertex on a pole (a cone's apex, a sphere's pole) has its seam there already
-//! (a spindle torus's apexes too) and is not counted.
+//! along its edges, sampled along their curves (more closely where they pass near the axis). The face lies on the left
+//! of its loops seen from its normal: in the surface's (u, v), whose normal u x v points out of the surface, above
+//! (higher v) a loop running +u when the face has the surface's sense, below when it has not; left of a loop running +v
+//! is lower u. A sphere's frame is the writer's choice (any right-handed frame about its centre is the same surface,
+//! its normal outward), and each face is written on a sphere of its own: a face on one whose loops wind round no axis
+//! of its frame but go round another line through its centre (a zone between parallel circles about it) is seamed about
+//! that line, its sphere written turned to it. A loop with a vertex on a pole (a cone's apex, a sphere's pole) has its
+//! seam there already (a spindle torus's apexes too) and is not counted.
 //!
 //! Where a seam goes: along a closing line (a value of the winding angle) that each of the two loops crosses once and
 //! no other loop of the face reaches: each rim's stretches that turn back over one another and its edges that run along
@@ -80,6 +83,8 @@ pub(super) struct Sealed<'a> {
     pub curves: Vec<Src<'a>>,
     pub edges: Vec<Edge>,
     pub loops: Vec<Vec<Vec<(usize, bool)>>>,
+    /// Each face's sphere turned (its frame about the axis its loops go round), where it was.
+    pub frames: Vec<Option<Frame>>,
     pub seams: usize,
     pub left: usize,
 }
@@ -91,6 +96,7 @@ pub(super) fn seal(brep: &Brep, add: bool) -> Sealed<'_> {
         curves: brep.edges.iter().map(|e| Src::Of(&e.curve)).collect(),
         edges: brep.edges.iter().enumerate().map(|(i, e)| Edge { start: e.start, end: e.end, curve: i, span: knot_span(&e.curve) }).collect(),
         loops: brep.faces.iter().map(|f| f.loops.clone()).collect(),
+        frames: vec![None; brep.faces.len()],
         seams: 0,
         left: 0,
     };
@@ -100,7 +106,26 @@ pub(super) fn seal(brep: &Brep, add: bool) -> Sealed<'_> {
     let mut work = Work::new(&s, brep.tolerance);
     for (fi, f) in brep.faces.iter().enumerate() {
         let Some(round) = Round::of(&f.surface) else { continue };
-        match s.seam_face(fi, &round, f.same_sense, &mut work) {
+        let mut outcome = s.seam_face(fi, &round, f.same_sense, &mut work);
+        if matches!(outcome, Outcome::Plain) && matches!(round.kind, Kind::Sphere(_)) {
+            // a sphere's frame is the writer's choice (any right-handed frame about its centre is the same surface,
+            // its normal outward), and each face is written on a sphere of its own: a face whose loops go round
+            // another axis through the centre (a zone between parallel circles about it) is seamed about that axis,
+            // its sphere turned to it
+            for z in s.circle_axes(fi, &round, brep.tolerance) {
+                let turned = round.turned(z);
+                outcome = s.seam_face(fi, &turned, f.same_sense, &mut work);
+                if matches!(outcome, Outcome::Seamed)
+                    && let Some(slot) = s.frames.get_mut(fi)
+                {
+                    *slot = Some(Frame { origin: turned.o, axis: turned.z, ref_dir: turned.x });
+                }
+                if !matches!(outcome, Outcome::Plain) {
+                    break;
+                }
+            }
+        }
+        match outcome {
             Outcome::Plain => {}
             Outcome::Seamed => s.seams += 1,
             Outcome::Left => s.left += 1,
@@ -196,6 +221,14 @@ impl Round {
         let r = Round { o: f.origin, z: f.axis, x: f.ref_dir, y: cross(f.axis, f.ref_dir), kind };
         let finite = [r.o, r.z, r.x].iter().flatten().all(|c| c.is_finite());
         finite.then_some(r)
+    }
+
+    /// The same surface about the unit axis `z` through its origin (a sphere's frame turned): its reference
+    /// direction the old axis made square to `z`, or the old reference direction where the two axes are one.
+    fn turned(&self, z: V3) -> Round {
+        let square = |d: V3| sub(d, scale(z, dot(d, z)));
+        let x = if norm(square(self.z)) > 1e-9 { normalize(square(self.z)) } else { normalize(square(self.x)) };
+        Round { o: self.o, z, x, y: cross(z, x), kind: self.kind }
     }
 
     /// The angle round the axis (u) or round the tube (a torus's v) of `p`.
@@ -724,6 +757,36 @@ impl Sealed<'_> {
 
     fn vertex(&self, v: usize) -> Option<V3> {
         self.vertices.get(v).copied()
+    }
+
+    /// The axes other than `round`'s through its centre that loops of face `fi` go round: each loop's whose edges
+    /// are all circles about one line through the centre (within the tolerance), unit, once each.
+    fn circle_axes(&self, fi: usize, round: &Round, tol: f64) -> Vec<V3> {
+        let mut out: Vec<V3> = Vec::new();
+        let parallel = |a: V3, b: V3| norm(cross(a, b)) <= 1e-9;
+        for lp in self.loops.get(fi).map_or(&[][..], |l| l.as_slice()) {
+            let mut axis: Option<V3> = None;
+            for &(ei, _) in lp {
+                let curve = self.edges.get(ei).and_then(|e| self.curves.get(e.curve)).map(Src::curve);
+                let Some(EdgeCurve::Circle { frame, .. }) = curve else {
+                    axis = None;
+                    break;
+                };
+                let on_line = norm(cross(sub(frame.origin, round.o), frame.axis)) <= tol;
+                if !on_line || axis.is_some_and(|a| !parallel(a, frame.axis)) {
+                    axis = None;
+                    break;
+                }
+                axis = Some(normalize(frame.axis));
+            }
+            if let Some(z) = axis
+                && !parallel(z, round.z)
+                && !out.iter().any(|&a| parallel(a, z))
+            {
+                out.push(z);
+            }
+        }
+        out
     }
 
     /// Where loop `li` of face `fi` crosses the closing line at angle `at`: its edge, the parameter along it and the
