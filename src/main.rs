@@ -340,11 +340,11 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
         match untessellator::brep::build_watched(&mesh, &painted, &watch) {
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Ok(b) => {
-                let text = untessellator::step::write(&b, stem);
+                let (text, seams) = untessellator::step::write_with_seams(&b, stem);
                 written.push(write("step", text.as_bytes())?);
                 // the solid as the file holds it, read back from the text written
                 let measured = untessellator::step::read(&text).map(|m| untessellator::step::measure(&m).summary());
-                built = Some((b, measured));
+                built = Some((b, seams, measured));
             }
             Err(e) => failed = Some(format!("no solid: {e}")),
         }
@@ -410,10 +410,10 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
         for i in untessellator::validate::validate(&mesh, &painted, &dev, &watch).iter().filter(|i| i.check == "single-facet") {
             eprintln!("warning: {}", i.message);
         }
-        if let Some((b, measured)) = built {
+        if let Some((b, seams, measured)) = built {
             let curves = b.curve_counts();
             eprintln!(
-                "solid: {}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines)",
+                "solid: {}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines){}",
                 if b.bodies == 1 { "1 body".to_string() } else { format!("{} bodies", b.bodies) },
                 b.surface_faces(),
                 b.facet_faces(),
@@ -425,7 +425,14 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
                 b.edges.len(),
                 curves[0],
                 curves[1],
-                curves[2]
+                curves[2],
+                match seams {
+                    untessellator::step::Seams { added: 0, left: 0 } => String::new(),
+                    untessellator::step::Seams { added, left: 0 } => format!("; in the file {added} seams, on faces winding round their surface"),
+                    untessellator::step::Seams { added, left } => {
+                        format!("; in the file {added} seams, on faces winding round their surface, and {left} such faces without one")
+                    }
+                }
             );
             match measured {
                 Ok(summary) => eprintln!("read back: {summary}"),

@@ -96,7 +96,56 @@ fn solid(positions: Vec<f64>) -> Result<brep::Brep, String> {
     Ok(b)
 }
 
-/// The solid's STEP (step::write) read back (step::read) is the solid: every vertex where it was (within the
+/// The solid's STEP with its seams (step::write) reads back as the solid without them (`plain`, the model as the
+/// file of no seams holds it): the same bodies, each closed as that one, its faces by kind, no gap wider than that
+/// one's or the tolerance, the same volume and area; each seam (an edge used twice in one loop) used once each way,
+/// as many as the writer says it added.
+fn seams_read_back(b: &brep::Brep, plain: &step::Model) -> Result<(), String> {
+    use step::Loop;
+    let (text, seams) = step::write_with_seams(b, "read-back");
+    let m = step::read(&text).map_err(|e| format!("seamed: not read: {e}"))?;
+    if m.malformed > 0 || !m.unread.is_empty() {
+        return Err(format!("seamed: {} records malformed ({:?}), unread {:?}", m.malformed, m.faults, m.unread));
+    }
+    let (ms, mp) = (step::measure(&m), step::measure(plain));
+    if ms.bodies.len() != mp.bodies.len() {
+        return Err(format!("seamed: {} bodies read, {} without seams", ms.bodies.len(), mp.bodies.len()));
+    }
+    let same = |x: &Result<f64, String>, y: &Result<f64, String>| match (x, y) {
+        (Ok(x), Ok(y)) => (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0),
+        (Err(_), Err(_)) => true,
+        _ => false,
+    };
+    for (s, p) in ms.bodies.iter().zip(&mp.bodies) {
+        let gaps = s.vertex_gap <= p.vertex_gap.max(b.tolerance) && s.edge_gap <= p.edge_gap.max(b.tolerance);
+        if s.closed != p.closed || s.faces != p.faces || !gaps || !same(&s.volume, &p.volume) || !same(&s.area, &p.area) {
+            return Err(format!("seamed: read back as {}, without seams {}", ms.summary(), mp.summary()));
+        }
+    }
+    let mut found = 0;
+    for f in &m.faces {
+        for bd in &f.bounds {
+            let Loop::Edges(es) = &bd.lp else { continue };
+            let mut twice: Vec<usize> = es.iter().map(|u| u.0).filter(|e| es.iter().filter(|u| u.0 == *e).count() == 2).collect();
+            twice.sort_unstable();
+            twice.dedup();
+            for e in &twice {
+                if es.iter().filter(|u| u.0 == *e && u.1).count() != 1 {
+                    return Err(format!("seamed: edge {e} used twice one way in a loop"));
+                }
+            }
+            found += twice.len();
+        }
+    }
+    // a whole torus is bounded by its two seams already, with or without
+    let whole = b.faces.iter().filter(|f| f.loops.is_empty() && matches!(f.surface, brep::FaceSurface::Torus { .. })).count();
+    if found != seams.added + 2 * whole {
+        return Err(format!("seamed: {found} seams read, {} said added and {} of whole tori", seams.added, 2 * whole));
+    }
+    Ok(())
+}
+
+/// The solid's STEP without seams (step::write_without_seams) read back (step::read) is the solid: every vertex where it was (within the
 /// 16 digits written), every edge of its kind between the same vertices, every face of its kind on the same
 /// surface, the same loops of the same edges each way, each body's outer shell and voids of the same faces, the
 /// voids' faces turned round as a void's closed shell is written; a whole sphere bounded by a vertex loop at its
@@ -105,10 +154,11 @@ fn solid(positions: Vec<f64>) -> Result<brep::Brep, String> {
 fn read_back(b: &brep::Brep) -> Result<(), String> {
     use brep::{EdgeCurve, FaceSurface};
     use step::{Curve as C, Loop, Surface as S};
-    let m = step::read(&step::write(b, "read-back")).map_err(|e| format!("not read: {e}"))?;
+    let m = step::read(&step::write_without_seams(b, "read-back")).map_err(|e| format!("not read: {e}"))?;
     if m.malformed > 0 || !m.unread.is_empty() {
         return Err(format!("{} records malformed ({:?}), unread {:?}", m.malformed, m.faults, m.unread));
     }
+    seams_read_back(b, &m)?;
     let close = |p: V3, q: V3| (0..3).all(|k| (p[k] - q[k]).abs() <= 1e-13 * (1.0 + p[k].abs().max(q[k].abs())));
     let near = |x: f64, y: f64| (x - y).abs() <= 1e-13 * (1.0 + x.abs().max(y.abs()));
     // the solid's edges are the first records of their kind, in its order; its faces likewise

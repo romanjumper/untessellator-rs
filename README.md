@@ -146,6 +146,14 @@ on a solid's faces, say).
     with the next one running the other way through its material, and two facets within the tolerance of one angle
     lie on each other. So each body is its own solid, and each face is one body's (bodies touching at a vertex
     share it).
+- **Seams.** A face that winds round its closed surface (a band round a cylinder, cone, sphere or torus between two
+  loops that each go once round its axis or its tube, a cap round a sphere's pole or a cone's apex) is written with
+  a seam, as STEP's writers give one and its readers expect: one edge along the surface's closing direction (a
+  ruling, an arc of a meridian or of a parallel) used once each way in the face's one loop, between vertices of its
+  loops on the same closing line, else from one to where that line crosses the other (that loop's single circle
+  started there, or its edge split there), or to a new vertex at the pole. The seams are the file's: the model has
+  none. A face whose loops wind otherwise, or where no closing line is clear of its other loops, is written with its
+  loops alone and counted.
 
 The STEP written is then read back from its text (`step::read`) and measured (`step::measure`), and the solid
 reported as the file holds it: its bodies and voids, whether each is closed (every edge used once each way in its
@@ -154,7 +162,7 @@ surfaces past the file's tolerance, or a volume that could not be measured.
 
 ```
 $ untessellator testdata/countersunk-plate.stl --solid
-solid: 1 body, 5 faces on surfaces and 0 facets, 5 edges (0 lines, 5 circles, 0 B-splines)
+solid: 1 body, 5 faces on surfaces and 0 facets, 5 edges (0 lines, 5 circles, 0 B-splines); in the file 3 seams, on faces winding round their surface
 read back: 1 body, closed, 5 faces (1 cone, 2 cylinder, 2 plane), volume 11795.633 mm3
 ```
 
@@ -346,6 +354,9 @@ Outside the gate:
 - `ci/region-check.sh`: the regions against the gallery's STEP faces.
 - `ci/equivalence.sh <commit>`: a change meant to change no output, checked. It paints every part as built from
   that commit and from the working tree, and compares the files and the CPU each took.
+- `ci/step-import.py [part...] [--gallery]`: the STEP of `untessellator --solid` imported into SolidCraft
+  (`solidcraft-cli`, needs it installed): each part's import warnings (by kind), bodies and volume, in
+  `import.tsv`; `--against <import.tsv>` lists the parts that moved since an earlier run.
 - `ci/perf.sh <commit> [<commit>]`: two builds compared by the work they do, since CPU time does not reproduce on a
   shared machine. The same parts, each run once per build under `perf stat` (classic and NG flow); user-space
   instructions are the measure, against a noise floor from the base run twice, cycles and CPU time secondary signals.

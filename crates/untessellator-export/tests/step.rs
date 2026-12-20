@@ -1,9 +1,12 @@
 //! The STEP writer on solids made by hand: a face that is the whole of its closed surface (no loop in the model) is
 //! bounded all the same, a sphere by a vertex loop at its pole, a torus by its two seams; a body with a cavity is a
-//! BREP_WITH_VOIDS.
+//! BREP_WITH_VOIDS; a face that winds round its closed surface gets a seam (one edge used once each way in its one
+//! loop), and each such file reads back as the same solid, its volume and area those of the shape.
 
-use untessellator_core::brep::{Brep, Face, FaceSurface, Frame, Shell};
-use untessellator_export::step;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use untessellator_core::brep::{Brep, Edge, EdgeCurve, Face, FaceSurface, Frame, Shell};
+use untessellator_core::geom::V3;
+use untessellator_export::step::{self, Seams};
 
 /// A solid of one body, one shell and the one face on `surface` with no loop.
 fn whole(surface: FaceSurface) -> Brep {
@@ -94,4 +97,446 @@ fn a_body_with_a_void_is_a_brep_with_voids() {
     assert!(voids[0].ends_with(",.F."), "turned round: {}", voids[0]);
     let faces = entities(&text, "ADVANCED_FACE");
     assert_eq!((faces[0].ends_with(",.T."), faces[1].ends_with(",.F.")), (true, true), "the void's face reversed: {faces:?}");
+}
+
+// --- seams ---
+
+const Z: V3 = [0.0, 0.0, 1.0];
+const X: V3 = [1.0, 0.0, 0.0];
+
+/// A solid built by hand: its vertices, edges and faces, one body, one shell (or a void's).
+#[derive(Default)]
+struct Hand {
+    vertices: Vec<V3>,
+    edges: Vec<Edge>,
+    faces: Vec<Face>,
+}
+
+impl Hand {
+    fn vertex(&mut self, p: V3) -> usize {
+        self.vertices.push(p);
+        self.vertices.len() - 1
+    }
+    fn edge(&mut self, start: usize, end: usize, curve: EdgeCurve) -> usize {
+        self.edges.push(Edge { start, end, curve });
+        self.edges.len() - 1
+    }
+    /// A circle about `axis` through `c`, from `a` round to `b` (closed when they are one).
+    fn circle(&mut self, c: V3, axis: V3, r: f64, a: usize, b: usize) -> usize {
+        let p = self.vertices[a];
+        let d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+        let frame = Frame::new(c, axis, d);
+        self.edge(a, b, EdgeCurve::Circle { frame, radius: r })
+    }
+    fn line(&mut self, a: usize, b: usize) -> usize {
+        let (p, q) = (self.vertices[a], self.vertices[b]);
+        let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        self.edge(a, b, EdgeCurve::Line { origin: p, dir: [d[0] / length, d[1] / length, d[2] / length], length })
+    }
+    fn face(&mut self, surface: FaceSurface, same_sense: bool, loops: Vec<Vec<(usize, bool)>>) -> usize {
+        self.faces.push(Face { surface, same_sense, loops, body: 0, shell: 0, fit: None });
+        self.faces.len() - 1
+    }
+    fn brep(self) -> Brep {
+        Brep {
+            tolerance: 1e-5,
+            bodies: 1,
+            shells: vec![Shell { body: 0, void: false }],
+            vertices: self.vertices,
+            edges: self.edges,
+            faces: self.faces,
+            demoted: 0,
+            demotions: Vec::new(),
+            mesh_volume: 0.0,
+            facet_face: Vec::new(),
+        }
+    }
+}
+
+fn at(r: f64, angle: f64, z: f64) -> V3 {
+    [r * angle.cos(), r * angle.sin(), z]
+}
+
+fn plane(z: f64, up: bool) -> FaceSurface {
+    FaceSurface::Plane { frame: Frame::new([0.0, 0.0, z], if up { Z } else { [0.0, 0.0, -1.0] }, X) }
+}
+
+/// A round solid about z between two discs at heights `z0` < `z1` (radii `r0`, `r1`), its side on `side`: each disc's
+/// rim one closed circle, its vertex at angle `a0` and `a1`.
+fn turned(side: FaceSurface, (z0, r0, a0): (f64, f64, f64), (z1, r1, a1): (f64, f64, f64)) -> Brep {
+    let mut h = Hand::default();
+    let (v0, v1) = (h.vertex(at(r0, a0, z0)), h.vertex(at(r1, a1, z1)));
+    let (e0, e1) = (h.circle([0.0, 0.0, z0], Z, r0, v0, v0), h.circle([0.0, 0.0, z1], Z, r1, v1, v1));
+    // the side outward: its bottom rim run round the axis (the face above it), its top the other way
+    h.face(side, true, vec![vec![(e0, true)], vec![(e1, false)]]);
+    h.face(plane(z0, false), true, vec![vec![(e0, false)]]);
+    h.face(plane(z1, true), true, vec![vec![(e1, true)]]);
+    h.brep()
+}
+
+fn cylinder(r: f64, h: f64, a1: f64) -> Brep {
+    turned(FaceSurface::Cylinder { frame: Frame::new([0.0; 3], Z, X), radius: r }, (0.0, r, 0.0), (h, r, a1))
+}
+
+fn frustum(r0: f64, r1: f64, h: f64) -> Brep {
+    let half_angle = ((r1 - r0) / h).atan();
+    turned(FaceSurface::Cone { frame: Frame::new([0.0; 3], Z, X), radius: r0, half_angle }, (0.0, r0, 0.3), (h, r1, 0.3))
+}
+
+/// The zone of a sphere of radius `r` between heights `z0` and `z1`.
+fn zone(r: f64, z0: f64, z1: f64) -> Brep {
+    let (r0, r1) = ((r * r - z0 * z0).sqrt(), (r * r - z1 * z1).sqrt());
+    turned(FaceSurface::Sphere { frame: Frame::new([0.0; 3], Z, X), radius: r }, (z0, r0, 0.0), (z1, r1, 0.0))
+}
+
+/// The cap of a sphere of radius `r` above height `z0` (`up`), or below it, closed by a disc.
+fn cap(r: f64, z0: f64, up: bool) -> Brep {
+    let mut h = Hand::default();
+    let r0 = (r * r - z0 * z0).sqrt();
+    let v = h.vertex(at(r0, 0.0, z0));
+    let e = h.circle([0.0, 0.0, z0], Z, r0, v, v);
+    h.face(FaceSurface::Sphere { frame: Frame::new([0.0; 3], Z, X), radius: r }, true, vec![vec![(e, up)]]);
+    h.face(plane(z0, !up), true, vec![vec![(e, !up)]]);
+    h.brep()
+}
+
+/// A cone from its apex at the origin up to a disc of radius `r` at height `h`.
+fn spike(r: f64, h: f64) -> Brep {
+    let mut b = Hand::default();
+    let v = b.vertex(at(r, 0.0, h));
+    let e = b.circle([0.0, 0.0, h], Z, r, v, v);
+    b.face(FaceSurface::Cone { frame: Frame::new([0.0, 0.0, h], Z, X), radius: r, half_angle: (r / h).atan() }, true, vec![vec![(e, false)]]);
+    b.face(plane(h, true), true, vec![vec![(e, true)]]);
+    b.brep()
+}
+
+/// The outer half of a torus (major `rm`, minor `r`) round z, closed by the cylinder of radius `rm` its rims lie on.
+fn half_torus(rm: f64, r: f64) -> Brep {
+    let mut h = Hand::default();
+    let (v0, v1) = (h.vertex(at(rm, 0.0, -r)), h.vertex(at(rm, 0.0, r)));
+    let (e0, e1) = (h.circle([0.0, 0.0, -r], Z, rm, v0, v0), h.circle([0.0, 0.0, r], Z, rm, v1, v1));
+    h.face(FaceSurface::Torus { frame: Frame::new([0.0; 3], Z, X), major: rm, minor: r }, true, vec![vec![(e0, true)], vec![(e1, false)]]);
+    // the cylinder faces the axis: against its surface's normal
+    h.face(FaceSurface::Cylinder { frame: Frame::new([0.0; 3], Z, X), radius: rm }, false, vec![vec![(e0, false)], vec![(e1, true)]]);
+    h.brep()
+}
+
+/// A quarter of a torus's tube (major `rm`, minor `r`) round z from angle 0 to a quarter turn, closed by two discs.
+fn elbow(rm: f64, r: f64) -> Brep {
+    let mut h = Hand::default();
+    let (c0, c1) = ([rm, 0.0, 0.0], [0.0, rm, 0.0]);
+    let (v0, v1) = (h.vertex([rm + r, 0.0, 0.0]), h.vertex([0.0, rm + r, 0.0]));
+    // each end's circle round the way the tube's angle grows (its axis the radial direction cross z)
+    let (e0, e1) = (h.circle(c0, [0.0, -1.0, 0.0], r, v0, v0), h.circle(c1, X, r, v1, v1));
+    // the wall lies past the first end's circle the way the angle round the axis grows, before the second's
+    h.face(FaceSurface::Torus { frame: Frame::new([0.0; 3], Z, X), major: rm, minor: r }, true, vec![vec![(e0, false)], vec![(e1, true)]]);
+    h.face(FaceSurface::Plane { frame: Frame::new(c0, [0.0, -1.0, 0.0], X) }, true, vec![vec![(e0, true)]]);
+    h.face(FaceSurface::Plane { frame: Frame::new(c1, [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]) }, true, vec![vec![(e1, false)]]);
+    h.brep()
+}
+
+/// A cylinder whose rims are each two arcs, the bottom's vertices at 0 and pi, the top's a quarter turn on: no vertex
+/// of one on the ruling of one of the other, and no rim a single circle.
+fn split_rims(r: f64, h: f64) -> Brep {
+    let mut b = Hand::default();
+    let (b0, b1) = (b.vertex(at(r, 0.0, 0.0)), b.vertex(at(r, PI, 0.0)));
+    let (t0, t1) = (b.vertex(at(r, FRAC_PI_2, h)), b.vertex(at(r, 3.0 * FRAC_PI_2, h)));
+    let (c0, c1) = ([0.0; 3], [0.0, 0.0, h]);
+    let (eb0, eb1) = (b.circle(c0, Z, r, b0, b1), b.circle(c0, Z, r, b1, b0));
+    let (et0, et1) = (b.circle(c1, Z, r, t0, t1), b.circle(c1, Z, r, t1, t0));
+    b.face(
+        FaceSurface::Cylinder { frame: Frame::new([0.0; 3], Z, X), radius: r },
+        true,
+        vec![vec![(eb0, true), (eb1, true)], vec![(et1, false), (et0, false)]],
+    );
+    b.face(plane(0.0, false), true, vec![vec![(eb1, false), (eb0, false)]]);
+    b.face(plane(h, true), true, vec![vec![(et0, true), (et1, true)]]);
+    b.brep()
+}
+
+/// A quarter of a cylinder between two planes through its axis: a face that does not wind round its axis.
+fn quarter(r: f64, h: f64) -> Brep {
+    let mut b = Hand::default();
+    let (o0, a0, q0) = (b.vertex([0.0; 3]), b.vertex(at(r, 0.0, 0.0)), b.vertex(at(r, FRAC_PI_2, 0.0)));
+    let (o1, a1, q1) = (b.vertex([0.0, 0.0, h]), b.vertex(at(r, 0.0, h)), b.vertex(at(r, FRAC_PI_2, h)));
+    let (arc0, arc1) = (b.circle([0.0; 3], Z, r, a0, q0), b.circle([0.0, 0.0, h], Z, r, a1, q1));
+    let (la, lq, lo) = (b.line(a0, a1), b.line(q0, q1), b.line(o0, o1));
+    let (x0, y0, x1, y1) = (b.line(o0, a0), b.line(q0, o0), b.line(o1, a1), b.line(q1, o1));
+    b.face(
+        FaceSurface::Cylinder { frame: Frame::new([0.0; 3], Z, X), radius: r },
+        true,
+        vec![vec![(arc0, true), (lq, true), (arc1, false), (la, false)]],
+    );
+    b.face(plane(0.0, false), true, vec![vec![(x0, false), (y0, false), (arc0, false)]]);
+    b.face(plane(h, true), true, vec![vec![(x1, true), (arc1, true), (y1, true)]]);
+    b.face(
+        FaceSurface::Plane { frame: Frame::new([0.0; 3], [0.0, -1.0, 0.0], X) },
+        true,
+        vec![vec![(x0, true), (la, true), (x1, false), (lo, false)]],
+    );
+    b.face(
+        FaceSurface::Plane { frame: Frame::new([0.0; 3], [-1.0, 0.0, 0.0], Z) },
+        true,
+        vec![vec![(y0, true), (lo, true), (y1, false), (lq, false)]],
+    );
+    b.brep()
+}
+
+/// The ADVANCED_FACE of `text` on the surface entity of kind `surface` (the first), and its bounds' loops: each a list
+/// of (EDGE_CURVE number, forward).
+fn face_loops(text: &str, surface: &str) -> Vec<Vec<(usize, bool)>> {
+    let ent = |n: usize| -> &str {
+        let tag = format!("#{n}=");
+        text.lines().find_map(|l| l.strip_prefix(&tag)).unwrap()
+    };
+    let refs = |s: &str| -> Vec<usize> {
+        s.split('#').skip(1).map(|r| r.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap()).collect()
+    };
+    let surf = text.lines().find(|l| l.contains(&format!("={surface}("))).unwrap();
+    let sn: usize = surf[1..surf.find('=').unwrap()].parse().unwrap();
+    let face = text.lines().find(|l| l.contains("=ADVANCED_FACE(") && l.contains(&format!("),#{sn},"))).unwrap();
+    let bounds = refs(&face[face.find("',(").unwrap() + 2..face.find("),#").unwrap()]);
+    bounds
+        .iter()
+        .map(|&fb| {
+            let lp = refs(ent(fb))[0];
+            refs(ent(lp))
+                .iter()
+                .map(|&oe| {
+                    let o = ent(oe);
+                    (refs(o)[0], o.ends_with(".T.);"))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The seam of a face's loops: the edges used twice, each once each way.
+fn seams_in(lp: &[(usize, bool)]) -> Vec<usize> {
+    let mut out: Vec<usize> = lp.iter().map(|u| u.0).filter(|e| lp.iter().filter(|u| u.0 == *e).count() == 2).collect();
+    out.sort_unstable();
+    out.dedup();
+    for &e in &out {
+        let senses: Vec<bool> = lp.iter().filter(|u| u.0 == e).map(|u| u.1).collect();
+        assert!(senses.contains(&true) && senses.contains(&false), "seam #{e} used both ways: {lp:?}");
+    }
+    out
+}
+
+/// The solid written, read back and measured: one closed body, its volume and area.
+fn read_back(b: &Brep, name: &str) -> (String, Seams, f64, f64) {
+    let (text, seams) = step::write_with_seams(b, name);
+    if let Ok(dir) = std::env::var("STEP_SEAMS_OUT") {
+        std::fs::write(format!("{dir}/{name}.step"), &text).unwrap();
+    }
+    let m = step::measure(&step::read(&text).unwrap());
+    assert_eq!(m.bodies.len(), 1, "{name}");
+    let body = &m.bodies[0];
+    assert!(body.closed, "{name}: {}", m.summary());
+    assert!(body.vertex_gap <= 1e-6 && body.edge_gap <= 1e-6, "{name}: gaps {} {}", body.vertex_gap, body.edge_gap);
+    (text, seams, *body.volume.as_ref().unwrap(), *body.area.as_ref().unwrap())
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * b.abs().max(1.0)
+}
+
+/// A cylinder's side, a band between its two rims, gets one seam: a line from the bottom rim's vertex to the top's,
+/// on one ruling, used once each way in its one loop; nothing else added.
+#[test]
+fn a_cylinder_band_gets_a_seam_between_its_rims_vertices() {
+    let b = cylinder(5.0, 10.0, 0.0);
+    let (text, seams, volume, area) = read_back(&b, "cylinder");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    assert_eq!(entities(&text, "VERTEX_POINT").len(), 2);
+    assert_eq!(entities(&text, "EDGE_CURVE").len(), 3);
+    assert_eq!(entities(&text, "LINE").len(), 1);
+    let side = face_loops(&text, "CYLINDRICAL_SURFACE");
+    assert_eq!(side.len(), 1, "one bound: {side:?}");
+    assert_eq!(side[0].len(), 4);
+    assert_eq!(seams_in(&side[0]).len(), 1);
+    assert!(close(volume, PI * 25.0 * 10.0) && close(area, 2.0 * PI * 5.0 * 10.0 + 2.0 * PI * 25.0), "{volume} {area}");
+}
+
+/// Rims whose vertices are not on one ruling: the top circle's vertex, nothing else on it, moved round to the
+/// bottom's ruling (its circle started there), no edge split.
+#[test]
+fn a_rim_circles_vertex_moves_to_the_seam() {
+    let b = cylinder(5.0, 10.0, 1.0);
+    let (text, seams, volume, area) = read_back(&b, "moved");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    assert_eq!((entities(&text, "VERTEX_POINT").len(), entities(&text, "EDGE_CURVE").len()), (2, 3));
+    let on_seam = entities(&text, "CARTESIAN_POINT").iter().any(|p| {
+        let c: Vec<f64> = p.trim_start_matches("'',(").trim_end_matches(')').split(',').map(|x| x.parse().unwrap()).collect();
+        (c[0] - 5.0).abs() < 1e-12 && c[1].abs() < 1e-12 && c[2] == 10.0
+    });
+    assert!(on_seam, "the top vertex on the seam: {text}");
+    assert!(close(volume, PI * 25.0 * 10.0) && close(area, 2.0 * PI * 5.0 * 10.0 + 2.0 * PI * 25.0), "{volume} {area}");
+}
+
+/// Rims of two arcs each, no vertex of one on a ruling through one of the other: the seam from the bottom's first
+/// vertex to where its ruling crosses the top, that arc split there, the top disc given both its parts.
+#[test]
+fn a_rim_edge_is_split_where_the_seam_ends_and_its_other_face_uses_both_parts() {
+    let b = split_rims(5.0, 10.0);
+    let (text, seams, volume, area) = read_back(&b, "split");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    assert_eq!(entities(&text, "VERTEX_POINT").len(), 5);
+    // four arcs, one split in two, and the seam
+    assert_eq!(entities(&text, "EDGE_CURVE").len(), 6);
+    assert_eq!(entities(&text, "CIRCLE").len(), 4, "the split arc's parts on one circle");
+    let side = face_loops(&text, "CYLINDRICAL_SURFACE");
+    assert_eq!(side.len(), 1);
+    assert_eq!(side[0].len(), 2 + 3 + 2);
+    assert_eq!(seams_in(&side[0]).len(), 1);
+    let planes: Vec<usize> = text.lines().filter(|l| l.contains("=ADVANCED_FACE(")).map(|l| l.matches("#").count()).collect();
+    assert_eq!(planes.len(), 3);
+    // the top disc (the last face) runs round three edges now
+    let top = text.lines().rfind(|l| l.contains("=EDGE_LOOP(")).unwrap();
+    assert_eq!(top.matches('#').count() - 1, 3, "{top}");
+    assert!(close(volume, PI * 25.0 * 10.0) && close(area, 2.0 * PI * 5.0 * 10.0 + 2.0 * PI * 25.0), "{volume} {area}");
+}
+
+/// A cone frustum's side: a seam along a ruling between its rims.
+#[test]
+fn a_cone_band_gets_a_seam_along_a_ruling() {
+    let (r0, r1, h) = (3.0, 6.0, 4.0);
+    let (text, seams, volume, area) = read_back(&frustum(r0, r1, h), "frustum");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    let side = face_loops(&text, "CONICAL_SURFACE");
+    assert_eq!((side.len(), seams_in(&side[0]).len()), (1, 1));
+    assert_eq!(entities(&text, "LINE").len(), 1);
+    let slant = ((r0 - r1) * (r0 - r1) + h * h).sqrt();
+    let (v, a) = (PI * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1), PI * (r0 + r1) * slant + PI * (r0 * r0 + r1 * r1));
+    assert!(close(volume, v) && close(area, a), "{volume} {v} {area} {a}");
+}
+
+/// A cone up to its apex: a seam from its base circle's vertex to a new vertex at the apex, out and back.
+#[test]
+fn a_cone_to_its_apex_gets_a_seam_to_it() {
+    let (r, h) = (3.0, 4.0);
+    let (text, seams, volume, area) = read_back(&spike(r, h), "spike");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    assert_eq!((entities(&text, "VERTEX_POINT").len(), entities(&text, "EDGE_CURVE").len()), (2, 2));
+    assert!(text.contains("CARTESIAN_POINT('',(0.,0.,0.))"), "the apex: {text}");
+    let side = face_loops(&text, "CONICAL_SURFACE");
+    assert_eq!((side.len(), side[0].len(), seams_in(&side[0]).len()), (1, 3, 1));
+    let (v, a) = (PI * r * r * h / 3.0, PI * r * 5.0 + PI * r * r);
+    assert!(close(volume, v) && close(area, a), "{volume} {v} {area} {a}");
+}
+
+/// A sphere's zone between two parallels: a seam along an arc of its meridian.
+#[test]
+fn a_sphere_zone_gets_a_meridian_seam() {
+    let (r, z0, z1) = (5.0, -3.0, 4.0);
+    let (text, seams, volume, area) = read_back(&zone(r, z0, z1), "zone");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    let side = face_loops(&text, "SPHERICAL_SURFACE");
+    assert_eq!((side.len(), side[0].len(), seams_in(&side[0]).len()), (1, 4, 1));
+    assert_eq!(entities(&text, "CIRCLE").len(), 3, "two rims and the meridian");
+    let v = PI * (r * r * (z1 - z0) - (z1 * z1 * z1 - z0 * z0 * z0) / 3.0);
+    let a = 2.0 * PI * r * (z1 - z0) + PI * (r * r - z0 * z0) + PI * (r * r - z1 * z1);
+    assert!(close(volume, v) && close(area, a), "{volume} {v} {area} {a}");
+}
+
+/// A sphere's cap, above its rim or below it: a seam from the rim's vertex to the pole on its side, a new vertex.
+#[test]
+fn a_sphere_cap_gets_a_seam_to_its_pole() {
+    let (r, z0) = (5.0, 3.0);
+    for (up, name) in [(true, "dome"), (false, "bowl")] {
+        let (text, seams, volume, area) = read_back(&cap(r, z0, up), name);
+        assert_eq!(seams, Seams { added: 1, left: 0 }, "{name}");
+        let pole = if up { "CARTESIAN_POINT('',(0.,0.,5.000000000000000E0))" } else { "CARTESIAN_POINT('',(0.,0.,-5.000000000000000E0))" };
+        assert!(text.contains(pole), "{name}: the pole {pole}: {text}");
+        let side = face_loops(&text, "SPHERICAL_SURFACE");
+        assert_eq!((side.len(), side[0].len(), seams_in(&side[0]).len()), (1, 3, 1), "{name}");
+        let h = if up { r - z0 } else { r + z0 };
+        let (v, a) = (PI * h * h * (3.0 * r - h) / 3.0, 2.0 * PI * r * h + PI * (r * r - z0 * z0));
+        assert!(close(volume, v) && close(area, a), "{name}: {volume} {v} {area} {a}");
+    }
+}
+
+/// A torus's outer half, between its top and bottom parallels: a seam round its tube (an arc of the tube's
+/// meridian, on the outside); and the cylinder closing it, a band too, its own seam.
+#[test]
+fn a_torus_band_round_its_axis_gets_a_seam_round_its_tube() {
+    let (rm, r) = (10.0, 3.0);
+    let (text, seams, volume, area) = read_back(&half_torus(rm, r), "half-torus");
+    assert_eq!(seams, Seams { added: 2, left: 0 });
+    let side = face_loops(&text, "TOROIDAL_SURFACE");
+    assert_eq!((side.len(), side[0].len(), seams_in(&side[0]).len()), (1, 4, 1));
+    // Pappus: the half disc and the half circle turned round the axis at their centroids
+    let v = PI * r * r / 2.0 * TAU * (rm + 4.0 * r / (3.0 * PI));
+    let a = PI * r * TAU * (rm + 2.0 * r / PI) + TAU * rm * 2.0 * r;
+    assert!(close(volume, v) && close(area, a), "{volume} {v} {area} {a}");
+}
+
+/// A quarter elbow, a torus's tube between two of its meridians: a seam round the axis (an arc of a parallel).
+#[test]
+fn a_torus_band_round_its_tube_gets_a_seam_round_its_axis() {
+    let (rm, r) = (10.0, 3.0);
+    let (text, seams, volume, area) = read_back(&elbow(rm, r), "elbow");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    let side = face_loops(&text, "TOROIDAL_SURFACE");
+    assert_eq!((side.len(), side[0].len(), seams_in(&side[0]).len()), (1, 4, 1));
+    let (v, a) = (PI * r * r * rm * FRAC_PI_2, TAU * r * rm * FRAC_PI_2 + 2.0 * PI * r * r);
+    assert!(close(volume, v) && close(area, a), "{volume} {v} {area} {a}");
+}
+
+/// A cylindrical hole in a ball, a void: its side faces the axis, written turned round with its bounds reversed
+/// like every face of a void, and its seam with it.
+#[test]
+fn a_voids_band_gets_its_seam_and_stays_reversed() {
+    let hole = cylinder(2.0, 4.0, 0.0);
+    let mut h = Hand { vertices: hole.vertices, edges: hole.edges, ..Default::default() };
+    // the void's faces face into it: each turned round, its loops run the other way
+    for f in hole.faces {
+        let loops = f.loops.iter().map(|l| l.iter().rev().map(|&(e, fw)| (e, !fw)).collect()).collect();
+        h.faces.push(Face { surface: f.surface, same_sense: !f.same_sense, loops, body: 0, shell: 1, fit: None });
+    }
+    h.faces.push(Face {
+        surface: FaceSurface::Sphere { frame: Frame::new([0.0, 0.0, 2.0], Z, X), radius: 10.0 },
+        same_sense: true,
+        loops: vec![],
+        body: 0,
+        shell: 0,
+        fit: None,
+    });
+    let mut b = h.brep();
+    b.shells = vec![Shell { body: 0, void: false }, Shell { body: 0, void: true }];
+    let (text, seams, volume, area) = read_back(&b, "hollow-ball");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    let face = text.lines().find(|l| l.contains("=ADVANCED_FACE(") && l.ends_with(".T.);")).unwrap();
+    assert!(face.contains(",.T.);"), "{face}");
+    let bounds = entities(&text, "FACE_BOUND");
+    assert!(bounds.iter().take(3).all(|b| b.ends_with(",.F.")), "the void's bounds reversed: {bounds:?}");
+    let side = face_loops(&text, "CYLINDRICAL_SURFACE");
+    assert_eq!((side.len(), seams_in(&side[0]).len()), (1, 1));
+    let (v, a) = (4.0 / 3.0 * PI * 1000.0 - PI * 4.0 * 4.0, 4.0 * PI * 100.0 + 2.0 * PI * 2.0 * 4.0 + 2.0 * PI * 4.0);
+    assert!(close(volume, v) && close(area, a), "{volume} {v} {area} {a}");
+}
+
+/// A face that does not wind round its surface (a quarter of a cylinder) is written as it is: no seam, no vertex or
+/// edge more.
+#[test]
+fn a_face_that_does_not_wind_is_written_as_it_is() {
+    let b = quarter(5.0, 10.0);
+    let (nv, ne) = (b.vertices.len(), b.edges.len());
+    let (text, seams, volume, area) = read_back(&b, "quarter");
+    assert_eq!(seams, Seams::default());
+    assert_eq!((entities(&text, "VERTEX_POINT").len(), entities(&text, "EDGE_CURVE").len()), (nv, ne));
+    assert_eq!(face_loops(&text, "CYLINDRICAL_SURFACE")[0].len(), 4);
+    assert!(
+        close(volume, PI * 25.0 * 10.0 / 4.0) && close(area, 2.0 * PI * 5.0 * 10.0 / 4.0 + 2.0 * PI * 25.0 / 4.0 + 2.0 * 50.0),
+        "{volume} {area}"
+    );
+}
+
+/// The same solid gives the same text.
+#[test]
+fn seams_are_placed_the_same_every_time() {
+    for b in [split_rims(5.0, 10.0), half_torus(10.0, 3.0), cap(5.0, 3.0, false)] {
+        assert_eq!(step::write(&b, "again"), step::write(&b, "again"));
+    }
 }

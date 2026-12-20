@@ -1,9 +1,15 @@
 //! The solid (untessellator-core's `brep::Brep`) as STEP AP214: one MANIFOLD_SOLID_BREP per body (a BREP_WITH_VOIDS
 //! for one with cavities), every face an ADVANCED_FACE on its surface, every edge an EDGE_CURVE on its line, circle
 //! or B-spline.
+//!
+//! A face that winds round its closed surface (a band round a cylinder, cone, sphere or torus, a cap round a sphere's
+//! pole or a cone's apex) is written with a seam, as STEP's writers give one and its readers expect: one edge along
+//! the surface's closing direction used twice in the face's one loop, once each way (`seams`). The seams are the
+//! file's, not the solid's: the `Brep` is written as it is otherwise, its edges split only where a seam ends on one.
 
 mod measure;
 mod read;
+mod seams;
 
 pub use measure::{BodyMeasure, Measure, edge_points, measure};
 
@@ -14,37 +20,82 @@ use std::fmt::{self, Display, Write};
 use untessellator_core::brep::{Brep, EdgeCurve, FaceSurface, Frame};
 use untessellator_core::geom::{V3, add, cross, scale};
 
+/// The seams a STEP file was given: seam edges added to faces that wind round their surface, and the faces winding
+/// round theirs that no seam was found for (written with their loops alone, as legal STEP; a reader adds their
+/// seams itself).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Seams {
+    pub added: usize,
+    pub left: usize,
+}
+
 /// The STEP file of the solid, its product named `name`.
 pub fn write(brep: &Brep, name: &str) -> String {
+    write_with_seams(brep, name).0
+}
+
+/// The STEP file of the solid, its product named `name`, and the seams it was given.
+pub fn write_with_seams(brep: &Brep, name: &str) -> (String, Seams) {
+    written(brep, name, true)
+}
+
+/// The STEP file of the solid as the model holds it, with no seams: every face bounded by its loops alone, a face
+/// that winds round its surface too (legal STEP, which a reader gives its seams itself). Each of the model's
+/// vertices, edges and faces is a record of the file, in its order: for checking the writer against the model.
+pub fn write_without_seams(brep: &Brep, name: &str) -> String {
+    written(brep, name, false).0
+}
+
+fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams) {
+    let sealed = seams::seal(brep, seamed);
     let mut w = Step::default();
     let ctx = w.header(name, brep.tolerance);
-    // each vertex's entity, written when an edge first reaches it
-    let mut vertex_ent: Vec<Option<usize>> = vec![None; brep.vertices.len()];
-    let mut edge_ent = Vec::with_capacity(brep.edges.len());
-    for e in &brep.edges {
+    // each vertex's entity, written when an edge first reaches it, and each curve's, when an edge first runs on it
+    let mut vertex_ent: Vec<Option<usize>> = vec![None; sealed.vertices.len()];
+    let mut curve_ent: Vec<Option<usize>> = vec![None; sealed.curves.len()];
+    let mut edge_ent = Vec::with_capacity(sealed.edges.len());
+    for e in &sealed.edges {
         let mut vx = |w: &mut Step, v: usize| {
-            *vertex_ent[v].get_or_insert_with(|| {
-                let c = w.point(brep.vertices[v]);
-                w.add(format_args!("VERTEX_POINT('',#{c})"))
+            vertex_ent.get_mut(v).map(|slot| {
+                *slot.get_or_insert_with(|| {
+                    let c = w.point(sealed.vertices.get(v).copied().unwrap_or_default());
+                    w.add(format_args!("VERTEX_POINT('',#{c})"))
+                })
             })
         };
-        let (a, b) = (vx(&mut w, e.start), vx(&mut w, e.end));
-        let curve = w.curve(&e.curve);
+        let (Some(a), Some(b)) = (vx(&mut w, e.start), vx(&mut w, e.end)) else {
+            edge_ent.push(0);
+            continue;
+        };
+        let curve = match (curve_ent.get(e.curve).copied().flatten(), sealed.curves.get(e.curve)) {
+            (Some(c), _) => c,
+            (None, Some(src)) => {
+                let c = w.curve(src.curve());
+                if let Some(slot) = curve_ent.get_mut(e.curve) {
+                    *slot = Some(c);
+                }
+                c
+            }
+            (None, None) => 0,
+        };
         edge_ent.push(w.add(format_args!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)")));
     }
     let mut shells: Vec<Vec<usize>> = vec![Vec::new(); brep.shells.len()];
-    for f in &brep.faces {
+    for (f, loops) in brep.faces.iter().zip(&sealed.loops) {
         // a void's closed shell is written facing out of its cavity, as STEP's closed shells face, and turned round
         // by the ORIENTED_CLOSED_SHELL that makes it a void: each face's sense and loops reversed
         let void = brep.shells.get(f.shell).is_some_and(|sh| sh.void);
         let surf = w.surface(&f.surface);
-        let mut bounds = Vec::with_capacity(f.loops.len());
-        for lp in &f.loops {
-            let oes = joined(lp.iter().map(|&(e, fw)| Ref(w.add(format_args!("ORIENTED_EDGE('',*,*,#{},{})", edge_ent[e], b(fw))))), ",");
+        let mut bounds = Vec::with_capacity(loops.len());
+        for lp in loops {
+            let oes = joined(
+                lp.iter().map(|&(e, fw)| Ref(w.add(format_args!("ORIENTED_EDGE('',*,*,#{},{})", edge_ent.get(e).copied().unwrap_or(0), b(fw))))),
+                ",",
+            );
             let lp = w.add(format_args!("EDGE_LOOP('',({oes}))"));
             bounds.push(Ref(w.add(format_args!("FACE_BOUND('',#{lp},{})", b(!void)))));
         }
-        if f.loops.is_empty() {
+        if loops.is_empty() {
             bounds.extend(w.whole(&f.surface, f.same_sense != void).map(Ref));
         }
         let af = w.add(format_args!("ADVANCED_FACE('',({}),#{surf},{})", joined(&bounds, ","), b(f.same_sense != void)));
@@ -72,7 +123,7 @@ pub fn write(brep: &Brep, name: &str) -> String {
         }));
     }
     w.footer(ctx, &solids);
-    w.text
+    (w.text, Seams { added: sealed.seams, left: sealed.left })
 }
 
 /// A reference to an entity: `#` and its number.
