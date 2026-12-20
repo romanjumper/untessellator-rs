@@ -355,8 +355,9 @@ Outside the gate:
 - `ci/equivalence.sh <commit>`: a change meant to change no output, checked. It paints every part as built from
   that commit and from the working tree, and compares the files and the CPU each took.
 - `ci/step-import.py [part...] [--gallery]`: the STEP of `untessellator --solid` imported into SolidCraft
-  (`solidcraft-cli`, needs it installed): each part's import warnings (by kind), bodies and volume, in
-  `import.tsv`; `--against <import.tsv>` lists the parts that moved since an earlier run.
+  (`solidcraft-cli`, needs it installed): each part's import warnings (by kind), bodies, volume and import time
+  (wall and CPU seconds, each import with a cache of its own), in `import.tsv`; `--against <import.tsv>` lists the
+  parts that moved since an earlier run, and those whose import took over twice the CPU and over 10 s more.
 - `ci/perf.sh <commit> [<commit>]`: two builds compared by the work they do, since CPU time does not reproduce on a
   shared machine. The same parts, each run once per build under `perf stat` (classic and NG flow); user-space
   instructions are the measure, against a noise floor from the base run twice, cycles and CPU time secondary signals.

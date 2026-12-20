@@ -5,14 +5,17 @@ For each part (a mesh path, or a gallery id: gallery/parts/<id>/<id>.zip's input
 ci/hints.tsv) it writes the STEP with --solid, then imports it with `solidcraft-cli run --in <part>.step --json-out`
 (solidcraft-cli, or $SOLIDCRAFT_CLI) and records what SolidCraft says: its import warnings (those
 `--fail-on-import-warnings` fails on; each one's kind: its text with the solid's number and the counts taken out,
-and its count), and the bodies, whether each is closed, their volume and area. A part with no warning imports clean.
+and its count), and the bodies, whether each is closed, their volume and area, and how long the import took: its
+wall seconds and its CPU seconds (user and system, every thread of SolidCraft's, by /usr/bin/time), the CPU the
+measure a loaded machine blurs least. A part with no warning imports clean.
 
   ci/step-import.py PART ...                  those parts (.stl/.ctm paths or gallery ids)
   ci/step-import.py --gallery                 every gallery part
   --untess BIN   the untessellator to run (default target/release/untessellator)
   --out DIR      where the files go (default target/step-import); one row per part in DIR/import.tsv
   --against TSV  an earlier run's import.tsv: print the parts whose warnings, bodies, closedness, volume or area
-                 differ from it (with no parts given, the run already in --out is compared, nothing run)
+                 differ from it, and those whose import took over twice the CPU and over 10 s more (with no parts
+                 given, the run already in --out is compared, nothing run)
   --timeout S    seconds per part for each program (default 600)
   --strict       import each part a second time with --fail-on-import-warnings, and note a part whose exit does
                  not agree with its warnings
@@ -27,8 +30,10 @@ import concurrent.futures as cf
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -61,7 +66,7 @@ def run_part(part, hint, args):
             name = name[: -len(ext)]
     work = os.path.join(args.out, name)
     os.makedirs(work, exist_ok=True)
-    row = {"part": name, "result": "", "bodies": "", "closed": "", "volume": "", "area": "", "warnings": {}}
+    row = {"part": name, "result": "", "bodies": "", "closed": "", "volume": "", "area": "", "warnings": {}, "wall": "", "cpu": ""}
     mesh = part
     if not os.path.exists(part):
         # a matched part's zip holds its STL; a miss's is beside its zip, <id>.stl (as ci/gallery-extract.sh reads)
@@ -93,12 +98,18 @@ def run_part(part, hint, args):
     report = os.path.join(work, "import.json")
     # the warnings are those --fail-on-import-warnings fails on (it writes no report then, so one import without
     # it gives both: the warnings on stderr and the report); --strict imports with it as well, to check the exit
-    try:
-        p = subprocess.run([CLI, "run", "--in", step, "--json-out", report],
-                           capture_output=True, text=True, timeout=args.timeout, cwd=work)
-    except subprocess.TimeoutExpired:
+    timing = os.path.join(work, "import.time")
+    p = timed([CLI, "run", "--in", step, "--json-out", report], args.timeout, work, timing)
+    if p is None:
         row["result"] = "sc-timeout"
+        row["wall"] = row["cpu"] = ">%g" % args.timeout
         return row
+    try:
+        with open(timing) as f:
+            wall, user, sys_ = (float(x) for x in f.read().split()[-3:])
+        row["wall"], row["cpu"] = "%.1f" % wall, "%.1f" % (user + sys_)
+    except (OSError, ValueError):
+        pass
     for line in p.stderr.splitlines():
         if "warning:" in line:
             k, n = kind(line)
@@ -128,20 +139,41 @@ def run_part(part, hint, args):
     return row
 
 
+def timed(cmd, timeout, cwd, timing):
+    """`cmd` run in a process group of its own under /usr/bin/time (its wall, user and system seconds written to
+    `timing`): the finished process, or None when it ran past `timeout` (the whole group killed then, SolidCraft
+    with its wrapper)."""
+    wrapped = ["/usr/bin/time", "-f", "%e %U %S", "-o", timing] + cmd if os.path.exists("/usr/bin/time") else cmd
+    # a cache of SolidCraft's own, new for each import: an earlier read of the same file is not reused, so the time
+    # is the import's
+    cache = os.path.join(cwd, "sc-cache-%d-%d" % (os.getpid(), time.time_ns()))
+    env = {**os.environ, "SOLIDCRAFT_IMPORT_CACHE_DIR": cache}
+    with subprocess.Popen(wrapped, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd, env=env,
+                          start_new_session=True) as p:
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.communicate()
+            return None
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
 def guarded(part, hint, args):
     try:
         return run_part(part, hint, args)
     except Exception as e:  # one part's failure is its row, not the run's end
         return {"part": os.path.basename(part), "result": f"error: {e}"[:200], "bodies": "", "closed": "", "volume": "",
-                "area": "", "warnings": {}}
+                "area": "", "warnings": {}, "wall": "", "cpu": ""}
 
 
 def write_tsv(rows, path):
     with open(path, "w") as f:
-        f.write("part\tresult\tbodies\tclosed\tvolume\tarea\twarnings\n")
+        f.write("part\tresult\tbodies\tclosed\tvolume\tarea\twarnings\twall_s\tcpu_s\n")
         for r in rows:
             w = ";".join(f"{k}={n}" for k, n in sorted(r["warnings"].items()))
-            f.write(f"{r['part']}\t{r['result']}\t{r['bodies']}\t{r['closed']}\t{r['volume']}\t{r['area']}\t{w}\n")
+            f.write(f"{r['part']}\t{r['result']}\t{r['bodies']}\t{r['closed']}\t{r['volume']}\t{r['area']}\t{w}"
+                    f"\t{r.get('wall', '')}\t{r.get('cpu', '')}\n")
 
 
 def read_tsv(path):
@@ -152,9 +184,30 @@ def read_tsv(path):
             c = line.rstrip("\n").split("\t")
             # each kind=count, joined by ";" (a kind's text may hold one too)
             w = {k: int(n) for k, n in re.findall(r"(.*?)=(\d+)(?:;|$)", c[6] if len(c) > 6 else "")}
+            # the times are the last two columns of a run that kept them
             rows[c[0]] = {"part": c[0], "result": c[1], "bodies": c[2], "closed": c[3], "volume": c[4],
-                          "area": c[5], "warnings": w}
+                          "area": c[5], "warnings": w, "wall": c[7] if len(c) > 8 else "", "cpu": c[8] if len(c) > 8 else ""}
     return rows
+
+
+def seconds(x):
+    """A time column's seconds: a number, or None (not kept, or past a timeout: `>S`)."""
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def slower(o, r):
+    """An import that took over twice the CPU it took before and over 10 s more (a timeout now, a finished one
+    before, counted at the timeout): its two times, else None."""
+    a, b = seconds(o.get("cpu")), r.get("cpu", "")
+    if a is None or not b:
+        return None
+    nb = seconds(b) if not b.startswith(">") else seconds(b[1:])
+    if nb is None or not (nb > 2 * a and nb - a > 10):
+        return None
+    return f"import CPU {a:g} s -> {b} s"
 
 
 def summary(rows, label):
@@ -165,7 +218,9 @@ def summary(rows, label):
             tally[k] += n
             parts[k] += 1
     results = collections.Counter(r["result"].split(":")[0] for r in rows)
-    print(f"== {label}: {len(rows)} parts; " + ", ".join(f"{k} {n}" for k, n in sorted(results.items())))
+    cpu = [float(r["cpu"]) for r in rows if seconds(r.get("cpu", ""))]
+    timed_ = f"; import CPU {sum(cpu):.0f} s over {len(cpu)} parts" if cpu else ""
+    print(f"== {label}: {len(rows)} parts; " + ", ".join(f"{k} {n}" for k, n in sorted(results.items())) + timed_)
     for k, n in sorted(tally.items(), key=lambda kv: (-kv[1], kv[0])):
         print(f"  {n:6d} in {parts[k]:4d} parts  {k}")
 
@@ -237,6 +292,8 @@ def compare(rows, against):
         for k in sorted(set(o["warnings"]) | set(r["warnings"])):
             if o["warnings"].get(k, 0) != r["warnings"].get(k, 0):
                 moved.append(f"'{k}' {o['warnings'].get(k, 0)} -> {r['warnings'].get(k, 0)}")
+        if s := slower(o, r):
+            moved.append("SLOWER: " + s)
         if moved:
             print(f"{r['part']}: " + "; ".join(moved))
 
