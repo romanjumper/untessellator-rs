@@ -16,6 +16,7 @@ fn whole(surface: FaceSurface) -> Brep {
         faces: vec![Face { surface, same_sense: true, loops: vec![], body: 0, shell: 0, fit: None }],
         demoted: 0,
         demotions: Vec::new(),
+        mesh_volume: 0.0,
     }
 }
 
@@ -80,6 +81,7 @@ fn a_body_with_a_void_is_a_brep_with_voids() {
         faces: vec![face(0.0, 0), face(1.0, 1)],
         demoted: 0,
         demotions: Vec::new(),
+        mesh_volume: 0.0,
     };
     let text = step::write(&b, "hollow");
     assert_eq!(entities(&text, "MANIFOLD_SOLID_BREP").len(), 0);

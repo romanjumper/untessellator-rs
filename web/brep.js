@@ -241,6 +241,18 @@ export function brepState(d) {
   // a swatch, outlined (a white one shows on the light theme)
   const sw = (c, shape = '') => `<span class="sw ${shape}" style="background:${c};box-shadow:inset 0 0 0 1px rgba(0,0,0,.45)"></span>`;
   const SECTIONS = { borders: 'Borders against the surfaces', solid: 'The solid', mesh: 'Why the mesh is no solid' };
+  // the volumes to compare: the mesh's (as the builder closed it), the solid's (read back from its faces) and the
+  // solid's less the mesh's, also in per cent of the mesh's
+  function volumes(i) {
+    const mesh = i.meshVolume, solid = i.volume, known = Number.isFinite(mesh), both = known && Number.isFinite(solid);
+    const mm3 = (x) => `${Math.abs(x) >= 1 ? x.toFixed(3) : fmt(x)} mm³`;
+    const signed = (x, said) => `${x > 0 ? '+' : x < 0 ? '−' : ''}${said(Math.abs(x))}`;
+    const delta = both ? `${signed(solid - mesh, mm3)}${mesh ? ` (${signed((100 * (solid - mesh)) / mesh, (x) => (x === 0 ? '0' : x.toPrecision(3)))}%)` : ''}` : '–';
+    return `<table class="brep-vol">
+      <tr title="The volume the mesh encloses (its bodies' less their voids'), its facets as the solid's builder closed them"><td>Mesh volume</td><td>${known ? mm3(mesh) : '–'}</td></tr>
+      <tr title="The solid's volume, measured from its faces as read back from the STEP text"><td>B-rep volume</td><td>${Number.isFinite(solid) ? mm3(solid) : 'not measured'}</td></tr>
+      <tr title="The B-rep's volume less the mesh's: what the surfaces add to the facets (a round face bulges past its chords) or take from them, also in per cent of the mesh's volume"><td>Delta</td><td>${delta}</td></tr></table>`;
+  }
   function render() {
     const k = B.k, F = B.faults, Z = B.solid;
     const head = !k ? '' : k.building && !Z ? 'Building the solid…'
@@ -265,6 +277,7 @@ export function brepState(d) {
       if (s === 'solid') {
         const n = (r) => B.rows.find((x) => x.id === r)?.items.length ?? 0;
         html += `<div>${Z.info.bodies} ${Z.info.bodies === 1 ? 'body' : 'bodies'}, ${Z.info.surfaceFaces} faces on surfaces and ${Z.info.facetFaces} facets, ${Z.info.edges} edges.${Z.info.demoted ? ` ${Z.info.demoted} ${Z.info.demoted === 1 ? 'face' : 'faces'} demoted to ${Z.info.demotedFacets} facets.` : ''}${n('none') ? ` The facets with no surface in ${n('none')} ${n('none') === 1 ? 'patch' : 'patches'}.` : ''}</div>`;
+        html += volumes(Z.info);
       }
       for (const r of rs) {
         const n = r.items.length, i = Math.min(B.at[r.id] ?? 0, Math.max(0, n - 1));

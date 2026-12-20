@@ -37,7 +37,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     circle, 2 B-spline; u32 its edge); `solid_vertices_*` three f32 a vertex; `solid_facets_*` the faces left as
     facets, 44 bytes a triangle (nine f32; u32 0 a face on a surface demoted, 1 a facet with no trusted surface; u32 its
     demotion, or its face); `solid_demotions_*` 16 bytes a face demoted (where its neighbours' surfaces missed, three
-    f32, NaN when not known; u32 its facet faces). The info adds `demotedFacets` and `vertices`.
+    f32, NaN when not known; u32 its facet faces). The info adds `demotedFacets`, `vertices`, and the
+    volumes to compare: `meshVolume` (the mesh's, as the builder closed it) and `volume` (the solid's, read back; null
+    where not measured).
   - `solid()` refused: `defects_*` where the mesh is no solid (`brep::defects_located`), 40 bytes (u32 class: 0 an
     open edge, 1 an edge of more than two facets, 2 an edge two facets run the same way, 3 a facet lying on another, 4
     one lying on another the same way round; nine f32: an edge's ends and NaN, or a facet's corners); empty when the
@@ -72,7 +74,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     is there; it stays on across paintings and fills itself again for each. Entering asks the worker that painted for
     the borders against the surfaces (`faults()`), then for the solid through the same build the STEP button uses (one
     build for both: a STEP click after it downloads at once, and the other way round). The dashboard: the read-back
-    summary or why there is no solid, then a row a class (a checkbox, its colour, its count, and ‹ k of n › to frame
+    summary or why there is no solid, the volumes (the mesh's, the solid's, the solid's less the mesh's),
+    then a row a class (a checkbox, its colour, its count, and ‹ k of n › to frame
     the camera on each, the worst first where measured): the border vertices off the intersection (a line to where the
     surfaces meet), those where the surfaces do not meet, the corners not closing, one face painted as two (the pair's
     border thick), the near-tangent vertices not judged; the solid's edges as lines, circles and B-splines (bright in

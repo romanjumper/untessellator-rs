@@ -26,7 +26,8 @@
 //! `solid_facets_ptr`/`_len` the faces left as facets (44 bytes a triangle: nine f32 corners; u32 0 a face on a surface
 //! demoted, 1 a facet with no trusted surface; u32 its demotion, or for 1 its face), `solid_demotions_ptr`/`_len`
 //! (16 bytes a face demoted: where its neighbours' surfaces missed, three f32, NaN when not known; its facet faces,
-//! u32); the info adds `demotedFacets` and `vertices`. Refused, `defects_ptr`/`defects_len` say where the mesh is no
+//! u32); the info adds `demotedFacets`, `vertices`, and the volumes to compare: `meshVolume` (the mesh's, as the
+//! builder closed it) and `volume` (the solid's, read back; null where not measured). Refused, `defects_ptr`/`defects_len` say where the mesh is no
 //! solid (brep::defects_located; 40 bytes a defect: u32 0 an open edge, 1 an edge of more than two facets, 2 an edge
 //! two facets run the same way, 3 a facet lying on another, 4 one lying on another the same way round; nine f32, an
 //! edge's two ends and NaN, or a facet's corners); empty when the refusal is of another kind.
@@ -722,8 +723,10 @@ pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Syn
 /// (brep::build_watched; an error with the builder's reason when the mesh is no solid), written as STEP, its product
 /// named `name` (UTF-8; empty or not UTF-8: "part"), and read back from the text. The STEP text and the info (JSON: the
 /// bodies, the faces on surfaces and as facets, those demoted, the edges and their curves by kind, `solid` the command
-/// line's `solid:` line, `readBack` the read-back summary or `readBackError` why it could not be read, and `closed`:
-/// read back as bodies all closed), and what the solid is made of for the page to draw ([`Solid`]); refused, why, and
+/// line's `solid:` line, `readBack` the read-back summary or `readBackError` why it could not be read, `closed`:
+/// read back as bodies all closed, `meshVolume` the volume the mesh encloses as the builder closed it (the bodies' less
+/// their voids') and `volume` the solid's, read back from its faces (null where it could not be measured), both in the
+/// mesh's units cubed), and what the solid is made of for the page to draw ([`Solid`]); refused, why, and
 /// where the mesh is no solid when the builder says it ([`Refused`]). The watch as a painting's: no quota, the page's
 /// clock.
 pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<Built, Refused> {
@@ -772,8 +775,16 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         Err(e) => (false, format!("\"readBack\":null,\"readBackError\":\"{}\"", esc(e))),
     };
     let solid = solid_drawn(&b, &watch);
+    // the volumes to compare: the mesh's as the builder closed it, the solid's as read back from its faces (null where
+    // it was not read back or a body's volume could not be measured)
+    let num = |x: f64| if x.is_finite() { format!("{x:e}") } else { "null".to_string() };
+    let volume = measured
+        .as_ref()
+        .ok()
+        .filter(|m| !m.bodies.is_empty())
+        .and_then(|m| m.bodies.iter().map(|v| v.volume.as_ref().ok().copied()).sum::<Option<f64>>());
     let info = format!(
-        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"demoted\":{},\"demotedFacets\":{},\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed}}}",
+        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"demoted\":{},\"demotedFacets\":{},\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed},\"meshVolume\":{},\"volume\":{}}}",
         b.bodies,
         b.surface_faces(),
         b.facet_faces(),
@@ -784,7 +795,9 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         curves[0],
         curves[1],
         curves[2],
-        esc(&line)
+        esc(&line),
+        num(b.mesh_volume),
+        volume.map_or("null".to_string(), num)
     );
     Ok(Built { text, info, solid })
 }
@@ -1079,6 +1092,16 @@ mod tests {
         // its faces as facets, as many triangles as the info says, none demoted
         assert_eq!(solid.facets.len(), 44 * b.facet_faces());
         assert!(info.contains("\"demoted\":0,\"demotedFacets\":0,") && solid.demotions.is_empty(), "{info}");
+        // the volumes: the mesh's as the solid says it, the solid's as read back, a little apart (the mesh's facets cut
+        // the round faces' corners)
+        let volume = |key: &str| -> f64 {
+            let at = info.find(&format!("\"{key}\":")).unwrap_or_else(|| panic!("{key} in {info}")) + key.len() + 3;
+            info[at..].split([',', '}']).next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{key} in {info}"))
+        };
+        assert_eq!(volume("meshVolume"), b.mesh_volume);
+        assert_eq!(volume("volume"), read.bodies[0].volume.clone().expect("measured"));
+        let apart = (volume("volume") - volume("meshVolume")).abs() / volume("meshVolume");
+        assert!(apart > 0.0 && apart < 1e-3, "{info}");
     }
 
     /// A cube of two facets a face, painted by hand, its top on a plane far above its facets: that face demoted, its two

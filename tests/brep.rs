@@ -758,9 +758,16 @@ fn loop_volume(b: &brep::Brep) -> Option<f64> {
 }
 
 /// The loops' volume (all faces planar) is `want`, within `slack`.
-fn assert_volume(b: &brep::Brep, want: f64, slack: f64) {
+fn assert_loop_volume(b: &brep::Brep, want: f64, slack: f64) {
     let v = loop_volume(b).expect("every face planar");
     assert!((v - want).abs() <= slack, "volume by the loops {v}, want {want}");
+}
+
+/// The loops' volume (all faces planar) is `want`, within `slack`; and so is the volume its mesh encloses (the
+/// bodies' less their voids'), as the solid says it: the faces lie where the facets do.
+fn assert_volume(b: &brep::Brep, want: f64, slack: f64) {
+    assert_loop_volume(b, want, slack);
+    assert!((b.mesh_volume - want).abs() <= slack, "the mesh's volume {}, want {want}", b.mesh_volume);
 }
 
 /// A face's area by its loops, about its plane's normal (planar faces only).
@@ -1691,7 +1698,8 @@ fn a_chain_of_slivers_along_an_edge_is_absorbed() {
 }
 
 /// A cube whose top plane is painted 5 x tolerance above its facets: the top's corners move onto it (within reach),
-/// all six faces kept on their surfaces, valid, the volume grown by that slab.
+/// all six faces kept on their surfaces, valid, the volume grown by that slab (the mesh's own, as the solid says it,
+/// is the cube's still).
 #[test]
 fn a_plane_a_little_off_its_facets_moves_its_corners() {
     let soup = cube_soup([0.0; 3], 1.0, 0, &[]);
@@ -1704,7 +1712,9 @@ fn a_plane_a_little_off_its_facets_moves_its_corners() {
         assert!((v[2] - (1.0 + 5.0 * tol)).abs() <= 0.01 * tol, "{v:?} off the moved plane");
     }
     valid(&b).unwrap();
-    assert_volume(&b, 1.0 + 5.0 * tol, 1e-9);
+    // the solid grown by the slab; its mesh's volume the cube's still
+    assert_loop_volume(&b, 1.0 + 5.0 * tol, 1e-9);
+    assert!((b.mesh_volume - 1.0).abs() <= 1e-12, "the mesh's volume {}", b.mesh_volume);
 }
 
 /// A cube whose top plane is painted 1000 x tolerance above its facets (out of any vertex's reach): that face alone is

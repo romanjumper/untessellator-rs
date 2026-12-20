@@ -28,6 +28,9 @@ pub struct Brep {
     pub demoted: usize,
     /// Those faces, each as the facet faces it became (`faces`' indices), with where its neighbours' surfaces missed.
     pub demotions: Vec<Demotion>,
+    /// The volume the mesh it was built from encloses (its bodies' less their voids', the facets welded and turned
+    /// outward): what the solid's own volume, measured from its faces, is to be compared with.
+    pub mesh_volume: f64,
 }
 
 /// A face on a surface left as facets: the facet faces it became, and the corner or edge point where the surfaces of
@@ -193,7 +196,7 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         Ok(())
     };
     // the welded facets (held by `_facets` while the solid is built), each in its body, outward
-    let Topology { verts, tv, src, body, twin, bodies, shell, shells, tol, held: _facets } = topology(mesh, watch, &step)?;
+    let Topology { verts, tv, src, body, twin, bodies, shell, shells, volume: mesh_volume, tol, held: _facets } = topology(mesh, watch, &step)?;
     // each mesh facet's facets here (a facet a sliver was split into is two)
     let mut at: Vec<Vec<usize>> = vec![Vec::new(); mesh.count];
     for (t, &m) in watch.watched(src.iter().enumerate()) {
@@ -279,7 +282,7 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
     let mut held_demotions = watch.charge("the solid's demotions");
     held_demotions.set(vec_bytes(&demotions) + facets * size_of::<usize>());
     watch.check()?;
-    let brep = assemble(tol, &tv, (&body, &shell), (bodies, shells), layout, demotions, watch);
+    let brep = assemble(tol, &tv, (&body, &shell), (bodies, shells, mesh_volume), layout, demotions, watch);
     step(4)?;
     brep.ok_or(Error::Cancelled)
 }
@@ -561,7 +564,7 @@ fn assemble(
     tol: f64,
     tv: &[[u32; 3]],
     (body, shell): (&[usize], &[usize]),
-    (bodies, shells): (usize, Vec<Shell>),
+    (bodies, shells, mesh_volume): (usize, Vec<Shell>, f64),
     mut l: Layout,
     demotions: Vec<Demotion>,
     watch: &Watch,
@@ -618,7 +621,7 @@ fn assemble(
         let t = tris_of[f][0];
         faces.push(Face { surface, same_sense, loops: std::mem::take(&mut l.loops[f]), body: body[t], shell: shell[t], fit: l.surfaces[f] });
     }
-    (!watch.stopped()).then_some(Brep { tolerance: tol, bodies, shells, vertices, edges, faces, demoted: demotions.len(), demotions })
+    (!watch.stopped()).then_some(Brep { tolerance: tol, bodies, shells, vertices, edges, faces, demoted: demotions.len(), demotions, mesh_volume })
 }
 
 /// The mesh as a solid's facets: welded, every edge paired, each facet in its body and every body turned outward.
@@ -635,6 +638,8 @@ struct Topology<'w, 'a> {
     /// Each facet's shell.
     shell: Vec<usize>,
     shells: Vec<Shell>,
+    /// The volume the shells enclose in all: the bodies' less their voids'.
+    volume: f64,
     /// The distance within which facets lie on each other.
     tol: f64,
     /// The arrays above, in the ledger while they live.
@@ -695,7 +700,8 @@ fn topology<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>, step: &dyn Fn(usize) -> R
     for (t, &s) in watch.watched(shell.iter().enumerate()) {
         members[s].push(t);
     }
-    // each shell encloses a volume: a body's outer one outward, a void inward
+    // each shell encloses a volume: a body's outer one outward, a void inward (so a void's counts against the total)
+    let mut total = 0.0;
     for (m, sh) in watch.watched(members.iter().zip(&shells)) {
         let area: f64 = watch
             .watched(m)
@@ -704,7 +710,9 @@ fn topology<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>, step: &dyn Fn(usize) -> R
                 0.5 * norm(cross(sub(b, a), sub(c, a)))
             })
             .sum();
-        let enclosed = volume(&verts, &tv, m, watch) / 6.0 * if sh.void { -1.0 } else { 1.0 };
+        let signed = volume(&verts, &tv, m, watch) / 6.0;
+        let enclosed = signed * if sh.void { -1.0 } else { 1.0 };
+        total += signed;
         if !(enclosed > 1e-9 * area.powf(1.5)) && !watch.stopped() {
             return Err(refused(String::from("a body encloses no volume (its facets lie flat on each other)")));
         }
@@ -712,7 +720,7 @@ fn topology<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>, step: &dyn Fn(usize) -> R
     watch.check()?;
     drop(given);
     held.set(vec_bytes(&verts) + vec_bytes(&tv) + vec_bytes(&src) + arrays);
-    Ok(Topology { verts, tv, src, body, twin, bodies, shell, shells, tol, held })
+    Ok(Topology { verts, tv, src, body, twin, bodies, shell, shells, volume: total, tol, held })
 }
 
 /// What keeps a mesh from being a solid, counted over its welded facets as given (before any is turned):

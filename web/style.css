@@ -215,6 +215,10 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 /* B-rep: a row a class (its checkbox, colour, name, count and a way through them); a class with none greyed */
 .brep-verdict { margin: 4px 0; color: var(--text); }
 .brep-row input { margin: 0; }
+/* the volumes to compare: the mesh's, the solid's, the solid's less the mesh's */
+.brep-vol { width: 100%; margin: 4px 0; color: var(--text); }
+.brep-vol td { white-space: nowrap; }
+.brep-vol td:last-child { text-align: right; padding-right: 0; font-variant-numeric: tabular-nums; }
 /* a swatch as the class is drawn: a dot, a line or a fill */
 .sw.dot { border-radius: 50%; }
 .sw.line { height: 4px; width: 14px; border-radius: 1px; }
