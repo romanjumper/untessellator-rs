@@ -77,6 +77,12 @@
 //! record)` for each facet clicked (`manual_ptr`/`manual_len`: its walk's facets), `manual_reset()`.
 //! `meet(tol, reach)`: the curve two surfaces meet in (see meet.rs).
 //!
+//! The Edit state (edit.rs): the painting kept edited by hand (`edit_from_painting`), or the input painted by hand
+//! from nothing (`edit_open(tol, face)`), each operation one step to undo (`edit_bucket`, `edit_brush` and
+//! `edit_stroke_end`, `edit_remove`, `edit_retype`, `edit_clear`, `edit_discard`, `edit_undo`, `edit_redo`; the facets
+//! each changed in `edit_ptr`/`edit_len`), then `edit_apply()`: the regions made a painting, its outputs set as
+//! `paint` sets them and kept for its solid in place of the painting kept (`edit_close()`: nothing applied).
+//!
 //! The debug build (the `steps` feature: pkg/untessellator_web_debug.wasm) adds `steps(..)`: the painting recorded
 //! decision by decision for the page's debugger (see debug.rs).
 //!
@@ -89,6 +95,7 @@
 
 #[cfg(feature = "steps")]
 pub mod debug;
+pub mod edit;
 pub mod manual;
 pub mod meet;
 
@@ -104,6 +111,20 @@ pub struct Kept {
     mesh: Mesh,
     painted: painting::Painted,
     face_tol: untessellator_core::measurements::FaceTol,
+    basis: Basis,
+}
+
+/// What a painting's info and report say besides its groups, kept with it to say them again of the same mesh painted
+/// anew by hand (edit.rs): the tolerances as asked and found, the flow's steps (their JSON objects), and the memory the
+/// painting took (the report's peak and quota).
+#[derive(Clone, Debug, Default)]
+pub struct Basis {
+    tol_given: bool,
+    face_tol: Option<f64>,
+    face_floor: Option<f64>,
+    from_bends: bool,
+    steps: String,
+    memory: (usize, Option<usize>),
 }
 
 /// The buffers the page reads and writes.
@@ -134,6 +155,9 @@ struct State {
     faults: Faults,
     solid: Solid,
     defects: Vec<u8>,
+    // the painting kept edited by hand (edit.rs), and the facets its last operation changed
+    edit: Option<edit::Editor>,
+    edit_changes: Vec<u8>,
     // the debug build's recording (debug.rs)
     #[cfg(feature = "steps")]
     steps: Vec<u8>,
@@ -167,6 +191,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     faults: Faults { vertices: Vec::new(), corners: Vec::new(), pairs: Vec::new() },
     solid: Solid { edges: Vec::new(), vertices: Vec::new(), facets: Vec::new(), demotions: Vec::new() },
     defects: Vec::new(),
+    edit: None,
+    edit_changes: Vec::new(),
     #[cfg(feature = "steps")]
     steps: Vec::new(),
     #[cfg(feature = "steps")]
@@ -183,6 +209,8 @@ impl State {
     /// The painting kept let go, and every buffer drawn from it.
     fn forget(&mut self) {
         self.kept = None;
+        self.edit = None;
+        self.edit_changes = Vec::new();
         self.step = Vec::new();
         self.faults = Faults::default();
         self.solid = Solid::default();
@@ -222,7 +250,12 @@ pub extern "C" fn paint(tol: f64, face: f64, flow: u32) -> u32 {
         std::mem::take(&mut st.input)
     };
     let out = run(&data, &asked(given(tol), given(face), flow), Some(&page_clock), &page_tell);
-    let mut st = state();
+    shown(&mut state(), out)
+}
+
+/// A painting's outputs set (`out`: the painting, kept for its solid; or why there is none, every output emptied): 0
+/// when painted, 1 on an error (info: {"error": ...}). For `paint` and an edit applied (edit.rs).
+fn shown(st: &mut State, out: Result<Output, String>) -> u32 {
     match out {
         Ok(Output { glb, report, info, clouds, overlaps, sharing, kept }) => {
             st.kept = Some(kept);
@@ -458,6 +491,7 @@ getters! {
     region_stats_ptr, region_stats_len, region_stats;
     region_lines_ptr, region_lines_len, region_lines;
     manual_ptr, manual_len, manual;
+    edit_ptr, edit_len, edit_changes;
     step_ptr, step_len, step;
     defects_ptr, defects_len, defects;
 }
@@ -820,30 +854,61 @@ pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Syn
     let Untessellated { mesh, settings, bends, no_chords, painted, deviation: dev, regions, .. } =
         pipeline::untessellate(mesh, options, &watch).map_err(|e| e.to_string())?;
     let from_bends = bends.is_some() && !no_chords;
+    let basis = Basis {
+        tol_given: options.tol.is_some(),
+        face_tol: settings.face_tol,
+        face_floor: settings.face_floor,
+        from_bends,
+        steps: steps.lock().unwrap_or_else(PoisonError::into_inner).join(","),
+        memory: (0, None),
+    };
+    painting_output(mesh, painted, &dev, &regions, settings.face_tol(), basis, None, &watch)
+}
+
+/// What a painting gives the page ([`Output`]), its painting kept for its solid: the borders against the surfaces
+/// (brep::conflicts, the report's `borders`), the report, the glTF binary, the info (JSON: the tolerances used, the
+/// regions that share facets, the flow's steps, and `edited` when given: what a hand edit changed, edit.rs), the
+/// regions' clouds and those that share facets. The report's memory: the basis's where it has some (a painting edited
+/// is the one painted's), else `watch`'s.
+#[allow(clippy::too_many_arguments, reason = "a painting's parts, as run and an edit applied have them")]
+pub(crate) fn painting_output(
+    mesh: Mesh,
+    painted: painting::Painted,
+    dev: &untessellator_core::measurements::Deviation,
+    regions: &[painting::Region],
+    face_tol: untessellator_core::measurements::FaceTol,
+    mut basis: Basis,
+    edited: Option<&str>,
+    watch: &Watch,
+) -> Result<Output, String> {
     // no clock here: the page times the painting
     // the borders against the surfaces (brep::conflicts): in the report, for the summary
-    let borders = untessellator_core::brep::conflicts(&mesh, &painted, settings.face_tol(), &watch).map_err(|e| e.to_string())?;
-    let report = report::report_json("part", &mesh, &painted, &dev, 0.0, watch.peak(), watch.quota(), Some(&borders));
-    let glb = report::glb(&mesh, &painted, &dev);
-    let sharing = sharing_of(&mesh, &regions);
+    let borders = untessellator_core::brep::conflicts(&mesh, &painted, face_tol, watch).map_err(|e| e.to_string())?;
+    if basis.memory == (0, None) {
+        basis.memory = (watch.peak(), watch.quota());
+    }
+    let report = report::report_json("part", &mesh, &painted, dev, 0.0, basis.memory.0, basis.memory.1, Some(&borders));
+    let glb = report::glb(&mesh, &painted, dev);
+    let sharing = sharing_of(&mesh, regions);
     let num = |x: Option<f64>| x.filter(|v| v.is_finite()).map_or("null".to_string(), |v| format!("{v:e}"));
     let info = format!(
-        "{{\"triangles\":{},\"diagonal\":{},\"tol\":{},\"tolRel\":{},\"tolGiven\":{},\"faceTol\":{},\"faceFloor\":{},\"fromBends\":{},\"sharing\":[{}],\"steps\":[{}]}}",
+        "{{\"triangles\":{},\"diagonal\":{},\"tol\":{},\"tolRel\":{},\"tolGiven\":{},\"faceTol\":{},\"faceFloor\":{},\"fromBends\":{},\"sharing\":[{}],\"steps\":[{}]{}}}",
         mesh.count,
         num(Some(mesh.diagonal)),
         num(Some(mesh.exact())),
         num(Some(mesh.on_rel)),
-        options.tol.is_some(),
-        num(settings.face_tol),
-        num(settings.face_floor),
-        from_bends,
+        basis.tol_given,
+        num(basis.face_tol),
+        num(basis.face_floor),
+        basis.from_bends,
         sharing.iter().map(|v| report::region_json(v, &mesh)).collect::<Vec<_>>().join(","),
-        steps.into_inner().unwrap_or_else(PoisonError::into_inner).join(",")
+        basis.steps,
+        edited.map_or(String::new(), |e| format!(",\"edited\":{e}"))
     );
-    let clouds = clouds_of(&mesh, &regions, &painted.owner);
+    let clouds = clouds_of(&mesh, regions, &painted.owner);
     let facets = sharing.iter().flat_map(|v| &v.support).flat_map(|&t| u32::try_from(t).unwrap_or(u32::MAX).to_le_bytes()).collect();
     let overlaps = overlaps_of(&mesh, &sharing);
-    Ok(Output { glb, report, info, clouds, overlaps, sharing: facets, kept: Kept { mesh, painted, face_tol: settings.face_tol() } })
+    Ok(Output { glb, report, info, clouds, overlaps, sharing: facets, kept: Kept { mesh, painted, face_tol, basis } })
 }
 
 /// The solid of the painting `kept` (none: an error), as the command line's `--solid` makes it: built
@@ -1053,7 +1118,7 @@ fn defects_bytes(d: &brep::Defects) -> Vec<u8> {
 /// (brep::conflicts_located, as the report counts them), the records ([`Faults`]) and the info (JSON: the counts as
 /// the report's `borders` names them, `misplacedBy` in mm). No shell is built: an open mesh is judged too.
 pub fn faults_of(kept: Option<&Kept>) -> Result<(Faults, String), String> {
-    let Some(Kept { mesh, painted, face_tol }) = kept else { return Err("no painting kept: paint first".into()) };
+    let Some(Kept { mesh, painted, face_tol, .. }) = kept else { return Err("no painting kept: paint first".into()) };
     let (c, l) = brep::conflicts_located(mesh, painted, *face_tol, &Watch::none()).map_err(|e| e.to_string())?;
     let mut f = Faults::default();
     for v in &l.vertices {
@@ -1260,7 +1325,7 @@ mod tests {
             })
             .collect();
         let painted = super::painting::Painted { fills: 6, groups, owner: (0..12).map(|t| t / 2).collect(), unpainted: 0 };
-        let kept = super::Kept { mesh, painted, face_tol: untessellator_core::measurements::FaceTol::Chord };
+        let kept = super::Kept { mesh, painted, face_tol: untessellator_core::measurements::FaceTol::Chord, basis: super::Basis::default() };
         let super::Built { info, solid, .. } = super::solid_of(Some(&kept), b"cube", None).expect("a solid");
         assert!(info.contains("\"demoted\":1,\"demotedFacets\":2,"), "{info}");
         // two triangles, demotion 0's; the demotion where it was given up, on the top, of two facet faces

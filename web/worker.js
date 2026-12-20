@@ -3,7 +3,8 @@
 // it may send none, and the worker fetches pkg/untessellator_web.wasm. A fresh instance each painting, so the memory
 // of the last one is let go; the page stops a painting by ending this worker. The instance that painted is kept, the
 // worker idle, while its painting is shown: asked (`kind: 'solid'`), it builds the painting's solid as STEP; asked
-// (`kind: 'faults'`), it says where the painting's borders lie off its surfaces.
+// (`kind: 'faults'`), it says where the painting's borders lie off its surfaces; asked (`kind: 'edit…'`), it edits the
+// painting by hand (the Edit state), or opens the file to be painted by hand and keeps the painting made.
 let compiled = null;
 
 async function moduleOf(given) {
@@ -37,6 +38,13 @@ async function paintWith(module, bytes, tol, face, flow, told = () => {}) {
   const t0 = performance.now();
   const failed = w.paint(tol, face, flow ?? 0);
   const secs = (performance.now() - t0) / 1000;
+  const out = paintingOf(w, failed, secs);
+  if (!out.error) painted = w;
+  return out;
+}
+// a painting's outputs as the instance `w` left them (`failed`: its call's answer): { glb, report, info, secs, clouds,
+// overlaps, sharing } or { error }
+function paintingOf(w, failed, secs) {
   // the memory may have grown during the painting: read through its buffer as it is now
   const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
   const text = (ptr, len) => new TextDecoder().decode(take(ptr, len));
@@ -50,7 +58,6 @@ async function paintWith(module, bytes, tol, face, flow, told = () => {}) {
   const overlaps = take(w.overlaps_ptr(), w.overlaps_len()).buffer;
   // those regions' facets, one region's after the other (u32; info.sharing tells each)
   const sharing = take(w.sharing_ptr(), w.sharing_len()).buffer;
-  painted = w;
   return { glb: glb.buffer, report, info, secs, clouds, overlaps, sharing };
 }
 
@@ -252,6 +259,73 @@ async function manualWith(module, bytes, a) {
   return [out, [out.facets, out.steps, out.lists, out.times].filter(Boolean)];
 }
 
+// the Edit state (web/wasm/src/edit.rs): `editStart` opens the painting kept (`painted`) for editing; `editOpen` the
+// file's bytes on a new instance of `module`, nothing painted, which keeps the painting once applied (`painted`); then
+// each operation on it by its kind (`editBucket`, `editBrush` with `samples` (four numbers each: the facet and the
+// point hit), `editStrokeEnd`, `editRemove`, `editRetype`, `editUndo`, `editRedo`, `editClear`, `editDiscard`):
+// { info, changes (two u32 a facet changed: its number and its region now; u32::MAX unpainted), secs } or { error };
+// a brush's samples in one answer, the regions their calls said all in `info.regions`. `editApply` answers as a
+// painting does (paintingOf); `editClose` lets the editing go
+async function editWith(a) {
+  if (a.kind === 'editOpen') {
+    painted = null;
+    const w = (await WebAssembly.instantiate(a.module, { env: { now: () => performance.now() / 1000, tell: () => {} } })).exports;
+    const at = w.input(a.bytes.length);
+    new Uint8Array(w.memory.buffer, at, a.bytes.length).set(a.bytes);
+    painted = w;
+  }
+  const w = painted;
+  if (!w) return { error: 'no painting kept: paint again' };
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const infoOf = () => JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  const t0 = performance.now();
+  try {
+    if (a.kind === 'editApply') {
+      const failed = w.edit_apply();
+      return paintingOf(w, failed, (performance.now() - t0) / 1000);
+    }
+    if (a.kind === 'editClose') { w.edit_close(); return { closed: true }; }
+    if (a.kind === 'editBrush') {
+      const s = a.samples, changes = [], regions = new Map();
+      let info = null, region;
+      for (let i = 0; i + 3 < s.length; i += 4) {
+        if (w.edit_brush(s[i], s[i + 1], s[i + 2], s[i + 3], a.radius, a.target)) return { error: infoOf().error ?? 'the brush failed' };
+        info = infoOf();
+        region ??= info.region;
+        for (const r of info.regions) regions.set(r.region, r);
+        changes.push(take(w.edit_ptr(), w.edit_len()));
+      }
+      const all = new Uint8Array(changes.reduce((n, c) => n + c.length, 0));
+      changes.reduce((at, c) => { all.set(c, at); return at + c.length; }, 0);
+      return { info: { ...(info ?? {}), region, regions: [...regions.values()] }, changes: all.buffer, secs: (performance.now() - t0) / 1000 };
+    }
+    const call = {
+      editOpen: () => w.edit_open(a.tol ?? 0, a.face ?? 0),
+      editStart: () => w.edit_from_painting(),
+      editBucket: () => w.edit_bucket(a.facet),
+      editStrokeEnd: () => w.edit_stroke_end(a.type ?? 0),
+      editRemove: () => w.edit_remove(a.region),
+      editRetype: () => w.edit_retype(a.region, a.type ?? 0, a.facet ?? -1),
+      editUndo: () => w.edit_undo(),
+      editRedo: () => w.edit_redo(),
+      editClear: () => w.edit_clear(),
+      editDiscard: () => w.edit_discard(),
+    }[a.kind];
+    if (!call) return { error: `no such edit: ${a.kind}` };
+    const failed = call();
+    const info = infoOf();
+    if (failed && a.kind === 'editOpen') painted = null;
+    if (failed) return { error: info.error ?? 'the edit failed' };
+    return { info, changes: take(w.edit_ptr(), w.edit_len()).buffer, secs: (performance.now() - t0) / 1000 };
+  } catch (err) {
+    // a trap (the module stopped): the instance is of no more use
+    painted = null;
+    return { error: String(err?.message ?? err), broken: true };
+  }
+}
+// the buffers of an answer of editWith, to hand over
+const editMoved = (out) => [out.changes, out.glb, out.clouds, out.overlaps, out.sharing].filter(Boolean);
+
 // where pairs of fitted surfaces meet (the Surface view; web/wasm/src/meet.rs), on one instance kept: `a.jobs`, each its
 // request as the module reads it (`data`, a Float64Array) and `reach`: { id, met: [the module's info, or { error }] }
 let meeting = null;
@@ -290,6 +364,12 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
         self.postMessage(out, solidMoved(out));
         return;
       }
+      // the painting kept edited by hand (the Edit state), or the file opened to be painted by hand
+      if (kind?.startsWith('edit')) {
+        const out = await editWith({ ...e.data, module: kind === 'editOpen' ? await moduleOf(module) : null });
+        self.postMessage(out, editMoved(out));
+        return;
+      }
       if (kind) {
         const [out, moved] = await labWith(kind, await moduleOf(module), bytes, e.data);
         self.postMessage(out, moved);
@@ -307,6 +387,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   self.untessellatorPaint = paintWith;
   self.untessellatorSolid = solidWith;
   self.untessellatorFaults = faultsWith;
+  self.untessellatorEdit = async (a) => editWith({ ...a, module: a.kind === 'editOpen' ? await moduleOf(a.module) : null });
   // a new file: the painting kept on the page's thread let go
   self.untessellatorForget = () => { painted = null; };
   self.untessellatorLab = async (kind, module, bytes, a) => (await labWith(kind, module, bytes, a))[0];

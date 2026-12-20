@@ -44,6 +44,22 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     open edge, 1 an edge of more than two facets, 2 an edge two facets run the same way, 3 a facet lying on another, 4
     one lying on another the same way round; nine f32: an edge's ends and NaN, or a facet's corners); empty when the
     refusal is of another kind.
+  - The Edit state's editor (`edit.rs`; the page's `edit.js`, below): `edit_from_painting()` opens the painting kept
+    (each group on a surface a region: its surface, its tolerance, its facets; the rest unpainted), `edit_open(tol,
+    face)` the input with nothing painted (the mesh at the flow's tolerances, as `manual_open`). Then each operation is
+    one step to undo: `edit_bucket(facet)` (one NG walk over the unpainted facets, a new region), `edit_brush(facet, x,
+    y, z, radius, target)` while a stroke lasts (the facets whose centroids lie within the radius, reached across
+    shared edges from the facet hit, painted into a region, a new one, or unpainted) and `edit_stroke_end(kind)` (each
+    region changed fitted again as its kind from its surface, `fit_ng::refit_region_why` then the search
+    `fit_region_why`, a refusal keeping the old surface; a new region fitted as the kind chosen, refused: the stroke
+    undone; Auto: the kind the NG walk reads on the stroke's facets alone), `edit_remove(region)`,
+    `edit_retype(region, kind, seed)` (refused: why, nothing changed), `edit_clear()`, `edit_discard()`, `edit_undo()`,
+    `edit_redo()`. Each answers the facets it changed (`edit_ptr`/`edit_len`: two u32 a facet, its number and its
+    region now) and the info (the regions changed: kind, surface numbers, tolerance, facets, worst deviation; the
+    counts; what it did). `edit_apply()` makes the regions a painting (`painting::painted`, measured and judged as a
+    painting is; its info's `edited` says how many regions changed and how many facets are unpainted), which replaces
+    the painting kept, as `paint` leaves its outputs; `edit_close()` applies nothing. A manual region holds its facets
+    within the mesh's tolerance; one taken from the painting keeps its own.
 - `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker. The
   worker that painted is kept, idle, while its painting is shown, for the painting's solid (on the page's own thread
   when no worker could start). So the module's memory of the last painting (the mesh and its groups) stays allocated

@@ -62,9 +62,28 @@ pub extern "C" fn manual_open(tol: f64, face: f64) -> u32 {
 
 /// The mesh of `data` at the flow's tolerances (its steps 1 and 2, each where none is given) and how a reader says them.
 fn open(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result<(Manual, String), String> {
+    let Opened { mesh, settings, said, .. } = opened(data, tol, face)?;
+    let owner = vec![usize::MAX; mesh.count];
+    let walls = owner.clone();
+    Ok((Manual { face: settings.face_tol(), mesh, owner, walls, regions: 0 }, said))
+}
+
+/// A mesh opened to be painted by hand, at the flow's tolerances: the settings with its face tolerance, how a reader says
+/// them, and whether the point tolerance was read from the mesh's bends.
+pub(crate) struct Opened {
+    pub mesh: Mesh,
+    pub settings: painting::Settings,
+    pub said: String,
+    pub from_bends: bool,
+}
+
+/// The mesh of `data` at the flow's tolerances (its steps 1 and 2, each where none is given: the bends, then the
+/// tolerance game). For manual painting and the Edit state from the input (edit.rs).
+pub(crate) fn opened(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result<Opened, String> {
     let watch = Watch::none();
     let mut mesh = mesh_of(data)?;
     let mut settings = painting::Settings { face_tol: face, ..painting::Settings::default() };
+    let mut from_bends = false;
     if let Some(t) = tol {
         mesh.set_tolerance(t)?;
     }
@@ -73,6 +92,7 @@ fn open(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result<(Manual, Str
         if let Some((point, floor)) = both {
             if tol.is_none() {
                 mesh.set_tolerance(point)?;
+                from_bends = true;
             }
             if face.is_none() {
                 settings.face_floor = Some(floor.max(mesh.exact()));
@@ -83,9 +103,7 @@ fn open(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result<(Manual, Str
         painting::calibrate(&mut mesh, true, &mut settings, &watch).map_err(|e| e.to_string())?;
     }
     let said = pipeline::tolerances(&mesh, &settings);
-    let owner = vec![usize::MAX; mesh.count];
-    let walls = owner.clone();
-    Ok((Manual { face: settings.face_tol(), mesh, owner, walls, regions: 0 }, said))
+    Ok(Opened { mesh, settings, said, from_bends })
 }
 
 /// Explores from facet `seed` with explorer `which` (0: the classic walk, 1: the NG walk, 2: the NG walk
@@ -210,7 +228,7 @@ pub extern "C" fn manual_reset() {
 }
 
 /// `s` as JSON: its parameters by name (the report's).
-fn surface_json(s: &Surface) -> String {
+pub(crate) fn surface_json(s: &Surface) -> String {
     let v3 = |v: [f64; 3]| format!("[{},{},{}]", num(v[0]), num(v[1]), num(v[2]));
     match *s {
         Surface::Plane { origin, normal } => format!("{{\"origin\":{},\"normal\":{}}}", v3(origin), v3(normal)),
@@ -228,7 +246,7 @@ fn surface_json(s: &Surface) -> String {
 /// `s`'s numbers as the page's views measure with them (debug.rs's order): a plane's origin and normal; a sphere's
 /// centre and radius; a cylinder's, cone's or torus's axis, point (apex, centre), then its radius (half angle, major
 /// radius) and minor radius.
-fn numbers(s: &Surface) -> [f64; 8] {
+pub(crate) fn numbers(s: &Surface) -> [f64; 8] {
     match *s {
         Surface::Plane { origin: o, normal: n } => [o[0], o[1], o[2], n[0], n[1], n[2], 0.0, 0.0],
         Surface::Cylinder { axis: a, point: p, radius } => [a[0], a[1], a[2], p[0], p[1], p[2], radius, 0.0],
@@ -239,7 +257,7 @@ fn numbers(s: &Surface) -> [f64; 8] {
 }
 
 /// A number for JSON: null where it is not finite.
-fn num(x: f64) -> String {
+pub(crate) fn num(x: f64) -> String {
     if x.is_finite() { format!("{x}") } else { "null".into() }
 }
 
