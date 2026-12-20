@@ -34,7 +34,7 @@
 #
 # Before the groups: test data checksums, formatting, build without warnings, WebAssembly (the library built for the
 # browser and WASI, and a painting under Node's WASI the same as native), clippy (every warning an error), the unit
-# tests.
+# tests, the web page (web/: its crate formatted, linted natively and for the browser, tested; its scripts parsed).
 #
 # Work, not time: each painting part's work is its thread's user-space instructions (tests/common/work.rs), compared
 # with the reference in the work cache outside the clone (${UNTESSELLATOR_CACHE:-~/.cache/untessellator}/work, keyed
@@ -148,6 +148,27 @@ if [[ -z $only ]]; then
   tests "unit (every crate), fitters, validator, solids, memory, zstd STEP" 120 \
     --workspace --lib --test fits --test explore --test validate --test brep --test memory --test gallery --
   tests "steps: the painting's decisions played back, exploring's order (the steps feature)" 120 --features steps --test steps --test explore --
+
+  step "web page: its crate (web/wasm) formatted, linted natively and for the browser, both builds; its scripts parse"
+  # web/wasm is a workspace of its own (web/build.sh), so the steps above do not reach it; the page's module and its
+  # debug module (the steps feature) each linted (clippy: a check, no codegen) natively with the tests and for
+  # wasm32-unknown-unknown, every warning an error
+  web=web/wasm/Cargo.toml
+  cargo fmt --check --manifest-path "$web" || fail "run cargo fmt --manifest-path $web"
+  for features in "" steps; do
+    cargo clippy --release --manifest-path "$web" --features "$features" --all-targets -- -D warnings \
+      || fail "web/wasm: clippy (features: ${features:-none})"
+    cargo clippy --release --manifest-path "$web" --features "$features" --lib --target wasm32-unknown-unknown -- -D warnings \
+      || fail "web/wasm: clippy for wasm32-unknown-unknown (features: ${features:-none})"
+  done
+  # the page's scripts: worker.js a classic worker script, app.js and debugger.js ES modules (stdin, so that Node
+  # takes each as said rather than by its file name)
+  node --input-type=commonjs --check <web/worker.js || fail "web/worker.js does not parse as a script"
+  for f in web/app.js web/debugger.js; do
+    node --input-type=module --check <"$f" || fail "$f does not parse as an ES module"
+  done
+  tests "web page: its crate" 120 --manifest-path "$web" --
+  tests "web page: its crate's debug build (the steps feature)" 120 --manifest-path "$web" --features steps --
 else
   step "build"
   RUSTFLAGS="-D warnings" cargo build --release --workspace --tests || fail "build"

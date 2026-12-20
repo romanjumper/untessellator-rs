@@ -146,14 +146,19 @@ and in total. Its reports go to `target/perf`.
    `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, each STEP read back and measured by
    `step::read` and `step::measure`), `tests/memory.rs`, and the gallery's own: every
    original STEP read, the reader of compressed STEP files, and damaged solids failing the comparison.
-6. Then, for each group run (small, medium, large, in that order), every set's parts of that group:
+6. The web page (`web/`): its crate `web/wasm` (a workspace of its own, so the steps above miss it) formatted
+   (`cargo fmt --check --manifest-path web/wasm/Cargo.toml`), clippy with every warning an error natively
+   (`--all-targets`) and for `wasm32-unknown-unknown` (`--lib`: a check, not the slow LTO build), and its tests, each
+   without and with `--features steps` (the debug module); and its scripts parsed by Node, `worker.js` as a classic
+   script, `app.js` and `debugger.js` as ES modules (`node --input-type=module --check < file`).
+7. Then, for each group run (small, medium, large, in that order), every set's parts of that group:
    - `tests/truth.rs`: every labelled face is found whole with the right type.
    - `tests/regression.rs`: every test part's numbers against `ci/baseline.tsv` and its work against its reference,
      and the report and GLB well formed, and no validator bug on any part.
    - The CLI on the test parts (`testdata/*.stl`), with its JSON, GLB and HTML checked.
    - The extended set, the gallery and the private set (see "The sets" below).
 
-7. After the groups, the plane check (`tests/gallery/planes.rs`): the plane detection (**PD**,
+8. After the groups, the plane check (`tests/gallery/planes.rs`): the plane detection (**PD**,
    `crates/untessellator-core/src/plane_detection.rs`) alone, no painting, against each part's STEP planes. A STEP plane
    is found when one detected plane holds 90% of its facets. `simple` (the default, before every commit) runs the ten
    parts of `ci/planes/simple-parts.txt` (4 small, 4 medium, 2 large, gallery and private); `full` (with `--group all`,

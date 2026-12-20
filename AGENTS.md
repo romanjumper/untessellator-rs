@@ -13,7 +13,7 @@ ci/check.sh --group small,medium    # before every commit
 ci/check.sh --group all             # before every push and release; push only if it ends with `CI passed`
 ```
 
-- No exceptions for changes touching `src/`, `crates/`, `tests/`, `ci/` or `testdata/`.
+- No exceptions for changes touching `src/`, `crates/`, `tests/`, `ci/`, `testdata/` or `web/`.
 - Before a push: commit, then run the gate on a clean tree; anything changed afterwards means running it again.
 - On failure fix the cause; never weaken the gate. When reporting a commit or push, name the groups passed and paste
   the last lines; if it could not run, say so and don't push.
@@ -28,6 +28,9 @@ ci/check.sh --group all             # before every push and release; push only i
 - `untessellator-export`: file formats (STEP written, read and measured); reads files only through `stl::load`; no
   processes.
 - root `untessellator`: CLI, tests, CI scripts.
+- `web/`: the browser page (`web/README.md`); its crate `web/wasm` (`untessellator-web`, feature `steps` for the
+  debug module) is a workspace of its own, outside the root one. The gate checks it (fmt, clippy native and wasm32,
+  tests, both feature sets) and the page's scripts (Node parses them).
 - Core and export must build for WebAssembly: nothing that needs threads, files, clocks or env (outside `stl::load`).
 - A refactor changes no output: check with `ci/equivalence.sh <commit>` (also `--solid` for solid changes).
 - After any change to `painting.rs`, run `ci/region-check.sh`.
