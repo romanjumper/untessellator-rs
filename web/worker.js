@@ -3,7 +3,8 @@
 // it may send none, and the worker fetches pkg/untessellator_web.wasm. A fresh instance each painting, so the memory
 // of the last one is let go; the page stops a painting by ending this worker. The instance that painted is kept, the
 // worker idle, while its painting is shown: asked (`kind: 'solid'`), it builds the painting's solid as STEP; asked
-// (`kind: 'faults'`), it says where the painting's borders lie off its surfaces; asked (`kind: 'edit…'`), it edits the
+// (`kind: 'faults'`), it says where the painting's borders lie off its surfaces; asked (`kind: 'gaps'`), where the
+// solid built differs from the mesh; asked (`kind: 'edit…'`), it edits the
 // painting by hand (the Edit state), or opens the file to be painted by hand and keeps the painting made.
 let compiled = null;
 
@@ -93,8 +94,24 @@ function solidWith(name) {
     secs,
   };
 }
-// the buffers of an answer of solidWith or faultsWith, to hand over
-const solidMoved = (out) => [out.step, out.edges, out.vertices, out.facets, out.demotions, out.defects, out.corners, out.pairs, out.points].filter(Boolean);
+// the buffers of an answer of solidWith, faultsWith or gapsWith, to hand over
+const solidMoved = (out) => [out.step, out.edges, out.vertices, out.facets, out.demotions, out.defects, out.corners, out.pairs, out.points, out.vectors].filter(Boolean);
+
+// where the solid built last of the painting kept (`painted`) differs from its mesh (web/wasm/src/gap.rs): { facets
+// (each facet's face of the solid on a surface), vectors (from points of each such facet to its surface), info (each
+// face's group, the volume it adds and takes, its largest gap), secs } or { error }
+function gapsWith() {
+  const w = painted;
+  if (!w) return { error: 'no painting kept: paint again' };
+  const t0 = performance.now();
+  let failed;
+  try { failed = w.gaps(); } catch (err) { painted = null; return { error: String(err?.message ?? err), broken: true }; }
+  const secs = (performance.now() - t0) / 1000;
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'the gaps could not be measured' };
+  return { facets: take(w.gap_facets_ptr(), w.gap_facets_len()).buffer, vectors: take(w.gap_vectors_ptr(), w.gap_vectors_len()).buffer, info, secs };
+}
 
 // where the painting kept (`painted`) goes wrong: its borders against its surfaces (no shell built, so an open mesh
 // too): { points (the border vertices off their surfaces), corners, pairs (web/wasm/src/lib.rs, Faults), info, secs }
@@ -359,8 +376,8 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
     const { bytes, tol, face, flow, module, kind } = e.data;
     try {
       // the solid of the painting this worker made (kept idle for it since)
-      if (kind === 'solid' || kind === 'faults') {
-        const out = kind === 'solid' ? solidWith(e.data.name) : faultsWith();
+      if (kind === 'solid' || kind === 'faults' || kind === 'gaps') {
+        const out = kind === 'solid' ? solidWith(e.data.name) : kind === 'gaps' ? gapsWith() : faultsWith();
         self.postMessage(out, solidMoved(out));
         return;
       }
@@ -387,6 +404,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   self.untessellatorPaint = paintWith;
   self.untessellatorSolid = solidWith;
   self.untessellatorFaults = faultsWith;
+  self.untessellatorGaps = gapsWith;
   self.untessellatorEdit = async (a) => editWith({ ...a, module: a.kind === 'editOpen' ? await moduleOf(a.module) : null });
   // a new file: the painting kept on the page's thread let go
   self.untessellatorForget = () => { painted = null; };

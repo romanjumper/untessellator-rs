@@ -44,6 +44,15 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     open edge, 1 an edge of more than two facets, 2 an edge two facets run the same way, 3 a facet lying on another, 4
     one lying on another the same way round; nine f32: an edge's ends and NaN, or a facet's corners); empty when the
     refusal is of another kind.
+  - `gaps()` (`gap.rs`), after `solid()` built: where the solid's volume differs from the mesh's. `gap_facets_*` each
+    facet's face of the solid on a surface (u32, an index into the info's `faces`; u32::MAX: the solid keeps it as a
+    facet); `gap_vectors_*` for each facet with such a face, in the facets' order, the vectors from points of it to
+    the nearest of the face's surface, four f32 a point (the vector, and its length signed: positive where the
+    surface lies outside the material's facet): a plane's facet its three corners, a curved face's fifteen points
+    (its sides each in four, row by row from the first corner). The info: `faces`, each with its `group`, `kind`,
+    `curved`, `facets`, `area`, the volume it `added` to the mesh's and `removed` from it (negative; the surface's
+    height over each facet along the facet's normal, integrated), its `worst` gap (signed) and `at` where, its `box`;
+    `added` and `removed` in all. What the faces' borders add or take where they leave the mesh's edges is not in it.
   - The Edit state's editor (`edit.rs`; the page's `edit.js`, below): `edit_from_painting()` opens the painting kept
     (each group on a surface a region: its surface, its tolerance, its facets; the rest unpainted), `edit_open(tol,
     face)` the input with nothing painted (the mesh at the flow's tolerances, as `manual_open`). Then each operation is
@@ -100,6 +109,17 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     mesh that is no solid, its open edges, edges of more than two facets, edges two facets run the same way and facets
     lying on another. The faults' markers show through the part. A click on one says what it is, with a button that
     chooses its groups in Surfaces. Hidden in the experiments' views and the debugger.
+    Under the volumes, **Where the volume differs** (a checkbox, off at first): asked, `gaps()` measures the gap
+    between each facet and the face of the solid it lies in, and the part is drawn by its facets alone (the painting
+    is not drawn under it), a curved face's each in sixteen, every point moved toward its face's surface by its gap
+    times a factor (a slider, ×1 on the solid's faces themselves; at first the factor that draws the gaps a fiftieth
+    of the part's size) and coloured by the gap: orange where the face lies outside the facet (the solid adds volume
+    there), blue where inside (it takes), by the gap's square root, pale where on it or where the solid keeps the facet. The dashboard says
+    the volume between the facets and the faces (what lies outside the facets, what inside) and what is left of the
+    delta (along the faces' borders), the colours' scale
+    (all but the largest fiftieth of the gaps), the largest gap, and two rows to step through: the faces adding
+    volume and those taking it, the most first, each framed with a ring at its largest gap. A click on the part says
+    the face under the pointer (not while Surfaces is on: the click chooses a group there).
   - **Edit** (the bar, beside B-rep; `edit.js`): painting by hand, with a dashboard of its own under the others. Enabled
     once a file is open (not while a painting runs, in debug mode or in an experiment's view). With a painting shown it
     starts from it (each group on a surface a region, the facets of the groups with none unpainted), in the instance

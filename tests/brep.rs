@@ -1740,6 +1740,18 @@ fn a_plane_far_off_its_facets_is_demoted_alone() {
     assert!(faces.iter().all(|&f| b.faces[f].fit.is_none()));
     let at = d.at.expect("where the surfaces missed");
     assert_eq!(at[2], 1.0, "{at:?}");
+    // each facet of the mesh knows its face: the top's two the facet faces it became, the other sides' each side's
+    // one face on its plane
+    assert_eq!(b.facet_face.len(), soup.labels.len());
+    for (t, &label) in soup.labels.iter().enumerate() {
+        let f = b.facet_face[t];
+        assert_eq!(d.faces.contains(&f), label == 1, "facet {t}");
+        assert_eq!(b.faces[f].fit.is_some(), label != 1, "facet {t}");
+        let same = (0..t).filter(|&u| b.facet_face[u] == f).all(|u| soup.labels[u] == label);
+        assert!(same, "facet {t}: its face holds another side's facet");
+    }
+    let sides: std::collections::BTreeSet<usize> = b.facet_face.iter().copied().collect();
+    assert_eq!(sides.len(), 7);
     // a face kept on its surface is no demotion
     let kept = built(&soup, &cube_planes([0.0; 3], 1.0)).unwrap();
     assert!(kept.demotions.is_empty());

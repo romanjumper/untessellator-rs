@@ -32,6 +32,12 @@
 //! two facets run the same way, 3 a facet lying on another, 4 one lying on another the same way round; nine f32, an
 //! edge's two ends and NaN, or a facet's corners); empty when the refusal is of another kind.
 //!
+//! `gaps()` measures where the solid built last differs from its mesh (gap.rs): `gap_facets_ptr`/`gap_facets_len`
+//! each facet's face of the solid on a surface (u32, an index into the info's `faces`; u32::MAX: the solid keeps it
+//! as a facet), `gap_vectors_ptr`/`gap_vectors_len` the vectors from points of each such facet to the surface (four
+//! f32 a point; three points a plane's facet, fifteen a curved face's), and the info (JSON): each face's group, the
+//! volume its surface adds to the mesh's and takes from it, and its largest gap.
+//!
 //! `faults()` judges the painting kept's borders against its surfaces (brep::conflicts_located, as the report's
 //! `borders` counts them; no shell built, so an open mesh too): the info (JSON) the counts by the report's names
 //! (`misplacedBy` in mm), and the records (see [`Faults`]): `fault_vertices_ptr`/`_len` the border vertices not on
@@ -96,6 +102,7 @@
 #[cfg(feature = "steps")]
 pub mod debug;
 pub mod edit;
+pub mod gap;
 pub mod manual;
 pub mod meet;
 
@@ -155,6 +162,9 @@ struct State {
     faults: Faults,
     solid: Solid,
     defects: Vec<u8>,
+    // the gaps between the mesh's facets and the faces of the solid built last (gaps())
+    gap_facets: Vec<u8>,
+    gap_vectors: Vec<u8>,
     // the painting kept edited by hand (edit.rs), and the facets its last operation changed
     edit: Option<edit::Editor>,
     edit_changes: Vec<u8>,
@@ -189,8 +199,10 @@ static STATE: Mutex<State> = Mutex::new(State {
     kept: None,
     step: Vec::new(),
     faults: Faults { vertices: Vec::new(), corners: Vec::new(), pairs: Vec::new() },
-    solid: Solid { edges: Vec::new(), vertices: Vec::new(), facets: Vec::new(), demotions: Vec::new() },
+    solid: Solid { edges: Vec::new(), vertices: Vec::new(), facets: Vec::new(), demotions: Vec::new(), gaps: gap::Basis::empty() },
     defects: Vec::new(),
+    gap_facets: Vec::new(),
+    gap_vectors: Vec::new(),
     edit: None,
     edit_changes: Vec::new(),
     #[cfg(feature = "steps")]
@@ -215,6 +227,8 @@ impl State {
         self.faults = Faults::default();
         self.solid = Solid::default();
         self.defects = Vec::new();
+        self.gap_facets = Vec::new();
+        self.gap_vectors = Vec::new();
     }
 }
 
@@ -259,6 +273,8 @@ fn shown(st: &mut State, out: Result<Output, String>) -> u32 {
     match out {
         Ok(Output { glb, report, info, clouds, overlaps, sharing, kept }) => {
             st.kept = Some(kept);
+            // the solid built last was another painting's: its gaps are not this one's
+            st.solid.gaps = gap::Basis::empty();
             st.glb = glb;
             st.clouds = clouds;
             st.overlaps = overlaps;
@@ -305,6 +321,39 @@ pub extern "C" fn solid() -> u32 {
             st.solid = Solid::default();
             st.defects = defects;
             st.info = format!("{{\"error\":\"{}\"}}", esc(&why)).into_bytes();
+            1
+        }
+    }
+}
+
+/// The gaps between the facets of the painting kept and the faces of its solid, as `solid()` built it last
+/// ([`gap::gaps_of`]): 0 when measured (`gap_facets`, `gap_vectors` and info set), 1 on an error (info: {"error":
+/// ...}; no painting kept, or no solid built of it).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn gaps() -> u32 {
+    let (kept, basis) = {
+        let mut st = state();
+        (st.kept.take(), std::mem::take(&mut st.solid.gaps))
+    };
+    let out = match kept.as_ref() {
+        Some(k) => gap::gaps_of(&k.mesh, &basis),
+        None => Err("no painting kept: paint first".into()),
+    };
+    let mut st = state();
+    st.kept = kept;
+    st.solid.gaps = basis;
+    match out {
+        Ok((facets, vectors, info)) => {
+            st.gap_facets = facets;
+            st.gap_vectors = vectors;
+            st.info = info.into_bytes();
+            0
+        }
+        Err(e) => {
+            st.gap_facets = Vec::new();
+            st.gap_vectors = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
             1
         }
     }
@@ -494,6 +543,8 @@ getters! {
     edit_ptr, edit_len, edit_changes;
     step_ptr, step_len, step;
     defects_ptr, defects_len, defects;
+    gap_facets_ptr, gap_facets_len, gap_facets;
+    gap_vectors_ptr, gap_vectors_len, gap_vectors;
 }
 getters! {
     fault_vertices_ptr, fault_vertices_len, faults.vertices;
@@ -966,7 +1017,8 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         }
         Err(e) => (false, format!("\"readBack\":null,\"readBackError\":\"{}\"", esc(e))),
     };
-    let solid = solid_drawn(&b, &watch);
+    let mut solid = solid_drawn(&b, &watch);
+    solid.gaps = gap::basis(&b, painted);
     // the volumes to compare: the mesh's as the builder closed it, the solid's as read back from its faces (null where
     // it was not read back or a body's volume could not be measured)
     let num = |x: f64| if x.is_finite() { format!("{x:e}") } else { "null".to_string() };
@@ -1020,6 +1072,8 @@ pub struct Solid {
     vertices: Vec<u8>,
     facets: Vec<u8>,
     demotions: Vec<u8>,
+    /// What the gaps between the mesh's facets and its faces are measured from ([`gap::gaps_of`]).
+    gaps: gap::Basis,
 }
 
 /// Where the painting kept goes wrong, little-endian records (brep::conflicts_located): `vertices` the border

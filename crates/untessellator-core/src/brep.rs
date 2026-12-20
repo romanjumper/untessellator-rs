@@ -31,6 +31,9 @@ pub struct Brep {
     /// The volume the mesh it was built from encloses (its bodies' less their voids', the facets welded and turned
     /// outward): what the solid's own volume, measured from its faces, is to be compared with.
     pub mesh_volume: f64,
+    /// Each facet of the mesh it was built from: the face it lies in (`faces`' index; a facet split in two: its first
+    /// part's; usize::MAX: a facet that became none).
+    pub facet_face: Vec<usize>,
 }
 
 /// A face on a surface left as facets: the facet faces it became, and the corner or edge point where the surfaces of
@@ -282,9 +285,14 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
     let mut held_demotions = watch.charge("the solid's demotions");
     held_demotions.set(vec_bytes(&demotions) + facets * size_of::<usize>());
     watch.check()?;
+    // each mesh facet's face: that of the first facet it became here
+    let facet_face: Vec<usize> = watch.watched(&at).map(|ts| ts.first().and_then(|&t| layout.tri_face.get(t).copied()).unwrap_or(NONE)).collect();
+    let mut held_faces = watch.charge("the solid's facets' faces");
+    held_faces.set(facet_face.len() * size_of::<usize>());
+    watch.check()?;
     let brep = assemble(tol, &tv, (&body, &shell), (bodies, shells, mesh_volume), layout, demotions, watch);
     step(4)?;
-    brep.ok_or(Error::Cancelled)
+    brep.map(|b| Brep { facet_face, ..b }).ok_or(Error::Cancelled)
 }
 
 /// The faces' topology and geometry; Ok(Err((faces, at))) when some corner or edge cannot lie on all its faces'
@@ -621,7 +629,18 @@ fn assemble(
         let t = tris_of[f][0];
         faces.push(Face { surface, same_sense, loops: std::mem::take(&mut l.loops[f]), body: body[t], shell: shell[t], fit: l.surfaces[f] });
     }
-    (!watch.stopped()).then_some(Brep { tolerance: tol, bodies, shells, vertices, edges, faces, demoted: demotions.len(), demotions, mesh_volume })
+    (!watch.stopped()).then_some(Brep {
+        tolerance: tol,
+        bodies,
+        shells,
+        vertices,
+        edges,
+        faces,
+        demoted: demotions.len(),
+        demotions,
+        mesh_volume,
+        facet_face: Vec::new(),
+    })
 }
 
 /// The mesh as a solid's facets: welded, every edge paired, each facet in its body and every body turned outward.

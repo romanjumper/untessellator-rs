@@ -38,7 +38,15 @@ const root = new THREE.Group();
 scene.add(root);
 // the wide lines' materials (their width is in pixels: they need the canvas's size)
 const wideLines = new Set();
-const draw = () => { surfaceShow.visible = brepShow.visible = root.visible && !lab.view; renderer.render(scene, camera); };
+const draw = () => {
+  surfaceShow.visible = brepShow.visible = root.visible && !lab.view;
+  // the B-rep state's volume view draws the part itself (its facets moved toward the solid's faces): the painting
+  // is not drawn under it
+  const covered = brepShow.visible && brep?.covers;
+  if (covered) root.visible = false;
+  renderer.render(scene, camera);
+  if (covered) root.visible = true;
+};
 // the preview's size changed (the window, the side panel shown or hidden, the status strip's lines). A canvas sized is
 // emptied, and the observer runs after the frame's drawing: drawn again here, or the frame is shown empty (a blink);
 // a change under a pixel sizes nothing
@@ -595,13 +603,14 @@ function solidRow() {
     ? `${i.demoted > 0 || i.readBack == null || !i.closed ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml(i.solid)}; read back: ${escHtml(i.readBack ?? `failed (${i.readBackError})`)}`
     : k?.refused ? `none: ${escHtml(k.refused)}` : '';
 }
-// a request (`msg`: `kind` 'solid' with its `name`, or 'faults') to the worker kept (or here, on the page's thread),
+// a request (`msg`: `kind` 'solid' with its `name`, 'faults', 'gaps' or an edit's) to the worker kept (or here, on the page's thread),
 // one after the other: { step, info, secs, ... } or { error, broken }
 function keptRun(k, msg) {
   const run = () => {
     if (k.here) {
       const call = msg.kind === 'solid' ? self.untessellatorSolid && (() => self.untessellatorSolid(msg.name))
         : msg.kind.startsWith('edit') ? self.untessellatorEdit && (() => self.untessellatorEdit(msg))
+        : msg.kind === 'gaps' ? self.untessellatorGaps
         : self.untessellatorFaults;
       if (!call) return Promise.resolve({ error: 'no painting kept on the page\'s thread' });
       // a moment for the status to show before the page is still
@@ -2113,7 +2122,7 @@ function showSurfaces(ids) {
   meet.picking = null;
   if (meet.on) meetChanged(); else meetEnter();
 }
-brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, lab, partSize: () => partSize, wideLines });
+brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, lab, partSize: () => partSize, wideLines, facetsGeometry, surfacesOn: () => meet.on });
 
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
 edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, finish, status, escHtml, fmt, lab,

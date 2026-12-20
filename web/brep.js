@@ -2,8 +2,11 @@
 // painting with a dashboard of its own beside the Surfaces one. Three sources, each the module's (web/wasm/src/lib.rs):
 // the borders against the surfaces (`faults()`: brep::conflicts_located, no shell built, so an open mesh too), the solid
 // as built (`solid()`, the build the STEP button downloads: its edges by curve, its vertices, its faces left as facets),
-// and, when the mesh is no solid, where (`solid()` refused: brep::defects_located). Taken from app.js as the debugger
-// takes what it needs: `brepState(deps)` gives the state, app.js calls it where the painting changes.
+// and, when the mesh is no solid, where (`solid()` refused: brep::defects_located). Asked for, a fourth: where the
+// solid's volume differs from the mesh's (`gaps()`, gap.rs): the part drawn by its facets, each moved toward the face
+// of the solid it lies in (as far as the gap between them, times a factor chosen) and coloured by that gap, with the
+// faces that add volume and those that take it listed. Taken from app.js as the debugger takes what it needs:
+// `brepState(deps)` gives the state, app.js calls it where the painting changes.
 import * as THREE from 'three';
 
 // one colour a class, told apart by colour-blind viewers (Okabe and Ito's palette), each on a black casing so it reads
@@ -15,21 +18,33 @@ const C = {
   open: '#d55e00', crowded: '#cc79a7', sameWay: '#f0e442', stacked: '#56b4e9',
 };
 const KINDS = ['line', 'circle', 'B-spline'];
+// the volume view: the solid's face outside the mesh's facet (it adds volume), inside it (it takes), on it
+const GAP = { adds: '#d55e00', takes: '#0072b2', none: '#f0f0f0' };
+// a curved face's facet is drawn with each side in four: its fifteen points row by row (ROW: each row's first), as
+// the module gives their vectors (gap.rs)
+const PARTS = 4, ROW = [0, 5, 9, 12, 14];
 
 export function brepState(d) {
   const { $, S, scene, camera, controls, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, lab, partSize, wideLines } = d;
+  const colour = (c) => new THREE.Color(c);
   const group = new THREE.Group();
   scene.add(group);
   // `on`: the state entered; `k`: the painting kept it was filled for; `faults`, `solid`: the module's answers (null
   // while asked); `rows`: the dashboard's rows, each with its items and drawn objects; `at`: each row's item framed;
   // `said`: the marker clicked
-  const B = { on: false, k: null, meshes: null, faults: null, solid: null, rows: [], shown: {}, at: {}, said: null, mark: null, times: {} };
+  // `volume`: the volume view asked for; `gaps`: the module's answer for it (null while asked, or not asked);
+  // `gapsFor`: the painting kept it was asked for; `exag`: how many times its gaps are drawn (null: not chosen yet)
+  const B = { on: false, k: null, meshes: null, faults: null, solid: null, rows: [], shown: {}, at: {}, said: null, mark: null, times: {}, volume: false, gaps: null, gapsFor: null, exag: null, gapMesh: null };
   // the state, for the page's walk-throughs
   window.untessellatorBrep = B;
   // which rows are drawn, by their ids (what is off by default)
   const OFF = new Set(['tangent', 'vertices', 'none']);
   const shownRow = (id) => B.shown[id] ?? !OFF.has(id);
   const panel = $('brepPanel');
+  // the volume view's mesh, apart from the rows' objects (they are drawn again at each change; it is not)
+  const gapShow = new THREE.Group();
+  gapShow.visible = false;
+  scene.add(gapShow);
 
   // ── reading the module's records ─────────────────────────────────────────
   const f32 = (dv, o) => dv.getFloat32(o, true), u32 = (dv, o) => dv.getUint32(o, true);
@@ -105,7 +120,6 @@ export function brepState(d) {
     group.clear();
     B.mark = null;
   }
-  const colour = (c) => new THREE.Color(c);
   // dots `size` pixels wide on a dark halo, through the part (few, drawn last)
   function dots(points, col, size = 9) {
     const geo = new THREE.BufferGeometry();
@@ -157,6 +171,140 @@ export function brepState(d) {
     B.mark = new THREE.Points(geo, new THREE.PointsMaterial({ size: 30, sizeAttenuation: false, map: RING, transparent: true, depthTest: false }));
     B.mark.renderOrder = 40; B.mark.raycast = () => {};
     group.add(B.mark);
+  }
+
+  // a volume, and a number with its sign
+  const mm3 = (x) => `${Math.abs(x) >= 1 ? x.toFixed(3) : fmt(x)} mm³`;
+  const signed = (x, said) => `${x > 0 ? '+' : x < 0 ? '−' : ''}${said(Math.abs(x))}`;
+
+  // ── the volume view: where the solid's volume differs from the mesh's ──────
+  // the module's answer read: each facet's face, its points' vectors to that face's surface, and the part's facets
+  // as points to draw (a facet of a curved face its fifteen, any other its corners)
+  function readGaps(out) {
+    const face = new Uint32Array(out.facets), vec = new Float32Array(out.vectors), faces = out.info.faces, n = face.length;
+    const corners = S.corners ?? d.facetsGeometry().getAttribute('position').array;
+    if (corners.length !== 9 * n) return { error: 'the facets shown are not those the solid was built from' };
+    // each facet's first point drawn, first vector (none: its face is none) and first triangle drawn
+    const point = new Uint32Array(n + 1), from = new Uint32Array(n), tri = new Uint32Array(n + 1);
+    let at = 0;
+    for (let t = 0; t < n; t++) {
+      const f = faces[face[t]], curved = !!f?.curved;
+      from[t] = at;
+      if (f) at += curved ? 15 : 3;
+      point[t + 1] = point[t] + (curved ? 15 : 3);
+      tri[t + 1] = tri[t] + (curved ? PARTS * PARTS : 1);
+    }
+    if (4 * at !== vec.length) return { error: 'the gaps measured are not of these facets' };
+    // the gap the colours run to: all but the largest fiftieth of the gaps that are any, so one face far off its
+    // facets does not leave the others without colour
+    const some = [];
+    const step = Math.max(1, Math.floor(at / 200000));
+    for (let i = 0; i < at; i += step) { const g = Math.abs(vec[4 * i + 3]); if (g > 0) some.push(g); }
+    some.sort((a, b) => a - b);
+    const largest = faces.reduce((m, f) => Math.max(m, Math.abs(f.worst)), 0);
+    const scale = some.length ? some[Math.min(some.length - 1, Math.floor(0.98 * some.length))] : largest;
+    return { info: out.info, faces, face, vec, corners, point, from, tri, scale: scale || largest, largest, secs: out.secs };
+  }
+  // how many times the gaps are drawn when none was chosen: the gaps the colours run to drawn a fiftieth of the
+  // part's size, in round numbers; and the most the slider gives
+  function exagAuto(G) {
+    if (!(G.scale > 0)) return 1;
+    const want = 0.02 * partSize() / G.scale, p = 10 ** Math.floor(Math.log10(Math.max(want, 1)));
+    return Math.max(1, Math.min(1e6, [1, 2, 5, 10].map((m) => m * p).find((x) => x >= want * 0.75) ?? 10 * p));
+  }
+  const exagMost = (G) => Math.max(100, 50 * exagAuto(G));
+  const exagSaid = (k) => `×${k < 10 ? +k.toFixed(1) : Math.round(k).toLocaleString('en-US')}`;
+  function gapClear() {
+    for (const o of [...gapShow.children]) { gapShow.remove(o); o.geometry.dispose(); o.material.dispose(); }
+    B.gapMesh = null;
+  }
+  // every point drawn where it is on its facet, moved by its vector `k` times
+  function gapPlace(k) {
+    const G = B.gaps, m = B.gapMesh;
+    if (!m || !G || G.error) return;
+    const pos = m.geometry.getAttribute('position'), p = pos.array, { corners, vec, face, faces, from } = G;
+    let o = 0;
+    for (let t = 0; t < face.length; t++) {
+      const c = 9 * t, f = faces[face[t]];
+      let v = f ? 4 * from[t] : -1;
+      const put = (wa, wb, wc) => {
+        for (let x = 0; x < 3; x++) p[o++] = wa * corners[c + x] + wb * corners[c + 3 + x] + wc * corners[c + 6 + x] + (v < 0 ? 0 : k * vec[v + x]);
+        if (v >= 0) v += 4;
+      };
+      if (f?.curved) for (let j = 0; j <= PARTS; j++) for (let i = 0; i <= PARTS - j; i++) put(1 - (i + j) / PARTS, i / PARTS, j / PARTS);
+      else { put(1, 0, 0); put(0, 1, 0); put(0, 0, 1); }
+    }
+    pos.needsUpdate = true;
+    m.geometry.computeBoundingSphere();
+    m.geometry.computeBoundingBox();
+  }
+  // the part as the volume view draws it: its facets (a curved face's in sixteen), each point coloured by its gap
+  function gapDraw() {
+    gapClear();
+    const G = B.gaps;
+    if (!B.volume || !G || G.error) return;
+    const { face, faces, vec, from, point, tri } = G, n = face.length, nv = point[n];
+    const col = new Uint8Array(3 * nv), index = new Uint32Array(3 * tri[n]);
+    const none = colour(GAP.none), adds = colour(GAP.adds), takes = colour(GAP.takes), c = new THREE.Color();
+    let o = 0;
+    for (let t = 0; t < n; t++) {
+      const f = faces[face[t]], count = point[t + 1] - point[t], first = point[t];
+      for (let i = 0; i < count; i++) {
+        const g = f ? vec[4 * (from[t] + i) + 3] : 0;
+        // by the gap's square root, so a small gap shows its side too (the scale's bar runs the same)
+        c.copy(none).lerp(g > 0 ? adds : takes, G.scale > 0 ? Math.sqrt(Math.min(1, Math.abs(g) / G.scale)) : 0);
+        col[3 * (first + i)] = Math.round(255 * c.r); col[3 * (first + i) + 1] = Math.round(255 * c.g); col[3 * (first + i) + 2] = Math.round(255 * c.b);
+      }
+      if (count === 3) { index[o++] = first; index[o++] = first + 1; index[o++] = first + 2; continue; }
+      for (let j = 0; j < PARTS; j++) {
+        for (let i = 0; i < PARTS - j; i++) {
+          const a = first + ROW[j] + i, b = first + ROW[j + 1] + i;
+          index[o++] = a; index[o++] = a + 1; index[o++] = b;
+          if (i < PARTS - j - 1) { index[o++] = a + 1; index[o++] = b + 1; index[o++] = b; }
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * nv), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3, true));
+    geo.setIndex(new THREE.BufferAttribute(index, 1));
+    B.gapMesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, roughness: 0.7 }));
+    gapShow.add(B.gapMesh);
+    B.exag ??= exagAuto(G);
+    gapPlace(B.exag);
+  }
+  // the gaps of the painting kept `k`, asked once its solid is built; drawn when they come
+  async function askGaps(k) {
+    if (!k || B.gapsFor === k) return;
+    B.gapsFor = k;
+    const out = await keptRun(k, { kind: 'gaps' }).catch((err) => ({ error: String(err?.message ?? err) }));
+    if (B.k !== k) return;
+    B.gaps = out.error ? { error: out.error } : readGaps(out);
+    B.times.gaps = out.error ? null : out.secs ?? null;
+    gapDraw(); redraw(); render();
+  }
+  // the volume view on or off
+  function volumeShown(on) {
+    B.volume = on;
+    if (on && B.solid && !B.solid.error) { if (B.gaps) gapDraw(); else askGaps(B.k); } else gapClear();
+    if (!on && ['adds', 'takes'].includes(B.framed?.row)) { B.said = null; B.framed = null; }
+    gapShow.visible = on && group.visible;
+    redraw(); render();
+  }
+  // the facet of the volume view under the pointer (undefined: none)
+  const picker = new THREE.Raycaster(), pointer = new THREE.Vector2();
+  function gapFacet(e) {
+    const G = B.gaps;
+    if (!B.gapMesh || !gapShow.visible || !G || G.error) return undefined;
+    const r = d.renderer.domElement.getBoundingClientRect();
+    pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    picker.setFromCamera(pointer, camera);
+    const hit = picker.intersectObject(B.gapMesh, false)[0];
+    if (!hit || hit.faceIndex == null) return undefined;
+    // the facet whose triangles hold the one hit
+    let lo = 0, hi = G.face.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (G.tri[m] <= hit.faceIndex) lo = m; else hi = m - 1; }
+    return lo;
   }
 
   // ── the rows: what each class is, its items (worst first where measured) and how it is drawn ──
@@ -212,6 +360,22 @@ export function brepState(d) {
         loose.map((p) => ({ at: mid(p.flat()), pts: p.flat(), text: `${p.length} facets with no trusted surface, each a planar face of the solid` })),
         () => (Z.loose.length ? fill(Z.loose, C.none, 0.55) : []), { title: 'Facets on no trusted surface (freeform, unpainted or likely wrong), each a planar face of the solid: stepped through by patch, the largest first', count: Z.loose.length, shape: 'fill' });
     }
+    const G = B.volume && B.gaps && !B.gaps.error && Z && !Z.error ? B.gaps : null;
+    if (G) {
+      const net = (f) => f.added + f.removed, least = 1e-6 * (G.info.added - G.info.removed);
+      const item = (f) => {
+        const both = f.added > least && -f.removed > least ? ` (${signed(f.added, mm3)} where it lies outside them, ${signed(f.removed, mm3)} where inside)` : '';
+        return { face: f, at: f.at, pts: f.box, groups: f.group == null ? [] : [f.group],
+          text: `${f.group == null ? 'A face' : name(f.group)}: the solid's face ${net(f) > 0 ? 'adds' : 'takes'} ${mm3(Math.abs(net(f)))} ${net(f) > 0 ? 'to' : 'from'} the mesh's volume${both}. ${f.facets} facets over ${fmt(f.area)} mm², the largest gap ${fmt(Math.abs(f.worst))} mm (${f.worst > 0 ? 'outside' : 'inside'} the facets) at the ring` };
+      };
+      const adds = G.info.faces.filter((f) => net(f) > least).sort((a, b) => net(b) - net(a));
+      const takes = G.info.faces.filter((f) => net(f) < -least).sort((a, b) => net(a) - net(b));
+      const sum = (fs) => fs.reduce((x, f) => x + net(f), 0);
+      row('volume', 'adds', 'faces adding volume', GAP.adds, adds.map(item), () => [],
+        { title: `The faces whose surface lies outside the mesh's facets on the whole (a round face bulging past its chords): ${signed(sum(adds), mm3)} together; what each adds to the mesh's volume, the most first`, shape: 'fill', plain: true });
+      row('volume', 'takes', 'faces taking volume', GAP.takes, takes.map(item), () => [],
+        { title: `The faces whose surface lies inside the mesh's facets on the whole (a hole's wall, a fillet in a corner): ${signed(sum(takes), mm3)} together; what each takes from the mesh's volume, the most first`, shape: 'fill', plain: true });
+    }
     if (Z?.error && Z.defects.length) {
       const cls = [['open', 'open edges (one facet)', C.open], ['crowded', 'edges of more than two facets', C.crowded], ['sameWay', 'edges two facets run the same way', C.sameWay], ['stacked', 'facets lying on another', C.stacked]];
       cls.forEach(([id, label, col], k) => {
@@ -240,18 +404,27 @@ export function brepState(d) {
   // ── the dashboard ────────────────────────────────────────────────────────
   // a swatch, outlined (a white one shows on the light theme)
   const sw = (c, shape = '') => `<span class="sw ${shape}" style="background:${c};box-shadow:inset 0 0 0 1px rgba(0,0,0,.45)"></span>`;
-  const SECTIONS = { borders: 'Borders against the surfaces', solid: 'The solid', mesh: 'Why the mesh is no solid' };
+  const SECTIONS = { borders: 'Borders against the surfaces', solid: 'The solid', volume: 'Where the volume differs', mesh: 'Why the mesh is no solid' };
   // the volumes to compare: the mesh's (as the builder closed it), the solid's (read back from its faces) and the
   // solid's less the mesh's, also in per cent of the mesh's
   function volumes(i) {
     const mesh = i.meshVolume, solid = i.volume, known = Number.isFinite(mesh), both = known && Number.isFinite(solid);
-    const mm3 = (x) => `${Math.abs(x) >= 1 ? x.toFixed(3) : fmt(x)} mm³`;
-    const signed = (x, said) => `${x > 0 ? '+' : x < 0 ? '−' : ''}${said(Math.abs(x))}`;
     const delta = both ? `${signed(solid - mesh, mm3)}${mesh ? ` (${signed((100 * (solid - mesh)) / mesh, (x) => (x === 0 ? '0' : x.toPrecision(3)))}%)` : ''}` : '–';
     return `<table class="brep-vol">
       <tr title="The volume the mesh encloses (its bodies' less their voids'), its facets as the solid's builder closed them"><td>Mesh volume</td><td>${known ? mm3(mesh) : '–'}</td></tr>
       <tr title="The solid's volume, measured from its faces as read back from the STEP text"><td>B-rep volume</td><td>${Number.isFinite(solid) ? mm3(solid) : 'not measured'}</td></tr>
       <tr title="The B-rep's volume less the mesh's: what the surfaces add to the facets (a round face bulges past its chords) or take from them, also in per cent of the mesh's volume"><td>Delta</td><td>${delta}</td></tr></table>`;
+  }
+  // the volume view's own lines: what the faces add and take against the delta, the colours' scale, how many times
+  // the gaps are drawn
+  function gapSummary(G, i) {
+    const net = G.info.added + G.info.removed, delta = Number.isFinite(i.volume) && Number.isFinite(i.meshVolume) ? i.volume - i.meshVolume : null;
+    const rest = delta === null ? null : delta - net;
+    const most = exagMost(G), k = B.exag ?? exagAuto(G);
+    return `<div>Between the facets and the solid's faces: ${signed(net, mm3)} (${signed(G.info.added, mm3)} where the faces lie outside the facets, ${signed(G.info.removed, mm3)} where inside).${rest === null ? '' : ` The rest of the delta, ${signed(rest, mm3)}, lies along the faces' borders.`}</div>
+      <div class="brep-scale" title="Each point's colour: the gap between the facet and the solid's face there. Blue: the face inside the facet; orange: outside it; the colours run to all but the largest fiftieth of the gaps, by the gap's square root"><span>−${fmt(G.scale)}</span><span class="bar"></span><span>+${fmt(G.scale)} mm</span></div>
+      <div>The largest gap ${fmt(G.largest)} mm.</div>
+      <div class="dash-row"><label class="edit-size" title="How many times its size each gap is drawn: at ×1 the points lie on the solid's faces">Gaps drawn <input type="range" data-exag min="0" max="100" value="${Math.round(100 * Math.log(k) / Math.log(most))}"></label><span class="n" data-exag-said>${exagSaid(k)}</span></div>`;
   }
   function render() {
     const k = B.k, F = B.faults, Z = B.solid;
@@ -260,9 +433,14 @@ export function brepState(d) {
       : Z ? `${Z.info.demoted > 0 || Z.info.readBack == null || !Z.info.closed ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml((Z.info.readBack ?? `not read back (${Z.info.readBackError})`).replace(/\s*\n\s*/g, '; '))}`
       : 'Building the solid…';
     let html = `<div class="dash-title"><b>B-rep</b><span class="count"></span><button class="close" data-close title="Leave B-rep">×</button></div><div class="brep-verdict">${head}</div>`;
-    const sections = ['borders', 'solid', 'mesh'];
+    const sections = ['borders', 'solid', 'volume', 'mesh'];
     for (const s of sections) {
       const rs = B.rows.filter((r) => r.section === s);
+      if (s === 'volume') {
+        if (!Z || Z.error) continue;
+        html += `<div class="dash-head"><b>${SECTIONS[s]}</b></div><div class="dash-row"><label title="The part drawn by its facets, each moved toward the face of the solid it lies in and coloured by the gap between the two: orange where the solid's face lies outside the facet (it adds volume there), blue where inside (it takes). The other colourings are not drawn meanwhile"><input type="checkbox" data-volume${B.volume ? ' checked' : ''}> Draw the gaps between the facets and the solid's faces</label></div>`;
+        if (B.volume) html += !B.gaps ? '<div>Measuring…</div>' : B.gaps.error ? `<div class="error">${escHtml(B.gaps.error)}</div>` : gapSummary(B.gaps, Z.info);
+      } else {
       const waiting = s === 'borders' ? !F : s === 'solid' ? !Z : false;
       if (!rs.length && !waiting && !(s === 'borders' && F?.error)) continue;
       if (s === 'solid' && Z?.error) continue;
@@ -279,22 +457,32 @@ export function brepState(d) {
         html += `<div>${Z.info.bodies} ${Z.info.bodies === 1 ? 'body' : 'bodies'}, ${Z.info.surfaceFaces} faces on surfaces and ${Z.info.facetFaces} facets, ${Z.info.edges} edges.${Z.info.demoted ? ` ${Z.info.demoted} ${Z.info.demoted === 1 ? 'face' : 'faces'} demoted to ${Z.info.demotedFacets} facets.` : ''}${n('none') ? ` The facets with no surface in ${n('none')} ${n('none') === 1 ? 'patch' : 'patches'}.` : ''}</div>`;
         html += volumes(Z.info);
       }
+      }
       for (const r of rs) {
         const n = r.items.length, i = Math.min(B.at[r.id] ?? 0, Math.max(0, n - 1));
         const shown = r.count ?? n;
         const step = n ? `<span class="brep-step"><button data-prev="${r.id}" title="The one before (frame it)">‹</button><button data-go="${r.id}" title="Frame it">${i + 1} of ${n}</button><button data-next="${r.id}" title="The next (frame it)">›</button></span>` : '';
-        html += `<div class="dash-row brep-row${n ? '' : ' zero'}" title="${escHtml(r.title ?? '')}"><input type="checkbox" data-show="${r.id}"${shownRow(r.id) ? ' checked' : ''}>${sw(r.col, r.shape)}<span>${escHtml(r.label)}</span><span class="n">${shown}</span>${step}</div>`;
+        html += `<div class="dash-row brep-row${n ? '' : ' zero'}" title="${escHtml(r.title ?? '')}">${r.plain ? '' : `<input type="checkbox" data-show="${r.id}"${shownRow(r.id) ? ' checked' : ''}>`}${sw(r.col, r.shape)}<span>${escHtml(r.label)}</span><span class="n">${shown}</span>${step}</div>`;
       }
     }
     if (B.said) {
       const g = B.said.groups?.filter((id) => id !== NONE_ID) ?? [];
       html += `<div class="brep-said">${escHtml(B.said.text)}${g.length ? `<div class="dash-row"><button data-surfaces title="Choose these groups in Surfaces and turn Surfaces on: their whole surfaces drawn, and the curves they meet in">Show their surfaces</button></div>` : ''}</div>`;
     }
-    const t = [B.times.faults != null ? `borders judged in ${B.times.faults.toFixed(2)} s` : '', B.times.solid != null ? `solid built in ${B.times.solid.toFixed(2)} s` : ''].filter(Boolean).join(', ');
+    const t = [B.times.faults != null ? `borders judged in ${B.times.faults.toFixed(2)} s` : '', B.times.solid != null ? `solid built in ${B.times.solid.toFixed(2)} s` : '', B.volume && B.times.gaps != null ? `gaps measured in ${B.times.gaps.toFixed(2)} s` : ''].filter(Boolean).join(', ');
     if (t) html += `<div class="brep-times">${t}</div>`;
     panel.innerHTML = html;
   }
+  panel.addEventListener('input', (e) => {
+    const G = B.gaps;
+    if (e.target.dataset?.exag === undefined || !G || G.error) return;
+    B.exag = exagMost(G) ** (e.target.value / 100);
+    const said = panel.querySelector('[data-exag-said]');
+    if (said) said.textContent = exagSaid(B.exag);
+    gapPlace(B.exag);
+  });
   panel.addEventListener('change', (e) => {
+    if (e.target.dataset?.volume !== undefined) { volumeShown(e.target.checked); return; }
     const id = e.target.dataset?.show;
     if (!id) return;
     B.shown[id] = e.target.checked;
@@ -365,6 +553,7 @@ export function brepState(d) {
       el.className = before.cls; el.innerHTML = before.html;
     }
     redraw(); render();
+    if (B.volume && !B.solid.error) askGaps(k);
   }
   // the state as the painting kept allows: filled for it (asked once a painting), shown in the painting's view only
   function sync() {
@@ -372,9 +561,11 @@ export function brepState(d) {
     const k = S.solid?.shown ? S.solid : null, show = B.on && !!k && !lab.view && !!S.report;
     panel.hidden = !show;
     group.visible = show;
+    gapShow.visible = show && B.volume;
     if (!B.on) return;
     if (k !== B.k) {
       B.k = k; B.faults = null; B.solid = null; B.said = null; B.at = {}; B.framed = null; B.times = {};
+      B.gaps = null; B.gapsFor = null; B.exag = null; gapClear();
       B.meshes = S.meshes;
       clear(); B.rows = [];
       if (k) {
@@ -400,6 +591,7 @@ export function brepState(d) {
     $('brep').setAttribute('aria-pressed', 'false');
     B.k = null;
     clear(); B.rows = [];
+    B.gaps = null; B.gapsFor = null; B.exag = null; gapClear();
     sync();
   }
   // the button: as the STEP button's painting allows (`why`: the STEP button's reason there is none, or null)
@@ -423,7 +615,23 @@ export function brepState(d) {
         if (dd < bestD) { bestD = dd; best = { row: row.id, i, it }; }
       });
     }
-    if (!best) return false;
+    if (!best) {
+      // the volume view: the face of the facet under the pointer said (beside the part, or while Surfaces chooses by
+      // the click: the click as ever)
+      const t = d.surfacesOn() ? undefined : gapFacet(e);
+      if (t === undefined) return false;
+      const G = B.gaps, f = G.faces[G.face[t]];
+      let found = null;
+      for (const row of B.rows) if (row.section === 'volume') row.items.forEach((it, i) => { if (it.face === f) found = { row: row.id, i, it }; });
+      if (found) { B.at[found.row] = found.i; B.framed = { row: found.row }; B.said = found.it; }
+      else {
+        B.framed = null;
+        B.said = { at: null, groups: f?.group == null ? [] : [f.group], text: f ? `${f.group == null ? 'A face' : name(f.group)}: the solid's face neither adds to the mesh's volume nor takes from it (${f.facets} facets, the largest gap ${fmt(Math.abs(f.worst))} mm)` : 'A facet the solid keeps as a facet: no gap' };
+      }
+      markAt(B.said.at ?? null);
+      render();
+      return true;
+    }
     B.at[best.row] = best.i;
     B.framed = { row: best.row };
     B.said = best.it;
@@ -439,5 +647,6 @@ export function brepState(d) {
     return [(v.x + 1) / 2 * r.width + r.left, (1 - v.y) / 2 * r.height + r.top];
   };
   $('brep').addEventListener('click', () => (B.on ? leave() : enter()));
-  return { group, sync, button, click, enter, leave, get on() { return B.on; } };
+  // `covers`: the volume view is drawn, the part by its own mesh (app.js draws the painting under it no more)
+  return { group, sync, button, click, enter, leave, get on() { return B.on; }, get covers() { return gapShow.visible && !!B.gapMesh; } };
 }
