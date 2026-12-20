@@ -6,7 +6,7 @@
 // decisions in full from the first up to a chunk's worth; stepping or jumping past them records further (the painting
 // is deterministic: the same decision has the same number on every run). Each decision moves a state (each facet's
 // region, the region explored and its border, the regions' clouds and surfaces); snapshots of it every KEY events make
-// stepping back and jumping quick. The mode bar's views (Mesh, Groups, Type, Fit, Deviation, Face distance) show the
+// stepping back and jumping quick. The bar's colourings (Plain, Group, Type, Deviation, Face distance) show the
 // state at the decision selected: each region's facets, its kind and its surface as they are then.
 
 const REC = 40; // bytes an event
@@ -265,11 +265,10 @@ export async function start(ctx) {
   }
 
   // ── the views ───────────────────────────────────────────────────────────────
-  // as the mode bar's on a painting: Mesh (the facets grey), Groups (a colour each region),
-  // Type (its kind), Fit (its farthest corner from its surface against its bars), Deviation (each corner's distance from
-  // its region's surface, by the diagonal), Face distance (at each facet's corners and edge midpoints, in mm). The
-  // decision's facets, the region explored and the borders over them all.
-  const { typeColor, VERDICTS, heatAt, HEAT, HEAT_STOPS, NO_SURFACE } = ctx.views;
+  // as the bar's colourings on a painting: Plain (the facets grey), Group (a colour each region), Type (its kind),
+  // Deviation (each corner's distance from its region's surface, by the diagonal), Face distance (at each facet's
+  // corners and edge midpoints, in mm). The decision's facets, the region explored and the borders over them all.
+  const { typeColor, heatAt, HEAT, HEAT_STOPS, NO_SURFACE } = ctx.views;
   let view = ctx.view;
   geo.computeBoundingBox();
   const diag = geo.boundingBox.getSize(new THREE.Vector3()).length() || 1;
@@ -277,9 +276,7 @@ export async function start(ctx) {
   const regionColor = new Map();
   const colorOfRegion = (r) => { if (!regionColor.has(r)) regionColor.set(r, planeColor(r)); return regionColor.get(r); };
   const TYPE = Object.fromEntries([...K, 'unpainted'].map((k) => [k, typeColor(k)]));
-  const VERDICT = Object.fromEntries(Object.entries(VERDICTS).map(([k, [c]]) => [k, new THREE.Color(c)]));
   let hl = []; // the facets highlighted now
-  let verdict = new Map(); // Fit: each region's verdict, from the last full repaint
   const cur = () => (at > 0 ? rec.ev[at - 1] : null);
   // facet f's region's key (null: none)
   const keyOf = (f) => (st.owner[f] >= 0 ? st.owner[f] : null);
@@ -301,19 +298,6 @@ export async function start(ctx) {
     }
   }
   const corner = (f, k) => [pos.getX(3 * f + k), pos.getY(3 * f + k), pos.getZ(3 * f + k)];
-  // the farthest of a facet's corners from s
-  const farthest = (f, s) => { let d = 0; for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(dist(s, ...corner(f, k)))); return d; };
-  // the verdict of a region whose farthest corner is `worst` off (measurements.rs's Verdict::of: on within its bar, doubtful
-  // within twice it or DOUBT_DEV of the diagonal)
-  const verdictOf = (worst, s) => (worst <= s.on ? 'on' : worst <= Math.max(1e-3 * diag, 2 * s.on) ? 'maybe' : 'off');
-  function judge() {
-    const worst = new Map();
-    for (let f = 0; f < n; f++) {
-      const k = keyOf(f), s = k === null ? null : st.surf.get(k);
-      if (s) worst.set(k, Math.max(worst.get(k) ?? 0, farthest(f, s)));
-    }
-    verdict = new Map([...worst].map(([k, w]) => [k, verdictOf(w, st.surf.get(k))]));
-  }
   // Face distance: each facet split in four, its colours apart (made when first shown)
   let faceGeo = null, faceColors = null;
   function faceGeometry() {
@@ -348,11 +332,8 @@ export async function start(ctx) {
     const k = keyOf(f), s = k === null ? null : st.surf.get(k);
     switch (view) {
       case 'mesh': return flat(f, PREVIEW);
-      // the surface view's own drawing is the page's (the painting's groups); here, its regions as the group view
-      case 'surface':
       case 'group': return flat(f, k === null ? PREVIEW : colorOfRegion(k));
       case 'type': return flat(f, s ? TYPE[s.kind] : TYPE.unpainted);
-      case 'fit': return flat(f, VERDICT[(k !== null && verdict.get(k)) || 'none']);
       case 'deviation': {
         if (!s) return flat(f, NO_SURFACE);
         for (let c = 0; c < 3; c++) {
@@ -379,16 +360,16 @@ export async function start(ctx) {
   const touchColors = () => { if (view === 'face') faceColors.needsUpdate = true; else colors.needsUpdate = true; };
   function repaintAll() {
     hl = highlightOf(cur());
-    if (view === 'fit') judge();
     for (let f = 0; f < n; f++) paint(f);
     touchColors();
     showNow();
   }
-  // the view `v` chosen (the mode bar's)
+  // the colouring `v` chosen (the bar's)
   function setView(v) {
     view = v;
     mesh.geometry = view === 'face' ? faceGeometry() : geo;
-    repaintAll();
+    // chosen while the decisions are still loading: shown once they are (goTo paints them all)
+    if (rec) repaintAll();
   }
   lab.setView = setView;
   if (view === 'face') mesh.geometry = faceGeometry();
@@ -659,10 +640,6 @@ export async function start(ctx) {
     else if (view === 'type') {
       const m = tally((k) => st.surf.get(k)?.kind ?? 'unpainted');
       html = `<div class="key">${[...K, 'unpainted'].map((t) => `${sw(TYPE[t])}<span>${t}</span><span>${m[t] ?? 0}</span>`).join('')}</div>`;
-    } else if (view === 'fit') {
-      const m = tally((k) => verdict.get(k) ?? 'none');
-      html = `<div class="small">Each region now by its farthest corner from its surface now (on: within its tolerance; doubtful: within twice it, or 1e-3 of the diagonal).</div>
-        <div class="key">${Object.entries(VERDICTS).map(([k, [c, label]]) => `${sw(c)}<span>${label}</span><span>${m[k] ?? 0} regions</span>`).join('')}</div>`;
     } else if (view === 'deviation') html = ramp(HEAT.deviation, '', "Each corner's distance from its region's surface now, by the part's diagonal");
     else if (view === 'face') html = ramp(HEAT.face, ' mm', "Distance from its region's surface now at each facet's corners and edge midpoints, in mm");
     $('dbgLegend').innerHTML = html;
@@ -696,8 +673,7 @@ export async function start(ctx) {
       if (e && facetEvent(e)) { touched.add(e.b); if (e.code !== C.given) touched.add(e.c); }
     }
     hl = highlightOf(cur());
-    // Fit: a facet joining or leaving a region may change its verdict, all its facets' colour
-    if (all || (view === 'fit' && k > 0)) repaintAll();
+    if (all) repaintAll();
     else { for (const f of touched) if (f >= 0 && f < n) paint(f); for (const f of hl) paint(f); touchColors(); showNow(); }
     return true;
   }

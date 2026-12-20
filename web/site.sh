@@ -9,7 +9,7 @@ out="${1:-$here/site}"
 mkdir -p "$out/pkg" "$out/vendor"
 # the page's scripts and modules by pattern (the debugger and its debug module included), so a new one needs no edit here
 cp "$here/index.html" "$here"/*.js "$here/style.css" "$out/"
-cp "$here"/pkg/*.wasm "$here/pkg/build.json" "$out/pkg/"
+cp "$here"/pkg/*.wasm "$here/pkg/build.json" "$here/pkg/SampleBracket.stl" "$out/pkg/"
 cp -r "$here/vendor/three" "$out/vendor/"
 cp "$here/dist/untessellator.html" "$out/untessellator.html"
 # no Jekyll on the files as they are

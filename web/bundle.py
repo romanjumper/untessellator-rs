@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The one-file page: web/dist/untessellator.html, opened from disk with no server. Everything goes inside it: the
 style, three.js (each module's source, loaded through an import map of Blob URLs made when the page starts), the
-WebAssembly module (base64) and the worker's source (started from a Blob). Run by web/build.sh after the build."""
+WebAssembly module (base64), the worker's source (started from a Blob) and the start screen's sample part (base64). Run by web/build.sh after the build."""
 import base64
 import json
 import pathlib
@@ -35,6 +35,8 @@ app = (web / 'app.js').read_text(encoding='utf-8')
 worker = (web / 'worker.js').read_text(encoding='utf-8')
 build = json.loads((web / 'pkg' / 'build.json').read_text(encoding='utf-8'))
 wasm = base64.b64encode((web / 'pkg' / 'untessellator_web.wasm').read_bytes()).decode('ascii')
+# the sample part: nothing can be fetched from a page opened from disk
+sample = base64.b64encode((web / 'pkg' / 'SampleBracket.stl').read_bytes()).decode('ascii')
 
 
 def script_text(s: str) -> str:
@@ -43,7 +45,7 @@ def script_text(s: str) -> str:
 
 
 boot = f"""
-window.UNTESSELLATOR = {{ wasm: {json.dumps(wasm)}, worker: {json.dumps(worker)}, build: {json.dumps(build)} }};
+window.UNTESSELLATOR = {{ wasm: {json.dumps(wasm)}, worker: {json.dumps(worker)}, build: {json.dumps(build)}, sample: {json.dumps(sample)} }};
 // three.js: each module as a Blob, an import map naming them, then the page's own module
 (() => {{
   const sources = {json.dumps(sources)};

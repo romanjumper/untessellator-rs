@@ -1,8 +1,9 @@
 # Untessellator in the browser
 
-A page of its own that paints a mesh with the core crate built for WebAssembly: open an STL (or OpenCTM) file, see it,
-set the tolerances (or leave them empty: read from the mesh, as the command line does), paint, and look at the result
-by group, type, fit verdict, deviation and face distance.
+A page of its own that paints a mesh with the core crate built for WebAssembly: open an STL (or OpenCTM) file (or the
+sample bracket from the start screen) and it is painted at once, with the tolerances in the fields (empty: read from the
+mesh, as the command line does); then look at the result coloured by group, type, deviation or face distance, and at
+the fitted surfaces of the groups chosen.
 
     web/build.sh                          # builds web/wasm into web/pkg/untessellator_web.wasm
     python3 -m http.server -d web 8080    # then open http://localhost:8080
@@ -23,18 +24,28 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 - `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker.
   While it paints, the module tells the page what it is doing (`env.tell`: each step as it begins and ends, how far
   a counted stage is), and the page shows the running step and the steps done, each with its time.
-- `index.html`, `app.js`, `style.css`: the page: a bar on top (the name and build, Open, the tolerances, the pipeline
-  (NG by default, or Classic), Paint, the status, the theme), the preview below it filling the window, the view modes on a bar over it and the chosen mode's
-  panel (its key, the summary, the steps) on its left; a light and a dark theme (the system's, until one is chosen).
-  - **Surface** (a view mode): the groups chosen (a click adds one, or takes it out), each one's whole fitted surface
-    half transparent, and for each two the curve their surfaces meet in, as the core makes a solid's edge
-    (`brep::meeting`): along the border the two share, or along points picked on the part. The module's `meet(tol,
-    reach)` (`meet.rs`), in a worker of its own.
-  - **Points** (a toggle on the mode bar): each region's sparse cloud (`cloud.rs`, from `clouds_ptr`/`clouds_len`),
+- `index.html`, `app.js`, `style.css`: the page: a bar on top (the name, the build its tooltip; Open, the tolerances,
+  the pipeline (NG by default, or Classic), one button that reads Paint, Repaint when the fields differ from the painting
+  shown, Paint + debug in debug mode, or Cancel while it runs; the theme), the status on a strip of its own under it, the
+  side panel docked on the left (the view's name, its colour key, the group picked, the result, then Details: the
+  tolerances used, outline, borders, neighbours, the steps) and the preview in the rest, with a bar over it. Before any
+  file, a start card (Open, or the sample bracket, `pkg/SampleBracket.stl`: copied from `testdata/` by `build.sh`,
+  inside the one-file page). A repaint keeps the camera and the group picked (picked again along the ray it was clicked
+  on). A light and a dark theme (the system's, until one is chosen).
+  - **Colour by** (the bar): Plain, Group, Type, Deviation, Face distance: one choice, kept across repaints and shared by
+    the painting, Manual and the debugger; greyed in the experiments that have colours of their own.
+  - **View** (the bar): Edges; Points, each region's sparse cloud (`cloud.rs`, from `clouds_ptr`/`clouds_len`),
     coloured by region.
+  - **Surfaces** (the bar, the painting's view only): a selection state of its own with a dashboard on the right of the
+    preview. While it is on, a click adds a group to those chosen or takes it out (the group picked for its details
+    is apart); each one's whole fitted surface is drawn half transparent over any colouring, and for each two the curve
+    their surfaces meet in, as the core makes a solid's edge (`brep::meeting`): along the border the two share, or
+    along points picked on the part. The module's `meet(tol, reach)` (`meet.rs`), in a worker of its own. Leaving it
+    hides them and keeps the choice; a new painting or Clear empties it.
 - `debugger.js`: the step-by-step debugger (debug mode, below), loaded only when it is used; the one-file page has none.
 - Experimental features: a bar of their own under the top bar, shown with the flask button (remembered). Each shows
-  its result in a view of its own (the painting hidden, not lost) and the side panel; Clear, or any mode, goes back.
+  its result in a view of its own (the painting hidden, not lost) and the side panel, named on the bar over the preview;
+  its button again, or ← Back beside the name, goes back. Their messages go to the status strip.
   - **Planes (PD)**: the plane detection alone (`plane_detection.rs`), no painting, as the CI's plane check runs it:
     at the point tolerance given, else the bends'. Each plane found its own colour, the facets on none grey; the
     panel lists the planes, largest first, with their normals and facets, and the time. The module's `planes(tol)`
@@ -57,7 +68,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     the flow finds them), then each facet clicked explored from (`manual_explore(facet, explorer, record)`: one walk,
     Classic or NG as chosen on the top bar), its facets a region of their own, left to the walks after it.
     `manual_reset()` starts again. With debug mode each walk is recorded, listed, and can be played back in the debugger.
-  - **Debug mode** (a switch, served pages only): Paint records the painting decision by decision and plays it back
+  - **Debug mode** (a switch, served pages only): Paint (reading Paint + debug; opening a file then paints nothing)
+    records the painting decision by decision and plays it back
     in `debugger.js`, on the mesh with a timeline. It runs the debug module, `pkg/untessellator_web_debug.wasm` (the
     crate's `steps` feature, `debug.rs`, built by `build.sh` beside the other): `steps(tol, face, flow, from, to, sample,
     most)`, the events in `steps_ptr`/`steps_len` (40 bytes each), their facet lists and the clock's readings, and the

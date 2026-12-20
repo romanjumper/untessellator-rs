@@ -12,7 +12,7 @@
 <script type="importmap">{ "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/" } }</script>
 <script>
   // the page's script failing to load or start (a missing file, an old browser) is said where the status goes
-  const say = (text) => { const el = document.getElementById('status'); if (el) { el.textContent = text; el.className = 'small error'; } };
+  const say = (text) => { const el = document.getElementById('status'); if (el) { el.textContent = text; el.className = 'status error'; } };
   addEventListener('error', (e) => say(`The page's script failed: ${e.message || (e.target && e.target.src) || 'a file did not load'}${e.filename ? ` (${e.filename.split('/').pop()}:${e.lineno})` : ''}`), true);
   addEventListener('unhandledrejection', (e) => say(`The page's script failed: ${(e.reason && (e.reason.message || e.reason)) || 'a promise was rejected'}`));
   addEventListener('load', () => setTimeout(() => { if (!window.untessellatorReady) say("The page's script did not start, so opening a file does nothing. See the browser's console (F12) for why."); }, 4000));
@@ -20,9 +20,10 @@
   addEventListener('change', (e) => { if (e.target.id === 'file' && !window.untessellatorReady) say("A file was chosen, but the page's script is not running: nothing can read it. See the browser's console (F12)."); }, true);
 </script>
 </head>
-<body>
+<body class="empty">
 <header class="top">
-  <div class="brand"><b>Untessellator</b><span id="build" class="build"></span></div>
+  <!-- what was built: the title's tooltip -->
+  <div class="brand"><b id="build">Untessellator</b></div>
   <div class="group">
     <!-- the file box kept in the page (not display:none: some file choosers answer only a box that is laid out) -->
     <input type="file" id="file" accept=".stl,.ctm">
@@ -33,11 +34,10 @@
     <label title="How far a vertex may lie from its surface (mm). Empty: read from the mesh's bends, then widened by the tolerance game, as the command line does"><span>Point</span><input type="number" id="tol" min="0" step="any" placeholder="auto"></label>
     <label title="How far a facet's edge midpoints may lie from its surface (mm). Empty: each chord's own sag, at least the floor read from the bends"><span>Face</span><input type="number" id="face" min="0" step="any" placeholder="auto"></label>
     <span class="unit">mm</span>
-    <select id="flow" title="The pipeline Paint runs. NG (the default, experimental, RFC 0001): no game, no planes first, no passes; the facets grouped by likeness, then the NG walk from each facet not painted yet, the best group's first. Classic (the CI gate's): the tolerance game, plane detection, then the passes. Manual painting explores with the same one's walk" aria-label="Pipeline"><option value="1" selected>NG</option><option value="0">Classic</option></select>
-    <button id="paint" disabled title="Paint the mesh: find its surfaces"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 3l3 3-9 9-3-3z"/><path d="M9 12c-3 0-5 2-5 5 0 1-1 2-2 2 2 2 7 2 9-1 1-2 0-4-2-6z"/></svg><span>Paint</span></button>
-    <button id="cancel" disabled title="Stop the painting"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg><span>Cancel</span></button>
+    <label class="pipe"><span>Pipeline</span><select id="flow" title="The pipeline Paint runs. NG (the default, experimental, RFC 0001): no game, no planes first, no passes; the facets grouped by likeness, then the NG walk from each facet not painted yet, the best group's first. Classic (the CI gate's): the tolerance game, plane detection, then the passes. Manual painting explores with the same one's walk" aria-label="Pipeline"><option value="1" selected>NG</option><option value="0">Classic</option></select></label>
+    <!-- one button: Paint, Repaint (the fields differ from the painting shown), Paint + debug, or Cancel while a painting runs -->
+    <button id="paint" disabled title="Paint the mesh: find its surfaces (Enter in a tolerance field too)"><svg viewBox="0 0 24 24" aria-hidden="true" class="brush"><path d="M18 3l3 3-9 9-3-3z"/><path d="M9 12c-3 0-5 2-5 5 0 1-1 2-2 2 2 2 7 2 9-1 1-2 0-4-2-6z"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" class="stop"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg><span id="paintText">Paint</span></button>
   </div>
-  <div id="status" class="small">Starting…</div>
   <button id="labToggle" class="lab-toggle" aria-pressed="false" title="Experimental features: show or hide their bar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7 15h10"/></svg></button>
   <a id="github" class="iconlink" href="https://github.com/romanjumper/untessellator-rs" target="_blank" rel="noopener" title="The source on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true" class="gh"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
   <button id="theme" title="Dark or light theme"><svg viewBox="0 0 24 24" aria-hidden="true" class="moon"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
@@ -54,43 +54,67 @@
   <label class="lab-opt" title="Debug mode: Paint records the painting decision by decision (the debug module, pkg/untessellator_web_debug.wasm: served pages only) and plays it back on the mesh with a timeline, at its end"><input type="checkbox" id="labDebug" disabled> debug mode</label>
   <label class="lab-opt" title="With NG, painting or manual: a walk takes the facets other regions hold too, as its surface holds them, so regions may overlap; a walk still begins only at a facet not painted, and a facet of several regions is painted as the largest one's. Off (the default): a walk stops at the facets painted already"><input type="checkbox" id="labOverlap"> regions overlap</label>
   <label class="lab-opt" title="With NG, painting or manual: a weak region (its surface possible at most when it won) stops the walks after it as any other region does (the default). Off: its facets stay open to them, though no seed is taken on them"><input type="checkbox" id="labWeakFence" checked> weak regions fence</label>
-  <span class="lab-sep"></span>
-  <button id="labClear" disabled title="Back to the view">Clear</button>
-  <span id="labStatus" class="small"></span>
 </div>
+<!-- the status: a strip of its own, the whole width, its text wrapping -->
+<div id="status" class="status">Starting…</div>
 <div class="stage" id="drop">
+  <aside class="side" id="side">
+    <div class="side-head"><b id="side-title">Painting</b></div>
+    <div id="legend"></div>
+    <div id="picked" class="small"></div>
+    <div id="summary" class="small"></div>
+    <details id="details" class="details small"><summary>Details</summary><div id="used"></div><div id="detailRows"></div></details>
+    <div id="labPanel" hidden></div>
+    <div id="side-empty" class="small">No painting shown yet. Once painted, click a group in the preview to see it here.</div>
+  </aside>
+  <div class="viewport" id="viewport">
   <main id="view"></main>
-  <div class="hint" id="hint">Drop an STL or OpenCTM file here, or <b>Open…</b></div>
+  <!-- the start: no file open yet -->
+  <div class="start" id="hint">
+    <div class="start-card">
+      <b>Find the surfaces of a mesh</b>
+      <p>Drop an STL or OpenCTM file here, or open one. It is painted at once, with the tolerances read from the mesh.</p>
+      <div class="start-actions">
+        <button id="startOpen" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Open…</span></button>
+        <button id="sample" title="A small bracket (SampleBracket.stl, 1,500 triangles): planes, cylinders, cones and tori">Try the sample bracket</button>
+      </div>
+    </div>
+  </div>
   <nav class="modebar" id="modes" aria-label="View">
-    <button data-mode="mesh" title="The mesh as read, before painting" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20L12 4l9 16z"/><path d="M7.5 12h9M12 20l-4.5-8M12 20l4.5-8"/></svg><span>Mesh</span></button>
-    <button data-mode="group" title="Each group its own colour" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></svg><span>Groups</span></button>
+    <!-- an experiment's name and the way back, when its view is shown -->
+    <span id="viewName" class="viewname" hidden></span>
+    <button id="back" class="back" hidden title="Leave this view, back to the painting">← Back</button>
+    <span id="backSep" class="sep" hidden></span>
+    <!-- how the mesh is coloured: one choice, shared by the painting, Manual and the debugger -->
+    <div class="seg" id="colour" role="group" aria-label="Colour by">
+    <span class="seg-label">Colour by</span>
+    <button data-mode="mesh" title="The mesh plain, one grey"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20L12 4l9 16z"/><path d="M7.5 12h9M12 20l-4.5-8M12 20l4.5-8"/></svg><span>Plain</span></button>
+    <button data-mode="group" title="Each group its own colour" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></svg><span>Group</span></button>
     <button data-mode="type" title="Each surface type its own colour" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="7.5" r="4"/><rect x="13" y="13" width="7.5" height="7.5" rx="1"/><path d="M17 3l4 7h-8z"/><path d="M3.5 20.5l4-7 4 7z"/></svg><span>Type</span></button>
-    <button data-mode="fit" title="How well each group lies on its surface" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M7.5 12.5l3 3 6-6.5"/></svg><span>Fit</span></button>
     <button data-mode="deviation" title="How far each corner lies from its surface" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l4-6 4 4 4-9 6 11"/><path d="M3 21h18"/></svg><span>Deviation</span></button>
     <button data-mode="face" title="How far each facet's edge midpoints lie from its surface" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 18h18"/><path d="M12 8.5v7M9.5 11L12 8.5 14.5 11M9.5 13L12 15.5 14.5 13"/></svg><span>Face distance</span></button>
-    <button data-mode="surface" title="The selected groups' whole fitted surfaces, half transparent, and the curves they meet in" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16c3-6 6-9 9-9s6 3 9 9"/><path d="M3 16c3 2 6 3 9 3s6-1 9-3"/><path d="M12 7v12"/></svg><span>Surface</span></button>
+    </div>
     <span class="sep"></span>
+    <span class="seg-label">View</span>
     <label class="toggle" title="Show the mesh's edges"><input type="checkbox" id="edges"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M4 20L20 4M4 12l8-8M12 20l8-8"/></svg><span>Edges</span></label>
     <label class="toggle" title="Show each region's sparse cloud: a few of its facets spread evenly over it (at most 32 points a region of up to 512 facets, 64 a larger one), coloured by region"><input type="checkbox" id="clouds" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="1.6"/><circle cx="13" cy="5" r="1.6"/><circle cx="18" cy="11" r="1.6"/><circle cx="9" cy="14" r="1.6"/><circle cx="16" cy="18" r="1.6"/><circle cx="5" cy="19" r="1.6"/></svg><span>Points</span></label>
+    <span class="sep"></span>
+    <!-- Surfaces: a selection state of its own (clicks choose groups), with its dashboard on the right -->
+    <button id="surfaces" class="state" aria-pressed="false" disabled title="Surfaces: click groups to choose them; their whole fitted surfaces are drawn, and the curves each two meet in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16c3-6 6-9 9-9s6 3 9 9"/><path d="M3 16c3 2 6 3 9 3s6-1 9-3"/><path d="M12 7v12"/></svg><span>Surfaces</span></button>
     <button id="sideToggle" class="toggle" aria-pressed="true" title="Show or hide the side panel"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
   </nav>
-  <aside class="side" id="side">
-    <div class="side-head"><b id="side-title">Mesh</b></div>
-    <div id="legend"></div>
-    <div id="meet" class="meet small" hidden>
-      <div class="meet-head"><label title="Draw the fitted surfaces of the groups chosen. Off: only the curves they meet in, over the part"><input type="checkbox" id="meetSurfaces" checked> <b>Surfaces</b></label><button id="meetClear" title="Select no surface">Clear</button></div>
-      <div class="meet-row"><label title="Every group chosen, some, or none. Click: all of them, or none when any is chosen"><input type="checkbox" id="meetAll"> Select all</label><span></span><span id="meetCount"></span></div>
-      <div id="meetChosen"></div>
-      <div class="meet-head"><b>Intersections</b><label title="How many of each shared border's vertices the curve is made through, spread about evenly; all when it has no more. Empty: all">points per border <input type="number" id="meetPoints" min="2" step="1" placeholder="all"></label></div>
-      <div id="meetPairs"></div>
-    </div>
-    <div id="picked" class="small"></div>
-    <div id="used" class="small"></div>
-    <div id="summary" class="small"></div>
-    <div id="labPanel" hidden></div>
-    <div id="side-empty" class="small">Open a file, then <b>Paint</b> to find its surfaces. Then pick a view above; click a group in the preview to see it.</div>
-  </aside>
+  <!-- the Surfaces state's dashboard: the groups chosen, and each two's curve -->
+  <div id="meet" class="meet small" hidden>
+    <div class="meet-title"><b>Surfaces</b><span id="meetCount"></span><button id="meetClose" class="close" title="Leave Surfaces (the groups chosen are kept)">×</button></div>
+    <div class="small">Click groups to add or remove them.</div>
+    <div class="meet-row"><label title="Every group chosen, some, or none. Click: all of them, or none when any is chosen"><input type="checkbox" id="meetAll"> Select all</label><span></span><button id="meetClear" title="Choose no group">Clear</button></div>
+    <div id="meetChosen"></div>
+    <div class="meet-row"><label title="Draw the fitted surfaces of the groups chosen. Off: only the curves they meet in, over the part"><input type="checkbox" id="meetSurfaces" checked> Draw the surfaces (off: the curves only)</label></div>
+    <div class="meet-head"><b>Intersections</b><label title="How many of each shared border's vertices the curve is made through, spread about evenly; all when it has no more. Empty: all">points per border <input type="number" id="meetPoints" min="2" step="1" placeholder="all"></label></div>
+    <div id="meetPairs"></div>
+  </div>
   <div id="live" class="live" hidden><div id="live-now"></div><div class="bar"><div id="live-bar"></div></div><ol id="live-log"></ol></div>
+  </div>
 </div>
 <script type="module" src="app.js"></script>
 </body>

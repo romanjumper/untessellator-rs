@@ -29,6 +29,8 @@ if [[ $dev == 0 ]] && command -v wasm-opt > /dev/null; then
 else
   cp "$built_debug" "$here/pkg/untessellator_web_debug.wasm"
 fi
+# the start screen's sample part, beside the module (pkg/ is not tracked: testdata/ keeps the one copy)
+cp "$here/../testdata/SampleBracket.stl" "$here/pkg/SampleBracket.stl"
 # three.js, once, beside the page (it needs no CDN when served)
 three="https://cdn.jsdelivr.net/npm/three@0.160.0"
 for f in build/three.module.js examples/jsm/controls/OrbitControls.js examples/jsm/loaders/GLTFLoader.js examples/jsm/loaders/STLLoader.js examples/jsm/utils/BufferGeometryUtils.js examples/jsm/lines/LineSegments2.js examples/jsm/lines/LineSegmentsGeometry.js examples/jsm/lines/LineMaterial.js; do

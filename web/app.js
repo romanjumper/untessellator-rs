@@ -1,6 +1,6 @@
 // Untessellator in the browser: open an STL (or OpenCTM), preview it, paint it with the core crate built for
 // WebAssembly (worker.js, pkg/untessellator_web.wasm) at the tolerances given or read from the mesh, and show the
-// painting by group, type, fit verdict, deviation and face distance.
+// painting coloured by group, type, deviation or face distance, with the fitted surfaces of the groups chosen.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -173,7 +173,8 @@ function clearRoot() {
 // a type's colour (export::report::type_rgb)
 const TYPE_RGB = { plane: [0.25, 0.50, 0.93], cylinder: [0.11, 0.67, 0.58], cone: [0.62, 0.35, 0.85], sphere: [0.98, 0.76, 0.20], torus: [0.95, 0.35, 0.48], freeform: [0.55, 0.38, 0.27], unpainted: [0.6, 0.6, 0.62] };
 const typeColor = (t) => new THREE.Color().setRGB(...(TYPE_RGB[t ?? 'freeform'] ?? TYPE_RGB.freeform), THREE.SRGBColorSpace);
-const VERDICTS = { on: ['#0ca30c', 'On its surface'], maybe: ['#fab219', 'Doubtful'], off: ['#d03b3b', 'Likely wrong'], none: ['#6b6b6b', 'No surface'] };
+// a group's verdict in words (the report's deviation.verdict), said in its details
+const VERDICTS = { on: 'On its surface', maybe: 'Doubtful', off: 'Likely wrong', none: 'No surface' };
 // the heat ramp: one stop a decade; the deviation from 1e-7 of the diagonal, the face distance from 1e-6 mm
 const HEAT_STOPS = ['#2c5fd6', '#22a6c9', '#3fbf5a', '#f2d43a', '#f0612e', '#b3141b'];
 const HEAT_RGB = HEAT_STOPS.map((h) => new THREE.Color(h));
@@ -187,7 +188,11 @@ function heatAt(log10, from, out) {
 const PREVIEW = new THREE.Color(0xc9c3d1);
 
 // ── the state ───────────────────────────────────────────────────────────────
-const S = { file: null, bytes: null, report: null, info: null, secs: 0, mode: 'mesh', meshes: [], preview: null, worker: null, picked: null };
+// `mode`: how the mesh is coloured (mesh: plain, group, type, deviation, face), one choice remembered across the
+// painting, Manual and the debugger, and across paintings; `shown`: the inputs of the painting shown (its file, tol,
+// face, flow), to tell when the fields differ; `framed`: the file the camera was framed on; `pickRay`: the ray the
+// group picked was clicked along (and its place among the regions there), to pick it again after a repaint
+const S = { file: null, bytes: null, report: null, info: null, secs: 0, mode: 'group', meshes: [], preview: null, worker: null, picked: null, running: false, shown: null, framed: null, pickRay: null };
 
 // `warn`: a yellow warning sign before the text (the text itself stays plain text)
 function status(text, kind = '', warn = false) {
@@ -198,7 +203,7 @@ function status(text, kind = '', warn = false) {
     sign.textContent = '⚠ ';
     el.replaceChildren(sign, text);
   } else el.textContent = text;
-  el.className = 'small ' + kind;
+  el.className = 'status ' + kind;
 }
 
 // ── opening a file ──────────────────────────────────────────────────────────
@@ -214,36 +219,51 @@ async function open(file) {
     return;
   }
   if (!bytes.length) { status(`${file.name}: the file is empty (0 bytes read).`, 'error'); return; }
-  S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; S.overlaps = null; S.sharing = []; S.whole = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null; meetReset();
+  S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; S.overlaps = null; S.sharing = []; S.whole = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null;
+  S.shown = null; S.pickRay = null; S.previewError = null; meetReset(); meetLeave();
   $('fileName').textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
   $('fileName').title = file.name;
+  // the start card gone, the bar over the preview and the side panel shown
+  document.body.classList.remove('empty');
   $('hint').hidden = true;
-  $('paint').disabled = false;
+  // the tolerances found by the last file's painting are not this one's
+  for (const id of ['tol', 'face']) $(id).placeholder = 'auto';
   labOpened();
-  $('used').textContent = ''; $('summary').innerHTML = ''; $('picked').innerHTML = '';
-  setModes(false);
+  $('used').textContent = ''; $('summary').innerHTML = ''; $('detailRows').innerHTML = ''; $('details').hidden = true; $('picked').innerHTML = '';
+  setModes();
   clearRoot();
   // the preview, grey: an STL read here; an OpenCTM (compressed) read by the module, its facets in the painting's order
+  let triangles = 0;
   if (/\.ctm$/i.test(file.name)) {
     status(`${file.name}: reading the OpenCTM file…`, 'busy');
     let out;
     try { out = await labRun('triangles', {}); } catch (err) { out = { error: err.message ?? String(err) }; }
     if (S.file !== file) return;
-    if (out.error) { status(`${file.name}: no preview, it cannot be read as OpenCTM (${out.error}). Painting may still read it.`, 'error'); return; }
-    S.corners = new Float32Array(out.triangles);
+    if (out.error) S.previewError = `no preview, it cannot be read as OpenCTM (${out.error})`;
+    else S.corners = new Float32Array(out.triangles);
   }
-  try {
-    const geo = facetsGeometry();
-    if (!geo.getAttribute('position')?.count) throw new Error('no triangles found in it');
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: PREVIEW, flatShading: true, side: THREE.DoubleSide, roughness: 0.7 }));
-    root.add(mesh);
-    S.preview = mesh;
-    addEdges();
-    frame(root);
-    status(`${file.name}: ${geo.getAttribute('position').count / 3} triangles. Set the tolerances (or leave them empty: auto) and paint.`);
-  } catch (err) {
-    status(`${file.name}: no preview, it cannot be read as an STL (${err.message ?? err}). Painting may still read it.`, 'error');
+  if (!S.previewError) {
+    try {
+      const geo = facetsGeometry();
+      if (!geo.getAttribute('position')?.count) throw new Error('no triangles found in it');
+      const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: PREVIEW, flatShading: true, side: THREE.DoubleSide, roughness: 0.7 }));
+      root.add(mesh);
+      S.preview = mesh;
+      addEdges();
+      // the camera framed once a file: a repaint leaves it where it is
+      frame(root);
+      S.framed = file;
+      triangles = geo.getAttribute('position').count / 3;
+    } catch (err) {
+      S.previewError = `no preview, it cannot be read as an STL (${err.message ?? err})`;
+    }
   }
+  paintButton();
+  const read = S.previewError ? `${file.name}: ${S.previewError}.` : `${file.name}: ${triangles} triangles.`;
+  // straight on to the painting with the fields as they are (empty: automatic); with debug mode on, Paint + debug
+  // records it instead, so nothing starts
+  if (debugApplies()) { status(`${read} Debug mode is on: press Paint + debug to record the painting.`, S.previewError ? 'error' : ''); return; }
+  paint();
 }
 // the open file's facets as a fresh geometry (each its own three corners, in the painting's order): an OpenCTM's as
 // the module read them, an STL's read here
@@ -272,6 +292,21 @@ fileBox.addEventListener('change', fromBox);
 fileBox.addEventListener('input', fromBox);
 fileBox.addEventListener('cancel', () => status('No file chosen (the file chooser was closed).'));
 $('choose').addEventListener('click', () => fileBox.click());
+$('startOpen').addEventListener('click', () => fileBox.click());
+// the sample: beside the page (pkg/, copied there by build.sh), or inside the one-file page
+$('sample').addEventListener('click', async () => {
+  status('Loading the sample bracket…', 'busy');
+  try {
+    let bytes;
+    if (ONE?.sample) bytes = Uint8Array.from(atob(ONE.sample), (c) => c.charCodeAt(0));
+    else {
+      const r = await fetch(new URL('pkg/SampleBracket.stl', import.meta.url));
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      bytes = new Uint8Array(await r.arrayBuffer());
+    }
+    await opening(new File([bytes], 'SampleBracket.stl'));
+  } catch (err) { status(`The sample did not load (${err.message ?? err}). Run web/build.sh, which puts it in web/pkg/.`, 'error'); }
+});
 const drop = $('drop');
 for (const t of ['dragenter', 'dragover']) drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); });
 for (const t of ['dragleave', 'drop']) drop.addEventListener(t, () => drop.classList.remove('over'));
@@ -283,10 +318,39 @@ addEventListener('drop', (e) => { e.preventDefault(); opening(e.dataTransfer.fil
 function stopWorker() {
   S.worker?.terminate();
   S.worker = null;
-  $('cancel').disabled = true;
-  $('paint').disabled = !S.bytes;
+  S.running = false;
+  paintButton();
 }
-$('cancel').addEventListener('click', () => { stopWorker(); liveEnd(true); status('Cancelled.'); });
+// the numbers in the tolerance fields (0: empty, automatic)
+const fieldNum = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
+// debug mode applies: switched on, its bar shown, a served page (the one-file page has no debugger)
+const debugApplies = () => $('labDebug').checked && !$('lab').hidden && !ONE;
+// the one painting button: Cancel while a painting runs; Paint + debug with debug mode; Repaint, blue, when the
+// fields differ from the painting shown; Paint, blue, when this file has none yet
+function paintButton() {
+  const b = $('paint'), shown = S.shown?.file === S.file ? S.shown : null;
+  const differs = !!shown && (fieldNum('tol') !== shown.tol || fieldNum('face') !== shown.face || flowAsked() !== shown.flow);
+  const [text, title] = S.running ? ['Cancel', 'Stop the painting']
+    : debugApplies() ? ['Paint + debug', 'Paint recording each decision, then play it back in the debugger (debug mode is on)']
+    : differs ? ['Repaint', 'The fields differ from the painting shown: paint again with them']
+    : ['Paint', 'Paint the mesh: find its surfaces (Enter in a tolerance field too)'];
+  $('paintText').textContent = text;
+  b.title = title;
+  b.disabled = !S.bytes;
+  b.classList.toggle('running', S.running);
+  b.classList.toggle('primary', !S.running && (differs || !shown));
+  b.classList.toggle('stale', !S.running && differs);
+}
+for (const id of ['tol', 'face']) {
+  $(id).addEventListener('input', paintButton);
+  // Enter in a tolerance field paints
+  $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter' && S.bytes && !S.running) { e.preventDefault(); paint(); } });
+}
+for (const id of ['flow', 'labOverlap', 'labWeakFence', 'labDebug']) $(id).addEventListener('change', paintButton);
+$('paint').addEventListener('click', () => {
+  if (S.running) { stopWorker(); liveEnd(true); status('Cancelled.'); return; }
+  paint();
+});
 // the one-file page (web/build.sh's dist/untessellator.html) carries the module and the worker inside it
 // (window.UNTESSELLATOR: the module in base64, the worker's source); served, the worker is worker.js beside the page
 const ONE = window.UNTESSELLATOR ?? null;
@@ -350,26 +414,36 @@ function told(e) {
   // the notes (what each pass did to each region) are many: the log keeps to the steps
   liveNow();
 }
-async function finish(out) {
+// a painting failed: said with why the preview could not be shown, when it could not (a file not read at all)
+const failed = (why) => { $('live-now').textContent = 'Painting failed: see the status above.'; failedStatus(why); };
+const failedStatus = (why) => status(`${S.previewError ? `${S.file.name}: ${S.previewError}; ` : ''}${S.previewError ? 'painting' : 'Painting'} failed: ${why}`, 'error');
+async function finish(out, asked) {
   const { error, glb, report, info, secs } = out;
   liveEnd(!!error);
-  if (error) { status(`Painting failed: ${error}`, 'error'); return; }
+  if (error) { failed(error); return; }
+  S.shown = { file: S.file, ...asked };
   S.report = report; S.info = info; S.secs = secs; S.clouds = out.clouds ? new DataView(out.clouds) : null;
   S.overlaps = out.overlaps ? new Float32Array(out.overlaps) : null;
   S.sharing = sharingOf(out);
   await showPainting(glb);
+  // each tolerance field left empty shows what was found for it
+  const short = (x) => String(+Number(x).toPrecision(3));
+  if (!asked.tol) $('tol').placeholder = `auto: ${short(info.tol)}`;
+  if (!asked.face) $('face').placeholder = info.faceTol ? `auto: ${short(info.faceTol)}` : 'auto';
+  paintButton();
   // the borders judged unhealthy (the report's borders.faults, brep::Conflicts::faults): a warning sign before the status
   const faults = report.borders?.faults ?? [];
   status(faults.length ? `Painted in ${secs.toFixed(1)} s; borders: ${faults.join('; ')}.` : `Painted in ${secs.toFixed(1)} s.`, '', faults.length > 0);
 }
-$('paint').addEventListener('click', async () => {
-  if (!S.bytes) return;
+// the painting, at the fields' tolerances and the pipeline asked for
+async function paint() {
+  if (!S.bytes || S.running) return;
   // debug mode (the experimental bar shown): the debugger paints instead
-  if ($('labDebug').checked && !$('lab').hidden && !ONE) { debug(); return; }
-  const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
-  const tol = num('tol'), face = num('face'), flow = flowAsked();
+  if (debugApplies()) { debug(); return; }
+  const asked = { tol: fieldNum('tol'), face: fieldNum('face'), flow: flowAsked() }, { tol, face, flow } = asked;
   stopWorker();
-  $('paint').disabled = true;
+  S.running = true;
+  paintButton();
   status(`Painting ${S.file.name}…`, 'busy');
   liveStart(S.file.name);
   let module;
@@ -377,16 +451,19 @@ $('paint').addEventListener('click', async () => {
   const onThread = async () => {
     clearInterval(tick);
     stopWorker();
+    // no cancelling on the page's own thread: the button is still until it ends
+    S.running = true;
+    paintButton();
     $('paint').disabled = true;
     status(`Painting ${S.file.name} on the page's thread (no worker could start; the page is still until it ends)…`, 'busy');
     await new Promise((r) => setTimeout(r, 50));
-    try { await finish(await paintHere(module, S.bytes.slice(), tol, face, flow)); } catch (err) { liveEnd(true); status(`Painting failed: ${err.message ?? err}`, 'error'); }
-    $('paint').disabled = false;
+    try { await finish(await paintHere(module, S.bytes.slice(), tol, face, flow), asked); } catch (err) { liveEnd(true); failed(err.message ?? err); }
+    S.running = false;
+    paintButton();
   };
   let worker;
   try { worker = newWorker(); } catch { onThread(); return; }
   S.worker = worker;
-  $('cancel').disabled = false;
   var tick = setInterval(() => { if (S.worker === worker) liveNow(); }, 1000);
   let answered = false;
   worker.onmessage = async (e) => {
@@ -396,20 +473,20 @@ $('paint').addEventListener('click', async () => {
     clearInterval(tick);
     if (S.worker !== worker) return;
     stopWorker();
-    await finish(e.data);
+    await finish(e.data, asked);
   };
   // a worker that fails before it answers (refused on a page opened from disk): the page's own thread instead
-  worker.onerror = (e) => { if (S.worker !== worker) return; if (!answered) { e.preventDefault?.(); onThread(); return; } clearInterval(tick); stopWorker(); liveEnd(true); status(`Painting failed: ${e.message}`, 'error'); };
+  worker.onerror = (e) => { if (S.worker !== worker) return; if (!answered) { e.preventDefault?.(); onThread(); return; } clearInterval(tick); stopWorker(); liveEnd(true); failed(e.message); };
   // a copy: the bytes stay here for the next painting
   worker.postMessage({ bytes: S.bytes.slice(), tol, face, flow, module });
-});
+}
 
 // ── the painting shown ──────────────────────────────────────────────────────
 async function showPainting(glb) {
   const gltf = await new GLTFLoader().parseAsync(glb, '');
   clearRoot();
-  S.preview = null; S.meshes = []; S.picked = null; sharingShown = []; meetReset(); showPicked();
-  const verdict = new Map(S.report.groups.map((g) => [g.id, g.deviation?.verdict ?? 'none']));
+  // a new painting: the surfaces selection emptied (its groups' ids are the last painting's)
+  S.preview = null; S.meshes = []; S.picked = null; sharingShown = []; meetReset();
   gltf.scene.updateMatrixWorld(true);
   gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
@@ -418,7 +495,7 @@ async function showPainting(glb) {
     const geo = o.geometry.clone().applyMatrix4(o.matrixWorld);
     const group = data.group ?? null;
     const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ flatShading: true, side: THREE.DoubleSide, roughness: 0.7, vertexColors: false }));
-    mesh.userData = { group, type: data.type ?? 'unpainted', groupColor: o.material.color.clone(), verdict: group === null ? 'none' : verdict.get(group) ?? 'none', base: geo };
+    mesh.userData = { group, type: data.type ?? 'unpainted', groupColor: o.material.color.clone(), base: geo };
     // each corner's deviation colour, from its level (log10 of its distance x the diagonal; -100 off any surface)
     const lv = geo.getAttribute('_level');
     if (lv) {
@@ -433,10 +510,18 @@ async function showPainting(glb) {
   addEdges();
   addClouds();
   addOverlaps();
-  frame(root);
-  setModes(true);
-  setMode(S.mode === 'mesh' ? 'group' : S.mode);
+  // the camera framed once a file (a file with no preview: on its first painting)
+  if (S.framed !== S.file) { frame(root); S.framed = S.file; }
+  // the group picked before the repaint picked again: the groups are numbered anew, so along the ray it was clicked on
+  if (S.pickRay) {
+    ray.set(S.pickRay.origin, S.pickRay.direction);
+    const here = regionsAt(ray.intersectObjects(S.meshes, false)[0]);
+    S.picked = here[Math.min(S.pickRay.at, here.length - 1)] ?? null;
+    if (S.picked === null) S.pickRay = null;
+  }
+  setModes();
   summarize();
+  showPicked();
 }
 
 // the face-distance view's geometry: each facet split in four through its edges' midpoints, every corner and midpoint
@@ -536,45 +621,58 @@ $('clouds').addEventListener('change', (e) => { for (const o of [...root.childre
 $('edges').addEventListener('change', (e) => { for (const o of [...root.children, ...labRoot.children]) if (o.userData.edges) o.visible = e.target.checked; });
 
 // ── the views ───────────────────────────────────────────────────────────────
-function setModes(painted) {
-  for (const b of modeButtons) b.disabled = b.dataset.mode !== 'mesh' && !painted;
-  if (!painted) setMode('mesh');
-}
-// the mode bar over the preview: a mode chosen shows its panel (its key, the summary) on the left; the mode already
-// chosen, clicked again, hides or shows that panel
+// The bar over the preview: how the mesh is coloured (one choice, S.mode, shared by the painting, Manual and the
+// debugger), the view toggles (Edges, Points), the Surfaces state, the side panel's button; at its left end the name of
+// an experiment's view and the way back from it
 const modeButtons = [...document.querySelectorAll('#modes button[data-mode]')];
+const COLOUR_NAMES = { mesh: 'Plain', group: 'Group', type: 'Type', deviation: 'Deviation', face: 'Face distance' };
+const pressMode = (mode) => { for (const b of modeButtons) b.setAttribute('aria-pressed', String(b.dataset.mode === mode)); };
+// the bar's controls as the view shown allows: the colouring in the painting (once painted), Manual and the debugger,
+// greyed in the experiments of their own colours; Surfaces in the painting only, once painted
+function barState() {
+  const own = !!lab.view && lab.view !== 'manual' && lab.view !== 'debug';
+  const regions = lab.view === 'manual' || lab.view === 'debug' || S.meshes.length > 0;
+  for (const b of modeButtons) b.disabled = own || (b.dataset.mode !== 'mesh' && !regions);
+  $('colour').classList.toggle('off', own);
+  $('colour').title = own ? 'This view has colours of its own: the colouring returns with the painting' : '';
+  // the colour shown: plain before any painting, else the one chosen
+  pressMode(own ? null : regions ? S.mode : 'mesh');
+  $('surfaces').disabled = !!lab.view || !S.report;
+  $('surfaces').title = lab.view ? 'Surfaces: in the painting only (← Back to it)' : !S.report ? 'Surfaces: once painted' : 'Surfaces: click groups to choose them; their whole fitted surfaces are drawn, and the curves each two meet in';
+  $('viewName').hidden = $('back').hidden = $('backSep').hidden = !lab.view;
+}
+// the bar and the colouring after a file opened or a painting shown
+function setModes() {
+  barState();
+  setMode(S.mode);
+}
 function sidePanel(shown) {
   $('side').hidden = !shown;
   $('sideToggle').setAttribute('aria-pressed', String(shown));
 }
+// a colouring chosen: remembered, and shown in the view of regions shown (the painting, Manual, the debugger)
 for (const b of modeButtons) b.addEventListener('click', () => {
-  // out of an experiment's view first: back to the mode's
-  // the debugger: its view at the decision selected
-  if (lab.view === 'manual') { manualSetView(b.dataset.mode); return; }
-  if (lab.view === 'debug' && lab.setView) { sidePanel(true); pressMode(b.dataset.mode); lab.setView(b.dataset.mode); return; }
-  if (lab.view) { labClear(); sidePanel(true); setMode(b.dataset.mode); return; }
-  if (b.dataset.mode === S.mode) { sidePanel($('side').hidden); return; }
-  sidePanel(true);
-  setMode(b.dataset.mode);
+  if (b.disabled) return;
+  S.mode = b.dataset.mode;
+  pressMode(S.mode);
+  if (lab.view === 'manual') manualSetView();
+  else if (lab.view === 'debug') lab.setView?.(S.mode);
+  else if (!lab.view) setMode(S.mode);
 });
 $('sideToggle').addEventListener('click', () => sidePanel($('side').hidden));
-const pressMode = (mode) => { for (const b of modeButtons) b.setAttribute('aria-pressed', String(b.dataset.mode === mode)); };
+// the painting coloured as `mode` says (plain before it is painted), the groups chosen or picked lit
 function setMode(mode) {
-  // into the surface view with the group picked elsewhere: it is the one chosen
-  if (mode === 'surface' && S.mode !== 'surface' && !meet.chosen.includes(S.picked)) meet.chosen = S.picked === null ? [] : [S.picked];
-  if (mode !== 'surface') meet.picking = null;
   S.mode = mode;
-  for (const b of modeButtons) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
-  $('side-title').textContent = modeButtons.find((b) => b.dataset.mode === mode)?.textContent.trim() ?? '';
+  if (!lab.view) barState();
+  $('side-title').textContent = S.report ? `Painting · ${COLOUR_NAMES[mode] ?? mode}` : 'Painting';
   $('side-empty').hidden = !!S.report;
   for (const m of S.meshes) {
-    const u = m.userData, hi = mode === 'surface' ? meet.chosen.includes(u.group) : S.picked !== null && u.group === S.picked;
+    const u = m.userData, hi = meet.on ? meet.chosen.includes(u.group) : S.picked !== null && u.group === S.picked;
     m.geometry = mode === 'face' && u.faceGeo ? u.faceGeo : u.base;
     const vc = mode === 'deviation' || mode === 'face';
     m.material.vertexColors = vc;
     m.material.color = vc ? new THREE.Color(0xffffff)
       : mode === 'type' ? typeColor(u.type)
-      : mode === 'fit' ? new THREE.Color(VERDICTS[u.verdict]?.[0] ?? VERDICTS.none[0])
       : mode === 'mesh' ? PREVIEW.clone()
       : u.groupColor.clone();
     m.material.emissive = new THREE.Color(hi ? 0x333333 : 0x000000);
@@ -657,10 +755,11 @@ function surfaceGeometryOf(g) {
   }
   return null;
 }
-// The surface view: the groups chosen (click: one more, or one less), each one's surface drawn, and for each two of them the
-// curve their surfaces meet in, as the core's brep module makes a solid's edge (brep::meeting): along the points of the
-// border the two share (all its vertices, or as many as asked, spread evenly), or along points picked on the part
-const meet = { chosen: [], picked: new Map(), picking: null, worker: null, id: 0, shared: null, borders: new Map(), curves: new Map() };
+// The Surfaces state (`on`): the groups chosen (click: one more, or one less), each one's surface drawn, and for each two
+// of them the curve their surfaces meet in, as the core's brep module makes a solid's edge (brep::meeting): along the
+// points of the border the two share (all its vertices, or as many as asked, spread evenly), or along points picked on
+// the part. Its selection is its own, apart from the group picked, and kept when the state is left
+const meet = { on: false, chosen: [], picked: new Map(), picking: null, worker: null, id: 0, shared: null, borders: new Map(), curves: new Map() };
 const MEET_KINDS = ['plane', 'cylinder', 'cone', 'sphere', 'torus'];
 const MEET_CURVE = new THREE.Color(0xe6007a);
 // a group, or a region sharing facets with another (S.sharing), by its id
@@ -783,7 +882,7 @@ function showSurface() {
     c.geometry.dispose();
   }
   surfaceShow.clear();
-  const id = ++meet.id, on = S.mode === 'surface' && !!S.report;
+  const id = ++meet.id, on = meet.on && !!S.report && !lab.view;
   $('meet').hidden = !on;
   if (!on) return;
   // the surfaces, unless switched off: then the curves alone over the part
@@ -861,52 +960,69 @@ $('meet').addEventListener('click', (e) => {
 });
 // every group chosen, or, with any chosen already, none
 $('meetAll').addEventListener('change', () => { meet.chosen = meet.chosen.length ? [] : S.report.groups.map((g) => g.id); meetChanged(); });
-$('meetSurfaces').addEventListener('change', () => { if (S.mode === 'surface') showSurface(); });
-$('meetPoints').addEventListener('input', () => { if (S.mode === 'surface') showSurface(); });
-// the choice changed: the last one chosen is the group picked, and points are picked only for a pair still chosen
+$('meetSurfaces').addEventListener('change', () => { if (meet.on) showSurface(); });
+$('meetPoints').addEventListener('input', () => { if (meet.on) showSurface(); });
+// the choice changed: points are picked only for a pair still chosen
 function meetChanged() {
-  S.picked = meet.chosen.at(-1) ?? null;
   if (meet.picking && !meet.picking.split(':').every((id) => meet.chosen.includes(+id))) meet.picking = null;
   setMode(S.mode);
-  showPicked();
 }
+// into the Surfaces state (the painting's view only): a selection empty starts with the group picked
+function meetEnter() {
+  if (!S.report || lab.view) return;
+  if (!meet.chosen.length && S.picked !== null) meet.chosen = [S.picked];
+  meet.on = true;
+  $('surfaces').setAttribute('aria-pressed', 'true');
+  setMode(S.mode);
+}
+// out of it: the surfaces and curves hidden, the selection kept
+function meetLeave() {
+  if (!meet.on) return;
+  meet.on = false;
+  meet.picking = null;
+  $('surfaces').setAttribute('aria-pressed', 'false');
+  if (!lab.view) setMode(S.mode); else showSurface();
+}
+$('surfaces').addEventListener('click', () => (meet.on ? meetLeave() : meetEnter()));
+$('meetClose').addEventListener('click', meetLeave);
 
 function legend() {
   const el = $('legend'), r = S.report;
-  if (!r || S.mode === 'mesh') { el.innerHTML = ''; return; }
+  if (!r) { el.innerHTML = ''; return; }
+  if (S.mode === 'mesh') { el.innerHTML = '<div class="small">The mesh plain, as read. Click a group to see it.</div>'; return; }
   const sw = (c) => `<span class="sw" style="background:${c}"></span>`;
   const ramp = (from, unit, what) => `<div class="small">${what}</div><div class="ramp" style="background:linear-gradient(90deg,${HEAT_STOPS.join(',')})"></div>
     <div class="ramp-labels">${HEAT_STOPS.map((_, i) => `<span>1e${from + i}${unit}</span>`).join('')}</div>
     <div class="key">${sw('#6b6b6b')}<span>No surface</span><span></span></div>`;
-  if (S.mode === 'group') el.innerHTML = `<div class="small">${r.groups.length} groups, each in a colour of its own. Click one for its surface.</div>`;
+  if (S.mode === 'group') el.innerHTML = `<div class="small">${r.groups.length} groups, each in a colour of its own. Click one for its details.</div>`;
   else if (S.mode === 'type') {
     const n = { ...r.types, unpainted: r.unpainted };
     el.innerHTML = `<div class="key">${Object.keys(TYPE_RGB).map((t) => `${sw('#' + typeColor(t).getHexString(THREE.SRGBColorSpace))}<span>${t}</span><span>${n[t] ?? 0}</span>`).join('')}</div>`;
-  } else if (S.mode === 'fit') {
-    const count = {};
-    for (const g of r.groups) count[g.deviation?.verdict ?? 'none'] = (count[g.deviation?.verdict ?? 'none'] ?? 0) + 1;
-    el.innerHTML = `<div class="small">Each group by its farthest corner from its surface, against the bars (on: within ${fmt(r.deviation.onBar)} of the diagonal, doubtful: within ${fmt(r.deviation.offBar)}).</div>
-      <div class="key">${Object.entries(VERDICTS).map(([k, [c, label]]) => `${sw(c)}<span>${label}</span><span>${count[k] ?? 0} groups</span>`).join('')}</div>`;
   } else if (S.mode === 'deviation') el.innerHTML = ramp(HEAT.deviation, '', "Each corner's distance from its group's surface, by the part's diagonal");
-  else if (S.mode === 'surface') el.innerHTML = `<div class="small">Click groups to choose them, again to leave one out: the whole fitted surface of each is drawn at 50%, a plane as a square the size of the part, a cylinder or a cone across the part along its axis (a cone from its apex), a sphere or a torus whole. A group with no surface has none drawn. For each two chosen the curve their surfaces meet in is drawn too, with the points it is made along.</div>`;
   else if (S.mode === 'face') el.innerHTML = ramp(HEAT.face, ' mm', "Distance from its group's surface at each facet's corners and edge midpoints (the facet split in four), in mm");
 }
 
 const fmt = (x) => (x === null || x === undefined || !Number.isFinite(+x) ? '–' : +x === 0 ? '0' : Math.abs(x) < 1e-3 || Math.abs(x) >= 1e5 ? (+x).toExponential(2) : (+x).toPrecision(4));
 const pct = (x) => `${(100 * x).toFixed(1)}%`;
 
+// the result in the side panel, then the rest under Details (collapsed): the tolerances used, the outline, the
+// borders, the neighbours and the steps
 function summarize() {
   const r = S.report, i = S.info, d = r.deviation;
   const types = Object.entries(r.types).filter(([, n]) => n).map(([t, n]) => `${n} ${t}`).join(', ');
-  $('used').innerHTML = `Used: point ${fmt(i.tol)} mm (${fmt(i.tolRel)} of the diagonal${i.tolGiven ? ', as given' : ', auto'}),
-    face ${i.faceTol ? fmt(i.faceTol) + ' mm' : `each chord's sag${i.faceFloor ? ', at least ' + fmt(i.faceFloor) + ' mm' : ''}`}`;
   $('summary').innerHTML = `<table>
     <tr><td>Triangles</td><td>${r.triangles}</td></tr>
     <tr><td>Groups</td><td>${r.groups.length}${types ? ` (${types})` : ''}, ${r.unpainted} unpainted</td></tr>
-    <tr><td>Outline</td><td>${fmt(r.outline.turns)} turns, perimeter ${fmt(r.outline.perimeter)}</td></tr>${bordersRows(r.borders)}
     <tr><td>On surface</td><td>${pct(d.on)} of the area, doubtful ${pct(d.maybe)}, likely wrong ${pct(d.off)}, none ${pct(d.none)}</td></tr>
     <tr><td>Deviation</td><td>worst ${fmt(d.worstRel)}, RMS ${fmt(d.rmsRel)} of the diagonal (${fmt(r.diagonal)} mm)</td></tr>
-    <tr><td>Time</td><td>${S.secs.toFixed(1)} s</td></tr></table>${stepsList(i.steps ?? [])}`;
+    <tr><td>Time</td><td>${S.secs.toFixed(1)} s</td></tr></table>`;
+  $('used').innerHTML = `Tolerances used: point ${fmt(i.tol)} mm (${fmt(i.tolRel)} of the diagonal${i.tolGiven ? ', as given' : ', auto'}),
+    face ${i.faceTol ? fmt(i.faceTol) + ' mm' : `each chord's sag${i.faceFloor ? ', at least ' + fmt(i.faceFloor) + ' mm' : ''}`}`;
+  $('detailRows').innerHTML = `<table>
+    <tr><td>Outline</td><td>${fmt(r.outline.turns)} turns, perimeter ${fmt(r.outline.perimeter)}</td></tr>${bordersRows(r.borders)}</table>${stepsList(i.steps ?? [])}`;
+  $('details').hidden = false;
+  // a warning on the borders shown on the collapsed Details too
+  $('details').querySelector('summary').innerHTML = `Details${r.borders?.faults?.length ? ' <span class="warn-sign">⚠</span>' : ''}`;
 }
 // the borders against the surfaces (the report's `borders`, brep::conflicts): the vertices where two groups meet by
 // how they lie, the corners whose surfaces do not meet, and the neighbouring pairs one surface holds whole
@@ -948,8 +1064,9 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   ray.setFromCamera(ptr, camera);
   const hit = ray.intersectObjects(S.meshes, false)[0];
   const here = regionsAt(hit);
-  if (S.mode === 'surface') {
-    // a point for the pair picking them, else the group in or out of those chosen (beside the part: nothing)
+  if (meet.on) {
+    // the Surfaces state: a point for the pair picking them, else the group in or out of those chosen (beside the
+    // part: nothing)
     if (!hit) return;
     if (meet.picking) meet.picked.set(meet.picking, [...(meet.picked.get(meet.picking) ?? []), hit.point.toArray()]);
     else if (here.length) {
@@ -961,7 +1078,10 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     return;
   }
   // the next region here after the one picked: the first when it is not here, none after the last
-  S.picked = here[here.indexOf(S.picked) + 1] ?? null;
+  const at = here.indexOf(S.picked) + 1;
+  S.picked = here[at] ?? null;
+  // the ray remembered, to pick the same place again after a repaint
+  S.pickRay = S.picked === null ? null : { origin: ray.ray.origin.clone(), direction: ray.ray.direction.clone(), at };
   setMode(S.mode);
   showPicked(here);
 });
@@ -991,13 +1111,13 @@ function holds(facets, f) {
   while (lo < hi) { const m = (lo + hi) >> 1; if (facets[m] < f) lo = m + 1; else hi = m; }
   return facets[lo] === f;
 }
-// the overlapped regions picked (in the surface view: chosen), each whole in its colour over the painting
+// the overlapped regions picked (in the Surfaces state: chosen), each whole in its colour over the painting
 let sharingShown = [];
 function showSharing() {
   for (const m of sharingShown) { root.remove(m); m.geometry.dispose(); m.material.dispose(); }
   sharingShown = [];
   if (!S.report || !S.sharing.length) return;
-  const ids = S.mode === 'surface' ? meet.chosen : [S.picked];
+  const ids = meet.on ? meet.chosen : [S.picked];
   for (const v of S.sharing) {
     if (!ids.includes(v.id)) continue;
     S.whole ??= new THREE.Mesh(facetsGeometry(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
@@ -1020,36 +1140,31 @@ function showPicked(here = []) {
   const surf = g.surface ? Object.entries(g.surface).filter(([k]) => k !== 'type').map(([k, v]) => `${k} ${Array.isArray(v) ? `(${v.map(fmt).join(', ')})` : fmt(v)}`).join('<br>') : 'none';
   const d = g.deviation ?? {};
   el.innerHTML = `<b>${g.name}</b> · ${g.type ?? 'no surface'} · ${g.triangles} triangles, area ${fmt(g.area)}<br>
-    ${surf}<br>${g.deviation ? `deviation: ${VERDICTS[d.verdict]?.[1] ?? '–'}, worst ${fmt(d.max)}, RMS ${fmt(d.rms)}${d.tol ? `, its tolerance ${fmt(d.tol)}` : ''}` : `its tolerance ${fmt(g.tol)}`}${
+    ${surf}<br>${g.deviation ? `deviation: ${VERDICTS[d.verdict] ?? '–'}, worst ${fmt(d.max)}, RMS ${fmt(d.rms)}${d.tol ? `, its tolerance ${fmt(d.tol)}` : ''}` : `its tolerance ${fmt(g.tol)}`}${
     here.length > 1 && at >= 0 ? `<br>${at + 1} of ${here.length} overlapping here; click again ${at + 1 < here.length ? 'for the next' : 'to clear'}` : ''}`;
 }
 
-// what was built: under the title, the release (or the version and the commit) linked to it on GitHub; its full
-// description (commit, dates) as the tooltip
+// what was built: the title's tooltip (the release, or the version and the commit, and the dates)
 async function showBuild() {
   let b = ONE?.build;
   if (!b) {
     try { const r = await fetch(new URL('pkg/build.json', import.meta.url)); if (r.ok) b = await r.json(); } catch { /* none */ }
   }
   if (!b) return;
-  const el = $('build'), short = (b.commit ?? '').slice(0, 7), day = (b.date ?? '').slice(0, 10);
-  const gh = b.repo ? `https://github.com/${b.repo}` : '';
+  const short = (b.commit ?? '').slice(0, 7), day = (b.date ?? '').slice(0, 10);
   // the bar's GitHub link: the repository the page was built from
-  if (gh) $('github').href = gh;
-  const link = (text, href) => { if (!href) return document.createTextNode(text); const a = document.createElement('a'); a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = text; return a; };
-  el.replaceChildren();
-  if (b.tag) el.append(link(b.tag, gh && `${gh}/releases/tag/${b.tag}`), ' · ');
-  else if (b.version) el.append(`${b.version} (unreleased) · `);
-  if (short) el.append(link(short + (b.dirty ? '+changes' : ''), gh && `${gh}/commit/${b.commit}`));
-  if (day) el.append(` · ${day}`);
-  el.title = `version ${b.version || '?'}${b.tag ? `, release ${b.tag}` : ', no release tag'}\ncommit ${b.commit || '?'}${b.dirty ? ' (with uncommitted changes)' : ''}, ${b.date || '?'}\nbuilt ${b.built || '?'}`;
+  if (b.repo) $('github').href = `https://github.com/${b.repo}`;
+  const head = b.tag ? b.tag : b.version ? `${b.version} (unreleased)` : '';
+  $('build').title = `Untessellator ${[head, short + (b.dirty ? '+changes' : ''), day].filter(Boolean).join(' · ')}
+version ${b.version || '?'}${b.tag ? `, release ${b.tag}` : ', no release tag'}\ncommit ${b.commit || '?'}${b.dirty ? ' (with uncommitted changes)' : ''}, ${b.date || '?'}\nbuilt ${b.built || '?'}`;
 }
 showBuild();
 
 // ── experimental features (the bar under the top bar) ──────────────────────
 // shown with the flask button, remembered; each experiment shows its result in a view of its own (the painting
-// hidden, not lost) and its side panel; Clear, or any mode, goes back
-const lab = { view: null, worker: null };
+// hidden, not lost) and its side panel, named on the bar over the preview; its button again, or ← Back, goes back.
+// `button`: the experiment's button shown pressed
+const lab = { view: null, worker: null, button: null };
 const labRoot = new THREE.Group();
 scene.add(labRoot);
 function labShown(on) {
@@ -1058,8 +1173,15 @@ function labShown(on) {
   try { localStorage.setItem('untessellator-lab', on ? '1' : ''); } catch { /* not remembered */ }
 }
 try { labShown(!!localStorage.getItem('untessellator-lab')); } catch { labShown(false); }
-$('labToggle').addEventListener('click', () => labShown($('lab').hidden));
-function labStatus(text, kind = '') { const el = $('labStatus'); el.textContent = text; el.className = 'small ' + kind; }
+$('labToggle').addEventListener('click', () => { labShown($('lab').hidden); paintButton(); });
+// the experiments report in the status strip too, their messages named by them
+const labStatus = (text, kind = '') => status(text, kind);
+const LAB_BUTTONS = ['labPlanes', 'labLikeness', 'labLikeBorders', 'labBorders', 'labManual'];
+// the experiment's button pressed (none: null)
+function labPressed(id) {
+  lab.button = id;
+  for (const b of LAB_BUTTONS) $(b).setAttribute('aria-pressed', String(b === id));
+}
 function labStop() { lab.worker?.terminate(); lab.worker = null; }
 function labClear() {
   labStop();
@@ -1068,15 +1190,14 @@ function labClear() {
   labRoot.clear();
   root.visible = true;
   lab.view = null;
-  $('labClear').disabled = true;
+  labPressed(null);
   $('side').classList.remove('lab-on');
   $('labPanel').hidden = true;
-  $('labBorders').setAttribute('aria-pressed', 'false');
   $('clouds').disabled = !(S.clouds && S.clouds.byteLength >= 20);
-  // the views the debugger opened go with it when nothing is painted
-  for (const b of modeButtons) b.disabled = b.dataset.mode !== 'mesh' && !S.meshes.length;
+  // the colourings the debugger or Manual allowed go with them when nothing is painted
   setMode(S.mode);
 }
+$('back').addEventListener('click', labClear);
 // a new file: no experiment's view left from the last
 function labOpened() {
   if (lab.view) labClear();
@@ -1088,10 +1209,9 @@ function labOpened() {
   $('labBorders').disabled = false;
   brd.file = null;
   brd.picked = -1;
-  // the debugger's module is not in the one-file page
-  $('labDebug').disabled = !!ONE;
-  labStatus('');
 }
+// debug mode: the debugger's module is not in the one-file page
+$('labDebug').disabled = !!ONE;
 // runs `kind` in a worker (the page's own thread when none can start) with `args`: its answer
 async function labRun(kind, args) {
   const module = await wasmModule();
@@ -1112,6 +1232,7 @@ async function labRun(kind, args) {
 // Planes (PD): the plane detection alone, each plane found its own colour, the facets on none grey
 $('labPlanes').addEventListener('click', async () => {
   if (!S.bytes) return;
+  if (lab.button === 'labPlanes') { labClear(); return; }
   const v = parseFloat($('tol').value), tol = Number.isFinite(v) && v > 0 ? v : 0;
   $('labPlanes').disabled = true;
   labStatus(`Detecting planes (PD) on ${S.file.name}…`, 'busy');
@@ -1127,14 +1248,13 @@ async function debug() {
   $('paint').disabled = true;
   try {
     const { start } = await import('./debugger.js');
-    // the mode bar's views, each at the decision selected (Groups when the Mesh is shown)
-    const view = S.mode === 'mesh' ? 'group' : S.mode;
-    const views = { typeColor, VERDICTS, heatAt, HEAT, HEAT_STOPS, NO_SURFACE };
-    const opened = () => { for (const b of modeButtons) b.disabled = false; pressMode(view); };
-    await start({ THREE, $, S, flowAsked, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, cloudPoints, wideSegments, stage: $('drop') });
+    // the colouring chosen on the bar, at the decision selected
+    const views = { typeColor, heatAt, HEAT, HEAT_STOPS, NO_SURFACE };
+    await start({ THREE, $, S, flowAsked, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view: S.mode, opened: barState, cloudPoints, wideSegments, stage: $('viewport') });
     lab.view = 'debug';
   } catch (err) { labStatus(`Debugger failed: ${err.message ?? err}`, 'error'); }
-  $('paint').disabled = !S.bytes;
+  barState();
+  paintButton();
 }
 // a colour for plane `i`: hues apart by the golden angle
 const planeColor = (i) => new THREE.Color().setHSL((i * 0.618033988749895) % 1, 0.62, 0.55, THREE.SRGBColorSpace);
@@ -1151,6 +1271,8 @@ function labMesh(owner, what) {
     for (let k = 0; k < 3; k++) colors.set([c.r, c.g, c.b], f * 9 + k * 3);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  // the Surfaces state is the painting's: left (its selection kept)
+  meetLeave();
   if (lab.view) labClear();
   const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, roughness: 0.7 }));
   mesh.material.polygonOffset = true; mesh.material.polygonOffsetFactor = 2; mesh.material.polygonOffsetUnits = 4;
@@ -1160,21 +1282,23 @@ function labMesh(owner, what) {
   labRoot.add(lines);
   if (!root.children.length) frame(labRoot);
   root.visible = false;
-  $('labClear').disabled = false;
-  for (const b of modeButtons) b.setAttribute('aria-pressed', 'false');
   return true;
 }
 function labPanel(title, html) {
-  $('labPanel').innerHTML = html + '<div class="small" style="margin-top:8px">Experimental. Clear, or any view above, goes back.</div>';
+  $('labPanel').innerHTML = html + '<div class="small" style="margin-top:8px">Experimental. ← Back, on the bar over the preview, returns to the painting.</div>';
   $('labPanel').hidden = false;
   $('side').classList.add('lab-on');
   $('side-title').textContent = title;
+  // the view's name on the bar, the way back beside it
+  $('viewName').textContent = title;
+  barState();
   sidePanel(true);
 }
 const swatch = (col) => `<span class="sw" style="background:${typeof col === 'string' ? col : '#' + col.getHexString(THREE.SRGBColorSpace)}"></span>`;
 function showPlanes(owner, info, secs) {
   if (!labMesh(owner, 'Planes (PD)')) return;
   lab.view = 'planes';
+  labPressed('labPlanes');
   // the side panel: what was found, the largest planes first
   const pct = (a, b) => `${(100 * a / Math.max(1, b)).toFixed(1)}%`;
   const num = (x) => (x == null ? '–' : Number(x).toPrecision(3));
@@ -1191,6 +1315,7 @@ $('labLikeness').addEventListener('click', () => readLikeness('labLikeness', sho
 $('labLikeBorders').addEventListener('click', () => readLikeness('labLikeBorders', showLikeBorders));
 async function readLikeness(button, show) {
   if (!S.bytes) return;
+  if (lab.button === button) { labClear(); return; }
   $(button).disabled = true;
   labStatus(`Reading the facets' likeness on ${S.file.name}…`, 'busy');
   let out;
@@ -1198,6 +1323,7 @@ async function readLikeness(button, show) {
   $(button).disabled = false;
   if (out.error) { labStatus(`Likeness failed: ${out.error}`, 'error'); return; }
   show(out);
+  if (lab.view === 'likeness') labPressed(button);
 }
 // each facet split in three from its centre, each third the colour of its likeness to the facet across that side: two facets
 // side by side show one colour round the edge they share
@@ -1282,7 +1408,6 @@ function showLikeBorders({ info, secs, ...out }) {
     <div class="key">${groups.slice(0, 15).map(row).join('')}</div>`);
   labStatus(`Likeness borders: ${groups.length} groups, ${perimeters.length} perimeters, in ${secs.toFixed(2)} s.`);
 }
-$('labClear').addEventListener('click', labClear);
 
 // the pipeline asked for, as the module numbers it (web/wasm/src/lib.rs, asked): 0 the classic, 1 NG, 2 NG with regions
 // that may overlap; 4 added: NG's weak regions leave their facets open to the walks after them, else they fence them (the
@@ -1295,15 +1420,15 @@ function flowAsked() {
 
 // Manual painting (experimental): the mesh opened once in a worker of its own (its tolerances found as the flow finds
 // them), then each facet clicked explored from (by the walk of the pipeline chosen on the top bar: Classic or ExplorerNg), its facets a region of
-// their own coloured as it is found; with Debug each walk is recorded and its events listed. Manual again, Clear or a
-// view above ends it
-const manual = { on: false, worker: null, owner: null, regions: [], busy: false, debug: false, geo: null, opened: null, view: 'group', faceGeo: null };
+// their own coloured as it is found (as the bar's colouring says); with Debug each walk is recorded and its events
+// listed. Manual again or ← Back ends it
+const manual = { on: false, worker: null, owner: null, regions: [], busy: false, debug: false, geo: null, opened: null, faceGeo: null };
 function manualStop() {
   manual.worker?.terminate();
   // the split geometry (Face distance) and the plain one: either may be off the mesh now
   manual.faceGeo?.dispose(); manual.geo?.dispose();
   Object.assign(manual, { on: false, worker: null, owner: null, regions: [], busy: false, geo: null, opened: null, faceGeo: null });
-  $('labManual').setAttribute('aria-pressed', 'false');
+  if (lab.button === 'labManual') labPressed(null);
   lab.cleanup = null;
 }
 // one request to the manual worker (the page's own thread when none can start; its instance kept there alike)
@@ -1328,11 +1453,8 @@ async function manualStart() {
   lab.view = 'manual';
   manual.on = true;
   lab.cleanup = manualStop;
-  $('labManual').setAttribute('aria-pressed', 'true');
+  labPressed('labManual');
   manual.geo = labRoot.children.find((o) => o.isMesh)?.geometry ?? null;
-  manual.view = S.mode === 'mesh' ? 'group' : S.mode;
-  for (const b of modeButtons) b.disabled = false;
-  pressMode(manual.view);
   manual.owner = new Uint32Array(manual.geo ? manual.geo.getAttribute('position').count / 3 : 0).fill(0xffffffff);
   manualRepaint();
   manual.debug = $('labDebug').checked && !ONE;
@@ -1363,7 +1485,6 @@ async function manualTimeline(r) {
   // the manual mesh and its edges kept aside while the debugger draws its own
   const kept = [...labRoot.children];
   for (const o of kept) labRoot.remove(o);
-  const view = manual.view === 'mesh' ? 'group' : manual.view;
   lab.view = null; lab.cleanup = null;
   const surf = new Map(), size = new Map();
   for (const h of manual.regions) if (h && h.region !== r && g.before.includes(h.region)) { surf.set(h.region, h.s); size.set(h.region, h.facets); }
@@ -1373,7 +1494,8 @@ async function manualTimeline(r) {
     for (const o of kept) labRoot.add(o);
     lab.view = 'manual';
     lab.cleanup = manualStop;
-    manualSetView(manual.view);
+    labPressed('labManual');
+    manualSetView();
     labStatus(`Manual: back from region ${r + 1}'s timeline.`);
   };
   // the debugger failed to open (or opened only in part): closed as far as it got, its timeline and windows with it,
@@ -1388,9 +1510,8 @@ async function manualTimeline(r) {
   };
   try {
     const { start } = await import('./debugger.js');
-    const views = { typeColor, VERDICTS, heatAt, HEAT, HEAT_STOPS, NO_SURFACE };
-    const opened = () => { for (const b of modeButtons) b.disabled = false; pressMode(view); };
-    await start({ THREE, $, S, flowAsked, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view, opened, cloudPoints, wideSegments, stage: $('drop'),
+    const views = { typeColor, heatAt, HEAT, HEAT_STOPS, NO_SURFACE };
+    await start({ THREE, $, S, flowAsked, labRun, labMesh, labPanel, labStatus, labRoot, renderer, camera, controls, planeColor, PREVIEW, lab, views, view: S.mode, opened: barState, cloudPoints, wideSegments, stage: $('viewport'),
       recorded: g.rec, before: { owner: g.before, surf, size }, back: { label: '← Back to manual painting', go: back },
       // Clear: the manual mesh goes too
       closed: () => { if (failing) return; for (const o of kept) { o.geometry?.dispose(); [].concat(o.material ?? []).forEach((m) => m.dispose()); } manualStop(); } });
@@ -1407,7 +1528,7 @@ async function manualClick(e) {
   ray.setFromCamera(ptr, camera);
   const hit = ray.intersectObjects(labRoot.children.filter((o) => o.isMesh), false)[0];
   if (!hit || hit.faceIndex == null) return;
-  const seed = manual.view === 'face' ? Math.floor(hit.faceIndex / 4) : hit.faceIndex;
+  const seed = S.mode === 'face' ? Math.floor(hit.faceIndex / 4) : hit.faceIndex;
   if (manual.owner[seed] !== 0xffffffff) { labStatus(`Manual: facet ${seed} is region ${manual.owner[seed] + 1}'s already.`); return; }
   const which = flowAsked();
   manual.busy = true;
@@ -1448,12 +1569,12 @@ function surfDist(s, x, y, z) {
     }
   }
 }
-// the manual mesh coloured as view `manual.view` asks (Mesh, Groups, Type, Fit, Deviation, Face distance; Surface as
-// Groups): each region by its surface; the facets in none the preview's grey (no surface's under Deviation and Face)
+// the manual mesh coloured as the bar's colouring asks (Plain, Group, Type, Deviation, Face distance): each region by its
+// surface; the facets in none the preview's grey (no surface's under Deviation and Face)
 function manualRepaint() {
   const mesh = labRoot.children.find((o) => o.isMesh);
   if (!mesh || !manual.geo || !manual.owner) return;
-  const view = manual.view, geo = manual.geo, pos = geo.getAttribute('position'), n = manual.owner.length;
+  const view = S.mode, geo = manual.geo, pos = geo.getAttribute('position'), n = manual.owner.length;
   if (!geo.boundingBox) geo.computeBoundingBox();
   const diag = geo.boundingBox.getSize(new THREE.Vector3()).length() || 1;
   if (view === 'face' && !manual.faceGeo) {
@@ -1472,26 +1593,11 @@ function manualRepaint() {
   const colors = mesh.geometry.getAttribute('color'), per = view === 'face' ? 12 : 3;
   const corner = (f, k) => [pos.getX(3 * f + k), pos.getY(3 * f + k), pos.getZ(3 * f + k)];
   const flat = (f, c) => { for (let k = 0; k < per; k++) colors.setXYZ(per * f + k, c.r, c.g, c.b); };
-  // Fit: each region's verdict by its farthest corner (measurements.rs's Verdict::of)
-  const verdict = new Map();
-  if (view === 'fit') {
-    const worst = new Map();
-    for (let f = 0; f < n; f++) {
-      const g = manual.regions[manual.owner[f]];
-      if (!g) continue;
-      let d = worst.get(g.region) ?? 0;
-      for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(surfDist(g.s, ...corner(f, k))));
-      worst.set(g.region, d);
-    }
-    for (const [r, w] of worst) { const on = manual.regions[r].s.on; verdict.set(r, w <= on ? 'on' : w <= Math.max(1e-3 * diag, 2 * on) ? 'maybe' : 'off'); }
-    for (const g of manual.regions) if (g) g.verdict = verdict.get(g.region) ?? 'none';
-  }
   const tmp = new THREE.Color(), mid = (u, v) => [(u[0] + v[0]) / 2, (u[1] + v[1]) / 2, (u[2] + v[2]) / 2];
   for (let f = 0; f < n; f++) {
     const g = manual.regions[manual.owner[f]] ?? null, s = g?.s;
     if (view === 'mesh') { flat(f, PREVIEW); continue; }
     if (view === 'type') { flat(f, s ? typeColor(s.kind) : PREVIEW); continue; }
-    if (view === 'fit') { flat(f, g ? new THREE.Color(VERDICTS[verdict.get(g.region) ?? 'none'][0]) : PREVIEW); continue; }
     if (view === 'deviation' || view === 'face') {
       if (!s) { flat(f, g ? NO_SURFACE : PREVIEW); continue; }
       if (view === 'deviation') {
@@ -1514,23 +1620,20 @@ function manualRepaint() {
   }
   colors.needsUpdate = true;
 }
-// a view chosen on the mode bar while manual painting
-function manualSetView(mode) {
-  manual.view = mode;
-  pressMode(mode);
-  sidePanel(true);
+// the colouring chosen on the bar while manual painting
+function manualSetView() {
+  pressMode(S.mode);
   manualRepaint();
   manualPanel();
 }
 // the key of the view shown
 function manualKey() {
-  const v = manual.view;
+  const v = S.mode;
   const key = (pairs) => `<div class="key">${pairs.map(([c, t]) => `${swatch(c)}<span>${t}</span><span></span>`).join('')}</div>`;
   if (v === 'type') return key([...new Set(manual.regions.filter(Boolean).map((g) => g.kind))].map((k) => [typeColor(k), k]).concat([[PREVIEW, 'not painted']]));
-  if (v === 'fit') return `<div class="small">Each region by its farthest corner from its surface (on: within the point tolerance; doubtful: within twice it, or 1e-3 of the diagonal).</div>` + key(['on', 'maybe', 'off'].map((k) => [VERDICTS[k][0], VERDICTS[k][1]]));
   if (v === 'deviation') return `<div class="small">Each corner's distance from its region's surface, by the part's diagonal (10<sup>${HEAT.deviation}</sup> and up).</div>`;
   if (v === 'face') return `<div class="small">How far each facet's edge midpoints lie from its region's surface (mm, 10<sup>${HEAT.face}</sup> and up).</div>`;
-  if (v === 'mesh') return '<div class="small">The mesh as read.</div>';
+  if (v === 'mesh') return '<div class="small">The mesh plain, as read.</div>';
   return '';
 }
 // a walk's recorded events as lines (40 bytes each: web/wasm/src/debug.rs), the exploring ones in words
@@ -1567,8 +1670,7 @@ function manualPanel() {
   const rows = manual.regions.filter(Boolean).reverse().map((g, i) => {
     const n = manual.regions.length - i;
     const trace = g.trace ? `<details><summary class="small">${g.trace.length} events${g.truncated ? ' (truncated)' : ''}</summary><div class="manual-trace">${escHtml(g.trace.join('\n'))}</div><button class="manual-save" data-region="${n - 1}">Save trace</button></details><button class="manual-timeline" data-region="${n - 1}" title="The walk decision by decision on the mesh, with the debugger's timeline">Timeline</button>` : '';
-    const fit = manual.view === 'fit' && g.verdict ? ` · ${VERDICTS[g.verdict]?.[1] ?? ''}` : '';
-    return `<div>${swatch(planeColor(g.region))}<b>region ${n}</b> · ${g.kind} · ${g.facets} facets · from ${g.seed} · ${g.explorer} · ${g.seconds.toFixed(3)} s${fit}${trace}</div>`;
+    return `<div>${swatch(planeColor(g.region))}<b>region ${n}</b> · ${g.kind} · ${g.facets} facets · from ${g.seed} · ${g.explorer} · ${g.seconds.toFixed(3)} s${trace}</div>`;
   }).join('');
   labPanel('Manual painting', `${head}<div class="small">Click a facet to explore from it.</div>${manualKey()}${rows}${manual.regions.length ? '<button id="manualReset">Let every region go</button>' : ''}`);
   $('manualReset')?.addEventListener('click', async () => {
@@ -1636,7 +1738,7 @@ const borderShown = (i) => { const c = brd.out.chains; return !(brd.hideInside &
 function showBorders() {
   if (!labMesh(null, 'Borders')) return;
   lab.view = 'borders';
-  $('labBorders').setAttribute('aria-pressed', 'true');
+  labPressed('labBorders');
   bordersLines();
   bordersPanel();
   const { info } = brd.out;
@@ -1746,4 +1848,4 @@ function wideSegments(pos, col, width, order) {
   return lines;
 }
 // started: the status says so (until now it read "Starting…", from the page)
-status('Ready: open an STL or OpenCTM file.');
+status('Ready: open an STL or OpenCTM file, or try the sample bracket.');

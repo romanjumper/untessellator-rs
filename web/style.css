@@ -10,18 +10,19 @@ html, body { margin: 0; height: 100%; font: 13px/1.45 system-ui, sans-serif; col
 body { display: flex; flex-direction: column; }
 body > .top { flex: none; height: var(--top); }
 body > .stage { flex: 1; }
+body > .status { flex: none; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
-/* the bar on top: the name and build, the file, the tolerances and the painting, the status */
+/* the bar on top: the name (the build its tooltip), the file, the tolerances, the pipeline and the painting */
 .top { display: flex; align-items: center; gap: 14px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; min-width: 0; z-index: 3; }
 .brand { display: flex; align-items: baseline; gap: 8px; }
 .brand b { font-size: 15px; }
-.build { font-size: 11px; color: var(--faint); }
-.build a { color: inherit; }
+#build { cursor: help; }
+.pipe { display: flex; align-items: center; gap: 4px; color: var(--muted); }
 .top .group { display: flex; align-items: center; gap: 6px; padding-left: 14px; border-left: 1px solid var(--line); min-width: 0; }
 .file { color: var(--muted); max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .tols label { display: flex; align-items: center; gap: 4px; color: var(--muted); }
-.tols input { width: 74px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
+.tols input { width: 130px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
 .unit { color: var(--muted); }
 #theme { padding: 4px 7px; }
 .lab-toggle { margin-left: auto; padding: 4px 7px; }
@@ -37,16 +38,15 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .lab button[aria-pressed="true"] { background: var(--lab-bg); border-color: var(--lab); color: var(--lab); }
 .tols select { padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
 .manual-trace { max-height: 260px; overflow: auto; font: 11px/1.35 ui-monospace, monospace; white-space: pre; margin: 4px 0; }
-#labStatus { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-#labStatus.busy::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border: 2px solid var(--lab); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
-#labStatus.error { color: var(--error); }
 /* the side panel in an experiment's view: its own content only */
 .side.lab-on > :not(.side-head):not(#labPanel) { display: none; }
 #labPanel table { margin-top: 6px; }
 .iconlink { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); text-decoration: none; }
 .iconlink:hover { border-color: var(--line-hover); }
 .iconlink svg.gh { width: 16px; height: 16px; fill: currentColor; stroke: none; }
-#status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+/* the status strip: under the bars, the whole width; a long message wraps */
+.status { padding: 4px 12px; min-height: 26px; font-size: 12px; color: var(--soft); background: var(--panel); border-bottom: 1px solid var(--line); white-space: normal; overflow-wrap: anywhere; z-index: 3; }
+#status.error { background: color-mix(in srgb, var(--error) 10%, var(--panel)); }
 #status.busy::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border: 2px solid var(--hi); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
 #status.error { color: var(--error); }
 /* the warning sign (a painting's borders judged unhealthy): yellow, deep enough to read on the light theme */
@@ -59,18 +59,31 @@ button { display: inline-flex; align-items: center; gap: 5px; font: inherit; pad
 button:hover:not(:disabled) { border-color: var(--line-hover); }
 button:disabled { opacity: .45; cursor: default; }
 button svg { width: 16px; height: 16px; }
-button#paint:not(:disabled) { background: var(--hi); border-color: var(--hi); color: #fff; }
+/* the one painting button: blue when it is what to do next (Paint a new file, Repaint: the fields differ), Cancel while it runs */
+button#paint.primary:not(:disabled), button.primary { background: var(--hi); border-color: var(--hi); color: #fff; }
+button#paint.stale:not(:disabled) { box-shadow: 0 0 0 3px color-mix(in srgb, var(--hi) 30%, transparent); }
+button#paint.running { border-color: var(--error); color: var(--error); }
+#paint .stop, #paint.running .brush { display: none; }
+#paint.running .stop { display: block; }
 .primary-outline { border-color: var(--hi); color: var(--hi); }
 
-/* the preview: everything below the bar; the mode bar and the side panel float over it */
-.stage { position: relative; min-height: 0; }
+/* the stage: the side panel docked on the left, the preview in the rest; the bar over the preview floats on it */
+.stage { position: relative; min-height: 0; display: flex; }
+.viewport { position: relative; flex: 1; min-width: 0; }
 .stage.over::after { content: 'Drop to open'; position: absolute; inset: 8px; border: 2px dashed var(--hi); border-radius: 10px; display: grid; place-items: center; color: var(--hi); font-size: 18px; background: rgba(47, 111, 224, .06); pointer-events: none; z-index: 5; }
 main { position: absolute; inset: 0; }
 main canvas { display: block; width: 100%; height: 100%; }
-.hint { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 15px; pointer-events: none; }
-.hint[hidden] { display: none; }
+/* the start: one card in the middle of the preview, before any file is open */
+.start { position: absolute; inset: 0; display: grid; place-items: center; z-index: 2; pointer-events: none; }
+.start[hidden] { display: none; }
+.start-card { pointer-events: auto; max-width: 420px; padding: 22px 26px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 4px 18px var(--shadow); text-align: center; }
+.start-card b { font-size: 16px; }
+.start-card p { color: var(--muted); margin: 8px 0 16px; }
+.start-actions { display: flex; gap: 10px; justify-content: center; }
+/* no file open: no bar over the preview and no side panel */
+body.empty .modebar, body.empty .side { display: none; }
 
-.modebar, .side, .live { background: var(--float); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 10px var(--shadow); }
+.modebar, .live, .meet { background: var(--float); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 10px var(--shadow); }
 .modebar { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; align-items: center; gap: 2px; padding: 4px; width: max-content; max-width: calc(100% - 20px); overflow-x: auto; z-index: 2; }
 .modebar button, .modebar .toggle { border: 1px solid transparent; background: transparent; padding: 5px 9px; border-radius: 6px; color: var(--soft); }
 .modebar button:hover:not(:disabled), .modebar .toggle:hover { background: var(--hover); }
@@ -80,12 +93,25 @@ main canvas { display: block; width: 100%; height: 100%; }
 .modebar .toggle input { position: absolute; opacity: 0; pointer-events: none; }
 .modebar label.toggle:has(input:checked) { background: var(--on); color: var(--hi); }
 .modebar #sideToggle[aria-pressed="true"] { background: var(--on); color: var(--hi); }
+.modebar .seg { display: flex; align-items: center; gap: 2px; }
+.seg-label { font-size: 11px; color: var(--faint); padding: 0 4px 0 6px; white-space: nowrap; }
+/* the colouring greyed in a view of its own colours */
+.modebar .seg.off { opacity: .5; }
+.viewname { font-weight: 600; padding: 0 6px; white-space: nowrap; color: var(--lab); }
+.viewname[hidden], .modebar [hidden] { display: none; }
+.modebar button.back { color: var(--text); border-color: var(--line); }
+/* Surfaces: a state entered, set apart from the colourings and the toggles */
+.modebar button.state { border: 1px dashed var(--line-hover); }
+.modebar button.state[aria-pressed="true"] { background: #e6007a; border: 1px solid #e6007a; color: #fff; }
 
-.side { position: absolute; top: 62px; left: 10px; width: 290px; max-height: calc(100% - 72px); overflow-y: auto; padding: 10px 12px; z-index: 1; }
+.side { flex: none; width: 300px; overflow-y: auto; padding: 10px 12px; background: var(--panel); border-right: 1px solid var(--line); z-index: 1; }
 .side[hidden] { display: none; }
 .side-head { font-size: 14px; margin-bottom: 4px; }
-#legend:empty, #picked:empty, #used:empty, #summary:empty { display: none; }
-#picked, #used, #summary { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+#legend:empty, #picked:empty, #summary:empty { display: none; }
+#picked, #summary, .details { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.details[hidden] { display: none; }
+.details > summary { cursor: pointer; color: var(--soft); }
+#used { margin: 6px 0; }
 #picked b { color: var(--text); }
 .small { font-size: 12px; color: var(--muted); }
 .key { display: grid; grid-template-columns: 12px 1fr auto; gap: 3px 6px; align-items: center; margin-top: 6px; }
@@ -94,6 +120,7 @@ main canvas { display: block; width: 100%; height: 100%; }
 .ramp-labels { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
 table { border-collapse: collapse; }
 td { padding: 1px 6px 1px 0; vertical-align: top; }
+#summary td:first-child, #detailRows > table td:first-child { white-space: nowrap; }
 .steps { margin-top: 8px; font-size: 12px; }
 .steps summary { cursor: pointer; color: var(--soft); }
 .steps td.num { text-align: right; color: var(--soft); white-space: nowrap; }
@@ -112,7 +139,7 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .live li .said { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }
 
 /* narrow windows: the buttons' words dropped, their icons kept */
-@media (max-width: 1100px) { .modebar button span, .modebar .toggle span, .top button span, .top .iconlink span, .lab button span { display: none; } .build { display: none; } }
+@media (max-width: 1100px) { .modebar button span, .modebar .toggle span, .top .iconlink span, .lab button span { display: none; } .top { gap: 8px; } .top .group { padding-left: 8px; } .tols input { width: 124px; } .unit, .pipe span { display: none; } .file { max-width: 110px; } .side { width: 260px; } }
 #theme .sun { display: none; }
 :root[data-theme="dark"] #theme .sun { display: block; }
 :root[data-theme="dark"] #theme .moon { display: none; }
@@ -131,8 +158,8 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .dbg-axis button { padding: 0 6px; min-width: 1.8em; }
 .dbg-hover { overflow: hidden; text-overflow: ellipsis; flex: 1; color: var(--text); }
 .dbg-axis .small { color: var(--text); }
-/* the debugger's NG window: the walk's hypotheses at the decision selected */
-.sp-win { position: absolute; left: 12px; top: 12px; width: 1200px; max-width: calc(100% - 24px); max-height: 80%; overflow: hidden; display: flex; flex-direction: column; background: var(--float); color: var(--text); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); z-index: 5; font-size: 12px; }
+/* the debugger's NG window: the walk's hypotheses at the decision selected (opened under the bar over the preview) */
+.sp-win { position: absolute; left: 12px; top: 62px; width: 1200px; max-width: calc(100% - 24px); max-height: calc(80% - 50px); overflow: hidden; display: flex; flex-direction: column; background: var(--float); color: var(--text); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); z-index: 5; font-size: 12px; }
 .sp-win[hidden] { display: none; }
 .sp-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); cursor: move; user-select: none; }
 .sp-head #spWhere { flex: 1; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -157,8 +184,12 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .sp-kinds { display: grid; grid-template-columns: auto auto auto auto 1fr; gap: 0 10px; margin-top: 4px; font-variant-numeric: tabular-nums; }
 .sp-kinds > span:nth-child(-n + 5) { color: var(--muted); }
 .sp-hist { margin-top: 4px; font: 11px/1.4 ui-monospace, monospace; }
-/* the Surface view's panel: the surfaces chosen, and each pair's curve */
+/* the Surfaces state's dashboard, a card on the right of the preview: the groups chosen, and each pair's curve */
+.meet { position: absolute; top: 62px; right: 10px; width: 300px; max-width: calc(100% - 20px); max-height: calc(100% - 72px); overflow-y: auto; padding: 8px 12px; z-index: 2; border-top: 3px solid #e6007a; }
 .meet[hidden] { display: none; }
+.meet-title { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text); }
+.meet-title #meetCount { flex: 1; font-size: 12px; color: var(--muted); }
+.meet button.close { padding: 0 7px; font-size: 15px; line-height: 20px; }
 .meet-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 8px 0 4px; }
 .meet-head input[type=number] { width: 56px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
 .meet button { padding: 0 6px; line-height: 18px; font-size: 12px; }
