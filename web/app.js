@@ -1199,7 +1199,7 @@ function summarize() {
     <tr><td>On surface</td><td>${pct(d.on)} of the area, doubtful ${pct(d.maybe)}, likely wrong ${pct(d.off)}, none ${pct(d.none)}</td></tr>
     <tr><td>Deviation</td><td>worst ${fmt(d.worstRel)}, RMS ${fmt(d.rmsRel)} of the diagonal (${fmt(r.diagonal)} mm)</td></tr>
     <tr><td>Time</td><td>${S.secs.toFixed(1)} s</td></tr>${i.edited ? `
-    <tr><td>Edited</td><td>by hand: ${i.edited.regions} regions changed, ${i.edited.unpainted} facets unpainted${i.edited.from === 'input' ? ', painted from nothing' : ''}</td></tr>` : ''}</table>`;
+    <tr><td>Edited</td><td>by hand: ${i.edited.regions} region${i.edited.regions === 1 ? '' : 's'} changed, ${i.edited.unpainted} facet${i.edited.unpainted === 1 ? '' : 's'} unpainted${i.edited.from === 'input' ? ', painted from nothing' : ''}</td></tr>` : ''}</table>`;
   $('used').innerHTML = `Tolerances used: point ${fmt(i.tol)} mm (${fmt(i.tolRel)} of the diagonal${i.tolGiven ? ', as given' : ', auto'}),
     face ${i.faceTol ? fmt(i.faceTol) + ' mm' : `each chord's sag${i.faceFloor ? ', at least ' + fmt(i.faceFloor) + ' mm' : ''}`}`;
   $('detailRows').innerHTML = `<table>

@@ -96,7 +96,7 @@ export function editState(d) {
   // `tool`, `kind` (a new region's, 0 Auto), `slide` (the brush's size); `said`: the last thing said; `stroke`: the
   // brush's stroke under way; `busy`: an operation waiting for its answer
   const E = { on: false, k: null, from: null, n: 0, owner: null, regions: new Map(), tool: 'bucket', kind: 0, slide: Math.round(SLIDE.steps * (-1.7 - SLIDE.from) / (SLIDE.to - SLIDE.from)),
-    said: '', error: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [] };
+    said: '', error: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [] };
   // the state, for the page's walk-throughs
   window.untessellatorEdit = E;
   const panel = $('editPanel'), menu = $('editMenu');
@@ -105,9 +105,11 @@ export function editState(d) {
 
   // ── the module ───────────────────────────────────────────────────────────
   // one request to the instance editing (one after the other: keptRun's queue), counted while it waits
+  // (an editing let go with a request unanswered, its instance ended, leaves none waiting in the next: `gen`)
   function run(msg) {
+    const gen = E.gen, done = () => { if (E.gen === gen) E.busy--; };
     E.busy++;
-    return keptRun(E.k, msg).then((out) => { E.busy--; return out; }, (err) => { E.busy--; return { error: String(err?.message ?? err) }; });
+    return keptRun(E.k, msg).then((out) => { done(); return out; }, (err) => { done(); return { error: String(err?.message ?? err) }; });
   }
   // an answer taken in: the facets it changed and the regions it said, coloured again; what it said, in the dashboard
   function take(out, quiet = false) {
@@ -142,6 +144,8 @@ export function editState(d) {
     E.geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(9 * n), 3));
     E.mesh = new THREE.Mesh(E.geo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
     E.mesh.raycast = () => {};
+    // drawn: its colours are on the screen as they were then
+    E.mesh.onAfterRender = () => { if (E.whole === E.mesh?.geometry.getAttribute('color')) E.whole = null; };
     // picked on the facets as read (the split ones of Face distance are four a facet)
     E.pick = new THREE.Mesh(E.geo);
     E.edges = new THREE.LineSegments(new THREE.WireframeGeometry(E.geo), new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
@@ -158,7 +162,7 @@ export function editState(d) {
     group.traverse((o) => { o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
     group.clear();
     E.faceGeo?.dispose();
-    Object.assign(E, { geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, owner: null });
+    Object.assign(E, { geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, owner: null, whole: null });
     E.regions = new Map();
   }
   // the facets `which` coloured again (all: null), as the bar's colouring says
@@ -175,14 +179,16 @@ export function editState(d) {
     const per = (view === 'face' ? 12 : 3) * 3;
     if (which === null) {
       for (let f = 0; f < E.n; f++) one(f);
+      // the whole of it sent to the screen: no range narrows that until it is drawn (`whole`)
       colors.clearUpdateRanges?.();
+      E.whole = colors;
     } else {
       if (!which.size) return;
       let lo = Infinity, hi = -1;
       for (const f of which) { one(f); if (f < lo) lo = f; if (f > hi) hi = f; }
-      // only the facets changed sent to the screen again
-      colors.clearUpdateRanges?.();
-      colors.addUpdateRange?.(lo * per, (hi - lo + 1) * per);
+      // only the facets changed sent to the screen again, with the ranges still waiting (two answers may come between
+      // two frames; the renderer lets the ranges go once sent)
+      if (E.whole !== colors) colors.addUpdateRange?.(lo * per, (hi - lo + 1) * per);
     }
     colors.needsUpdate = true;
   }
@@ -441,6 +447,7 @@ export function editState(d) {
     meetLeave();
     if (brep.on) brep.leave();
     E.from = S.report ? 'painting' : 'input';
+    const gen = E.gen;
     Object.assign(E, { on: true, opening: true, said: '', error: false, changed: false, count: 0, unpainted: 0, undo: 0, redo: 0, stroke: null, times: [] });
     $('edit').setAttribute('aria-pressed', 'true');
     build();
@@ -462,8 +469,9 @@ export function editState(d) {
       out = await run({ kind: 'editOpen', bytes: S.bytes.slice(), module: await wasmModule(), tol: fieldNum('tol'), face: fieldNum('face') });
       if (!out.error && out.info.facets !== E.n) out = { error: `the preview has ${E.n} facets, the module ${out.info.facets}` };
     }
+    // left meanwhile (and entered again, perhaps): the answer is no more this editing's
+    if (!E.on || E.gen !== gen) return;
     E.opening = false;
-    if (!E.on) return;
     if (out.error || !take(out)) { say(`Edit failed: ${out.error ?? 'no answer'}`, true); drop(); status(`Edit failed: ${out.error ?? 'no answer'}`, 'error'); return; }
     E.changed = false;
     say(E.from === 'painting' ? `${E.count} regions from the painting, ${E.unpainted} facets unpainted.` : `Opened: ${E.n} facets, nothing painted. Tolerances: ${out.info.tolerances}.`, false);
@@ -498,11 +506,13 @@ export function editState(d) {
         teardown();
         await finish(out, asked);
         const ed = out.info.edited ?? {};
-        status(`Edited by hand: ${ed.regions ?? 0} regions changed, ${ed.unpainted ?? 0} facets unpainted.`);
+        const n = ed.regions ?? 0, u = ed.unpainted ?? 0;
+        status(`Edited by hand: ${n} region${n === 1 ? '' : 's'} changed, ${u} facet${u === 1 ? '' : 's'} unpainted.`);
         void k;
       } else {
-        if (E.k) run({ kind: 'editClose' });
+        // the instance of its own ends with the editing; the painting's lets the editing go
         if (E.from === 'input') stopOwn();
+        else if (E.k) run({ kind: 'editClose' });
         teardown();
       }
       return true;
@@ -521,6 +531,9 @@ export function editState(d) {
     E.on = false;
     E.leaving = null;
     E.stroke = null;
+    // the requests still unanswered are this editing's, not the next one's
+    E.gen++;
+    E.busy = 0;
     hideMenu();
     unbuild();
     group.visible = false;

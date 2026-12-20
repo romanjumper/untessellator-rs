@@ -835,8 +835,8 @@ pub extern "C" fn edit_close() {
 
 /// The edits applied: the regions made a painting, measured and judged as a painting is, its outputs set as `paint`
 /// sets them (glb, report, info with `edited`, clouds; lib.rs) and kept for its solid in place of the painting kept;
-/// the editor goes. 0 when applied, 1 on an error (info: {"error": ...}; the editor and the painting kept left as
-/// they were).
+/// the editor goes. 0 when applied, 1 on an error (info: {"error": ...}): with a stroke open, the editor and the
+/// painting kept left as they were; a painting that could not be made leaves none kept (paint again).
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
 pub extern "C" fn edit_apply() -> u32 {
