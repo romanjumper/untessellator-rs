@@ -28,6 +28,13 @@
 //!    uses it given both in order);
 //! 3. else the middle of the widest clear range of angles, both loops split there.
 //!
+//! A seam's ends lie on its closing line exactly. A vertex within the tolerance of it but a hair off (the second
+//! of a pair in 1., an edge's end the line crosses beside) is seated on it: turned round the axis (or round the
+//! tube) to the line's angle, its height and distance from the axis kept, so it stays on its rim and its surface
+//! as nearly as it was; the edges ending at it keep their curves. Left a hair off, the seam would slant across the
+//! closing direction, and a reader's check takes such a vertex for one near a missing seam (a part its check
+//! fails is then healed, which on a large part takes the import from seconds to most of an hour).
+//!
 //! A cap's seam leaves its loop from the clear vertex farthest from the axis (the first of those as far, within the
 //! tolerance), where the loop's angle turns slowest: one beside a stretch swinging round close to the pole is one a
 //! reader may fail to follow; else from where the middle of the widest clear range crosses it. The same solid gives
@@ -252,6 +259,29 @@ impl Round {
         off(1.0) < off(-1.0)
     }
 
+    /// `p` turned to angle `at` (`way`): round the axis, or round a torus's tube in its meridian plane; its height
+    /// and distance from the axis, or its distance from the tube's centre, kept. A vertex within the tolerance of a
+    /// closing line is put on it so: on its rim and its surface as nearly as it was.
+    fn seat(&self, way: Way, at: f64, p: V3) -> Option<V3> {
+        let q = sub(p, self.o);
+        let h = dot(q, self.z);
+        let flat = sub(q, scale(self.z, h));
+        let rho = norm(flat);
+        let out = match (way, self.kind) {
+            (Way::Tube, Kind::Torus { major, .. }) => {
+                if !(rho > 0.0) {
+                    return None;
+                }
+                let radial = scale(flat, 1.0 / rho);
+                let len = (rho - major).hypot(h);
+                let (s, c) = at.sin_cos();
+                add(self.o, add(scale(radial, major + len * c), scale(self.z, len * s)))
+            }
+            _ => add(self.o, add(scale(self.z, h), scale(self.radial(at), rho))),
+        };
+        out.iter().all(|c| c.is_finite()).then_some(out)
+    }
+
     /// The radial unit direction at angle `u` round the axis.
     fn radial(&self, u: f64) -> V3 {
         let (s, c) = u.sin_cos();
@@ -364,6 +394,8 @@ struct Meet {
 /// closed edge to move there).
 enum End {
     Vertex(usize),
+    /// A vertex within the tolerance of the closing line, moved onto it (to the point).
+    Seat(usize, V3),
     Split(Meet),
     Move(Meet),
 }
@@ -726,29 +758,46 @@ impl Sealed<'_> {
     }
 
     /// The end a seam has where `m` crosses loop `li`: the vertex of the crossed edge it is at (within the
-    /// tolerance), else that edge's vertex moved there (a single closed circle) or the edge split there.
+    /// tolerance), seated there, else that edge's vertex moved there (a single closed circle) or the edge split there.
     fn end_at(&self, fi: usize, li: usize, m: Meet, w: &Work) -> Option<End> {
         let e = self.edges.get(m.edge)?;
         for v in [e.start, e.end] {
             if norm(sub(self.vertex(v)?, m.p)) <= w.tol {
-                return self.loop_vertices(fi, li).iter().any(|&(_, x)| x == v).then_some(End::Vertex(v));
+                return self.loop_vertices(fi, li).iter().any(|&(_, x)| x == v).then(|| self.seated(v, m.p));
             }
         }
         Some(if self.movable(fi, li, w) { End::Move(m) } else { End::Split(m) })
+    }
+
+    /// Vertex `v` as a seam's end at `p` on the closing line: as it is when there already (to rounding), else
+    /// seated there. A seam line between points a hair either side of the line would slant across the surface's
+    /// closing direction, and a reader takes the vertex off it for one near a missing seam.
+    fn seated(&self, v: usize, p: V3) -> End {
+        match self.vertex(v) {
+            Some(q) if norm(sub(q, p)) > 1e-12 * (1.0 + norm(p)) => End::Seat(v, p),
+            _ => End::Vertex(v),
+        }
     }
 
     /// Where `end` is.
     fn end_point(&self, end: &End) -> Option<V3> {
         match end {
             End::Vertex(v) => self.vertex(*v),
+            End::Seat(_, p) => Some(*p),
             End::Move(m) | End::Split(m) => Some(m.p),
         }
     }
 
-    /// Makes `end` a vertex: moves the vertex of a closed circle, or splits the crossed edge. Returns it.
+    /// Makes `end` a vertex: seats a vertex on the closing line, moves the vertex of a closed circle, or splits the
+    /// crossed edge. Returns it. A seated vertex moves by no more than the tolerance; the edges ending at it keep
+    /// their curves, their ends that far from it at most.
     fn settle(&mut self, end: End, w: &mut Work) -> Option<usize> {
         match end {
             End::Vertex(v) => Some(v),
+            End::Seat(v, p) => {
+                *self.vertices.get_mut(v)? = p;
+                Some(v)
+            }
             End::Move(m) => {
                 let e = self.edges.get(m.edge)?;
                 let (v, ci) = (e.start, e.curve);
@@ -847,7 +896,9 @@ impl Sealed<'_> {
     }
 
     /// The seam of a band, face `fi` between its loops `from` and `to` winding `way`: from `from` (the face on the
-    /// side its closing line grows to) to `to`; the two loops made one.
+    /// side its closing line grows to) to `to`; the two loops made one. None when no seam was found; should a step
+    /// after `settle` fail, the edge it split or the vertex it moved stays so (every face using it given both parts):
+    /// the file may hold such a split with no seam beside it, the face then written with its loops alone and counted.
     fn band(&mut self, fi: usize, from: usize, to: usize, way: Way, round: &Round, w: &mut Work) -> Option<()> {
         let tol = w.tol;
         let loops = self.loops.get(fi)?.clone();
@@ -877,7 +928,9 @@ impl Sealed<'_> {
                 let (Some(pb), Some(ub)) = (self.vertex(b), angle(self, b)) else { continue };
                 let d = wrap(ub - ua);
                 if d.abs() * r <= tol && clear(ub) && norm(sub(pa, pb)) > tol {
-                    pick = Some((End::Vertex(a), End::Vertex(b), ua + 0.5 * d));
+                    // the seam on the closing line through `a`, `b` seated on it
+                    let Some(q) = round.seat(way, ua, pb) else { continue };
+                    pick = Some((End::Vertex(a), self.seated(b, q), ua));
                     break 'pairs;
                 }
             }
@@ -943,7 +996,8 @@ impl Sealed<'_> {
     }
 
     /// The seam of a cap, face `fi` whose one loop `li` winds round the axis with the face on its side `s` (+1:
-    /// the growing v): from a vertex of the loop to the pole there (a sphere's) or the apex (a cone's), a new vertex.
+    /// the growing v): from a vertex of the loop to the pole there (a sphere's) or the apex (a cone's or a spindle
+    /// torus's), a new vertex. As in `band`, a split or move `settle` made stays should a later step fail.
     fn cap(&mut self, fi: usize, li: usize, s: i64, round: &Round, w: &mut Work) -> Option<()> {
         let tol = w.tol;
         let loops = self.loops.get(fi)?.clone();

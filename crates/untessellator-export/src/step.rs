@@ -50,48 +50,58 @@ fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams) {
     let sealed = seams::seal(brep, seamed);
     let mut w = Step::default();
     let ctx = w.header(name, brep.tolerance);
-    // each vertex's entity, written when an edge first reaches it, and each curve's, when an edge first runs on it
+    // each vertex's entity, written when an edge first reaches it, and each curve's, when an edge first runs on it;
+    // an edge naming a vertex or curve the solid has not is not written (None), a loop naming such an edge is left
+    // out of its face, and a face left with none of the loops it had out of its shell: never a reference to nothing
     let mut vertex_ent: Vec<Option<usize>> = vec![None; sealed.vertices.len()];
     let mut curve_ent: Vec<Option<usize>> = vec![None; sealed.curves.len()];
-    let mut edge_ent = Vec::with_capacity(sealed.edges.len());
+    let mut edge_ent: Vec<Option<usize>> = Vec::with_capacity(sealed.edges.len());
     for e in &sealed.edges {
-        let mut vx = |w: &mut Step, v: usize| {
+        let (Some(pa), Some(pb), Some(src)) = (sealed.vertices.get(e.start), sealed.vertices.get(e.end), sealed.curves.get(e.curve)) else {
+            edge_ent.push(None);
+            continue;
+        };
+        let mut vx = |w: &mut Step, v: usize, p: V3| {
             vertex_ent.get_mut(v).map(|slot| {
                 *slot.get_or_insert_with(|| {
-                    let c = w.point(sealed.vertices.get(v).copied().unwrap_or_default());
+                    let c = w.point(p);
                     w.add(format_args!("VERTEX_POINT('',#{c})"))
                 })
             })
         };
-        let (Some(a), Some(b)) = (vx(&mut w, e.start), vx(&mut w, e.end)) else {
-            edge_ent.push(0);
+        let (Some(a), Some(b)) = (vx(&mut w, e.start, *pa), vx(&mut w, e.end, *pb)) else {
+            edge_ent.push(None);
             continue;
         };
-        let curve = match (curve_ent.get(e.curve).copied().flatten(), sealed.curves.get(e.curve)) {
-            (Some(c), _) => c,
-            (None, Some(src)) => {
+        let curve = match curve_ent.get(e.curve).copied().flatten() {
+            Some(c) => c,
+            None => {
                 let c = w.curve(src.curve());
                 if let Some(slot) = curve_ent.get_mut(e.curve) {
                     *slot = Some(c);
                 }
                 c
             }
-            (None, None) => 0,
         };
-        edge_ent.push(w.add(format_args!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)")));
+        edge_ent.push(Some(w.add(format_args!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)"))));
     }
     let mut shells: Vec<Vec<usize>> = vec![Vec::new(); brep.shells.len()];
     for (f, loops) in brep.faces.iter().zip(&sealed.loops) {
         // a void's closed shell is written facing out of its cavity, as STEP's closed shells face, and turned round
         // by the ORIENTED_CLOSED_SHELL that makes it a void: each face's sense and loops reversed
         let void = brep.shells.get(f.shell).is_some_and(|sh| sh.void);
+        let written: Vec<Vec<(usize, bool)>> = loops
+            .iter()
+            .filter_map(|lp| lp.iter().map(|&(e, fw)| edge_ent.get(e).copied().flatten().map(|x| (x, fw))).collect::<Option<Vec<_>>>())
+            .filter(|lp| !lp.is_empty())
+            .collect();
+        if written.is_empty() && !loops.is_empty() {
+            continue;
+        }
         let surf = w.surface(&f.surface);
-        let mut bounds = Vec::with_capacity(loops.len());
-        for lp in loops {
-            let oes = joined(
-                lp.iter().map(|&(e, fw)| Ref(w.add(format_args!("ORIENTED_EDGE('',*,*,#{},{})", edge_ent.get(e).copied().unwrap_or(0), b(fw))))),
-                ",",
-            );
+        let mut bounds = Vec::with_capacity(written.len());
+        for lp in &written {
+            let oes = joined(lp.iter().map(|&(x, fw)| Ref(w.add(format_args!("ORIENTED_EDGE('',*,*,#{x},{})", b(fw))))), ",");
             let lp = w.add(format_args!("EDGE_LOOP('',({oes}))"));
             bounds.push(Ref(w.add(format_args!("FACE_BOUND('',#{lp},{})", b(!void)))));
         }

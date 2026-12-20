@@ -355,6 +355,36 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9 * b.abs().max(1.0)
 }
 
+/// A solid whose loops name what it has not: a loop naming a missing edge, an edge naming a missing vertex. The
+/// writer never refers to nothing: such an edge is not written, a loop using one is left out of its face, a face left
+/// with none of its loops out of its shell; the rest is written, and reads with no record malformed.
+#[test]
+fn a_loop_naming_a_missing_edge_is_left_out_never_referred_to() {
+    let mut b = cylinder(5.0, 10.0, 0.0);
+    // the top disc (face 2) given a loop through an edge the solid has not; the bottom disc (face 1) one through an
+    // edge whose end is a vertex it has not
+    b.faces[2].loops[0].push((99, true));
+    b.edges.push(Edge { start: 0, end: 77, curve: EdgeCurve::Line { origin: [0.0; 3], dir: X, length: 1.0 } });
+    let bad = b.edges.len() - 1;
+    b.faces[1].loops[0].push((bad, true));
+    let (text, seams) = step::write_with_seams(&b, "missing");
+    assert!(!text.contains("#0,") && !text.contains("#0)"), "a reference to #0: {text}");
+    let m = step::read(&text).unwrap();
+    assert_eq!(m.malformed, 0, "{:?}", m.faults);
+    // the side is written, with its seam; both discs left out
+    assert_eq!(entities(&text, "ADVANCED_FACE").len(), 1, "{text}");
+    assert_eq!(seams.added, 1);
+    // a reference is to an entity the file has
+    let defined: std::collections::HashSet<&str> = text.lines().filter_map(|l| l.split('=').next()).filter(|x| x.starts_with('#')).collect();
+    for l in text.lines() {
+        for r in l.split('=').skip(1).flat_map(|rest| rest.split(|c: char| c != '#' && !c.is_ascii_digit())) {
+            if r.starts_with('#') && r.len() > 1 {
+                assert!(defined.contains(r), "{r} referred to, not written: {l}");
+            }
+        }
+    }
+}
+
 /// A cylinder's side, a band between its two rims, gets one seam: a line from the bottom rim's vertex to the top's,
 /// on one ruling, used once each way in its one loop; nothing else added.
 #[test]
@@ -385,6 +415,25 @@ fn a_rim_circles_vertex_moves_to_the_seam() {
         (c[0] - 5.0).abs() < 1e-12 && c[1].abs() < 1e-12 && c[2] == 10.0
     });
     assert!(on_seam, "the top vertex on the seam: {text}");
+    assert!(close(volume, PI * 25.0 * 10.0) && close(area, 2.0 * PI * 5.0 * 10.0 + 2.0 * PI * 25.0), "{volume} {area}");
+}
+
+/// Rims whose vertices are a hair apart round the axis (within the tolerance): the seam along the ruling through the
+/// bottom's, the top's vertex seated on it (turned round the axis, its height and radius kept), so the line runs
+/// straight up the cylinder, not slanting across its closing direction by that hair.
+#[test]
+fn a_vertex_a_hair_off_the_seams_ruling_is_seated_on_it() {
+    let b = cylinder(5.0, 10.0, 1e-6);
+    let (text, seams, volume, area) = read_back(&b, "seated");
+    assert_eq!(seams, Seams { added: 1, left: 0 });
+    assert_eq!((entities(&text, "VERTEX_POINT").len(), entities(&text, "EDGE_CURVE").len()), (2, 3));
+    let line = text.lines().find(|l| l.contains("=LINE(")).unwrap();
+    let dir_id = line.split(",#").nth(2).unwrap().trim_end_matches(");");
+    let vec = text.lines().find(|l| l.starts_with(&format!("#{dir_id}="))).unwrap();
+    let d_id = vec.split("',#").nth(1).unwrap().split(',').next().unwrap();
+    let dir = text.lines().find(|l| l.starts_with(&format!("#{d_id}="))).unwrap();
+    let c: Vec<f64> = dir.split("',(").nth(1).unwrap().trim_end_matches("));").split(',').map(|x| x.parse().unwrap()).collect();
+    assert!(c[0].abs() <= 1e-15 && c[1].abs() <= 1e-15 && (c[2] - 1.0).abs() <= 1e-15, "the seam along the axis: {dir}");
     assert!(close(volume, PI * 25.0 * 10.0) && close(area, 2.0 * PI * 5.0 * 10.0 + 2.0 * PI * 25.0), "{volume} {area}");
 }
 
