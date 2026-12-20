@@ -67,22 +67,39 @@ pub(super) fn bend(f: usize, u: usize, mesh: &Mesh, s: &Surface) -> Bend {
 
 /// How facet `t` leans off `s`: its normal less the nearest of those `s` has between its corners. A chord's facet, however
 /// coarse, faces as its surface does somewhere on it, and leans by nothing; one across a curve, its corners along an arc (a
-/// cap), stands up on the surface. That is the surface's own sliver where its corners lie on it to the mesh's rounding: then it
-/// is compared with the facet they make on it. Farther off, if within the tolerance, it is another face's lying near.
+/// cap), stands up on the surface. That is the surface's own sliver where its corners lie on it to the mesh's rounding and
+/// it may be one however it faces (own_sliver): then it is compared with the facet they make on it. One that may not, its
+/// corners on the surface or not, leans by as much as it faces off: a flat face's facet with its corners on the rim where
+/// the surface meets it stands up on the surface as that face does. Farther off, if within the tolerance, it is another
+/// face's lying near.
 fn lean(t: usize, mesh: &Mesh, s: &Surface) -> V3 {
     let n = mesh.normals[t];
     let corners = [0, 1, 2].map(|k| mesh.corner(t, k));
-    if corners.iter().all(|&c| s.distance(c).abs() <= PREFLIGHT_DEV * mesh.diagonal) {
+    let at = corners.map(|c| s.normal(c));
+    // the surface's side the facet faces (a hole's inside, a boss's outside)
+    let sign = if facing(n, at) < 0.0 { -1.0 } else { 1.0 };
+    let near = nearest(n, at.map(|a| scale(a, sign)));
+    let off = sub(n, near);
+    // the angle it faces off the nearest of them; none to face (the normals cancel): across
+    let faces_off = if norm(near) > 0.0 { norm(cross(n, near)).atan2(dot(n, near)).to_degrees() } else { 90.0 };
+    if corners.iter().all(|&c| s.distance(c).abs() <= PREFLIGHT_DEV * mesh.diagonal) && own_sliver(t, mesh, s, faces_off) {
         let [a, b, c] = corners.map(|c| sub(c, scale(s.normal(c), s.distance(c))));
         let (ab, ac) = (sub(b, a), sub(c, a));
         let m = cross(ab, ac);
         // no facing of its own with its corners on a line
         return if norm(m) > 1e-9 * dot(ab, ab).max(dot(ac, ac)) { sub(n, normalize(m)) } else { [0.0; 3] };
     }
-    let at = corners.map(|c| s.normal(c));
-    // the surface's side the facet faces (a hole's inside, a boss's outside)
-    let side = if facing(n, at) < 0.0 { -1.0 } else { 1.0 };
-    sub(n, nearest(n, at.map(|a| scale(a, side))))
+    off
+}
+
+/// Whether facet `t`, its corners on `s`, may be a sliver of the surface though it faces off it by `off` (degrees): the
+/// mesh's rounding of its corners could turn it that far (turned_by_rounding: a needle, its plane left open by them); or
+/// it faces one side of the surface (side: a thin facet cut between a coarse curve's chords, turned however far by where
+/// its corners fall); or its centre lies on the surface to the mesh's tolerance (a needle along a straight line of it,
+/// spanning no curve). One facing neither side, its plane fixed by its corners and its centre off the surface, stands
+/// across the curve its corners span: a flat face's facet with its corners on the rim where the surface meets it.
+pub(super) fn own_sliver(t: usize, mesh: &Mesh, s: &Surface, off: f64) -> bool {
+    off <= turned_by_rounding(t, mesh) || side(t, mesh, s) != 0 || mesh.centroids.get(t).is_some_and(|&c| s.distance(c).abs() <= mesh.exact())
 }
 
 /// How facet normal `n` faces the surface's normals `at` at its corners: the cosine of the angle to their mean; 0 where they
@@ -132,7 +149,7 @@ fn nearest(q: V3, t: [V3; 3]) -> V3 {
 }
 
 /// How far facet `t` turns when a corner of it moves by the mesh's rounding (degrees).
-fn turned_by_rounding(t: usize, mesh: &Mesh) -> f64 {
+pub(super) fn turned_by_rounding(t: usize, mesh: &Mesh) -> f64 {
     let side = |k: usize| norm(sub(mesh.corner(t, (k + 1) % 3), mesh.corner(t, k)));
     let longest = side(0).max(side(1)).max(side(2));
     // its least height
@@ -235,6 +252,25 @@ mod tests {
         assert!(own.excess < 1e-6, "its own sliver: {own:?}");
         let (stands, other) = (0.25f64.atan().to_degrees(), bend(0, 1, &cap(1e-4), &s));
         assert!((other.excess - stands).abs() < 1.0, "a cap near it: {other:?}, not {stands}");
+    }
+
+    /// A facet with its corners on one circle round a cylinder's axis, its plane well fixed by them (a flat cap's along
+    /// its rim), faces as that cap does, 90 degrees off the cylinder: across its edge from the wall it bends by that,
+    /// though its corners lie on the cylinder. A needle as thin as the rounding, its corners on the cylinder and its
+    /// plane left open by them, leans by nothing however it faces.
+    #[test]
+    fn a_rim_sliver_of_a_cap_bends_off_its_cylinder_and_a_needle_does_not() {
+        let s = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 5.0 };
+        let at = |deg: f64, z: f64| [5.0 * deg.to_radians().cos(), 5.0 * deg.to_radians().sin(), z];
+        // the wall's facet over the arc from 0 to 10 degrees, the cap's below it with its third corner on the arc's middle
+        let rim = two(at(0.0, 0.0), at(10.0, 0.0), at(5.0, 4.0), at(5.0, 0.0));
+        let stands = bend(0, 1, &rim, &s);
+        assert!((stands.excess - 90.0).abs() < 1.0 && stands.rounding < 1.0, "a cap's rim sliver: {stands:?}");
+        // over an arc of 0.02 degrees, the third corner as far up the axis as the arc sags: a needle facing 45 degrees off
+        let sag = 5.0 * (1.0 - 0.01f64.to_radians().cos());
+        let needle = two(at(0.0, 0.0), at(0.02, 0.0), at(0.01, 4.0), at(0.01, -sag));
+        let own = bend(0, 1, &needle, &s);
+        assert!(own.excess < 1e-3 && own.rounding > 45.0, "a needle: {own:?}");
     }
 
     /// A facet on a cylinder faces the side its winding gives, the outside or the inside; one standing across it, its corners

@@ -486,6 +486,22 @@ pub fn uneven_cylinder(radius: f64, chord: f64, segments: usize, rise: f64, skew
     s
 }
 
+/// A whole cylinder as [`cylinder`] (0 to 360 degrees), closed at `height` by a flat cap cut as a fan from one corner
+/// of its rim: every facet of the cap has its three corners on the rim's circle, so on the cylinder too, and those
+/// next to the fan's corner are thin slivers along the rim, across its 90 degree edge from the wall. The cap's facets
+/// come after the wall's.
+pub fn cylinder_fan_capped(radius: f64, height: f64, rings: usize, segments: usize) -> Soup {
+    let mut s = cylinder(radius, height, rings, 0.0, 360.0, segments);
+    let rim = |i: usize| {
+        let (sn, c) = (360.0 * i as f64 / segments as f64).to_radians().sin_cos();
+        [radius * c, radius * sn, height]
+    };
+    for i in 1..segments.saturating_sub(1) {
+        s.tri(rim(0), rim(i), rim(i + 1));
+    }
+    s
+}
+
 /// A cone about z, `r0` from the axis at height 0 to `r1` at `height`, otherwise as [`cylinder`].
 pub fn cone(r0: f64, r1: f64, height: f64, rings: usize, from: f64, to: f64, segments: usize) -> Soup {
     let profile: Vec<(f64, f64)> = steps(0.0, 1.0, rings).into_iter().map(|t| (r0 + (r1 - r0) * t, t * height)).collect();

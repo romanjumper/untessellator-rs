@@ -350,10 +350,14 @@ fn distinct_corners(tris: &[usize], most: usize, mesh: &Mesh, watch: &Watch) -> 
 
 /// Whether facet `t` lies along `s` (measurements::lies_along, the walk's own copy): its edges' midpoints within what `face`
 /// allows past `tol`, and it faces as the surface does at its centre to within half the angle its edges span
-/// (CHORD_LEAN_SLACK more), or, facing off it, its centre lies within what its edges allow. Three corners nearly on
-/// one line (a sliver) fix their plane poorly, so it may face far off a surface it lies on, while its centre lies no
-/// farther off than its longest edge sags; a facet across a curve (a cap with its corners on a rim) faces off it and
-/// lies off it at its centre, by more than its edges sag. A degenerate facet lies along. Why not, if not: its first
+/// (CHORD_LEAN_SLACK more), or, facing off it past that, where it may be a sliver of the surface however it faces
+/// (bend_ng::own_sliver), its centre lies within what its edges allow. Three corners nearly on one line (a needle) fix
+/// their plane poorly, and a thin facet cut between a coarse curve's chords leans off the surface by where its corners
+/// fall, so either may face off a surface it lies on, while its centre lies no farther off than its longest edge sags;
+/// one facing neither side, its plane fixed by its corners and its centre off the surface, stands across the curve, and
+/// is another face's wherever its corners lie (a flat face's facet with its corners on the rim where the surface meets
+/// it lies within its edges' sag at its centre). A facet across a curve (a cap with its corners on a rim) faces off it
+/// and lies off it at its centre, by more than its edges sag. A degenerate facet lies along. Why not, if not: its first
 /// edge off, or its facing; None: it lies along.
 pub(super) fn along_miss(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: FaceTol) -> Option<Missed> {
     let a = along(t, mesh, s, tol, face);
@@ -361,7 +365,7 @@ pub(super) fn along_miss(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: Fac
         return Some(Missed::Edge(off));
     }
     match a.lean_past {
-        Some(past) if !(past <= 0.0) && !(a.centre <= a.most) => Some(Missed::Facing(past)),
+        Some(past) if !(past <= 0.0) && !(a.centre <= a.most && bend_ng::own_sliver(t, mesh, s, past)) => Some(Missed::Facing(past)),
         _ => None,
     }
 }
@@ -427,4 +431,32 @@ pub(super) fn along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: FaceTol)
     // NaN past (lean or allowed NaN) is tested as off, as along_miss's `lean <= allowed` would
     out.lean_past = Some(if lean <= allowed { (lean - allowed).to_degrees().min(0.0) } else { (lean - allowed).to_degrees() });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A facet with its corners on one circle round a cylinder's axis, its plane well fixed by them (a flat cap's along its
+    /// rim), faces 90 degrees off the cylinder: it lies along it by no excuse, though its corners lie on it and its centre
+    /// within its edges' sag. A thin facet cut between two of the cylinder's chords, facing off by less than an edge of the
+    /// faceting bends, and a needle as thin as the rounding, facing off as its corners leave it, lie along.
+    #[test]
+    fn a_rim_sliver_of_a_cap_lies_off_its_cylinder_and_the_cylinders_own_slivers_along() {
+        let s = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 5.0 };
+        let at = |deg: f64, z: f64| [5.0 * deg.to_radians().cos(), 5.0 * deg.to_radians().sin(), z];
+        let one = |a: V3, b: V3, c: V3| Mesh::new([a, b, c].concat()).unwrap();
+        let miss = |m: &Mesh| along_miss(0, m, &s, m.exact(), FaceTol::Chord);
+        let rim = one(at(10.0, 0.0), at(0.0, 0.0), at(5.0, 0.0));
+        assert!(matches!(miss(&rim), Some(Missed::Facing(past)) if past > BEND_MAX), "a cap's rim sliver: {:?}", miss(&rim));
+        // the third corner 4 times as far down the axis as the arc sags: facing about 14 degrees off
+        let sag = 5.0 * (1.0 - 5f64.to_radians().cos());
+        let chords = one(at(10.0, 0.0), at(0.0, 0.0), at(5.0, -4.0 * sag));
+        assert_eq!(miss(&chords), None, "a sliver between chords");
+        // over 0.02 degrees, the third corner as far down as the arc sags (45 degrees off), with a corner far up the axis
+        // so the mesh's rounding is wide against its height
+        let thin = 5.0 * (1.0 - 0.01f64.to_radians().cos());
+        let needle = Mesh::new([at(0.02, 0.0), at(0.0, 0.0), at(0.01, -thin), at(0.0, 0.0), at(0.02, 0.0), at(0.01, 4.0)].concat()).unwrap();
+        assert_eq!(along_miss(0, &needle, &s, needle.exact(), FaceTol::Chord), None, "a needle");
+    }
 }

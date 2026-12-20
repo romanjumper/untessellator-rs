@@ -82,6 +82,31 @@ fn ng_twice_gives_the_same_result() {
     }
 }
 
+/// A cylinder closed by a flat cap cut as a fan from one corner of its rim: the cap's facets have their corners on the
+/// rim's circle, so on the cylinder, those along the rim thin slivers; but they face as the cap does, 90 degrees off the
+/// cylinder, their planes well fixed. The wall reads as a cylinder of its own facets alone, the cap as a plane of its own.
+#[test]
+fn ng_leaves_a_cap_cut_in_slivers_along_its_rim_to_the_cap() {
+    for (placed, soup) in [
+        ("as made", shapes::cylinder_fan_capped(3.0, 2.0, 2, 48)),
+        ("turned", shapes::cylinder_fan_capped(3.0, 2.0, 2, 48).turned(30.0).moved([3.0, -2.0, 5.0])),
+    ] {
+        let m = soup.mesh();
+        let wall = 2 * 2 * 48;
+        let mut bad = Vec::new();
+        // every eighth facet of the wall, each of the cap
+        for seed in (0..wall).step_by(8).chain(wall..m.count) {
+            let (kind, tris) = read(&m, seed);
+            let (want, own): (Kind, Vec<usize>) =
+                if seed < wall { (Kind::Cylinder, (0..wall).collect()) } else { (Kind::Plane, (wall..m.count).collect()) };
+            if (kind, &tris) != (want, &own) {
+                bad.push(format!("{placed}, from {seed}: {kind:?} on {} ({} of the cap)", tris.len(), tris.iter().filter(|&&t| t >= wall).count()));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+}
+
 #[test]
 fn ng_takes_a_torus_whole() {
     let bad = misread_by(&ExplorerNg::default(), &["torus"], |s, _, _| s.clone());
