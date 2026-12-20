@@ -3,6 +3,7 @@
 //! fault found is kept as an ignored test naming it, until the walk reads it.
 
 mod bend;
+mod borders;
 mod face_tol;
 mod ng;
 #[cfg(feature = "steps")]

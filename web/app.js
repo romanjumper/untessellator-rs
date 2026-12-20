@@ -939,6 +939,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, 
 renderer.domElement.addEventListener('pointerup', (e) => {
   if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
   if (manual.on && lab.view === 'manual') { manualClick(e); return; }
+  if (lab.view === 'borders') { bordersClick(e); return; }
   if (manual.on) return;
   if (!S.report) return;
   const r = renderer.domElement.getBoundingClientRect();
@@ -1069,6 +1070,7 @@ function labClear() {
   $('labClear').disabled = true;
   $('side').classList.remove('lab-on');
   $('labPanel').hidden = true;
+  $('labBorders').setAttribute('aria-pressed', 'false');
   $('clouds').disabled = !(S.clouds && S.clouds.byteLength >= 20);
   // the views the debugger opened go with it when nothing is painted
   for (const b of modeButtons) b.disabled = b.dataset.mode !== 'mesh' && !S.meshes.length;
@@ -1082,6 +1084,9 @@ function labOpened() {
   $('labLikeness').disabled = false;
   $('labLikeBorders').disabled = false;
   $('labManual').disabled = false;
+  $('labBorders').disabled = false;
+  brd.file = null;
+  brd.picked = -1;
   // the debugger's module is not in the one-file page
   $('labDebug').disabled = !!ONE;
   labStatus('');
@@ -1589,6 +1594,139 @@ function manualPanel() {
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     });
   }
+}
+
+// ── Borders (experimental): the mesh's borders read alone, before any painting (borders.rs), drawn over the mesh: each
+// chain of edges that continue each other in the colour of its class; the painting is neither run nor changed
+const BORDER_CLASSES = [
+  // every class opaque: a translucent line is drawn after all opaque ones whatever its order (an inside line's end then
+  // covers the crease it meets), and the overlapping ends of its segments darken where they meet
+  { label: 'Inside a face', color: '#a3a3a3', width: 1.2, opacity: 1 },
+  { label: 'Crease', color: '#d62728', width: 3.5, opacity: 1 },
+  { label: 'Tangent join', color: '#1f6fd1', width: 3.5, opacity: 1 },
+  { label: 'Undecided', color: '#e08a00', width: 2.6, opacity: 1 },
+];
+// the last reading (for `file`), the chain picked (-1: none), the switches, the lines drawn
+const brd = { file: null, out: null, start: null, picked: -1, hideInside: false, long: false, drawn: [] };
+$('labBorders').addEventListener('click', async () => {
+  if (!S.bytes) return;
+  if (lab.view === 'borders') { labClear(); return; }
+  if (brd.file !== S.file || !brd.out) {
+    $('labBorders').disabled = true;
+    labStatus(`Reading the borders of ${S.file.name}…`, 'busy');
+    let out;
+    try { out = await labRun('borders', {}); } catch (err) { out = { error: err.message ?? String(err) }; }
+    $('labBorders').disabled = false;
+    if (out.error) { labStatus(`Borders failed: ${out.error}`, 'error'); return; }
+    const chains = new Float32Array(out.chains), n = chains.length / 9, start = new Uint32Array(n + 1);
+    for (let i = 0; i < n; i++) start[i + 1] = start[i] + chains[9 * i + 1];
+    brd.out = { lines: new Float32Array(out.lines), chains, info: out.info, secs: out.secs };
+    brd.start = start;
+    brd.file = S.file;
+    brd.picked = -1;
+  }
+  showBorders();
+});
+// a chain's numbers: its class, edges, length, whether closed, the bends across, left and right, the two allowances
+function borderChain(i) {
+  const c = brd.out.chains.subarray(9 * i, 9 * i + 9);
+  return { cls: c[0], edges: c[1], length: c[2], closed: c[3] === 1, across: c[4], left: c[5], right: c[6], allowLeft: c[7], allowRight: c[8] };
+}
+const borderShown = (i) => { const c = brd.out.chains; return !(brd.hideInside && c[9 * i] === 0) && !(brd.long && c[9 * i + 1] < 3); };
+function showBorders() {
+  if (!labMesh(null, 'Borders')) return;
+  lab.view = 'borders';
+  $('labBorders').setAttribute('aria-pressed', 'true');
+  bordersLines();
+  bordersPanel();
+  const { info } = brd.out;
+  labStatus(`Borders: ${info.chains} chains of ${info.edges} edges, in ${brd.out.secs.toFixed(2)} s.`);
+}
+// the chains shown, each class's in one set of lines, and the one picked over them
+function bordersLines() {
+  for (const o of brd.drawn) { labRoot.remove(o); wideLines.delete(o.userData.wide); o.geometry.dispose(); o.material.dispose(); }
+  brd.drawn = [];
+  const { lines, chains } = brd.out, n = chains.length / 9;
+  const per = BORDER_CLASSES.map(() => []);
+  for (let i = 0; i < n; i++) {
+    if (!borderShown(i)) continue;
+    per[chains[9 * i]]?.push(lines.subarray(6 * brd.start[i], 6 * brd.start[i + 1]));
+  }
+  const add = (parts, color, width, order, opacity) => {
+    const size = parts.reduce((s, p) => s + p.length, 0);
+    if (!size) return;
+    const pos = new Float32Array(size);
+    let at = 0;
+    for (const p of parts) { pos.set(p, at); at += p.length; }
+    const l = wideSegments(pos, new THREE.Color(color), width, order);
+    if (opacity < 1) { l.material.transparent = true; l.material.opacity = opacity; }
+    labRoot.add(l);
+    brd.drawn.push(l);
+  };
+  // inside first, under the others
+  [0, 3, 2, 1].forEach((k, o) => add(per[k], BORDER_CLASSES[k].color, BORDER_CLASSES[k].width, 3 + o, BORDER_CLASSES[k].opacity));
+  if (brd.picked >= 0) {
+    const i = brd.picked, part = lines.subarray(6 * brd.start[i], 6 * brd.start[i + 1]);
+    add([part], '#111111', 8, 8, 1);
+    add([part], '#ffe14d', 5, 9, 1);
+  }
+}
+// a click on the mesh: the chain shown nearest the point clicked
+function bordersClick(e) {
+  const mesh = labRoot.children[0];
+  if (!mesh || !brd.out) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  const hit = ray.intersectObject(mesh, false)[0];
+  if (!hit) { brd.picked = -1; bordersLines(); bordersPanel(); return; }
+  const p = hit.point, { lines, chains } = brd.out, n = chains.length / 9;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), q = new THREE.Vector3(), seg = new THREE.Line3();
+  let best = -1, near = Infinity;
+  for (let i = 0; i < n; i++) {
+    if (!borderShown(i)) continue;
+    for (let k = brd.start[i]; k < brd.start[i + 1]; k++) {
+      a.fromArray(lines, 6 * k); b.fromArray(lines, 6 * k + 3);
+      seg.set(a, b).closestPointToPoint(p, true, q);
+      const d = q.distanceToSquared(p);
+      if (d < near) { near = d; best = i; }
+    }
+  }
+  brd.picked = best;
+  bordersLines();
+  bordersPanel();
+}
+function bordersPanel() {
+  const { info, chains } = brd.out, n = chains.length / 9;
+  const num = (x) => Number(x.toPrecision(4)).toLocaleString('en-US', { maximumSignificantDigits: 4 });
+  const deg = (x) => (Number.isNaN(x) ? 'unknown' : `${x.toFixed(2)}°`);
+  const shown = BORDER_CLASSES.map(() => [0, 0]);
+  for (let i = 0; i < n; i++) if (borderShown(i)) { shown[chains[9 * i]][0]++; shown[chains[9 * i]][1] += chains[9 * i + 2]; }
+  const legend = BORDER_CLASSES.map((k, i) => {
+    const c = info.classes[i];
+    return `${swatch(k.color)}<span>${k.label}</span><span>${c.chains} chains, ${num(c.length)} long</span>`;
+  }).join('');
+  let picked = '<div class="small">Click on the part: the chain nearest the point is picked.</div>';
+  if (brd.picked >= 0) {
+    const c = borderChain(brd.picked), k = BORDER_CLASSES[c.cls];
+    picked = `<div class="small" style="margin-top:8px"><b>Chain ${brd.picked + 1}</b>: ${swatch(k.color)} ${k.label}<br>
+      ${c.edges} edges, ${num(c.length)} long, ${c.closed ? 'closed (it comes round to its start)' : 'open'}<br>
+      Bend across it: ${deg(c.across)}<br>
+      On its left: ${deg(c.left)} (agrees within ${c.allowLeft.toFixed(3)}°)<br>
+      On its right: ${deg(c.right)} (agrees within ${c.allowRight.toFixed(3)}°)</div>`;
+  }
+  labPanel('Borders', `<div class="small">The lines where one face meets another, read from the mesh alone, before any painting: runs of edges
+    each going straight on into the next (turning ${info.turnMost}° at most), each read by the bend across it and the bends its two sides show
+    beyond it, cut where the bend crosses ${info.creaseLimit}°. A run bending past that is a crease; under it, a tangent join's sides differ and it bends between them, inside a face it bends as a side does.
+    ${info.edges} edges between two facets, in ${info.chains} chains.${info.open || info.shared ? ` Left out: ${[info.open ? `${info.open} edges of one facet (the mesh's open rim)` : '', info.shared ? `${info.shared} of more than two` : ''].filter(Boolean).join(', ')}.` : ''}
+    Read in ${brd.out.secs.toFixed(2)} s.</div>
+    <div class="key">${legend}</div>
+    <label class="small"><input type="checkbox" id="brdHideInside"${brd.hideInside ? ' checked' : ''}> Hide the chains inside faces</label><br>
+    <label class="small"><input type="checkbox" id="brdLong"${brd.long ? ' checked' : ''}> Only chains of 3 edges or more</label>
+    <div class="small">Shown: ${shown.map((s, i) => `${BORDER_CLASSES[i].label.toLowerCase()} ${s[0]}`).join(', ')}.</div>
+    ${picked}`);
+  $('brdHideInside').addEventListener('change', (e) => { brd.hideInside = e.target.checked; if (brd.picked >= 0 && !borderShown(brd.picked)) brd.picked = -1; bordersLines(); bordersPanel(); });
+  $('brdLong').addEventListener('change', (e) => { brd.long = e.target.checked; if (brd.picked >= 0 && !borderShown(brd.picked)) brd.picked = -1; bordersLines(); bordersPanel(); });
 }
 
 // segments `pos` (six numbers each), coloured `col` (one colour: a THREE.Color; else six numbers a segment), `width`

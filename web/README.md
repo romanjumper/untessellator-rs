@@ -37,6 +37,14 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   - **Likeness borders**: the NG pipeline's first stage alone (`painting::likeness`, the same call): the facets
     joined where more than 0.5 alike, each group filled by the average likeness of its facets side by side x their number / the roughness of its longest closed perimeter
     (the turning beyond one full turn, degrees a corner, at least 1): green the part's highest, red 0, on a logarithmic scale.
+  - **Borders**: the mesh as read before any painting (`borders.rs`): the
+    chains of edges each continuing the one before, cut where the bend crosses 30° (past it a crease), drawn over the mesh in the colour of their class (crease red, tangent
+    join blue, undecided orange, inside a face grey, all opaque); switches to hide the chains inside faces and to show only the
+    chains of three edges or more; a click picks the nearest chain shown, and the panel gives its class, edges, length,
+    whether it closes, and its three bends (across, left, right, each side with how far it may differ and agree); a key with
+    each class's chains and length. Painting is neither run nor changed. The module's `borders()` (`border_lines_ptr`/
+    `border_lines_len`: six f32 an edge, the chains' edges one chain's after the other; `border_chains_ptr`/
+    `border_chains_len`: nine f32 a chain).
 
 The painting runs on one thread, as the CLI's does; WebAssembly makes it somewhat slower.
 

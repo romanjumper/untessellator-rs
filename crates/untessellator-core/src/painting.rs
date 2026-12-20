@@ -60,7 +60,7 @@ const CLAIM_MARGIN: f64 = 0.1;
 const CURVED_SEED: usize = 6;
 /// Exploring walks across edges bending up to this (degrees); more is a hard stop, a crease between two surfaces
 /// (exploring never crosses it), so a walk past one begins afresh from another seed. A surface's faceting steps by less (a quarter turn in three chords or more).
-const BEND_MAX: f64 = 30.0;
+pub const BEND_MAX: f64 = 30.0;
 /// An edge is a size crease when one facet beside it is more than this many times as high across it as the other (the
 /// distance from the edge to the opposite corner), and its neighbourhood more than this many times as wide (see
 /// local_width): a mesher keeps a curved face's facets about as large as their neighbours (within 3x on all but a few

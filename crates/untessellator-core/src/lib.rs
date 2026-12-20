@@ -23,6 +23,7 @@
 )]
 
 pub mod bends;
+pub mod borders;
 pub mod brep;
 pub mod certainty;
 pub mod cloud;

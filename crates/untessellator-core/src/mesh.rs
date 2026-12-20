@@ -229,8 +229,9 @@ pub fn exact_key(p: V3) -> [u64; 3] {
     [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()]
 }
 
-/// [`welded`], with the ledger's charge for them, held while the caller keeps it.
-fn welded_held<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>) -> (Vec<u32>, Vec<V3>, super::watch::Charge<'w, 'a>) {
+/// The corners welded (to 1e-6 of the diagonal; a degenerate facet's three to one), each facet's three vertex numbers and the
+/// vertices, with the ledger's charge for them, held while the caller keeps it.
+pub(super) fn welded_held<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>) -> (Vec<u32>, Vec<V3>, super::watch::Charge<'w, 'a>) {
     let n = mesh.count;
     let quant = if mesh.diagonal > 0.0 && mesh.diagonal.is_finite() { 1e6 / mesh.diagonal } else { 1e4 };
     let mut ids: HashMap<[i64; 3], u32> = HashMap::default();

@@ -9,7 +9,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use untessellator::measurements::FaceTol;
 use untessellator::watch::{Error, Watch, default_quota};
-use untessellator::{mesh::Mesh, painting, painting::Painted, stl};
+use untessellator::{borders, mesh::Mesh, painting, painting::Painted, stl};
 
 /// The heap now and at its peak (since last reset), as allocated through this binary.
 struct Counting;
@@ -110,5 +110,32 @@ fn the_ledger_follows_the_heap() {
         let ratio = real as f64 / ledger as f64;
         println!("{name} (ng {ng}): heap {real} bytes, ledger {ledger}: {ratio:.2}");
         assert!((0.5..=2.0).contains(&ratio), "{name} (ng {ng}): the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+    }
+}
+
+/// The border finder (borders::find, experimental): its ledger follows the heap, and below its peak it stops over the quota.
+#[test]
+fn the_border_finder_is_counted() {
+    let _alone = alone();
+    for name in PARTS {
+        let start = NOW.load(Relaxed);
+        let m = mesh(name);
+        PEAK.store(NOW.load(Relaxed), Relaxed);
+        let watch = Watch::none();
+        let found = borders::find(&m, &watch).unwrap();
+        let real = PEAK.load(Relaxed) - start;
+        let ledger = watch.peak();
+        let ratio = real as f64 / ledger as f64;
+        println!("{name} borders: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+        assert!((0.5..=2.0).contains(&ratio), "{name} borders: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+        let same = borders::find(&m, &Watch::none().with_quota(ledger)).unwrap();
+        assert_eq!(same.chains.len(), found.chains.len(), "{name}");
+        for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+            let quota = (ledger as f64 * share) as usize;
+            match borders::find(&m, &Watch::none().with_quota(quota)) {
+                Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{name}: {used} held, quota {q}"),
+                other => panic!("{name} borders: quota {quota} of a peak {ledger}: {:?}", other.map(|b| b.chains.len())),
+            }
+        }
     }
 }

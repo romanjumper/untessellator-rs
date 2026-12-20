@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use untessellator::measurements::FaceTol;
 use untessellator::watch::{Error, Progress, Stage, Watch};
-use untessellator::{brep, mesh::Mesh, painting, reconstruct, reconstruct_watched, step, stl};
+use untessellator::{borders, brep, mesh::Mesh, painting, reconstruct, reconstruct_watched, step, stl};
 
 /// A closed part as reconstruct's input, with its tolerance (1e-5 x its diagonal).
 fn part(name: &str) -> (Vec<[f64; 3]>, Vec<[u32; 3]>, f64) {
@@ -156,6 +156,41 @@ fn the_ng_loop_stops_when_told_and_its_progress_goes_forward() {
                 yes
             };
             let got = painting::surfaces_ng(&m, FaceTol::Chord, painting::ExplorerNg::default(), &Watch::new(&stop, &|_| {}));
+            assert_eq!(got.err(), Some(Error::Cancelled), "{name}: stopped at ask {n} of {total}");
+            let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
+            assert!(after <= STOPS_WITHIN, "{name}: stopped at ask {n} of {total}: returned {after:?} after");
+        }
+    }
+}
+
+/// The border finder (borders::find, experimental): stopped at any ask it is cancelled, soon; unstopped it answers the same.
+#[test]
+fn the_border_finder_stops_when_told() {
+    for name in PARTS {
+        let m = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap();
+        let asks = AtomicUsize::new(0);
+        let count = || {
+            asks.fetch_add(1, Ordering::Relaxed);
+            false
+        };
+        let plain = borders::find(&m, &Watch::none()).unwrap();
+        let counted = borders::find(&m, &Watch::new(&count, &|_| {})).unwrap();
+        assert_eq!(plain.chains.len(), counted.chains.len(), "{name}");
+        assert!(plain.chains.iter().zip(&counted.chains).all(|(a, b)| a.edges == b.edges && a.class == b.class), "{name}");
+        let total = asks.load(Ordering::Relaxed);
+        assert!(total > 10, "{name}: only {total} asks");
+        for k in 0..24 {
+            let n = 1 + k * (total - 1) / 23;
+            let asked = AtomicUsize::new(0);
+            let when: Mutex<Option<Instant>> = Mutex::new(None);
+            let stop = || {
+                let yes = asked.fetch_add(1, Ordering::Relaxed) + 1 >= n;
+                if yes {
+                    when.lock().unwrap().get_or_insert_with(Instant::now);
+                }
+                yes
+            };
+            let got = borders::find(&m, &Watch::new(&stop, &|_| {}));
             assert_eq!(got.err(), Some(Error::Cancelled), "{name}: stopped at ask {n} of {total}");
             let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
             assert!(after <= STOPS_WITHIN, "{name}: stopped at ask {n} of {total}: returned {after:?} after");

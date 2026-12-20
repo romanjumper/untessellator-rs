@@ -26,6 +26,14 @@
 //! `like_owner_ptr`/`like_owner_len`, each facet's group (u32), the best first; `like_outlines_ptr`/`like_outlines_len`, the
 //! sides of the groups' perimeters (u32: 3 x the facet + which of its sides), one perimeter's after the other.
 //!
+//! Experimental: `borders()` reads the mesh's borders alone, before any painting (untessellator_core::borders): the
+//! chains of edges each continuing the one before, each with its three bends and its class. `border_lines_ptr`/
+//! `border_lines_len`: every chain's edges, one chain's after the other in order, six little-endian f32 an edge (its two
+//! ends); `border_chains_ptr`/`border_chains_len`: nine little-endian f32 a chain: its class (0 inside, 1 crease, 2 tangent,
+//! 3 undecided), its edges, its length, whether it closes (1) or not (0), the bend across it and on its left and right
+//! (degrees; NaN for a side unknown), and how far the bend across may differ from each side's and agree. The info: the
+//! count and length of each class, the edges left out, the seconds.
+//!
 //! Experimental: manual painting (manual.rs): `manual_open(tol, face)`, then `manual_explore(facet, explorer,
 //! record)` for each facet clicked (`manual_ptr`/`manual_len`: its walk's facets), `manual_reset()`.
 //! `meet(tol, reach)`: the curve two surfaces meet in (see meet.rs).
@@ -47,7 +55,7 @@ pub mod meet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::pipeline::{self, Flow, Options, Untessellated};
 use untessellator_core::watch::{Progress, Watch};
-use untessellator_core::{bends, mesh::Mesh, painting, plane_detection};
+use untessellator_core::{bends, borders, mesh::Mesh, painting, plane_detection};
 use untessellator_export::{ctm, report, stl};
 
 /// The buffers the page reads and writes.
@@ -64,6 +72,8 @@ struct State {
     likeness: Vec<u8>,
     like_owner: Vec<u8>,
     like_outlines: Vec<u8>,
+    border_lines: Vec<u8>,
+    border_chains: Vec<u8>,
     // the last manual walk's facets (manual.rs)
     manual: Vec<u8>,
     // the debug build's recording (debug.rs)
@@ -88,6 +98,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     likeness: Vec::new(),
     like_owner: Vec::new(),
     like_outlines: Vec::new(),
+    border_lines: Vec::new(),
+    border_chains: Vec::new(),
     manual: Vec::new(),
     #[cfg(feature = "steps")]
     steps: Vec::new(),
@@ -222,6 +234,31 @@ pub extern "C" fn likeness() -> u32 {
     }
 }
 
+/// Experimental: the input's borders ([`borders_of`]): 0 when read (border_lines, border_chains and info set), 1 on an
+/// error (info: {"error": ...}).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn borders() -> u32 {
+    let data = std::mem::take(&mut state().input);
+    let out = mesh_of(&data).and_then(|mesh| borders_of(&mesh, Some(&page_clock)));
+    let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let mut st = state();
+    match out {
+        Ok((lines, chains, info)) => {
+            st.border_lines = bytes(&lines);
+            st.border_chains = bytes(&chains);
+            st.info = info.into_bytes();
+            0
+        }
+        Err(e) => {
+            st.border_lines = Vec::new();
+            st.border_chains = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
+            1
+        }
+    }
+}
+
 macro_rules! getters {
     ($($ptr:ident, $len:ident, $field:ident;)*) => {$(
         #[doc = concat!("The address of the last painting's ", stringify!($field), ".")]
@@ -250,6 +287,8 @@ getters! {
     likeness_ptr, likeness_len, likeness;
     like_owner_ptr, like_owner_len, like_owner;
     like_outlines_ptr, like_outlines_len, like_outlines;
+    border_lines_ptr, border_lines_len, border_lines;
+    border_chains_ptr, border_chains_len, border_chains;
     manual_ptr, manual_len, manual;
 }
 // the debug build's recording (debug.rs)
@@ -304,6 +343,59 @@ fn likeness_of(mesh: &Mesh) -> Result<(Vec<[f32; 3]>, painting::Likeness, String
         perimeters.join(",")
     );
     Ok((sides, like, info))
+}
+
+/// The borders of `mesh` (untessellator_core::borders::find), for the page: every chain's edges (six f32 each, its two ends,
+/// one chain's after the other), each chain's nine numbers (see the module), and the info (JSON: the chains, edges and
+/// length of each class, the edges left out, the seconds by `clock`).
+pub fn borders_of(mesh: &Mesh, clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<(Vec<f32>, Vec<f32>, String), String> {
+    let started = clock.map(|c| c());
+    let found = borders::find(mesh, &Watch::none()).map_err(|e| e.to_string())?;
+    let seconds = clock.zip(started).map(|(c, t0)| c() - t0);
+    let mut lines = Vec::with_capacity(6 * found.edges.len());
+    let mut chains = Vec::with_capacity(9 * found.chains.len());
+    let mut tally = [(0usize, 0usize, 0.0f64); 4];
+    for c in &found.chains {
+        let class = borders::Class::ALL.iter().position(|&k| k == c.class).unwrap_or(3);
+        for &e in &c.edges {
+            let Some(edge) = found.edges.get(e) else { continue };
+            lines.extend(edge.ends.iter().flatten().map(|&x| x as f32));
+        }
+        let side = |s: Option<f64>| s.map_or(f32::NAN, |x| x as f32);
+        chains.extend([
+            class as f32,
+            c.edges.len() as f32,
+            c.length as f32,
+            f32::from(u8::from(c.closed)),
+            c.across as f32,
+            side(c.sides[0]),
+            side(c.sides[1]),
+            c.allowance[0] as f32,
+            c.allowance[1] as f32,
+        ]);
+        tally[class].0 += 1;
+        tally[class].1 += c.edges.len();
+        tally[class].2 += c.length;
+    }
+    let classes: Vec<String> = borders::Class::ALL
+        .iter()
+        .zip(&tally)
+        .map(|(k, (n, edges, length))| format!("{{\"name\":\"{}\",\"chains\":{n},\"edges\":{edges},\"length\":{length:.6}}}", k.name()))
+        .collect();
+    let info = format!(
+        "{{\"facets\":{},\"edges\":{},\"chains\":{},\"open\":{},\"shared\":{},\"degenerate\":{},\"turnMost\":{},\"creaseLimit\":{},\"seconds\":{},\"classes\":[{}]}}",
+        mesh.count,
+        found.edges.len(),
+        found.chains.len(),
+        found.open,
+        found.shared,
+        found.degenerate,
+        borders::TURN_MOST,
+        painting::BEND_MAX,
+        seconds.map_or("null".into(), |s| format!("{s:.4}")),
+        classes.join(",")
+    );
+    Ok((lines, chains, info))
 }
 
 /// [`detect_planes`] on `mesh`: the mesh at its tolerance, the planes (the largest first), each facet's plane, the info.
