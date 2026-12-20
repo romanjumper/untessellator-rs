@@ -326,6 +326,42 @@ fn the_check_refuses_before_painting_what_build_refuses() {
     assert!(stages.lock().unwrap().is_empty(), "painted first: {:?}", stages.lock().unwrap());
 }
 
+/// Where a mesh is no solid (brep::defects_located), as many of each as the refusal counts: none for a cube; the cube
+/// with a facet left out, the three edges round the hole; the sheet on its top, its two facets on the top's (one the
+/// same way round) and the edges they crowd; a facet turned round, the three edges it runs as its neighbours do.
+#[test]
+fn defects_located_say_where_a_mesh_is_no_solid() {
+    let located = |p: Vec<f64>| brep::defects_located(&Mesh::new(p).unwrap(), &Watch::none()).unwrap();
+    assert_eq!(located(cube([0.0; 3], false)), brep::Defects::default());
+
+    let mut open = cube([0.0; 3], false);
+    let gone: Vec<V3> = open[9 * 11..].chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+    open.truncate(9 * 11);
+    let d = located(open);
+    assert_eq!((d.open.len(), d.crowded.len(), d.same_way.len(), d.stacked.len()), (3, 0, 0, 0), "{d:?}");
+    for e in &d.open {
+        assert!(e.iter().all(|p| gone.contains(p)) && e[0] != e[1], "{e:?} not round the hole {gone:?}");
+    }
+
+    let mut sheet = cube([0.0; 3], false);
+    let top = sheet[18..36].to_vec();
+    sheet.extend(&top[..9]);
+    sheet.extend([&top[9..12], &top[15..18], &top[12..15]].concat());
+    let d = located(sheet);
+    assert_eq!(d.stacked.len(), 2, "{d:?}");
+    assert_eq!(d.stacked.iter().filter(|s| s.1).count(), 1, "{d:?}");
+    assert!(d.stacked.iter().all(|(c, _)| c.iter().all(|p| p[2] == 1.0)), "{d:?}");
+    assert!(!d.crowded.is_empty() && d.crowded.iter().all(|e| e.iter().all(|p| p[2] == 1.0)), "{d:?}");
+    assert!(d.open.is_empty());
+
+    let mut turned = cube([0.0; 3], false);
+    for k in 0..3 {
+        turned.swap(3 + k, 6 + k);
+    }
+    let d = located(turned);
+    assert_eq!((d.open.len(), d.crowded.len(), d.same_way.len(), d.stacked.len()), (0, 0, 3, 0), "{d:?}");
+}
+
 #[test]
 fn a_thin_face_of_a_real_solid_is_not_split() {
     // a tetrahedron whose face (0,0,0),(1,0,0),(0.5,1e-7,0) is a sliver by its shape, but each of its vertices is
@@ -1684,6 +1720,19 @@ fn a_plane_far_off_its_facets_is_demoted_alone() {
     assert_volume(&b, 1.0, 1e-9);
     assert_eq!((b.demoted, b.surface_faces(), b.facet_faces()), (1, 5, 2));
     assert!(planes_along(&b, [0.0, 0.0, 1.0]).iter().all(|&f| matches!(b.faces[f].fit, Some(Surface::Plane { origin, .. }) if origin[2] < 0.5)));
+    // the face demoted is the top's two facets, given up at one of its corners
+    assert_eq!(b.demotions.len(), 1);
+    let d = &b.demotions[0];
+    let mut faces = d.faces.clone();
+    faces.sort_unstable();
+    faces.dedup();
+    assert_eq!(faces.len(), 2);
+    assert!(faces.iter().all(|&f| b.faces[f].fit.is_none()));
+    let at = d.at.expect("where the surfaces missed");
+    assert_eq!(at[2], 1.0, "{at:?}");
+    // a face kept on its surface is no demotion
+    let kept = built(&soup, &cube_planes([0.0; 3], 1.0)).unwrap();
+    assert!(kept.demotions.is_empty());
 }
 
 /// A cube one of whose groups is judged off its surface (its deviation past the doubt) or has none: its two facets
@@ -1950,13 +1999,36 @@ fn a_cylinder_in_two_half_shells_has_half_circle_cap_edges() {
 /// The conflicts of the unit cube of 4 x 4 quads a face, painted one group a face on its plane and then changed by
 /// `edit`; and the mesh's tolerance.
 fn cube_conflicts(edit: &dyn Fn(&mut Soup, &mut Vec<Option<Surface>>, f64)) -> (brep::Conflicts, f64) {
+    let (c, _, tol) = cube_located(edit);
+    (c, tol)
+}
+
+/// [`cube_conflicts`] located (brep::conflicts_located): its counts those of brep::conflicts, as many faults located
+/// as each counts.
+fn cube_located(edit: &dyn Fn(&mut Soup, &mut Vec<Option<Surface>>, f64)) -> (brep::Conflicts, brep::Located, f64) {
     let mut soup = grid_cube(4);
     let mesh = soup.mesh();
     let tol = mesh.exact();
     let mut surfaces = cube_planes([0.0; 3], 1.0);
     edit(&mut soup, &mut surfaces, tol);
-    let c = brep::conflicts(&mesh, &hand(&soup.labels, &surfaces), untessellator::measurements::FaceTol::Chord, &Watch::none()).unwrap();
-    (c, tol)
+    let painted = hand(&soup.labels, &surfaces);
+    let face = untessellator::measurements::FaceTol::Chord;
+    let c = brep::conflicts(&mesh, &painted, face, &Watch::none()).unwrap();
+    let (cl, l) = brep::conflicts_located(&mesh, &painted, face, &Watch::none()).unwrap();
+    assert_eq!(c, cl, "the counts located");
+    let of = |f: brep::VertexFault| l.vertices.iter().filter(|v| v.fault == f).count();
+    assert_eq!(
+        (of(brep::VertexFault::Tangent), of(brep::VertexFault::Misplaced), of(brep::VertexFault::Unclosed)),
+        (c.tangent, c.misplaced, c.unclosed)
+    );
+    assert_eq!((l.corners.len(), l.pairs.len()), (c.corners_unclosed, c.mergeable));
+    let pairs = |f: &dyn Fn(&brep::HeldPair) -> bool| l.pairs.iter().filter(|p| f(p)).count();
+    assert_eq!((pairs(&|p| p.same_kind), pairs(&|p| p.within), pairs(&|p| p.facing)), (c.mergeable_same_kind, c.mergeable_exact, c.mergeable_faces));
+    // a vertex off the intersection, and it alone, with where the two meet: the farthest as far as the count says
+    assert!(l.vertices.iter().all(|v| v.meet.is_some() == (v.fault == brep::VertexFault::Misplaced)));
+    let far = l.vertices.iter().filter_map(|v| v.meet.map(|m| norm(sub(m, v.at)))).fold(0.0, f64::max);
+    assert_eq!(far, c.misplaced_by);
+    (c, l, tol)
 }
 
 /// The cube painted on its own planes: every border vertex (three along each edge) on both its surfaces, its eight
@@ -2006,6 +2078,45 @@ fn conflicts_find_one_face_painted_as_two() {
     assert_eq!((c.pairs, c.mergeable, c.mergeable_same_kind, c.mergeable_exact, c.mergeable_faces), (15, 1, 1, 1, 1), "{c:?}");
     assert_eq!((c.corners, c.misplaced, c.unclosed), (10, 0, 0), "{c:?}");
     assert_eq!(c.faults(), vec!["neighbours one surface holds whole (one face painted as two)"]);
+}
+
+/// The faults of the cube's paintings above, located: none on its own planes; the top moved off, the twelve vertices
+/// round it each on the top's border and the nearest point where the two meet 10 x tolerance above; the top parallel to
+/// a side, the vertices and corners of its border with the two sides it crosses; the top as two, the pair of them.
+#[test]
+fn conflicts_located_say_where_and_which_groups() {
+    let (_, l, _) = cube_located(&|_, _, _| {});
+    assert_eq!(l, brep::Located::default());
+
+    let (_, l, tol) = cube_located(&|_, s, tol| s[1] = Some(Surface::Plane { origin: [0.0, 0.0, 1.0 + 10.0 * tol], normal: [0.0, 0.0, 1.0] }));
+    assert_eq!(l.vertices.len(), 12);
+    for v in &l.vertices {
+        assert!(v.groups.contains(&1) && (v.at[2] - 1.0).abs() < 1e-12, "{v:?}");
+        let m = v.meet.unwrap();
+        assert!((m[2] - (1.0 + 10.0 * tol)).abs() <= 0.01 * tol && norm(sub([m[0], m[1], 1.0], v.at)) <= 0.01 * tol, "{v:?}");
+    }
+    assert!(l.corners.is_empty() && l.pairs.is_empty());
+
+    let (_, l, _) = cube_located(&|_, s, _| s[1] = Some(Surface::Plane { origin: [1.5, 0.5, 1.0], normal: [1.0, 0.0, 0.0] }));
+    for v in &l.vertices {
+        let side = if v.fault == brep::VertexFault::Tangent { [4, 5] } else { [2, 3] };
+        assert!(v.groups.contains(&1) && side.iter().any(|g| v.groups.contains(g)), "{v:?}");
+    }
+    assert_eq!(l.corners.len(), 4);
+    for k in &l.corners {
+        assert!(k.groups.len() == 3 && k.groups.contains(&1) && k.at[2] == 1.0, "{k:?}");
+    }
+
+    let (_, l, _) = cube_located(&|soup, s, _| {
+        for t in 0..soup.count() {
+            if soup.labels[t] == 1 && (0..3).map(|k| soup.corner(t, k)[0]).sum::<f64>() > 1.5 {
+                soup.labels[t] = 6;
+            }
+        }
+        s.push(s[1]);
+    });
+    assert_eq!(l.pairs, vec![brep::HeldPair { groups: [1, 6], same_kind: true, within: true, facing: true }]);
+    assert!(l.vertices.is_empty() && l.corners.is_empty());
 }
 
 /// The cube's top painted with no surface: one group and its 32 facets counted as without one, its borders not judged.

@@ -198,6 +198,53 @@ fn the_border_finder_stops_when_told() {
     }
 }
 
+/// Stopped at any ask (spread over all of them), `run` is cancelled, soon; it asks more than `least` times unstopped.
+fn stops_at_any_ask<T: std::fmt::Debug>(name: &str, least: usize, run: &dyn Fn(&Watch) -> Result<T, Error>) {
+    let asks = AtomicUsize::new(0);
+    let count = || {
+        asks.fetch_add(1, Ordering::Relaxed);
+        false
+    };
+    run(&Watch::new(&count, &|_| {})).unwrap();
+    let total = asks.load(Ordering::Relaxed);
+    assert!(total > least, "{name}: only {total} asks");
+    for k in 0..24 {
+        let n = 1 + k * (total - 1) / 23;
+        let asked = AtomicUsize::new(0);
+        let when: Mutex<Option<Instant>> = Mutex::new(None);
+        let stop = || {
+            let yes = asked.fetch_add(1, Ordering::Relaxed) + 1 >= n;
+            if yes {
+                when.lock().unwrap().get_or_insert_with(Instant::now);
+            }
+            yes
+        };
+        let got = run(&Watch::new(&stop, &|_| {}));
+        assert_eq!(got.err(), Some(Error::Cancelled), "{name}: stopped at ask {n} of {total}");
+        let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
+        assert!(after <= STOPS_WITHIN, "{name}: stopped at ask {n} of {total}: returned {after:?} after");
+    }
+}
+
+/// The borders located against the surfaces (brep::conflicts_located) and the defects of a mesh that is no solid
+/// located (brep::defects_located): stopped at any ask they are cancelled, soon; unstopped, the counts are conflicts'.
+#[test]
+fn the_located_faults_stop_when_told() {
+    for name in PARTS {
+        let m = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()).unwrap();
+        let regions = painting::surfaces(&m, &Watch::none()).unwrap();
+        let painted = painting::painted(&m, &regions, &Watch::none()).unwrap();
+        let plain = brep::conflicts(&m, &painted, FaceTol::Chord, &Watch::none()).unwrap();
+        let (counted, _) = brep::conflicts_located(&m, &painted, FaceTol::Chord, &Watch::none()).unwrap();
+        assert_eq!(plain, counted, "{name}");
+        stops_at_any_ask(name, 3, &|w| brep::conflicts_located(&m, &painted, FaceTol::Chord, w));
+        // the part with its first facet left out: open
+        let open = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()[9..].to_vec()).unwrap();
+        assert_eq!(brep::defects_located(&open, &Watch::none()).unwrap().open.len(), 3, "{name}");
+        stops_at_any_ask(name, 3, &|w| brep::defects_located(&open, w));
+    }
+}
+
 /// The longest stretches between two asks of the watch, painting and building each part in `WATCH_PROBE` on one
 /// thread, with the stage they followed.
 #[test]

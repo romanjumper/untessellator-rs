@@ -26,6 +26,16 @@ pub struct Brep {
     pub faces: Vec<Face>,
     /// Faces on a surface left as facets because their neighbours' surfaces do not meet them near the mesh.
     pub demoted: usize,
+    /// Those faces, each as the facet faces it became (`faces`' indices), with where its neighbours' surfaces missed.
+    pub demotions: Vec<Demotion>,
+}
+
+/// A face on a surface left as facets: the facet faces it became, and the corner or edge point where the surfaces of
+/// the faces there did not meet near the mesh when it was given up (the mesh's point; None: not known).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Demotion {
+    pub faces: Vec<usize>,
+    pub at: Option<V3>,
 }
 
 /// An edge from one vertex to another (they are the same on a closed one) along its curve.
@@ -217,8 +227,10 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
             }
         }
     }
-    // a face its neighbours' surfaces do not meet near the mesh becomes facets, the weaker of two first
+    // a face its neighbours' surfaces do not meet near the mesh becomes facets, the weaker of two first; where they
+    // missed, by candidate
     let mut keep = vec![true; cands.len()];
+    let mut missed: Vec<Option<V3>> = vec![None; cands.len()];
     let layout = loop {
         watch.check()?;
         let mut tri_face = vec![NONE; tv.len()];
@@ -241,26 +253,40 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         watch.check()?;
         match laid? {
             Ok(l) => break l,
-            Err(faces) => {
+            Err((faces, at)) => {
                 let weakest = |&c: &usize| (!cands[c].doubtful, cands[c].tris.len());
                 let mut out: Vec<usize> = watch.watched(&faces).map(|&f| cand_of[f]).filter(|&c| c != NONE).collect();
                 out.sort_by_key(weakest);
                 match out.first() {
-                    Some(&c) => keep[c] = false,
+                    Some(&c) => {
+                        keep[c] = false;
+                        missed[c] = Some(at);
+                    }
                     None => return Err(String::from("a facet's corner is off its own plane").into()),
                 }
             }
         }
     };
     step(3)?;
-    let demoted = watch.watched(&keep).filter(|k| !**k).count();
-    let brep = assemble(tol, &tv, (&body, &shell), (bodies, shells), layout, demoted, watch);
+    // each face demoted as the facet faces its facets became
+    let mut demotions = Vec::new();
+    let mut facets = 0usize;
+    for (c, cand) in watch.watched(cands.iter().enumerate()).filter(|(c, _)| !keep[*c]) {
+        let faces: Vec<usize> = watch.watched(&cand.tris).filter_map(|&t| layout.tri_face.get(t).copied()).collect();
+        facets += faces.len();
+        demotions.push(Demotion { faces, at: missed[c] });
+    }
+    let mut held_demotions = watch.charge("the solid's demotions");
+    held_demotions.set(vec_bytes(&demotions) + facets * size_of::<usize>());
+    watch.check()?;
+    let brep = assemble(tol, &tv, (&body, &shell), (bodies, shells), layout, demotions, watch);
     step(4)?;
     brep.ok_or(Error::Cancelled)
 }
 
-/// The faces' topology and geometry; Ok(Err(faces)) when some corner or edge cannot lie on all its faces'
-/// surfaces near the mesh (the faces concerned, one of which should become facets).
+/// The faces' topology and geometry; Ok(Err((faces, at))) when some corner or edge cannot lie on all its faces'
+/// surfaces near the mesh (the faces concerned, one of which should become facets, and the corner's point or the
+/// edge's middle vertex).
 /// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // the welded mesh, its faces, the tolerance and the watch
 fn lay_out(
@@ -271,7 +297,7 @@ fn lay_out(
     surfaces: Vec<Option<Surface>>,
     tol: f64,
     watch: &Watch,
-) -> Result<Result<Layout, Vec<usize>>, String> {
+) -> Result<Result<Layout, (Vec<usize>, V3)>, String> {
     let stopped = || String::from("stopped");
     let he_from = |h: usize| tv[h / 3][h % 3] as usize;
     let he_to = |h: usize| tv[h / 3][(h % 3 + 1) % 3] as usize;
@@ -362,7 +388,7 @@ fn lay_out(
         let on: Vec<Surface> = faces_at[v].iter().filter_map(|&f| surfaces[f]).collect();
         match snap(verts[v], &on, tol, 100.0 * tol) {
             Some(p) => pos[v] = p,
-            None => return Ok(Err(faces_at[v].clone())),
+            None => return Ok(Err((faces_at[v].clone(), verts[v]))),
         }
     }
 
@@ -456,7 +482,7 @@ fn lay_out(
             }
             (Some(a), Some(b), None) => match refine(&p, &[a, b], tol, watch) {
                 Some(q) => edges.push(q),
-                None => return Ok(Err(vec![fa, fb])),
+                None => return Ok(Err((vec![fa, fb], verts[c[c.len() / 2]]))),
             },
             _ => edges.push(p),
         }
@@ -537,7 +563,7 @@ fn assemble(
     (body, shell): (&[usize], &[usize]),
     (bodies, shells): (usize, Vec<Shell>),
     mut l: Layout,
-    demoted: usize,
+    demotions: Vec<Demotion>,
     watch: &Watch,
 ) -> Option<Brep> {
     let mut vertex_of = HashMap::default();
@@ -592,7 +618,7 @@ fn assemble(
         let t = tris_of[f][0];
         faces.push(Face { surface, same_sense, loops: std::mem::take(&mut l.loops[f]), body: body[t], shell: shell[t], fit: l.surfaces[f] });
     }
-    (!watch.stopped()).then_some(Brep { tolerance: tol, bodies, shells, vertices, edges, faces, demoted })
+    (!watch.stopped()).then_some(Brep { tolerance: tol, bodies, shells, vertices, edges, faces, demoted: demotions.len(), demotions })
 }
 
 /// The mesh as a solid's facets: welded, every edge paired, each facet in its body and every body turned outward.
@@ -694,19 +720,51 @@ fn topology<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>, step: &dyn Fn(usize) -> R
 /// lying on another (<n> the same way round)", the counts that are not 0; empty when there are none.
 /// Stopped by `watch`, it counts what it reached.
 fn defects(tv: &[[u32; 3]], watch: &Watch) -> String {
+    let [open, crowded, same_way, stacked, stacked_same] = defects_found(tv, watch, |_| {});
+    let parts = [
+        (open, "open edges (one facet)".to_string()),
+        (crowded, "edges of more than two facets".to_string()),
+        (same_way, "edges two facets run the same way".to_string()),
+        (stacked, format!("facets lying on another ({stacked_same} the same way round)")),
+    ];
+    parts.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect::<Vec<_>>().join(", ")
+}
+
+/// A defect [`defects`] counts, by the welded vertices it is at.
+enum Defect {
+    /// An edge of one facet.
+    Open([u32; 2]),
+    /// An edge of more than two facets.
+    Crowded([u32; 2]),
+    /// An edge more of whose facets run it one way than the other.
+    SameWay([u32; 2]),
+    /// A facet on the same three vertices as one before it, and whether one of those runs round them the same way.
+    Stacked([u32; 3], bool),
+}
+
+/// [`defects`]' counts (open, crowded, same way, stacked, stacked the same way round), each defect told to `found`
+/// (nothing to tell: no more work than the counts).
+fn defects_found(tv: &[[u32; 3]], watch: &Watch, mut found: impl FnMut(Defect)) -> [usize; 5] {
     let mut held = watch.charge("the solid's defects");
     let by_edge = edge_map(tv, &mut held, watch);
     let (mut open, mut crowded, mut same_way) = (0usize, 0usize, 0usize);
-    for (&(a, _), hs) in watch.watched(&by_edge) {
+    for (&(a, b), hs) in watch.watched(&by_edge) {
         let fwd = hs.iter().filter(|&&h| tv[h / 3][h % 3] == a).count();
         let back = hs.len() - fwd;
         match hs.len() {
-            1 => open += 1,
-            n if n > 2 => crowded += 1,
+            1 => {
+                open += 1;
+                found(Defect::Open([a, b]));
+            }
+            n if n > 2 => {
+                crowded += 1;
+                found(Defect::Crowded([a, b]));
+            }
             _ => {}
         }
         if hs.len() > 1 && fwd != back {
             same_way += 1;
+            found(Defect::SameWay([a, b]));
         }
     }
     drop(by_edge);
@@ -720,20 +778,60 @@ fn defects(tv: &[[u32; 3]], watch: &Watch) -> String {
         by_corners.entry(key).or_default().push([v[k], v[(k + 1) % 3], v[(k + 2) % 3]]);
     }
     let (mut stacked, mut stacked_same) = (0usize, 0usize);
-    for runs in watch.watched(by_corners.values()) {
+    for (key, runs) in watch.watched(&by_corners) {
         stacked += runs.len() - 1;
         // the facets beyond the first of each way round that lie on one the same way
         let first = runs.first().copied();
         let same = runs.iter().filter(|r| Some(**r) == first).count();
         stacked_same += same - 1 + (runs.len() - same).saturating_sub(1);
+        // each facet beyond the first, the same way round as one before it or not (as many of them as counted): a
+        // facet runs round its three vertices one of two ways
+        let mut other = false;
+        for r in watch.watched(runs.iter().skip(1)) {
+            let same = Some(*r) == first || std::mem::replace(&mut other, true);
+            found(Defect::Stacked(*key, same));
+        }
     }
-    let parts = [
-        (open, "open edges (one facet)".to_string()),
-        (crowded, "edges of more than two facets".to_string()),
-        (same_way, "edges two facets run the same way".to_string()),
-        (stacked, format!("facets lying on another ({stacked_same} the same way round)")),
-    ];
-    parts.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect::<Vec<_>>().join(", ")
+    [open, crowded, same_way, stacked, stacked_same]
+}
+
+/// Where a mesh is no solid ([`defects_located`]), over its welded facets as given: the open edges (one facet), the
+/// edges of more than two facets, the edges two facets run the same way (each by its two ends), and the facets lying
+/// on another (each by its corners, and whether it runs round them as one of the others does).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Defects {
+    pub open: Vec<[V3; 2]>,
+    pub crowded: Vec<[V3; 2]>,
+    pub same_way: Vec<[V3; 2]>,
+    pub stacked: Vec<([V3; 3], bool)>,
+}
+
+/// What keeps `mesh` from being a solid, where it is: the defects [`check`]'s and [`build`]'s refusals count, each
+/// located (all empty for a closed, consistently oriented mesh; a refusal of another kind has none to show).
+///
+/// # Errors
+/// [`Error::Cancelled`] when the watch said to stop (or the quota was passed).
+pub fn defects_located(mesh: &Mesh, watch: &Watch) -> Result<Defects, Error> {
+    let (verts, tv, _) = weld(mesh, watch);
+    let mut held = watch.charge("the solid's defects: where");
+    held.set(vec_bytes(&verts) + vec_bytes(&tv));
+    watch.check()?;
+    let at = |i: u32| verts.get(i as usize).copied().unwrap_or([f64::NAN; 3]);
+    let mut d = Defects::default();
+    let mut n = 0usize;
+    defects_found(&tv, watch, |f| {
+        match f {
+            Defect::Open(e) => d.open.push(e.map(at)),
+            Defect::Crowded(e) => d.crowded.push(e.map(at)),
+            Defect::SameWay(e) => d.same_way.push(e.map(at)),
+            Defect::Stacked(c, same) => d.stacked.push((c.map(at), same)),
+        }
+        n += 1;
+        let arrays = vec_bytes(&verts) + vec_bytes(&tv);
+        held.at(n, || arrays + vec_bytes(&d.open) + vec_bytes(&d.crowded) + vec_bytes(&d.same_way) + vec_bytes(&d.stacked));
+    });
+    watch.check()?;
+    Ok(d)
 }
 
 /// Distinct vertices (as the mesh pairs them, to 1e-6 of the diagonal), each facet with three of them, and the mesh
@@ -2054,6 +2152,96 @@ impl Conflicts {
 /// judges every surface, not a group's own (widened past its farthest corner, so its border's vertices always within
 /// it): a CAD tessellation's vertices lie on their surfaces to it. A facet's size is the longest edge round the vertex.
 pub fn conflicts(mesh: &Mesh, painted: &Painted, face_tol: super::measurements::FaceTol, watch: &Watch) -> Result<Conflicts, Error> {
+    judged(mesh, painted, face_tol, watch, |_| {})
+}
+
+/// How a border vertex lies off its two surfaces ([`conflicts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VertexFault {
+    /// The two surfaces so near tangent there that their intersection is unsure past a facet: not judged.
+    Tangent,
+    /// Off a surface, the two meeting within a facet of it: the border is off their intersection.
+    Misplaced,
+    /// Off a surface, the two meeting nowhere near: the edge does not close.
+    Unclosed,
+}
+
+/// A border vertex not on both its groups' surfaces: how, where, the groups (their ids), and for one off the
+/// intersection the nearest point where the two surfaces meet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BorderVertex {
+    pub fault: VertexFault,
+    pub at: V3,
+    pub groups: [i64; 2],
+    pub meet: Option<V3>,
+}
+
+/// A corner (three groups' or more) whose surfaces meet nowhere near it: where, and its groups.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderCorner {
+    pub at: V3,
+    pub groups: Vec<i64>,
+}
+
+/// A neighbouring pair one of whose surfaces holds every corner of the other's facets within the reach, and how far
+/// it holds: the two of one kind, within the mesh's tolerance itself, facing along too (one face painted as two).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldPair {
+    pub groups: [i64; 2],
+    pub same_kind: bool,
+    pub within: bool,
+    pub facing: bool,
+}
+
+/// Where [`conflicts`] finds its faults: the border vertices not on both surfaces (as many as its tangent, misplaced
+/// and unclosed), the corners not closing, the pairs held as one (as many as its mergeable).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Located {
+    pub vertices: Vec<BorderVertex>,
+    pub corners: Vec<BorderCorner>,
+    pub pairs: Vec<HeldPair>,
+}
+
+/// [`conflicts`], and where each fault it counts is: judged the same way, the counts the same.
+///
+/// # Errors
+/// [`Error::Cancelled`] when the watch said to stop (or the quota was passed).
+pub fn conflicts_located(
+    mesh: &Mesh,
+    painted: &Painted,
+    face_tol: super::measurements::FaceTol,
+    watch: &Watch,
+) -> Result<(Conflicts, Located), Error> {
+    let mut l = Located::default();
+    let mut held = watch.charge("brep conflicts: where");
+    let mut n = 0usize;
+    let c = judged(mesh, painted, face_tol, watch, |f| {
+        match f {
+            Found::Vertex(v) => l.vertices.push(v),
+            Found::Corner(at, groups) => l.corners.push(BorderCorner { at, groups: groups.to_vec() }),
+            Found::Pair(p) => l.pairs.push(p),
+        }
+        n += 1;
+        held.at(n, || vec_bytes(&l.vertices) + vec_bytes(&l.corners) + 4 * l.corners.len() * size_of::<i64>() + vec_bytes(&l.pairs));
+    })?;
+    Ok((c, l))
+}
+
+/// A fault [`conflicts`] finds, where it is: the groups by their ids.
+enum Found<'a> {
+    Vertex(BorderVertex),
+    Corner(V3, &'a [i64]),
+    Pair(HeldPair),
+}
+
+/// [`conflicts`], each fault told to `found` where it is judged (nothing to tell: no more work than the counts).
+fn judged(
+    mesh: &Mesh,
+    painted: &Painted,
+    face_tol: super::measurements::FaceTol,
+    watch: &Watch,
+    mut found: impl FnMut(Found<'_>),
+) -> Result<Conflicts, Error> {
     use super::mesh::exact_key;
     let exact = mesh.exact();
     // each group's surface and tolerance, by its id
@@ -2097,16 +2285,22 @@ pub fn conflicts(mesh: &Mesh, painted: &Painted, face_tol: super::measurements::
                 }
                 // near tangent: the intersection unsure by the tolerance over the angle's sine, past a facet
                 let sin = norm(cross(a.normal(q), b.normal(q)));
+                let groups = [ids[0], ids[1]];
                 if sin * size <= ta.max(tb) {
                     c.tangent += 1;
+                    found(Found::Vertex(BorderVertex { fault: VertexFault::Tangent, at: q, groups, meet: None }));
                     continue;
                 }
                 match snap(q, &[a, b], ta.min(tb), size) {
                     Some(x) => {
                         c.misplaced += 1;
                         c.misplaced_by = c.misplaced_by.max(norm(sub(x, q)));
+                        found(Found::Vertex(BorderVertex { fault: VertexFault::Misplaced, at: q, groups, meet: Some(x) }));
                     }
-                    None => c.unclosed += 1,
+                    None => {
+                        c.unclosed += 1;
+                        found(Found::Vertex(BorderVertex { fault: VertexFault::Unclosed, at: q, groups, meet: None }));
+                    }
                 }
             }
             _ => {
@@ -2115,6 +2309,7 @@ pub fn conflicts(mesh: &Mesh, painted: &Painted, face_tol: super::measurements::
                 let tol = on.iter().map(|o| o.1).fold(f64::INFINITY, f64::min);
                 if snap(q, &surfaces, tol, size).is_none() {
                     c.corners_unclosed += 1;
+                    found(Found::Corner(q, ids));
                 }
             }
         }
@@ -2147,17 +2342,20 @@ pub fn conflicts(mesh: &Mesh, painted: &Painted, face_tol: super::measurements::
         c.pairs += 1;
         if holds_all(&sa, tb) || holds_all(&sb, ta) {
             c.mergeable += 1;
-            if sa.kind() == sb.kind() {
+            let same_kind = sa.kind() == sb.kind();
+            if same_kind {
                 c.mergeable_same_kind += 1;
             }
-            if holds_within(&sa, tb, exact) || holds_within(&sb, ta, exact) {
+            let within = holds_within(&sa, tb, exact) || holds_within(&sb, ta, exact);
+            if within {
                 c.mergeable_exact += 1;
             }
-            if super::measurements::holds_all_faces(&sa, tb, mesh, exact, face_tol, watch)
-                || super::measurements::holds_all_faces(&sb, ta, mesh, exact, face_tol, watch)
-            {
+            let facing = super::measurements::holds_all_faces(&sa, tb, mesh, exact, face_tol, watch)
+                || super::measurements::holds_all_faces(&sb, ta, mesh, exact, face_tol, watch);
+            if facing {
                 c.mergeable_faces += 1;
             }
+            found(Found::Pair(HeldPair { groups: [a, b], same_kind, within, facing }));
         }
     }
     for g in watch.watched(&painted.groups) {

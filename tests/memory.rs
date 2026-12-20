@@ -9,7 +9,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use untessellator::measurements::FaceTol;
 use untessellator::watch::{Error, Watch, default_quota};
-use untessellator::{borders, mesh::Mesh, painting, painting::Painted, stl};
+use untessellator::{borders, brep, mesh::Mesh, painting, painting::Painted, stl};
 
 /// The heap now and at its peak (since last reset), as allocated through this binary.
 struct Counting;
@@ -135,6 +135,42 @@ fn the_border_finder_is_counted() {
             match borders::find(&m, &Watch::none().with_quota(quota)) {
                 Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{name}: {used} held, quota {q}"),
                 other => panic!("{name} borders: quota {quota} of a peak {ledger}: {:?}", other.map(|b| b.chains.len())),
+            }
+        }
+    }
+}
+
+/// The borders located against the surfaces (brep::conflicts_located) and the defects of a mesh that is no solid
+/// located (brep::defects_located, the part with a facet left out): each one's ledger follows the heap, and below its
+/// peak it stops over the quota.
+#[test]
+fn the_located_faults_are_counted() {
+    let _alone = alone();
+    for name in PARTS {
+        let m = mesh(name);
+        let painted = paint(false, &m, &Watch::none()).unwrap();
+        let open = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()[9..].to_vec()).unwrap();
+        let runs: [(&str, &dyn Fn(&Watch) -> Result<usize, Error>); 2] = [
+            ("conflicts located", &|w| brep::conflicts_located(&m, &painted, FaceTol::Chord, w).map(|(c, l)| c.border + l.vertices.len())),
+            ("defects located", &|w| brep::defects_located(&open, w).map(|d| d.open.len())),
+        ];
+        for (what, run) in runs {
+            let start = NOW.load(Relaxed);
+            PEAK.store(start, Relaxed);
+            let watch = Watch::none();
+            let found = run(&watch).unwrap();
+            let real = PEAK.load(Relaxed) - start;
+            let ledger = watch.peak();
+            let ratio = real as f64 / ledger as f64;
+            println!("{name} {what}: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+            assert!((0.5..=2.0).contains(&ratio), "{name} {what}: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+            assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), found, "{name} {what}");
+            for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+                let quota = (ledger as f64 * share) as usize;
+                match run(&Watch::none().with_quota(quota)) {
+                    Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{name} {what}: {used} held, quota {q}"),
+                    other => panic!("{name} {what}: quota {quota} of a peak {ledger}: {other:?}"),
+                }
             }
         }
     }
