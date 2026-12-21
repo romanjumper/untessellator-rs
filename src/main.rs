@@ -340,11 +340,11 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
         match untessellator::brep::build_watched(&mesh, &painted, &watch) {
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Ok(b) => {
-                let (text, seams) = untessellator::step::write_with_seams(&b, stem);
+                let (text, seams, omitted) = untessellator::step::write_reported(&b, stem);
                 written.push(write("step", text.as_bytes())?);
                 // the solid as the file holds it, read back from the text written
                 let measured = untessellator::step::read(&text).map(|m| untessellator::step::measure(&m).summary());
-                built = Some((b, seams, measured));
+                built = Some((b, seams, omitted, measured));
             }
             Err(e) => failed = Some(format!("no solid: {e}")),
         }
@@ -410,7 +410,7 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
         for i in untessellator::validate::validate(&mesh, &painted, &dev, &watch).iter().filter(|i| i.check == "single-facet") {
             eprintln!("warning: {}", i.message);
         }
-        if let Some((b, seams, measured)) = built {
+        if let Some((b, seams, omitted, measured)) = built {
             let curves = b.curve_counts();
             eprintln!(
                 "solid: {}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines){}",
@@ -434,6 +434,10 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
                     }
                 }
             );
+            // what the file had to leave out of the solid to be valid STEP (nothing, for a solid the builder made)
+            if !omitted.is_empty() {
+                eprintln!("warning: the STEP file leaves out {omitted}");
+            }
             match measured {
                 Ok(summary) => eprintln!("read back: {summary}"),
                 Err(e) => eprintln!("read back: {e}"),

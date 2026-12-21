@@ -89,8 +89,9 @@ pub(super) struct Sealed<'a> {
     pub left: usize,
 }
 
-/// The solid with a seam on every face that winds round its surface and can be given one (`add`), or as it is.
-pub(super) fn seal(brep: &Brep, add: bool) -> Sealed<'_> {
+/// The solid with a seam on every face that winds round its surface and can be given one (`add`), or as it is. Only
+/// the faces `seamed` says are looked at (those whose surface can be written).
+pub(super) fn seal<'a>(brep: &'a Brep, add: bool, seamed: &[bool]) -> Sealed<'a> {
     let mut s = Sealed {
         vertices: brep.vertices.clone(),
         curves: brep.edges.iter().map(|e| Src::Of(&e.curve)).collect(),
@@ -104,7 +105,7 @@ pub(super) fn seal(brep: &Brep, add: bool) -> Sealed<'_> {
         return s;
     }
     let mut work = Work::new(&s, brep.tolerance);
-    for (fi, f) in brep.faces.iter().enumerate() {
+    for (fi, f) in brep.faces.iter().enumerate().filter(|(fi, _)| seamed.get(*fi) == Some(&true)) {
         let Some(round) = Round::of(&f.surface) else { continue };
         let mut outcome = s.seam_face(fi, &round, f.same_sense, &mut work);
         if matches!(outcome, Outcome::Plain) && matches!(round.kind, Kind::Sphere(_)) {
@@ -673,6 +674,10 @@ fn de_boor(knots: &[f64], p: usize, ctrl: &[V3], u: f64) -> Option<V3> {
         return None;
     }
     let (lo, hi) = (*knots.get(p)?, *knots.get(n)?);
+    // knots going down (or not numbers): no curve
+    if !(lo <= hi) {
+        return None;
+    }
     let u = u.clamp(lo, hi);
     // the span k with knots[k] <= u < knots[k + 1], the last one at its end
     let mut k = p;

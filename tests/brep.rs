@@ -92,6 +92,7 @@ fn solid(positions: Vec<f64>) -> Result<brep::Brep, String> {
     let mesh = Mesh::new(positions).unwrap();
     let painted = common::hints::painted(&mesh);
     let b = brep::build(&mesh, &painted)?;
+    assert_eq!(b.faults(&Watch::none()).unwrap(), vec![], "the solid built has faults");
     read_back(&b).unwrap_or_else(|e| panic!("the STEP written reads back otherwise: {e}"));
     Ok(b)
 }
@@ -527,6 +528,8 @@ fn valid(b: &brep::Brep) -> Result<(), String> {
     let tol = b.tolerance;
     let w = Watch::none();
     let mut bad: Vec<String> = Vec::new();
+    // the model's own check first: what valid finds, it finds too, and more besides
+    bad.extend(b.faults(&w).unwrap().iter().map(|f| format!("{f:?}")));
     let unit = |v: V3| (norm(v) - 1.0).abs() <= 1e-9;
     let frame_bad = |f: &brep::Frame| !(finite3(f.origin) && unit(f.axis) && unit(f.ref_dir) && dot(f.axis, f.ref_dir).abs() <= 1e-9);
     let radius_bad = |r: f64| !(r > 0.0 && r.is_finite());
@@ -1090,6 +1093,7 @@ fn by_planes(mut soup: Soup) -> (Soup, Vec<Option<Surface>>) {
 /// Built from a hand painting.
 fn built(soup: &Soup, surfaces: &[Option<Surface>]) -> Result<brep::Brep, String> {
     let b = brep::build(&soup.mesh(), &hand(&soup.labels, surfaces))?;
+    assert_eq!(b.faults(&Watch::none()).unwrap(), vec![], "the solid built has faults");
     read_back(&b).unwrap_or_else(|e| panic!("the STEP written reads back otherwise: {e}"));
     Ok(b)
 }
@@ -2593,4 +2597,460 @@ fn a_plane_across_a_spindle_torus_meets_it_within_the_tolerance() {
     let path = m.curve.drawn(m.points[m.points.len() - 1], &Watch::none());
     let off = path.iter().map(|q| torus.distance(*q).abs().max(plane.distance(*q).abs())).fold(0.0, f64::max);
     assert!(off <= tol, "{} drawn {off:.3e} off a surface, past {tol}", kind_name(&m.curve));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Hardening: the model's own check (Brep::faults), and the writer, whatever model it is given
+
+/// A cylinder of radius 5 along z on a cap at z = 0, its top a plane tilted to z = 10 + 0.3 x: its top edge an
+/// ellipse, a cubic B-spline; its side in two halves meeting along two rulings of three points (degree 1 polylines).
+fn tilted_cylinder() -> brep::Brep {
+    let (r, n) = (5.0, 32);
+    let at = |i: usize, level: usize| {
+        let a = std::f64::consts::TAU * (i % n) as f64 / n as f64;
+        let (x, y) = (r * a.cos(), r * a.sin());
+        [x, y, [0.0, 0.5, 1.0][level] * (10.0 + 0.3 * x)]
+    };
+    let mut soup = Soup::default();
+    let side = |i: usize| if i < n / 2 { 1 } else { 2 };
+    for i in 0..n {
+        for level in 0..2 {
+            let (a, b, c, d) = (at(i, level), at(i + 1, level), at(i + 1, level + 1), at(i, level + 1));
+            soup.tri([a, b, c], side(i));
+            soup.tri([a, c, d], side(i));
+        }
+        soup.tri([[0.0; 3], at(i + 1, 0), at(i, 0)], 0);
+        soup.tri([[0.0, 0.0, 10.0], at(i, 2), at(i + 1, 2)], 3);
+    }
+    let soup = soup.outward();
+    let z = [0.0, 0.0, 1.0];
+    let cyl = Some(Surface::Cylinder { axis: z, point: [0.0; 3], radius: r });
+    let top = normalize([-0.3, 0.0, 1.0]);
+    let surfaces =
+        [Some(Surface::Plane { origin: [0.0; 3], normal: neg(z) }), cyl, cyl, Some(Surface::Plane { origin: [0.0, 0.0, 10.0], normal: top })];
+    built(&soup, &surfaces).unwrap()
+}
+
+/// The solids the tests build of each kind of face and edge: a box, a cylinder with caps (its side seamed in the
+/// file), a cone to its apex, a sphere and a torus whole, a cube with a cavity, and a cylinder cut on the slant (a
+/// B-spline and polylines).
+fn shapes() -> Vec<(&'static str, brep::Brep)> {
+    let cube = built(&cube_soup([0.0; 3], 1.0, 0, &[]), &cube_planes([0.0; 3], 1.0)).unwrap();
+    let (r, h, z) = (5.0, 10.0, [0.0, 0.0, 1.0]);
+    let cylinder = {
+        let soup = revolve(&[(0.0, 0.0), (r, 0.0), (r, h), (0.0, h)], 32, false, &|k, _| k);
+        let surfaces = [
+            Some(Surface::Plane { origin: [0.0; 3], normal: neg(z) }),
+            Some(Surface::Cylinder { axis: z, point: [0.0; 3], radius: r }),
+            Some(Surface::Plane { origin: [0.0, 0.0, h], normal: z }),
+        ];
+        built(&soup, &surfaces).unwrap()
+    };
+    let cone = {
+        let soup = revolve(&[(0.0, 0.0), (r, h), (0.0, h)], 32, false, &|k, _| k);
+        let surfaces =
+            [Some(Surface::Cone { axis: z, apex: [0.0; 3], half_angle: (r / h).atan() }), Some(Surface::Plane { origin: [0.0, 0.0, h], normal: z })];
+        built(&soup, &surfaces).unwrap()
+    };
+    let sphere = {
+        let m = 12;
+        let profile: Vec<(f64, f64)> = (0..=m)
+            .map(|j| {
+                let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * j as f64 / m as f64;
+                if j == 0 || j == m { (0.0, 10.0 * a.sin()) } else { (10.0 * a.cos(), 10.0 * a.sin()) }
+            })
+            .collect();
+        built(&revolve(&profile, 24, false, &|_, _| 0), &[Some(Surface::Sphere { center: [0.0; 3], radius: 10.0 })]).unwrap()
+    };
+    let torus = {
+        let profile: Vec<(f64, f64)> =
+            (0..12).map(|j| std::f64::consts::TAU * j as f64 / 12.0).map(|a| (10.0 + 3.0 * a.cos(), 3.0 * a.sin())).collect();
+        built(&revolve(&profile, 24, true, &|_, _| 0), &[Some(Surface::Torus { axis: z, center: [0.0; 3], major: 10.0, minor: 3.0 })]).unwrap()
+    };
+    let (soup, surfaces) = hollow_cube();
+    let hollow = built(&soup, &surfaces).unwrap();
+    vec![
+        ("box", cube),
+        ("cylinder", cylinder),
+        ("cone", cone),
+        ("sphere", sphere),
+        ("torus", torus),
+        ("hollow", hollow),
+        ("tilted", tilted_cylinder()),
+    ]
+}
+
+/// The solids the tests build have no faults, and are written whole: nothing left out of their files.
+#[test]
+fn built_solids_have_no_faults_and_lose_nothing_written() {
+    for (name, b) in shapes() {
+        assert_eq!(b.faults(&Watch::none()).unwrap(), vec![], "{name}");
+        let (text, seams, omitted) = step::write_reported(&b, name);
+        assert!(omitted.is_empty(), "{name}: {omitted}");
+        assert_eq!((text.clone(), seams), step::write_with_seams(&b, name), "{name}");
+        assert_eq!(omitted.to_string(), "", "{name}");
+        if name == "tilted" {
+            let degrees: Vec<usize> =
+                b.edges.iter().filter_map(|e| if let brep::EdgeCurve::BSpline { degree, .. } = e.curve { Some(degree) } else { None }).collect();
+            assert!(degrees.contains(&3) && degrees.contains(&1), "{name}: B-splines of degrees {degrees:?}");
+        }
+    }
+}
+
+/// What makes a STEP file one a reader takes, checked on the text: no number that is not one, no empty list where
+/// STEP asks one member, every entity referenced defined once; and it reads back.
+fn step_ok(text: &str) -> Result<(), String> {
+    for bad in ["NaN", "inf,", "inf)", "'',()", "(,", ",)", ",,"] {
+        if let Some(at) = text.find(bad) {
+            let line = text[..at].rsplit('\n').next().unwrap_or("");
+            return Err(format!("{bad:?} in {line}..."));
+        }
+    }
+    let mut defined = std::collections::HashSet::new();
+    let mut referenced = Vec::new();
+    let data = text.split("DATA;").nth(1).ok_or("no DATA section")?;
+    for line in data.lines().filter(|l| l.starts_with('#')) {
+        let (id, body) = line.split_once('=').ok_or(format!("no '=' in {line}"))?;
+        if !defined.insert(id[1..].parse::<usize>().map_err(|e| format!("{line}: {e}"))?) {
+            return Err(format!("{id} defined twice"));
+        }
+        let mut rest = body;
+        while let Some(i) = rest.find('#') {
+            rest = &rest[i + 1..];
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            referenced.push(digits.parse::<usize>().map_err(|e| format!("{line}: {e}"))?);
+        }
+    }
+    if let Some(r) = referenced.iter().find(|r| !defined.contains(r)) {
+        return Err(format!("#{r} referenced, never defined"));
+    }
+    step::read(text).map(|_| ())
+}
+
+/// A small deterministic generator (xorshift64*): the same mutations on every run.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+/// The frame of a face's surface.
+fn frame_mut(s: &mut brep::FaceSurface) -> &mut brep::Frame {
+    use brep::FaceSurface::*;
+    match s {
+        Plane { frame } | Cylinder { frame, .. } | Cone { frame, .. } | Sphere { frame, .. } | Torus { frame, .. } => frame,
+    }
+}
+
+/// One change to a solid that breaks what `Brep::faults` checks: its name, and the faults that may say so. None
+/// where the solid has nothing it could change.
+fn mutate(b: &mut brep::Brep, kind: usize, rng: &mut Rng) -> Option<(&'static str, &'static [&'static str])> {
+    use brep::{EdgeCurve, FaceSurface};
+    let (nv, ne, nf, ns) = (b.vertices.len(), b.edges.len(), b.faces.len(), b.shells.len());
+    let splines: Vec<usize> = (0..ne).filter(|&e| matches!(b.edges[e].curve, EdgeCurve::BSpline { .. })).collect();
+    let rounds: Vec<usize> = (0..nf).filter(|&f| !matches!(b.faces[f].surface, FaceSurface::Plane { .. })).collect();
+    let with_loops: Vec<usize> = (0..nf).filter(|&f| !b.faces[f].loops.is_empty()).collect();
+    let pick = |rng: &mut Rng, of: &[usize]| (!of.is_empty()).then(|| of[rng.below(of.len())]);
+    Some(match kind {
+        0 | 1 => {
+            if nv == 0 {
+                return None;
+            }
+            let v = rng.below(nv);
+            b.vertices[v][rng.below(3)] = if kind == 0 { f64::NAN } else { f64::INFINITY };
+            ("vertex not finite", &["Vertex"])
+        }
+        2 | 3 => {
+            let f = pick(rng, &rounds)?;
+            let x = if kind == 2 { 0.0 } else { -1.0 };
+            match &mut b.faces[f].surface {
+                FaceSurface::Cylinder { radius, .. } | FaceSurface::Sphere { radius, .. } => *radius = x,
+                FaceSurface::Cone { radius, .. } => *radius = -1.0,
+                FaceSurface::Torus { minor, .. } => *minor = x,
+                FaceSurface::Plane { .. } => return None,
+            }
+            ("radius 0 or negative", &["Surface"])
+        }
+        4 => {
+            let f = rng.below(nf);
+            frame_mut(&mut b.faces[f].surface).axis = [0.0; 3];
+            ("axis of no length", &["Surface"])
+        }
+        5 => {
+            let f = rng.below(nf);
+            let fr = frame_mut(&mut b.faces[f].surface);
+            fr.ref_dir = fr.axis;
+            ("reference direction along the axis", &["Surface"])
+        }
+        6 => {
+            if ne == 0 {
+                return None;
+            }
+            b.edges[rng.below(ne)].start = nv + 5;
+            ("edge's vertex out of range", &["EdgeVertex"])
+        }
+        7 => {
+            let f = pick(rng, &with_loops)?;
+            let l = rng.below(b.faces[f].loops.len());
+            let k = rng.below(b.faces[f].loops[l].len());
+            b.faces[f].loops[l][k].0 = ne + 3;
+            ("loop's edge out of range", &["Loop"])
+        }
+        8 => {
+            b.faces[rng.below(nf)].shell = ns + 1;
+            ("face's shell out of range", &["FaceShell"])
+        }
+        9 => {
+            b.shells[rng.below(ns)].body = b.bodies + 2;
+            ("shell's body out of range", &["Shell", "Body", "FaceShell"])
+        }
+        10 => {
+            let f = pick(rng, &with_loops)?;
+            let l = rng.below(b.faces[f].loops.len());
+            b.faces[f].loops[l].clear();
+            ("loop emptied", &["Loop"])
+        }
+        11 => {
+            b.faces.remove(rng.below(nf));
+            ("face removed", &["EdgeUse", "Shell", "FacetFace", "Demotion", "Whole"])
+        }
+        12..=15 => {
+            let e = pick(rng, &splines)?;
+            let EdgeCurve::BSpline { degree, knots, .. } = &mut b.edges[e].curve else { return None };
+            match kind {
+                12 => knots.reverse(),
+                13 => {
+                    knots.pop();
+                }
+                14 => *degree = 0,
+                _ => *degree = 7,
+            }
+            ("B-spline record broken", &["Curve"])
+        }
+        16 => {
+            b.bodies += 1;
+            ("a body more than its shells make", &["Body", "Bodies"])
+        }
+        17 => {
+            b.bodies = 0;
+            ("no bodies", &["Shell", "Bodies"])
+        }
+        18 | 19 => {
+            b.tolerance = if kind == 18 { 0.0 } else { f64::NAN };
+            ("tolerance not positive", &["Tolerance"])
+        }
+        20 => {
+            if ne == 0 {
+                return None;
+            }
+            match &mut b.edges[rng.below(ne)].curve {
+                EdgeCurve::Line { origin, .. } => origin[rng.below(3)] = f64::NAN,
+                EdgeCurve::Circle { radius, .. } => *radius = f64::INFINITY,
+                EdgeCurve::BSpline { control, .. } => control[0][rng.below(3)] = f64::NAN,
+            }
+            ("curve not finite", &["Curve"])
+        }
+        _ => {
+            if ne == 0 {
+                return None;
+            }
+            match &mut b.edges[rng.below(ne)].curve {
+                EdgeCurve::Line { dir, .. } => *dir = [0.0; 3],
+                EdgeCurve::Circle { frame, .. } => frame.ref_dir = frame.axis,
+                EdgeCurve::BSpline { knots, .. } => knots.iter_mut().for_each(|k| *k = 0.0),
+            }
+            ("curve's direction or knots degenerate", &["Curve"])
+        }
+    })
+}
+
+/// Single mutations of the solids the tests build, a few hundred: the writer never panics and always writes a file
+/// a reader takes (no number that is not one, no empty list, every reference defined), leaving out what it says it
+/// left out and only when the mutation broke something it writes; the model's own check finds every one.
+#[test]
+fn mutated_solids_are_written_as_valid_step_and_their_faults_found() {
+    const KINDS: usize = 22;
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut runs = 0;
+    // what a file holds: edges, loops, faces, shells and solids
+    let counts = |text: &str| {
+        ["EDGE_CURVE(", "EDGE_LOOP(", "ADVANCED_FACE(", "CLOSED_SHELL('',(", "MANIFOLD_SOLID_BREP(", "BREP_WITH_VOIDS("]
+            .map(|what| text.matches(what).count())
+    };
+    for (name, original) in shapes() {
+        let (plain, _, none) = step::write_reported(&original, name);
+        assert!(none.is_empty(), "{name}");
+        let whole = counts(&plain);
+        for kind in 0..KINDS {
+            for _ in 0..3 {
+                let mut b = clone(&original);
+                let Some((what, kinds)) = mutate(&mut b, kind, &mut rng) else { continue };
+                runs += 1;
+                let faults = b.faults(&Watch::none()).unwrap();
+                let named: Vec<String> = faults.iter().map(|f| format!("{f:?}").split('(').next().unwrap_or("").to_string()).collect();
+                assert!(named.iter().any(|n| kinds.contains(&n.as_str())), "{name}, {what}: faults {faults:?}, wanted one of {kinds:?}");
+                step_ok(&step::write_without_seams(&b, name)).unwrap_or_else(|e| panic!("{name}, {what} (no seams): {e}"));
+                let (text, _, omitted) = step::write_reported(&b, name);
+                step_ok(&text).unwrap_or_else(|e| panic!("{name}, {what}: {e}"));
+                // what the file holds is what the solid has, less what was left out
+                let n = counts(&text);
+                assert_eq!(n[2], b.faces.len() - omitted.faces, "{name}, {what}: {omitted:?}");
+                assert_eq!(n[3], b.shells.len() - omitted.shells, "{name}, {what}: {omitted:?}");
+                assert_eq!(n[4] + n[5], b.bodies - omitted.bodies.min(b.bodies), "{name}, {what}: {omitted:?}");
+                assert_eq!(omitted.no_solid, n[4] + n[5] == 0, "{name}, {what}: {omitted:?}");
+                assert_eq!(omitted.tolerance, kind == 18 || kind == 19, "{name}, {what}: {omitted:?}");
+                // something left out exactly when the file holds less than the solid's own did (but for a face
+                // taken away, which leaves out no other, and a body added, which has nothing to write)
+                let o = omitted;
+                let left_out = o.edges + o.loops + o.faces + o.shells + o.bodies + o.curves + o.surfaces > 0 || o.no_solid;
+                match kind {
+                    // a face taken away: the others written, its shell and body too unless it was their only one
+                    11 => assert_eq!((o.faces + o.loops + o.edges, left_out), (0, n[3] < whole[3]), "{name}, {what}: {o:?}"),
+                    16 => assert_eq!((o.bodies, n), (1, whole), "{name}, {what}"),
+                    _ => assert_eq!(left_out, n != whole, "{name}, {what}: {o:?}, {n:?} of {whole:?}"),
+                }
+                assert_eq!(o.is_empty(), o.to_string().is_empty(), "{name}, {what}");
+            }
+        }
+    }
+    assert!(runs >= 300, "{runs} mutations");
+}
+
+/// A copy of a solid (Brep has no Clone: the tests copy it field by field).
+fn clone(b: &brep::Brep) -> brep::Brep {
+    use brep::{Edge, EdgeCurve, Face, FaceSurface};
+    let curve = |c: &EdgeCurve| match c {
+        EdgeCurve::Line { origin, dir, length } => EdgeCurve::Line { origin: *origin, dir: *dir, length: *length },
+        EdgeCurve::Circle { frame, radius } => EdgeCurve::Circle { frame: *frame, radius: *radius },
+        EdgeCurve::BSpline { degree, control, knots } => EdgeCurve::BSpline { degree: *degree, control: control.clone(), knots: knots.clone() },
+    };
+    let surface = |s: &FaceSurface| match s {
+        FaceSurface::Plane { frame } => FaceSurface::Plane { frame: *frame },
+        FaceSurface::Cylinder { frame, radius } => FaceSurface::Cylinder { frame: *frame, radius: *radius },
+        FaceSurface::Cone { frame, radius, half_angle } => FaceSurface::Cone { frame: *frame, radius: *radius, half_angle: *half_angle },
+        FaceSurface::Sphere { frame, radius } => FaceSurface::Sphere { frame: *frame, radius: *radius },
+        FaceSurface::Torus { frame, major, minor } => FaceSurface::Torus { frame: *frame, major: *major, minor: *minor },
+    };
+    brep::Brep {
+        tolerance: b.tolerance,
+        bodies: b.bodies,
+        shells: b.shells.clone(),
+        vertices: b.vertices.clone(),
+        edges: b.edges.iter().map(|e| Edge { start: e.start, end: e.end, curve: curve(&e.curve) }).collect(),
+        faces: b
+            .faces
+            .iter()
+            .map(|f| Face {
+                surface: surface(&f.surface),
+                same_sense: f.same_sense,
+                loops: f.loops.clone(),
+                body: f.body,
+                shell: f.shell,
+                fit: f.fit,
+            })
+            .collect(),
+        demoted: b.demoted,
+        demotions: b.demotions.clone(),
+        mesh_volume: b.mesh_volume,
+        facet_face: b.facet_face.clone(),
+    }
+}
+
+/// The writer on a solid with what it cannot write: each left out (the least that keeps the file valid STEP),
+/// counted, and the file read back.
+#[test]
+fn the_writer_leaves_out_what_it_cannot_write_and_says_so() {
+    use brep::FaceSurface;
+    let cube = || built(&cube_soup([0.0; 3], 1.0, 0, &[]), &cube_planes([0.0; 3], 1.0)).unwrap();
+    let written = |b: &brep::Brep, name: &str| {
+        let (text, _, omitted) = step::write_reported(b, name);
+        step_ok(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        (text, omitted)
+    };
+    // a coordinate not a number: the three edges at the vertex, the three faces round it (their one loop each)
+    let mut b = cube();
+    b.vertices[0][0] = f64::NAN;
+    let (_, o) = written(&b, "nan");
+    assert_eq!((o.not_finite, o.edges, o.loops, o.faces, o.shells, o.bodies), (1, 3, 3, 3, 0, 0), "{o:?}");
+    // a face of no loop on a plane, and a face naming a shell the solid has not: those faces alone
+    let mut b = cube();
+    b.faces[0].loops.clear();
+    b.faces[1].shell = 9;
+    let (text, o) = written(&b, "faces");
+    assert_eq!((o.faces, o.loops, text.matches("ADVANCED_FACE(").count()), (2, 0, 4), "{o:?}");
+    // no solid left: the representation holds its placement alone
+    let mut b = cube();
+    b.bodies = 0;
+    let (text, o) = written(&b, "none");
+    assert!(o.no_solid && o.shells == 1 && text.contains("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#"), "{o:?}");
+    assert!(!text.contains("MANIFOLD_SOLID_BREP") && o.to_string().contains("every solid"), "{o}");
+    // a shell with no face left: its solid too
+    let mut b = cube();
+    b.faces.iter_mut().for_each(|f| f.loops.clear());
+    let (_, o) = written(&b, "empty");
+    assert_eq!((o.faces, o.shells, o.bodies, o.no_solid), (6, 1, 1, true), "{o:?}");
+    // a tolerance of no size: the file's uncertainty 1e-6
+    let mut b = cube();
+    b.tolerance = -1.0;
+    let (text, o) = written(&b, "tol");
+    assert!(o.tolerance && o.not_finite == 0 && text.contains("LENGTH_MEASURE(1.000000000000000E-6)"), "{o:?}");
+    // a radius of no size, a cone opening the wrong way, a torus inside out
+    for (k, s) in [
+        FaceSurface::Cylinder { frame: brep::Frame::new([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), radius: 0.0 },
+        FaceSurface::Cone { frame: brep::Frame::new([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), radius: -2.0, half_angle: 0.5 },
+        FaceSurface::Cone { frame: brep::Frame::new([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), radius: 2.0, half_angle: 2.0 },
+        FaceSurface::Torus { frame: brep::Frame::new([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), major: 3.0, minor: -1.0 },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut b = cube();
+        b.faces[2].surface = s;
+        let (_, o) = written(&b, "surface");
+        assert_eq!((o.surfaces, o.faces), (1, 1), "{k}: {o:?}");
+    }
+    // a B-spline record STEP refuses: an inner knot more often than the degree allows, too few control points
+    for (degree, knots) in [(1, vec![0.0, 0.0, 0.5, 0.5, 1.0, 1.0]), (3, vec![0.0, 0.0, 1.0, 1.0])] {
+        let mut b = cube();
+        let (a, z) = (b.vertices[b.edges[0].start], b.vertices[b.edges[0].end]);
+        let mid = scale(add(a, z), 0.5);
+        let control = if degree == 1 { vec![a, mid, mid, z] } else { vec![a, z] };
+        b.edges[0].curve = brep::EdgeCurve::BSpline { degree, control, knots };
+        let (_, o) = written(&b, "spline");
+        assert_eq!((o.curves, o.edges, o.loops, o.faces), (1, 1, 2, 2), "degree {degree}: {o:?}");
+    }
+    // a name with nothing a STEP string holds as it is
+    let (text, o) = written(&cube(), "'\\'");
+    assert!(o.is_empty() && text.contains("PRODUCT('solid','solid',") && text.contains("FILE_NAME('solid.step',"), "{o:?}");
+}
+
+/// A painting whose groups share facets, or name one the mesh has not, as a caller may hand the builder: a solid
+/// (each facet the first group's) or an error, never a panic.
+#[test]
+fn groups_sharing_facets_or_naming_none_are_built_or_refused() {
+    let soup = cube_soup([0.0; 3], 1.0, 0, &[]);
+    let surfaces = cube_planes([0.0; 3], 1.0);
+    let mut painted = hand(&soup.labels, &surfaces);
+    // the first group's facets in the second too (before, the second took them and the first face had none)
+    let first = painted.groups[0].tris.clone();
+    painted.groups[1].tris.extend(first);
+    let b = brep::build(&soup.mesh(), &painted).unwrap();
+    assert_eq!((b.surface_faces(), b.faults(&Watch::none()).unwrap()), (6, vec![]));
+    // a group the same as the first (before, the first face was left with no facet: a panic)
+    let mut twice = hand(&soup.labels, &surfaces);
+    twice.groups[1].tris = twice.groups[0].tris.clone();
+    twice.groups[1].surface = twice.groups[0].surface;
+    let b = brep::build(&soup.mesh(), &twice).unwrap();
+    assert_eq!((b.surface_faces(), b.faults(&Watch::none()).unwrap()), (5, vec![]));
+    painted.groups[2].tris.push(soup.count() + 7);
+    let err = brep::build(&soup.mesh(), &painted).err().expect("a facet the mesh has not");
+    assert!(err.contains("facet the mesh has not"), "{err}");
 }

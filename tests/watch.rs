@@ -248,8 +248,9 @@ fn stops_at_any_ask<T: std::fmt::Debug>(name: &str, least: usize, run: &dyn Fn(&
     }
 }
 
-/// The borders located against the surfaces (brep::conflicts_located) and the defects of a mesh that is no solid
-/// located (brep::defects_located): stopped at any ask they are cancelled, soon; unstopped, the counts are conflicts'.
+/// The borders located against the surfaces (brep::conflicts_located), the defects of a mesh that is no solid
+/// located (brep::defects_located) and the faults of a solid (Brep::faults): stopped at any ask they are cancelled,
+/// soon; unstopped, the counts are conflicts'.
 #[test]
 fn the_located_faults_stop_when_told() {
     for name in PARTS {
@@ -260,6 +261,10 @@ fn the_located_faults_stop_when_told() {
         let (counted, _) = brep::conflicts_located(&m, &painted, FaceTol::Chord, &Watch::none()).unwrap();
         assert_eq!(plain, counted, "{name}");
         stops_at_any_ask(name, 3, &|w| brep::conflicts_located(&m, &painted, FaceTol::Chord, w));
+        // the solid's own check (Brep::faults): none on the solid built, and stopped when told
+        let b = brep::build(&m, &painted).unwrap();
+        assert_eq!(b.faults(&Watch::none()).unwrap(), vec![], "{name}");
+        stops_at_any_ask(name, 2, &|w| b.faults(w));
         // the part with its first facet left out: open
         let open = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()[9..].to_vec()).unwrap();
         assert_eq!(brep::defects_located(&open, &Watch::none()).unwrap().open.len(), 3, "{name}");

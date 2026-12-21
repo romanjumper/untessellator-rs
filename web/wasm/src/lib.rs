@@ -1056,7 +1056,7 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         }
         Err(e) => return Err(refused(e.to_string())),
     };
-    let text = step::write(&b, name);
+    let (text, _, omitted) = step::write_reported(&b, name);
     // the solid as the file holds it, read back from the text written
     let measured = step::read(&text).map(|m| step::measure(&m));
     let curves = b.curve_counts();
@@ -1075,6 +1075,8 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         curves[1],
         curves[2]
     );
+    // what the file had to leave out of the solid to be valid STEP (nothing, for a solid the builder made)
+    let line = if omitted.is_empty() { line } else { format!("{line}; the STEP file leaves out {omitted}") };
     let (closed, read_back) = match &measured {
         Ok(m) => {
             (!m.bodies.is_empty() && m.bodies.iter().all(|v| v.closed), format!("\"readBack\":\"{}\",\"readBackError\":null", esc(&m.summary())))

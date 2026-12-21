@@ -13,6 +13,9 @@ use super::painting::Painted;
 use super::surface::Surface;
 use super::watch::{Charge, Error, Stage, Watch, map_bytes, vec_bytes};
 
+mod faults;
+pub use faults::Fault;
+
 /// The solid: its bodies' faces, their edges and those edges' end vertices, every curve and surface with its
 /// placement (as STEP gives them: a frame's reference direction square to its axis).
 pub struct Brep {
@@ -118,9 +121,11 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// At `origin` round `axis`, the reference direction `toward` made square to it.
+    /// At `origin` round `axis`, the reference direction `toward` made square to it; where `toward` has nothing
+    /// square to the axis (along it, or of no length), a direction square to the axis.
     pub fn new(origin: V3, axis: V3, toward: V3) -> Frame {
-        let ref_dir = normalize(sub(toward, scale(axis, dot(toward, axis))));
+        let square = sub(toward, scale(axis, dot(toward, axis)));
+        let ref_dir = if norm(square) > 1e-14 { normalize(square) } else { perp(axis) };
         Frame { origin, axis, ref_dir }
     }
 }
@@ -209,8 +214,11 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
     held.set(vec_bytes(&at) + src.len() * size_of::<usize>());
     watch.check()?;
 
-    // the faces that may keep a surface: each group on one it holds, one per connected part
+    // the faces that may keep a surface: each group on one it holds, one per connected part; a facet two groups name
+    // is the first's (a painting's groups share none)
     let mut cands = Vec::new();
+    let mut taken = vec![false; mesh.count];
+    held.set(vec_bytes(&at) + src.len() * size_of::<usize>() + vec_bytes(&taken));
     for g in watch.watched(&painted.groups) {
         // its surface canonical (a cone's half angle in (0, pi/2)); one with none is no candidate
         let Some(surface) = g.surface.and_then(canonical) else {
@@ -220,8 +228,12 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         if verdict == Verdict::Off {
             continue;
         }
+        if watch.watched(&g.tris).any(|&t| t >= mesh.count) {
+            return Err(String::from("a group names a facet the mesh has not").into());
+        }
         for part in watch.watched(mesh.parts(&g.tris, watch)) {
-            let tris: Vec<usize> = watch.watched(part.iter()).flat_map(|&t| at[t].iter().copied()).collect();
+            let mine = |t: &&usize| !std::mem::replace(&mut taken[**t], true);
+            let tris: Vec<usize> = watch.watched(part.iter()).filter(mine).flat_map(|&t| at[t].iter().copied()).collect();
             // a face is one shell's, so one body's: bodies touching face to face (a ring on a rod) have their faces
             // on one surface, painted as one group
             let mut by_shell: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
@@ -292,7 +304,7 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
     watch.check()?;
     let brep = assemble(tol, &tv, (&body, &shell), (bodies, shells, mesh_volume), layout, demotions, watch);
     step(4)?;
-    brep.map(|b| Brep { facet_face, ..b }).ok_or(Error::Cancelled)
+    brep.map(|b| Brep { facet_face, ..b })
 }
 
 /// The faces' topology and geometry; Ok(Err((faces, at))) when some corner or edge cannot lie on all its faces'
@@ -459,7 +471,12 @@ fn lay_out(
     let mut known: Vec<Option<Curve>> = Vec::with_capacity(chains.len());
     let mut same: Vec<bool> = Vec::with_capacity(chains.len());
     for (c, &(fa, fb)) in watch.watched(chains.iter().zip(&sides)) {
-        let (va, vb) = (c[0], c[c.len() - 1]);
+        // a chain has two vertices at least (it is made from a half-edge's two)
+        let (Some(&va), Some(&vb)) = (c.first(), c.last()) else {
+            same.push(false);
+            known.push(None);
+            continue;
+        };
         let p: Vec<V3> = watch.watched(c).map(|&v| pos[v]).collect();
         let one = geo[fa].zip(geo[fb]).is_some_and(|(a, b)| coincide(&a, &b));
         same.push(one);
@@ -482,11 +499,11 @@ fn lay_out(
         if watch.stopped() {
             return Err(stopped());
         }
-        let last = p.len() - 1;
+        let last = p.len().saturating_sub(1);
         match (geo[fa], geo[fb], k) {
             _ if one => edges.push(p),
             (_, _, Some(k)) => {
-                for q in watch.watched(&mut p[1..last]) {
+                for q in watch.watched(p.get_mut(1..last).unwrap_or_default()) {
                     *q = k.project(*q);
                 }
                 edges.push(p)
@@ -566,7 +583,7 @@ fn lay_out(
 }
 
 /// The solid from its layout: each edge's curve and each face's surface placed, the vertices numbered as the edges
-/// first reach them. None when `watch` stopped it.
+/// first reach them. Cancelled when `watch` stopped it.
 #[allow(clippy::too_many_arguments)] // the layout, what it was laid out from and the watch
 fn assemble(
     tol: f64,
@@ -576,7 +593,7 @@ fn assemble(
     mut l: Layout,
     demotions: Vec<Demotion>,
     watch: &Watch,
-) -> Option<Brep> {
+) -> Result<Brep, Error> {
     let mut vertex_of = HashMap::default();
     let mut vertices = Vec::new();
     let mut edges = Vec::with_capacity(l.edges.len());
@@ -595,6 +612,10 @@ fn assemble(
             Some(k) => known_curve(k, p, watch),
             None => curve_through(p, on.as_ref(), tol, watch),
         };
+        // stopped, a curve may be missing for want of its points
+        let Some(curve) = curve else {
+            return Err(if watch.stopped() { Error::Cancelled } else { String::from("an edge with no points to run through").into() });
+        };
         edges.push(Edge { start, end, curve });
     }
     let nf = l.surfaces.len();
@@ -604,11 +625,13 @@ fn assemble(
     }
     // stopped: a face's facets may be missing
     if watch.stopped() {
-        return None;
+        return Err(Error::Cancelled);
     }
     let corners = |t: usize| tv[t].map(|i| l.pos[i as usize]);
     let mut faces = Vec::with_capacity(nf);
     for f in watch.indices(nf) {
+        // every face has a facet: each was made for some
+        let Some(&t) = tris_of[f].first() else { return Err(String::from("a face with no facets").into()) };
         let (surface, same_sense) = match l.surfaces[f] {
             Some(s) => {
                 let along: f64 = watch
@@ -621,26 +644,18 @@ fn assemble(
                 (placed(&s, || watch.watched(&tris_of[f]).flat_map(|&t| corners(t))), along >= 0.0)
             }
             None => {
-                let [a, b, c] = corners(tris_of[f][0]);
+                let [a, b, c] = corners(t);
                 let frame = Frame::new(a, normal_of([a, b, c]), sub(b, a));
                 (FaceSurface::Plane { frame }, true)
             }
         };
-        let t = tris_of[f][0];
-        faces.push(Face { surface, same_sense, loops: std::mem::take(&mut l.loops[f]), body: body[t], shell: shell[t], fit: l.surfaces[f] });
+        let (body, shell) = (body.get(t).copied().unwrap_or(NONE), shell.get(t).copied().unwrap_or(NONE));
+        faces.push(Face { surface, same_sense, loops: std::mem::take(&mut l.loops[f]), body, shell, fit: l.surfaces[f] });
     }
-    (!watch.stopped()).then_some(Brep {
-        tolerance: tol,
-        bodies,
-        shells,
-        vertices,
-        edges,
-        faces,
-        demoted: demotions.len(),
-        demotions,
-        mesh_volume,
-        facet_face: Vec::new(),
-    })
+    if watch.stopped() {
+        return Err(Error::Cancelled);
+    }
+    Ok(Brep { tolerance: tol, bodies, shells, vertices, edges, faces, demoted: demotions.len(), demotions, mesh_volume, facet_face: Vec::new() })
 }
 
 /// The mesh as a solid's facets: welded, every edge paired, each facet in its body and every body turned outward.
@@ -1613,20 +1628,21 @@ pub fn meeting(a: &Surface, b: &Surface, points: &[V3], tol: f64, reach: f64, wa
         for q in watch.watched(p.iter_mut()) {
             *q = k.project(*q);
         }
-        known_curve(&k, &p, watch)
+        known_curve(&k, &p, watch).ok_or(Unmet::TooFew)?
     } else {
         if p.len() < 2 {
             return Err(Unmet::TooFew);
         }
         let fine = refine(&p, &on, tol, watch).ok_or(Unmet::Strays)?;
-        curve_through(&fine, Some(&on), tol, watch)
+        curve_through(&fine, Some(&on), tol, watch).ok_or(Unmet::TooFew)?
     };
     if watch.stopped() { Err(Unmet::Stopped) } else { Ok(Meeting { points: p, curve }) }
 }
 
 impl EdgeCurve {
     /// Points along the curve to draw it by, from its start to `end` (a circle's, where it stops: its start again, or none
-    /// told apart from it, the whole circle).
+    /// told apart from it, the whole circle). A B-spline whose degree, control points and knots do not agree (or of a
+    /// degree past the cubic): its control points.
     pub fn drawn(&self, end: V3, watch: &Watch) -> Vec<V3> {
         use std::f64::consts::TAU;
         match self {
@@ -1645,7 +1661,8 @@ impl EdgeCurve {
                 (0..=n).map(at).collect()
             }
             EdgeCurve::BSpline { degree, control, knots } => {
-                if *degree <= 1 {
+                let formed = *degree <= MAX_DEGREE && control.len() > *degree && control.len().checked_add(degree + 1) == Some(knots.len());
+                if *degree <= 1 || !formed {
                     return control.clone();
                 }
                 let mut out = Vec::new();
@@ -1669,7 +1686,10 @@ fn placed<I: Iterator<Item = V3>>(s: &Surface, pts: impl FnOnce() -> I) -> FaceS
             let mut count = 0usize;
             let sum = pts().inspect(|_| count += 1).map(|p| dot(sub(p, apex), axis)).sum::<f64>();
             let h = sum / count.max(1) as f64;
-            FaceSurface::Cone { frame: Frame::new(add(apex, scale(axis, h)), axis, perp(axis)), radius: h * half_angle.tan(), half_angle }
+            // a face on the nappe the axis points away from: the same cone placed round the axis reversed, its
+            // radius there positive (its normal, away from the axis on either nappe, the same)
+            let (along, h) = if h < 0.0 { (neg(axis), -h) } else { (axis, h) };
+            FaceSurface::Cone { frame: Frame::new(add(apex, scale(along, h)), along, perp(axis)), radius: h * half_angle.tan(), half_angle }
         }
         Surface::Sphere { center, radius } => FaceSurface::Sphere { frame: Frame::new(center, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), radius },
         Surface::Torus { axis, center, major, minor } => FaceSurface::Torus { frame: Frame::new(center, axis, perp(axis)), major, minor },
@@ -1677,10 +1697,10 @@ fn placed<I: Iterator<Item = V3>>(s: &Surface, pts: impl FnOnce() -> I) -> FaceS
 }
 
 /// A known line or circle, run the way `p` goes along it, through both its end vertices exactly (they are on it to
-/// the tolerance; a reader checks a vertex's gap to its edge against its own, smaller one).
-fn known_curve(k: &Curve, p: &[V3], watch: &Watch) -> EdgeCurve {
-    let (a, z) = (p[0], p[p.len() - 1]);
-    match *k {
+/// the tolerance; a reader checks a vertex's gap to its edge against its own, smaller one). None for no points.
+fn known_curve(k: &Curve, p: &[V3], watch: &Watch) -> Option<EdgeCurve> {
+    let (&a, &z) = (p.first()?, p.last()?);
+    Some(match *k {
         Curve::Line { dir, .. } => {
             let len = norm(sub(z, a));
             let d = if len > 0.0 { scale(sub(z, a), 1.0 / len) } else { dir };
@@ -1688,37 +1708,39 @@ fn known_curve(k: &Curve, p: &[V3], watch: &Watch) -> EdgeCurve {
         }
         Curve::Circle { centre, axis, radius } => {
             // an arc: the circle through its ends and its middle, on the known one
-            let mid = if p.len() >= 3 { p[p.len() / 2] } else { k.project(scale(add(a, z), 0.5)) };
+            let mid = if p.len() >= 3 { p.get(p.len() / 2).copied().unwrap_or(a) } else { k.project(scale(add(a, z), 0.5)) };
             let (centre, axis, radius) = match circle(a, mid, z) {
                 Some((c, n, r)) if a != z && dot(n, axis).abs() > 0.5 => (c, if dot(n, axis) >= 0.0 { n } else { neg(n) }, r),
                 _ => (centre, axis, radius),
             };
             let turn: f64 = watch.watched(p.windows(2)).map(|w| dot(cross(sub(w[0], centre), sub(w[1], centre)), axis)).sum();
             let ax = if turn >= 0.0 { axis } else { neg(axis) };
-            EdgeCurve::Circle { frame: Frame::new(centre, ax, sub(p[0], centre)), radius }
+            EdgeCurve::Circle { frame: Frame::new(centre, ax, sub(a, centre)), radius }
         }
-    }
+    })
 }
 
 /// The curve through `p` in order: a line or a circle when every point is within `tol` of one, else a cubic
-/// B-spline through them.
-fn curve_through(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> EdgeCurve {
-    let (a, z) = (p[0], p[p.len() - 1]);
+/// B-spline through them. None for fewer than two points.
+fn curve_through(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> Option<EdgeCurve> {
+    let (&a, &z) = (p.first()?, p.last()?);
     let d = sub(z, a);
     let len = norm(d);
     if len > tol && watch.watched(p).all(|&q| norm(cross(sub(q, a), d)) / len <= tol) {
-        return EdgeCurve::Line { origin: a, dir: scale(d, 1.0 / len), length: len };
+        return Some(EdgeCurve::Line { origin: a, dir: scale(d, 1.0 / len), length: len });
     }
     if p.len() >= 3 {
         let n = p.len() - 1;
         let closed = len <= tol;
         let (i, j) = if closed { (n / 3, 2 * n / 3) } else { (n / 2, n) };
-        if let Some((c, ax, rad)) = circle(p[0], p[i], p[j]) {
+        if let (Some(&pi), Some(&pj)) = (p.get(i), p.get(j))
+            && let Some((c, ax, rad)) = circle(a, pi, pj)
+        {
             let fits = watch.watched(p).all(|&q| dot(sub(q, c), ax).abs() <= tol && (norm(sub(q, c)) - rad).abs() <= tol);
             // and turns one way: every step goes round the axis the same way
             let one_way = watch.watched(p.windows(2)).all(|w| dot(cross(sub(w[0], c), sub(w[1], c)), ax) > 0.0);
             if fits && one_way && i > 0 && j > i {
-                return EdgeCurve::Circle { frame: Frame::new(c, ax, sub(p[0], c)), radius: rad };
+                return Some(EdgeCurve::Circle { frame: Frame::new(c, ax, sub(a, c)), radius: rad });
             }
         }
     }
@@ -1726,36 +1748,74 @@ fn curve_through(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -
 }
 
 /// The polyline through `p`: a line between two points apart, else a B-spline of degree 1 at chord-length
-/// parameters.
-fn polyline(p: &[V3], watch: &Watch) -> EdgeCurve {
-    let (a, z) = (p[0], p[p.len() - 1]);
+/// parameters ([`chords`]). None for fewer than two points.
+fn polyline(p: &[V3], watch: &Watch) -> Option<EdgeCurve> {
+    let (&a, &z) = (p.first()?, p.last()?);
     let d = sub(z, a);
     let len = norm(d);
     if p.len() == 2 && len > 0.0 {
-        return EdgeCurve::Line { origin: a, dir: scale(d, 1.0 / len), length: len };
+        return Some(EdgeCurve::Line { origin: a, dir: scale(d, 1.0 / len), length: len });
     }
-    let mut t = vec![0.0];
-    for w in watch.watched(p.windows(2)) {
-        t.push(t[t.len() - 1] + norm(sub(w[1], w[0])).max(1e-300));
-    }
-    let total = t[t.len() - 1];
+    let (control, t) = chords(p, watch)?;
     let mut knots = vec![0.0];
-    knots.extend(watch.watched(t.iter().map(|v| v / total)));
+    knots.extend(t);
     knots.push(1.0);
-    EdgeCurve::BSpline { degree: 1, control: p.to_vec(), knots }
+    Some(EdgeCurve::BSpline { degree: 1, control, knots })
+}
+
+/// The points `p` at chord-length parameters from 0 to 1, those whose parameter would not be past the one before
+/// left out (a point on the one before, or a hair from it where the length so far is long): each knot of a curve
+/// through them past the one before. The last point stays, the one before it left out instead. None for fewer
+/// than two points, or a length that is not a number.
+fn chords(p: &[V3], watch: &Watch) -> Option<(Vec<V3>, Vec<f64>)> {
+    if p.len() < 2 {
+        return None;
+    }
+    let mut t = vec![0.0; p.len()];
+    for k in watch.watched(1..p.len()) {
+        t[k] = t[k - 1] + norm(sub(p[k], p[k - 1])).max(1e-300);
+    }
+    let total = t[p.len() - 1];
+    if watch.stopped() || !(total.is_finite() && total > 0.0) {
+        return None;
+    }
+    watch.watched(t.iter_mut()).for_each(|v| *v /= total);
+    // every parameter past the one before: the points as they are
+    if watch.watched(t.windows(2)).all(|w| w[0] < w[1]) {
+        return Some((p.to_vec(), t));
+    }
+    let (mut q, mut u): (Vec<V3>, Vec<f64>) = (vec![p[0]], vec![t[0]]);
+    for (&x, &v) in watch.watched(p.iter().zip(&t).skip(1)) {
+        match u.last() {
+            Some(&last) if v > last => {
+                q.push(x);
+                u.push(v);
+            }
+            _ => {}
+        }
+    }
+    // the last point is the curve's end: in place of the one kept before it, unless that is the first
+    if q.last() != p.last()
+        && let (Some(&x), Some(&v)) = (p.last(), t.last())
+    {
+        if q.len() >= 2 {
+            q.pop();
+            u.pop();
+        }
+        q.push(x);
+        u.push(v);
+    }
+    (!watch.stopped() && q.len() >= 2).then_some((q, u))
 }
 
 /// The cubic (or lower) B-spline through every point, at chord-length parameters with knots by averaging (The NURBS
 /// Book 9.8).
-fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> EdgeCurve {
+/// None for fewer than two points.
+fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> Option<EdgeCurve> {
+    let (q, t) = chords(p, watch)?;
+    let p = q.as_slice();
     let n = p.len();
     let deg = MAX_DEGREE.min(n - 1);
-    let mut t = vec![0.0; n];
-    for k in watch.watched(1..n) {
-        t[k] = t[k - 1] + norm(sub(p[k], p[k - 1])).max(1e-300);
-    }
-    let total = t[n - 1];
-    watch.watched(t.iter_mut()).for_each(|v| *v /= total);
     let mut knots = vec![0.0; deg + 1];
     for j in watch.watched(1..n - deg) {
         knots.push(t[j..j + deg].iter().sum::<f64>() / deg as f64);
@@ -1774,7 +1834,7 @@ fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> Edge
             })
         })
     };
-    match ctrl {
+    Some(match ctrl {
         Some(control) => EdgeCurve::BSpline { degree: deg, control, knots },
         // a singular system, or a cubic that strays: the polyline through them, as close as the points are
         None => {
@@ -1783,7 +1843,7 @@ fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> Edge
             knots.push(1.0);
             EdgeCurve::BSpline { degree: 1, control: p.to_vec(), knots }
         }
-    }
+    })
 }
 
 /// The control points of the B-spline through `p` at parameters `t`: the collocation system is banded (a row's
@@ -1839,7 +1899,7 @@ fn interpolate(knots: &[f64], deg: usize, t: &[f64], p: &[V3], watch: &Watch) ->
 /// The B-spline's point at u.
 fn eval(knots: &[f64], deg: usize, ctrl: &[V3], u: f64) -> V3 {
     let (first, nb) = basis(knots, deg, ctrl.len(), u);
-    nb.iter().take(deg + 1).enumerate().fold([0.0; 3], |s, (j, &w)| add(s, scale(ctrl[first + j], w)))
+    nb.iter().take(deg + 1).enumerate().fold([0.0; 3], |s, (j, &w)| add(s, scale(ctrl.get(first + j).copied().unwrap_or_default(), w)))
 }
 
 /// The highest degree of an edge's B-spline: a cubic.
@@ -1854,8 +1914,8 @@ fn basis(knots: &[f64], deg: usize, n: usize, u: f64) -> (usize, [f64; MAX_DEGRE
     nb[0] = 1.0;
     let (mut left, mut right) = ([0.0; MAX_DEGREE + 1], [0.0; MAX_DEGREE + 1]);
     for j in 1..=deg {
-        left[j] = u - knots[span + 1 - j];
-        right[j] = knots[span + j] - u;
+        left[j] = u - knots.get(span + 1 - j).copied().unwrap_or(u);
+        right[j] = knots.get(span + j).copied().unwrap_or(u) - u;
         let mut saved = 0.0;
         for k in 0..j {
             let den = right[k + 1] + left[j - k];
@@ -2589,7 +2649,7 @@ mod tests {
             uneven.push([s, (s * 0.3).sin(), (s * 0.2).cos()]);
         }
         for (name, p) in [("2", even(2)), ("3", even(3)), ("4", even(4)), ("50", even(50)), ("uneven", uneven)] {
-            let EdgeCurve::BSpline { degree, control, knots } = bspline(&p, None, TOL, &Watch::none()) else {
+            let Some(EdgeCurve::BSpline { degree, control, knots }) = bspline(&p, None, TOL, &Watch::none()) else {
                 panic!("{name}: no B-spline");
             };
             assert_eq!(knots.len(), control.len() + degree + 1, "{name}");
@@ -2608,13 +2668,106 @@ mod tests {
     fn repeated_points_give_a_finite_curve() {
         let (a, b, c, d) = ([0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 1.0, 1.0]);
         for p in [vec![a, a, b, c, c, c, d], vec![a, b, b, c, d], vec![a, a, a, a], vec![a, b, a, b, a]] {
-            let curve = bspline(&p, None, TOL, &Watch::none());
+            let curve = bspline(&p, None, TOL, &Watch::none()).unwrap();
             if let EdgeCurve::BSpline { control, knots, .. } = &curve {
                 assert!(control.iter().all(|q| finite3(*q)) && knots.iter().all(|k| k.is_finite()), "{p:?}");
             }
             assert!(curve.drawn(p[p.len() - 1], &Watch::none()).iter().all(|q| finite3(*q)), "{p:?}");
-            let through = curve_through(&p, None, TOL, &Watch::none());
+            let through = curve_through(&p, None, TOL, &Watch::none()).unwrap();
             assert!(through.drawn(p[p.len() - 1], &Watch::none()).iter().all(|q| finite3(*q)), "{p:?}");
+        }
+    }
+
+    /// Whether a B-spline's knots go up, its inner ones each at most `degree` times (as STEP takes them), and are as
+    /// many as its control points and degree ask.
+    fn well_knotted(c: &EdgeCurve) -> bool {
+        let EdgeCurve::BSpline { degree, control, knots } = c else { return true };
+        let inner = &knots[degree + 1..knots.len() - degree - 1];
+        knots.len() == control.len() + degree + 1
+            && knots.windows(2).all(|w| w[0] <= w[1])
+            && inner.windows(*degree).all(|w| w.first() != w.last() || *degree == 1)
+            && (*degree > 1
+                || inner.windows(2).all(|w| w[0] < w[1]) && inner.first().is_none_or(|&k| k > 0.0) && inner.last().is_none_or(|&k| k < 1.0))
+    }
+
+    /// Points a hair apart where the length run so far is long (a step under the length's last bit) and points on
+    /// the one before: the polyline and the cubic through them have knots that go up, the inner ones once each (no
+    /// span of no length inside, which STEP refuses), and run from the first point to the last.
+    #[test]
+    fn points_whose_parameter_stays_put_are_left_out() {
+        let (a, b, c, d) = ([0.0; 3], [1e3, 0.0, 0.0], [1e3 + 1e-14, 0.0, 0.0], [2e3, 1.0, 0.0]);
+        for p in [vec![a, b, c, d], vec![a, b, b, b, d], vec![a, b, c], vec![a, d, d], vec![a, b, c, [1e3 + 2e-14, 0.0, 0.0], d]] {
+            for curve in [polyline(&p, &Watch::none()), bspline(&p, None, TOL, &Watch::none())] {
+                let Some(curve @ EdgeCurve::BSpline { .. }) = curve else { continue };
+                let EdgeCurve::BSpline { knots, .. } = &curve else { continue };
+                assert!(well_knotted(&curve), "{p:?}: knots {knots:?}");
+                let EdgeCurve::BSpline { control, .. } = &curve else { continue };
+                assert_eq!((control.first(), control.last()), (p.first(), p.last()), "{p:?}");
+            }
+        }
+        // the parameters of points apart are the points' own: those curves as they were
+        let p = [a, b, d, [3e3, 0.0, 5.0]];
+        let Some(EdgeCurve::BSpline { knots, .. }) = polyline(&p, &Watch::none()) else { panic!("a polyline") };
+        let t = params(&p);
+        let total = t[t.len() - 1];
+        assert_eq!(knots[1..knots.len() - 1], t.iter().map(|v| v / total).collect::<Vec<_>>()[..]);
+        assert!(polyline(&[a], &Watch::none()).is_none() && bspline(&[], None, TOL, &Watch::none()).is_none());
+        assert!(curve_through(&[], None, TOL, &Watch::none()).is_none());
+        assert!(known_curve(&Curve::Line { at: a, dir: Z }, &[], &Watch::none()).is_none());
+    }
+
+    /// A B-spline whose degree, control points and knots do not agree is drawn as its control points, not read past
+    /// its arrays.
+    #[test]
+    fn a_malformed_bspline_is_drawn_by_its_control_points() {
+        let control = vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 1.0, 0.0]];
+        for (degree, knots) in [(3, vec![0.0, 0.0, 1.0]), (7, vec![0.0; 12]), (2, vec![]), (3, vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])] {
+            let curve = EdgeCurve::BSpline { degree, control: control.clone(), knots };
+            let drawn = curve.drawn([2.0, 1.0, 0.0], &Watch::none());
+            assert!(!drawn.is_empty(), "degree {degree}");
+        }
+        assert_eq!(EdgeCurve::BSpline { degree: 3, control: control.clone(), knots: vec![0.0] }.drawn([0.0; 3], &Watch::none()), control);
+    }
+
+    /// A frame whose reference direction is along its axis or of no length takes one square to the axis: a valid
+    /// placement, where the direction normalised alone is the axis itself.
+    #[test]
+    fn a_frame_toward_its_axis_is_still_square() {
+        for (axis, toward) in
+            [(Z, Z), (Z, neg(Z)), (Z, [0.0; 3]), (normalize([1.0, 2.0, 3.0]), normalize([1.0, 2.0, 3.0])), ([1.0, 0.0, 0.0], [0.0; 3])]
+        {
+            let f = Frame::new([1.0, 2.0, 3.0], axis, toward);
+            assert!((norm(f.ref_dir) - 1.0).abs() < 1e-12 && dot(f.ref_dir, axis).abs() < 1e-12, "{axis:?} {toward:?}: {f:?}");
+        }
+        // a direction with some of it square to the axis: that part, as it was
+        let f = Frame::new([0.0; 3], Z, [1.0, 0.0, 5.0]);
+        assert_eq!(f.ref_dir, [1.0, 0.0, 0.0]);
+    }
+
+    /// A cone face on the nappe its fitted axis points away from (its points below the apex, the axis up) is placed
+    /// round the axis reversed, its radius positive there: the same cone, every point of the face on it.
+    #[test]
+    fn a_cone_face_below_its_apex_is_placed_with_a_positive_radius() {
+        let half = std::f64::consts::FRAC_PI_6;
+        let ring = |z: f64| {
+            (0..8).map(move |k| {
+                let a = std::f64::consts::TAU * k as f64 / 8.0;
+                let r = z.abs() * half.tan();
+                [r * a.cos(), r * a.sin(), z]
+            })
+        };
+        for (z, axis) in [(-4.0, Z), (4.0, Z), (4.0, neg(Z)), (-4.0, neg(Z))] {
+            let s = Surface::Cone { axis, apex: [0.0; 3], half_angle: half };
+            let FaceSurface::Cone { frame, radius, half_angle } = placed(&s, || ring(z)) else { panic!("a cone") };
+            assert!(radius > 0.0 && half_angle == half, "z {z}, axis {axis:?}: radius {radius}");
+            assert!(dot(frame.axis, frame.ref_dir).abs() < 1e-12 && (norm(frame.axis) - 1.0).abs() < 1e-12);
+            // each point at the STEP cone's radius at its height along the placed axis
+            for q in ring(z) {
+                let d = sub(q, frame.origin);
+                let h = dot(d, frame.axis);
+                let off = norm(sub(d, scale(frame.axis, h))) - (radius + h * half_angle.tan());
+                assert!(off.abs() < 1e-9, "z {z}, axis {axis:?}: {off}");
+            }
         }
     }
 
@@ -2623,7 +2776,7 @@ mod tests {
     fn the_basis_functions_sum_to_one() {
         for n in [2usize, 3, 4, 5, 9, 30] {
             let p: Vec<V3> = (0..n).map(|k| [k as f64, (k * k % 7) as f64, (k % 3) as f64]).collect();
-            let EdgeCurve::BSpline { degree, control, knots } = bspline(&p, None, TOL, &Watch::none()) else { panic!("{n}") };
+            let Some(EdgeCurve::BSpline { degree, control, knots }) = bspline(&p, None, TOL, &Watch::none()) else { panic!("{n}") };
             let mut at: Vec<f64> = vec![0.0, 1.0];
             at.extend(&knots);
             at.extend(knots.windows(2).flat_map(|w| [0.25, 0.5, 0.75].map(|f| w[0] + f * (w[1] - w[0]))));
@@ -2651,7 +2804,7 @@ mod tests {
                 ("half forward, 12", arc(0.0, 180.0, 12)),
                 ("half back, 12", arc(0.0, -180.0, 12)),
             ] {
-                let curve = known_curve(&k, &p, &Watch::none());
+                let curve = known_curve(&k, &p, &Watch::none()).unwrap();
                 let end = p[p.len() - 1];
                 let path = curve.drawn(end, &Watch::none());
                 assert!(norm(sub(path[0], p[0])) < 1e-9 && norm(sub(path[path.len() - 1], end)) < 1e-9, "{name}: {path:?}");
@@ -2663,7 +2816,7 @@ mod tests {
                 assert!(path.iter().all(|&q| side(q) * want >= -1e-9), "{name}, axis {axis:?}: {path:?}");
             }
             // a half turn from its two ends alone: from the first to the last, whichever way
-            let curve = known_curve(&k, &[on(0.0), on(180.0)], &Watch::none());
+            let curve = known_curve(&k, &[on(0.0), on(180.0)], &Watch::none()).unwrap();
             let path = curve.drawn(on(180.0), &Watch::none());
             assert!(norm(sub(path[0], on(0.0))) < 1e-9 && norm(sub(path[path.len() - 1], on(180.0))) < 1e-9, "{path:?}");
         }
@@ -2770,18 +2923,18 @@ mod tests {
         };
         let least = n / ASK_EVERY;
         let whole = asked(&|w| {
-            let EdgeCurve::BSpline { degree: 3, .. } = curve_through(&p, Some(&on), TOL, w) else { panic!("no cubic") };
+            let Some(EdgeCurve::BSpline { degree: 3, .. }) = curve_through(&p, Some(&on), TOL, w) else { panic!("no cubic") };
         });
         assert!(whole >= least, "{whole} asks for {n} points");
         let t = params(&p);
-        let EdgeCurve::BSpline { knots, control, .. } = curve_through(&p, Some(&on), TOL, &Watch::none()) else { panic!("no cubic") };
+        let Some(EdgeCurve::BSpline { knots, control, .. }) = curve_through(&p, Some(&on), TOL, &Watch::none()) else { panic!("no cubic") };
         let solving = asked(&|w| {
             interpolate(&knots, 3, &t, &p, w).unwrap();
         });
         assert!(solving >= least, "the interpolation: {solving} asks");
         // the stray check (the cubic stays on both, so it runs its whole length)
         let straying = asked(&|w| {
-            let EdgeCurve::BSpline { degree: 3, .. } = bspline(&p, Some(&on), TOL, w) else { panic!("put aside") };
+            let Some(EdgeCurve::BSpline { degree: 3, .. }) = bspline(&p, Some(&on), TOL, w) else { panic!("put aside") };
         }) - solving;
         assert!(straying >= least, "the stray check: {straying} asks");
         let curve = EdgeCurve::BSpline { degree: 3, control: control.clone(), knots: knots.clone() };
