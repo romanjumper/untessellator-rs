@@ -88,7 +88,7 @@ export function splitGeometry(pos) {
 
 export function editState(d) {
   const { $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
-    facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs } = d;
+    facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, edgeLook } = d;
   const group = new THREE.Group();
   group.visible = false;
   scene.add(group);
@@ -151,7 +151,8 @@ export function editState(d) {
     // picked on the facets as read (the split ones of Face distance are four a facet)
     E.pick = new THREE.Mesh(E.geo);
     E.edges = new THREE.LineSegments(new THREE.WireframeGeometry(E.geo), new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
-    E.edges.visible = $('edges').checked; E.edges.raycast = () => {};
+    // shown as the Edges button says (app.js, edgeLook; a press there finds them by `userData.edges`)
+    E.edges.userData.edges = true; edgeLook(E.edges); E.edges.raycast = () => {};
     E.ring = new THREE.Mesh(new THREE.RingGeometry(0.92, 1, 64), new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity: 0.9 }));
     const halo = new THREE.Mesh(new THREE.RingGeometry(1, 1.06, 64), new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity: 0.6 }));
     E.ring.add(halo);
@@ -446,7 +447,6 @@ export function editState(d) {
       render();
     } else if (e.key === 'Escape') hideMenu();
   });
-  $('edges').addEventListener('change', (e) => { if (E.edges) E.edges.visible = e.target.checked; });
 
   // where facet `f`'s centroid is on the screen (client pixels), and whether that facet is the one seen there: for the
   // page's walk-throughs

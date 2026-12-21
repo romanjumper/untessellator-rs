@@ -91,7 +91,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   on). A light and a dark theme (the system's, until one is chosen).
   - **Colour by** (the bar): Plain, Group, Type, Deviation, Face distance: one choice, kept across repaints and shared by
     the painting, Manual and the debugger; greyed in the experiments that have colours of their own.
-  - **View** (the bar): Edges; Points, each region's sparse cloud (`cloud.rs`, from `clouds_ptr`/`clouds_len`),
+  - **View** (the bar): Edges, the mesh's edges over the part, a button of three states, one press to the next: off,
+    dark lines (for a light painting), light lines (for a dark one), its icon the lines as drawn; Points, each region's sparse cloud (`cloud.rs`, from `clouds_ptr`/`clouds_len`),
     coloured by region.
   - **Navigation** (the preview): a left drag orbits freely about the point of the part under the cursor (about the
     view's centre over empty space), the wheel zooms about that point, the right button pans; Escape or Home frames

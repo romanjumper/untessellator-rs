@@ -770,15 +770,35 @@ function faceGeometry(geo) {
   return g;
 }
 
-// the mesh's edges, drawn over it when asked
+// the mesh's edges, drawn over it as the Edges button says: off, dark lines (for a light painting) or light ones (for
+// a dark one); one press goes to the next
+const EDGE_LOOKS = { dark: { color: 0x000000, opacity: 0.35 }, light: { color: 0xffffff, opacity: 0.6 } };
+const EDGE_MODES = ['off', 'dark', 'light'];
+let edgeMode = 'off';
+// a set of edge lines (`userData.edges`) shown as the mode says
+function edgeLook(lines) {
+  const look = EDGE_LOOKS[edgeMode];
+  lines.visible = !!look;
+  if (look) { lines.material.color.setHex(look.color); lines.material.opacity = look.opacity; }
+  return lines;
+}
+function edgesMode(mode) {
+  edgeMode = mode;
+  const b = $('edges'), next = EDGE_MODES[(EDGE_MODES.indexOf(mode) + 1) % EDGE_MODES.length];
+  b.dataset.edges = mode;
+  b.setAttribute('aria-pressed', String(mode !== 'off'));
+  b.title = `The mesh's edges: ${mode === 'off' ? 'off' : `${mode} lines`}. Press for ${next === 'off' ? 'none' : `${next} lines`}`;
+  // the painting's, an experiment's, the Edit state's
+  scene.traverse((o) => { if (o.userData.edges) edgeLook(o); });
+}
+$('edges').addEventListener('click', () => edgesMode(EDGE_MODES[(EDGE_MODES.indexOf(edgeMode) + 1) % EDGE_MODES.length]));
 function addEdges() {
-  const shown = $('edges').checked;
   const mat = new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 });
   for (const m of [...root.children]) {
     if (!m.isMesh) continue;
     const lines = new THREE.LineSegments(new THREE.WireframeGeometry(m.userData.base ?? m.geometry), mat);
-    lines.visible = shown; lines.raycast = () => {}; lines.userData.edges = true;
-    root.add(lines);
+    lines.raycast = () => {}; lines.userData.edges = true;
+    root.add(edgeLook(lines));
   }
   for (const m of root.children) if (m.isMesh) { m.material.polygonOffset = true; m.material.polygonOffsetFactor = 1; m.material.polygonOffsetUnits = 1; }
 }
@@ -838,7 +858,6 @@ function addOverlaps() {
   root.add(wideSegments(S.overlaps, new THREE.Color(0x000000), 4.5, 1), wideSegments(S.overlaps, new THREE.Color(0xffffff), 2.5, 2));
 }
 $('clouds').addEventListener('change', (e) => { for (const o of [...root.children, ...labRoot.children]) if (o.userData.clouds) o.visible = e.target.checked; lab.cloudsShown?.(); });
-$('edges').addEventListener('change', (e) => { for (const o of [...root.children, ...labRoot.children]) if (o.userData.edges) o.visible = e.target.checked; });
 
 // ── the views ───────────────────────────────────────────────────────────────
 // The bar over the preview: how the mesh is coloured (one choice, S.mode, shared by the painting, Manual and the
@@ -1519,8 +1538,8 @@ function labMesh(owner, what) {
   mesh.material.polygonOffset = true; mesh.material.polygonOffsetFactor = 2; mesh.material.polygonOffsetUnits = 4;
   labRoot.add(mesh);
   const lines = new THREE.LineSegments(new THREE.WireframeGeometry(geo), new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
-  lines.raycast = () => {}; lines.userData.edges = true; lines.visible = $('edges').checked;
-  labRoot.add(lines);
+  lines.raycast = () => {}; lines.userData.edges = true;
+  labRoot.add(edgeLook(lines));
   if (!root.children.length) frame(labRoot);
   root.visible = false;
   return true;
@@ -2164,7 +2183,7 @@ brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegmen
 
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
 edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
-  facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs });
+  facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, edgeLook });
 // ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──
 barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, meetLeave, brep, editOf: () => edit, partSize: () => partSize });
 stepButton();

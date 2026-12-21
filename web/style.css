@@ -95,6 +95,14 @@ body.empty .modebar, body.empty .side { display: none; }
 .modebar .toggle input { position: absolute; opacity: 0; pointer-events: none; }
 .modebar label.toggle:has(input:checked) { background: var(--on); color: var(--hi); }
 .modebar #sideToggle[aria-pressed="true"] { background: var(--on); color: var(--hi); }
+/* the Edges button: three states, its icon the lines as they are drawn (dark on a light tile, light on a dark one; off: an empty tile) */
+.modebar #edges { display: inline-flex; align-items: center; gap: 5px; }
+.modebar #edges[aria-pressed="true"] { background: var(--on); color: var(--hi); }
+.modebar #edges[data-edges="off"] .mesh { display: none; }
+.modebar #edges[data-edges="dark"] .tile { fill: #e6e8ec; stroke: #111827; }
+.modebar #edges[data-edges="dark"] .mesh { stroke: #111827; }
+.modebar #edges[data-edges="light"] .tile { fill: #1f2937; stroke: #9ca3af; }
+.modebar #edges[data-edges="light"] .mesh { stroke: #fff; }
 .modebar .seg { display: flex; align-items: center; gap: 2px; }
 .seg-label { font-size: 11px; color: var(--faint); padding: 0 4px 0 6px; white-space: nowrap; }
 /* the colouring greyed in a view of its own colours */
