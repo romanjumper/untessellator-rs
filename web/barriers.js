@@ -2,8 +2,9 @@
 // and Edit ones. The mesh's creases (its edges folding 30° or more, or of one facet) are found on entering and drawn,
 // fixed; the user draws seam lines where two surfaces meet smoothly, which the painter cannot see. Add seam, then two
 // clicks: two vertices along the seam, the first to the second giving its direction; from there the line is tracked
-// both ways along the curve its edges follow, each end until it reaches a crease, another seam, its own line, or no
-// edge (or two alike) continues it (seam.js: the reading and the tracking, no page in it). One seam is active at a
+// both ways along the curve its edges follow, each end until it reaches a crease, its own line, or no edge (or two
+// alike) continues it; another seam stops nothing, lines cross (seam.js: the reading and the tracking, no page in
+// it). One seam is active at a
 // time (Add seam, its row, or a click on a line with none active; Done or Escape: none): a click on the part adds a
 // base point to it, which it then passes through (routed between its points in order, tracked on past the outer
 // ones); a right click on its point or its line opens a menu: a stop flag on its first or last point (that end stops
@@ -21,7 +22,7 @@ const HELP = {
   none: 'Add seam, then click two vertices along a smooth border. A seam\'s row, or a click on its line, makes it active.',
 };
 // the end's reason in short, for the list
-const SHORT = { crease: 'crease', seam: 'another seam', stop: 'stop point', closed: 'loop', self: 'met itself', none: 'no way on', ambiguous: 'two ways on', guard: 'guard' };
+const SHORT = { crease: 'crease', stop: 'stop point', closed: 'loop', self: 'met itself', none: 'no way on', ambiguous: 'two ways on', guard: 'guard' };
 // how near (pixels) the pointer must be to a line or a point to take it
 const NEAR_LINE = 6, NEAR_DOT = 9;
 // the drawing: creases thin and light, seams pink, the line chosen yellow and wider, each on a dark halo so that it
@@ -107,7 +108,7 @@ export function barrierState(d) {
     const first = B.arm.first, m = copy(B.model), id = m.next++;
     m.lines.push({ id, points: [{ v: first, stop: false }, { v, stop: false }] });
     const t = trial(m, id);
-    if (t.broken.length || t.crossing.length) { say('No way over the edges from the first vertex to that one without crossing a crease or another seam: click another.', true); return; }
+    if (t.broken.length || t.crossing.length) { say('No way over the edges from the first vertex to that one without crossing a crease: click another.', true); return; }
     B.arm = null;
     B.chosen = id;
     commit(m, () => lineText(lineOf(id)));
@@ -122,13 +123,10 @@ export function barrierState(d) {
       say(`That vertex is ${name(id)}'s point ${had + 1} already.`, false);
       return;
     }
-    // a vertex of another seam's line: not taken (that seam would change under the active one's edit)
-    const other = B.res.find((x) => x.id !== id && x.verts.includes(q));
-    if (other) { say(`That vertex is on ${name(other.id)}: a point of ${name(id)} cannot be there. ${name(other.id)}'s row makes it the active seam.`, true); return; }
     const at = seam.placeOf(B.M, r, q), m = copy(B.model), ml = m.lines.find((x) => x.id === id);
     ml.points.splice(at, 0, { v: q, stop });
     const t = trial(m, id);
-    if (t.broken.length || t.crossing.length) { say(`Not added: no way over the edges to that vertex from its neighbours along ${name(id)} without crossing a crease, another seam or the line itself.`, true); return; }
+    if (t.broken.length || t.crossing.length) { say(`Not added: no way over the edges to that vertex from its neighbours along ${name(id)} without crossing a crease or the line itself.`, true); return; }
     B.chosen = id;
     commit(m, () => `${stop ? 'Stop point' : 'Point'} ${at + 1} of ${ml.points.length} added. ${lineText(lineOf(id))}`);
   }
@@ -140,7 +138,7 @@ export function barrierState(d) {
     const m = copy(B.model);
     m.lines.find((x) => x.id === id).points.splice(k, 1);
     const t = trial(m, id);
-    if (t.broken.length || t.crossing.length) { say('Not removed: without it there is no way over the edges between its neighbours that crosses no crease, no other seam and not the line itself.', true); return; }
+    if (t.broken.length || t.crossing.length) { say('Not removed: without it there is no way over the edges between its neighbours that crosses no crease and not the line itself.', true); return; }
     commit(m, () => `Point ${k + 1} removed. ${lineText(lineOf(id))}`);
   }
   // the stop flag of line `id`'s point k set or taken away

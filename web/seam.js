@@ -12,18 +12,22 @@
 // flagged as a stop. Between two points one after the other it takes the cheapest way over the mesh's edges (route:
 // length, turning and edges folding unlike the line cost more), whatever a curve would say: that is what the points
 // are for. Past its last point it is tracked forward and past its first point backward (extend): one vertex at a
-// time, a curve fitted to the line's last vertices (a straight line, or the circle through them) and extended past the
+// time, a curve fitted to the line's last vertices (a straight line, or the circle through them; where the line left
+// such a piece at its last vertex, the circle going on from the piece's end with its tangent) and extended past the
 // end, the edge whose far vertex lies nearest the curve's way on taken, near ties broken by the edge folding most like
-// the line. A tracked end stops at a crease, at another seam line, at a vertex of its own line (it met itself), where
-// no edge continues the curve, or where two do alike; a flagged first or last point is an end, not tracked past.
+// the line. A tracked end stops at a crease, at a vertex of its own line (it met itself), where no edge continues the
+// curve, or where two do alike; a flagged first or last point is an end, not tracked past. Another seam line stops
+// nothing: lines cross.
 
 // an edge folding this much or more (degrees) is a crease
 export const CREASE_DEG = 30;
 
 // ── tracking ────────────────────────────────────────────────────────────────
-// A candidate edge's deviation: the angle (degrees) between it and the chord the fitted curve would take from the end
-// vertex over the same length. On a border the tessellation follows, the next edge lies on the curve (its deviation is
-// the coordinates' rounding, far under a degree); the edges inside a face leave it at a triangle's angles.
+// A candidate edge's deviation: the angle (degrees) between it and the nearest way on the fitted curve allows from the
+// end vertex: the chord the curve would take over the edge's length, or any chord turning less in the curve's plane,
+// down to its tangent (the curve may straighten at any vertex: an arc into a line; its edges may then be of any
+// length). On a border the tessellation follows, the next edge lies on the curve (its deviation is the coordinates'
+// rounding, far under a degree); the edges inside a face leave it at a triangle's angles.
 // No edge within this of the curve's way on: the line stops ("no edge continues the line"). A smooth border's chords
 // turn by what the fit predicts; past 15° an edge is no continuation of a curve fitted to the last few vertices.
 export const DEV_MAX_DEG = 15;
@@ -59,7 +63,6 @@ export const ROUTE_REACH = 2.5, ROUTE_SLACK = 4, ROUTE_STATES = 400000;
 // why an end stopped, in words
 export const REASONS = {
   crease: 'reached a crease',
-  seam: 'reached another seam',
   stop: 'stop point',
   closed: 'met its other end (a loop)',
   self: 'met itself',
@@ -225,40 +228,83 @@ export function nearestSide(M, f, p) {
   return best;
 }
 
-// the scratch arrays of a mesh: stamps over vertices (the line's own, the seams, the route's ellipse) and
+// the scratch arrays of a mesh: stamps over vertices (the line's own, the route's ellipse) and
 // over directed edges (the route's costs)
 function work(M) {
   if (M.work) return M.work;
   M.work = {
     stamp: 0,
-    line: new Int32Array(M.V), seam: new Int32Array(M.V), block: new Int32Array(M.V),
+    line: new Int32Array(M.V), block: new Int32Array(M.V),
     cost: new Float64Array(2 * M.E).fill(Infinity), prev: new Int32Array(2 * M.E), seen: new Int32Array(2 * M.E),
   };
   return M.work;
 }
 
 // ── the curve fitted to a line's last vertices ──────────────────────────────
-// `line`: vertices, its end last. A straight line { d } (unit direction of travel), a circle { c, nrm, r } (centre,
-// unit normal, radius), or null with fewer than two vertices
+// `line`: vertices, its end last. What the line's end is known to run along, or null with fewer than two vertices:
+//   { d }                a straight line (unit direction of travel): through three vertices or more, or (`first`) the
+//                        two there are
+//   { c, nrm, r }        a circle (centre, unit normal, radius): through four vertices or more, or (`joined`) through
+//                        the last one from the end of the piece before it, with that piece's tangent there
+//   { t, side, turn, k } three vertices on no line, nothing known before them (`open`): the last edge's direction, the
+//                        unit vector across it the line turned to, by `turn` radians, and sin(turn) / the last edge
 function fitEnd(M, line) {
   const m = line.length;
   if (m < 2) return null;
-  const vx = M.vx, end = line[m - 1], last = dist(M, line[m - 2], end);
-  // the window: back along the line while within FIT_COUNT vertices and FIT_SPAN x the last edge
-  let from = m - 2, along = last;
-  while (from > 0 && m - from < FIT_COUNT) {
+  const vx = M.vx, end = line[m - 1];
+  const fit = pieceAt(M, line, m - 1);
+  if (fit) return fit;
+  const P = (v) => [vx[3 * v], vx[3 * v + 1], vx[3 * v + 2]];
+  const b = P(line[m - 2]), c = P(end), bc = sub(c, b), lbc = Math.hypot(...bc);
+  if (m >= 3 && lbc > 0) {
+    const t = bc.map((x) => x / lbc);
+    // the piece that ended one vertex back (the last vertex left it: a line into an arc, an arc into another): the
+    // curve goes on from its end with its tangent there, so the circle with that tangent through the last vertex
+    const before = pieceAt(M, line, m - 2);
+    const ab = sub(b, P(line[m - 3])), lab = Math.hypot(...ab);
+    const tb = before ? tangentAt(before, b, ab) : lab > 0 ? ab.map((x) => x / lab) : null;
+    if (tb) {
+      const across = sub(t, tb.map((x) => x * dot(t, tb))), sin = Math.hypot(...across), cos = dot(t, tb);
+      // the last edge along that tangent (an arc into a line), or back on itself: its own direction
+      if (!(sin > 1e-9) || !(cos > 0)) return { d: t, first: !before };
+      const inward = across.map((x) => x / sin);
+      if (before) {
+        const r = lbc / (2 * sin);
+        return { c: [0, 1, 2].map((i) => b[i] + r * inward[i]), nrm: unit(cross(tb, inward)), r, joined: true };
+      }
+      // nothing known before the three: the line may be an arc through them, an arc begun at the middle one, or a line
+      // begun there
+      const side = unit(sub(t.map((x) => x * cos), tb));
+      return { t, side, turn: Math.atan2(sin, cos), k: sin / lbc, open: true };
+    }
+  }
+  const a = 3 * line[m - 2], e = 3 * end;
+  const d = [vx[e] - vx[a], vx[e + 1] - vx[a + 1], vx[e + 2] - vx[a + 2]], l = Math.hypot(...d) || 1;
+  return { d: d.map((x) => x / l), first: true };
+}
+// the piece line[..j] ends on, when its last vertices tell: a straight line through three or more of them, a circle
+// through four or more (three lie on a circle always); else null. The window: back from j while within FIT_COUNT
+// vertices and FIT_SPAN x the last edge
+function pieceAt(M, line, j) {
+  if (j < 2) return null;
+  let from = j - 1, along = dist(M, line[j - 1], line[j]);
+  const last = along;
+  while (from > 0 && j + 1 - from < FIT_COUNT) {
     const step = dist(M, line[from - 1], line[from]);
     if (along + step > FIT_SPAN * last) break;
     along += step; from--;
   }
-  for (; from <= m - 3; from++) {
-    const fit = fitThrough(M, line, from, m - 1);
-    if (fit) return fit;
+  for (; from <= j - 2; from++) {
+    const fit = fitThrough(M, line, from, j);
+    if (fit && (fit.d || j - from >= 3)) return fit;
   }
-  // two vertices: their direction
-  const a = 3 * line[m - 2], b = 3 * end;
-  const d = [vx[b] - vx[a], vx[b + 1] - vx[a + 1], vx[b + 2] - vx[a + 2]], l = Math.hypot(...d) || 1;
-  return { d: d.map((x) => x / l), first: true };
+  return null;
+}
+// a piece's unit tangent at its point p, the way of `along`
+function tangentAt(fit, p, along) {
+  if (fit.d) return fit.d;
+  const t = unit(cross(fit.nrm, sub(p, fit.c)));
+  return dot(t, along) < 0 ? t.map((x) => -x) : t;
 }
 // the line or circle through line[i..j]'s first, middle and last vertices, when all of them lie on it within the
 // coordinates' rounding (and a millionth of the window's length); else null
@@ -291,19 +337,23 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const angle = (a, b) => Math.atan2(Math.hypot(...cross(a, b)), dot(a, b)) * DEG;
 
-// the chord the fitted curve takes from the end vertex v (coming from u) over length L: a direction
-function chordDir(M, fit, u, v, L) {
-  if (fit.d) return fit.d;
-  const p = [M.vx[3 * v], M.vx[3 * v + 1], M.vx[3 * v + 2]], rv = sub(p, fit.c);
-  let t = cross(fit.nrm, rv);
-  const tl = Math.hypot(...t) || 1;
-  t = t.map((x) => x / tl);
-  const back = sub(p, [M.vx[3 * u], M.vx[3 * u + 1], M.vx[3 * u + 2]]);
-  if (dot(t, back) < 0) t = t.map((x) => -x);
-  const rl = Math.hypot(...rv) || 1, inward = rv.map((x) => -x / rl);
-  // a chord of length L turns from the tangent by half the angle it spans
-  const half = Math.asin(Math.min(1, L / (2 * fit.r)));
-  return [0, 1, 2].map((k) => Math.cos(half) * t[k] + Math.sin(half) * inward[k]);
+// How far (degrees) an edge from the end vertex v (the line coming from u) in direction `dir`, of length L, lies from
+// the ways on the fit allows. A straight line: its direction. A circle: any chord from its tangent at v (the curve
+// straightens there: an arc into a line) to its own chord of length L (it goes on), all in its plane. Three vertices
+// with nothing known before them: from straight on along the last edge (a line begun at the middle one) to the chord
+// of the arc begun there with the edge before as its tangent (the circle through the three lies between).
+function deviation(M, fit, u, v, dir, L) {
+  if (fit.d) return angle(dir, fit.d);
+  let t, side, most;
+  if (fit.open) { t = fit.t; side = fit.side; most = fit.turn + Math.asin(Math.min(1, L * fit.k)); } else {
+    const p = [M.vx[3 * v], M.vx[3 * v + 1], M.vx[3 * v + 2]], rv = sub(p, fit.c);
+    t = tangentAt(fit, p, sub(p, [M.vx[3 * u], M.vx[3 * u + 1], M.vx[3 * u + 2]]));
+    side = unit(rv.map((x) => -x));
+    // a chord of length L turns from the tangent by half the angle it spans
+    most = Math.asin(Math.min(1, L / (2 * fit.r)));
+  }
+  const q = Math.min(Math.max(Math.atan2(dot(dir, side), dot(dir, t)), 0), most);
+  return angle(dir, [0, 1, 2].map((i) => Math.cos(q) * t[i] + Math.sin(q) * side[i]));
 }
 
 // the line's fold: the mean of its last FOLD_COUNT known folds (-1: none known)
@@ -328,15 +378,14 @@ export function choose(M, line, edges) {
     const L = dist(M, v, w);
     if (!(L > 0)) continue;
     const dir = [M.vx[3 * w] - M.vx[3 * v], M.vx[3 * w + 1] - M.vx[3 * v + 1], M.vx[3 * w + 2] - M.vx[3 * v + 2]];
-    const dev = angle(dir, chordDir(M, fit, u, v, L));
+    const dev = deviation(M, fit, u, v, dir, L);
     const f = M.fold[e];
     cands.push({ e, w, L, dev, fd: f >= 0 && lf >= 0 ? Math.abs(f - lf) : null });
   }
   cands.sort((a, b) => a.dev - b.dev);
   if (!cands.length || cands[0].dev > limit) return { stop: 'none', cands };
   const best = cands[0];
-  // the first step has no curve, only the seed's direction: how much the curve turns is not known, so every edge within
-  // the limit is a near tie, and the fold chooses first (the straightest when it does not)
+  // the candidates the curve does not tell apart: within the limit and near the best one
   const near = cands.filter((c) => c.dev <= limit && c.dev <= TIE_RATIO * best.dev + TIE_DEG);
   if (near.length === 1) return { e: best.e, w: best.w, cands };
   // near ties: the edge folding most like the line, when that is clear
@@ -358,7 +407,7 @@ export function choose(M, line, edges) {
 }
 
 // `line` (vertices, its end last) and `edges` (between them) extended in place from its end until it stops; `stopAt(v)`
-// says why it stops at vertex v (a crease, a seam; null: it does not). The line's vertices are stamped in
+// says why it stops at vertex v (a crease; null: it does not). The line's vertices are stamped in
 // `W.line` with `mark`. Returns the reason.
 function extend(M, line, edges, stopAt, mark) {
   const W = work(M);
@@ -472,70 +521,54 @@ export function route(M, a, b, ref, inDir, blocked) {
 // flag on a point between two others has no effect (said: `idle`). An end that comes to a vertex of its own line stops
 // there ('closed' at the line's other end, 'self' elsewhere); a route never passes a vertex of its line twice
 // (`crossing`: where the points would force it).
-// Every line of `model` ({ lines: [{ id, points: [{ v, stop }] }] }) as it runs on mesh M: the routes first (each
-// avoiding the creases and the routes of the lines before it), then the tracked ends (each stopping at the creases, the
-// other lines' routes and the whole of the lines before it). A pure function of the model: the same model, the same
-// lines.
+// Every line of `model` ({ lines: [{ id, points: [{ v, stop }] }] }) as it runs on mesh M: its routes (each avoiding
+// the creases and its own line), then its tracked ends (each stopping at a crease or its own line). The lines do not
+// know of each other: one crosses another and runs along it freely. A pure function of the model: the same model, the
+// same lines.
 // Each line: { id, verts, edges (-1 where two points could not be joined), points (each base point's index in verts),
 // ends ([the backward end, the forward end]: { reason, at }; 'stop' at a flagged point), length, idle (the flagged
 // points between two others), broken (the points not joined to the next one: their index), crossing (the points whose
 // route to the next one would cross the line) }.
 export function solve(M, model) {
   const W = work(M);
-  const lines = model.lines ?? [];
-  // pass 1: the routes
-  const cores = [];
-  for (let i = 0; i < lines.length; i++) {
-    W.stamp++;
-    const bs = W.stamp;
-    for (let j = 0; j < i; j++) for (const v of cores[j].verts) W.seam[v] = bs;
+  const out = [];
+  const stopAt = (v) => (M.creaseV[v] === 1 ? 'crease' : null);
+  for (const l of model.lines ?? []) {
+    // the routes
     W.stamp++;
     const own = W.stamp;
-    const blocked = (v) => M.creaseV[v] === 1 || W.seam[v] === bs || W.line[v] === own;
-    const all = lines[i].points, pts = all.map((p) => p.v), verts = [pts[0]], edges = [], points = [0], broken = [], crossing = [];
+    const blocked = (v) => M.creaseV[v] === 1 || W.line[v] === own;
+    const all = l.points, pts = all.map((p) => p.v), line = [pts[0]], edges = [], points = [0], broken = [], crossing = [];
     W.line[pts[0]] = own;
     for (let k = 0; k + 1 < pts.length; k++) {
       const a = pts[k], b = pts[k + 1];
-      if (W.line[b] === own) { crossing.push(k); verts.push(b); edges.push(-1); points.push(verts.length - 1); continue; }
+      if (W.line[b] === own) { crossing.push(k); line.push(b); edges.push(-1); points.push(line.length - 1); continue; }
       const ref = lineFold(M, edges.length ? edges : [edgeBetween(M, a, b)]);
-      const m = verts.length;
-      const inDir = m >= 2 ? unit(sub(vp(M, verts[m - 1]), vp(M, verts[m - 2]))) : null;
-      // the route keeps clear of the seams before it and of its own line, but may start and end on another seam
+      const m = line.length;
+      const inDir = m >= 2 ? unit(sub(vp(M, line[m - 1]), vp(M, line[m - 2]))) : null;
       const r = route(M, a, b, ref, inDir, blocked);
-      if (!r) { broken.push(k); verts.push(b); edges.push(-1); W.line[b] = own; } else {
-        for (let q = 1; q < r.length; q++) { edges.push(edgeBetween(M, r[q - 1], r[q])); verts.push(r[q]); W.line[r[q]] = own; }
+      if (!r) { broken.push(k); line.push(b); edges.push(-1); W.line[b] = own; } else {
+        for (let q = 1; q < r.length; q++) { edges.push(edgeBetween(M, r[q - 1], r[q])); line.push(r[q]); W.line[r[q]] = own; }
       }
-      points.push(verts.length - 1);
+      points.push(line.length - 1);
     }
     const idle = [];
     all.forEach((p, k) => { if (p.stop && k > 0 && k < all.length - 1) idle.push(k); });
-    cores.push({ verts, edges, points, broken, crossing, idle, stopFirst: all[0].stop, stopLast: all.length > 1 && all[all.length - 1].stop });
-  }
-  // pass 2: the tracked ends
-  const out = [];
-  for (let i = 0; i < lines.length; i++) {
-    W.stamp++;
-    const ss = W.stamp;
-    for (let j = 0; j < lines.length; j++) if (j !== i) for (const v of cores[j].verts) W.seam[v] = ss;
-    for (let j = 0; j < i; j++) for (const v of out[j].verts) W.seam[v] = ss;
-    const stopAt = (v) => (M.creaseV[v] === 1 ? 'crease' : W.seam[v] === ss ? 'seam' : null);
-    const c = cores[i], line = c.verts.slice(), edges = c.edges.slice();
-    W.stamp++;
-    const own = W.stamp;
-    for (const v of line) W.line[v] = own;
+    const stopFirst = all[0].stop, stopLast = all.length > 1 && all[all.length - 1].stop;
+    // the tracked ends
     let fwd = 'none', back = 'none', shift = 0;
     if (line.length >= 2) {
-      fwd = c.stopLast ? 'stop' : extend(M, line, edges, stopAt, own);
+      fwd = stopLast ? 'stop' : extend(M, line, edges, stopAt, own);
       const before = line.length;
       line.reverse(); edges.reverse();
-      back = c.stopFirst ? 'stop' : extend(M, line, edges, stopAt, own);
+      back = stopFirst ? 'stop' : extend(M, line, edges, stopAt, own);
       line.reverse(); edges.reverse();
       // the backward end's vertices come before the first point
       shift = line.length - before;
-    } else if (c.stopFirst) fwd = back = 'stop';
+    } else if (stopFirst) fwd = back = 'stop';
     let length = 0;
     for (let k = 1; k < line.length; k++) length += dist(M, line[k - 1], line[k]);
-    out.push({ id: lines[i].id, verts: line, edges, points: c.points.map((p) => p + shift), ends: [{ reason: back, at: line[0] }, { reason: fwd, at: line[line.length - 1] }], length, idle: c.idle, broken: c.broken, crossing: c.crossing });
+    out.push({ id: l.id, verts: line, edges, points: points.map((p) => p + shift), ends: [{ reason: back, at: line[0] }, { reason: fwd, at: line[line.length - 1] }], length, idle, broken, crossing });
   }
   return out;
 }

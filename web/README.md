@@ -173,15 +173,19 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     second one along it, the first to the second giving its direction; Escape or the button again cancels. From these
     two base points the line is tracked both ways, a vertex at a time: a curve (a straight line or a circle) fitted to
     the line's last vertices and extended, the edge ending nearest it taken, near ties to the edge folding most like
-    the line. Each end stops at a crease, at another seam, at a vertex of its own line (met itself; its other end: a
-    loop), where no edge continues the curve, or where two do alike; its row and the dashboard say which. One seam is
+    the line. The curve may change at a vertex with its tangent kept (a line into an arc, an arc into a line or into
+    another arc), whatever the lengths of the edges either side: an edge anywhere between the curve's tangent and its
+    own chord continues it, and one vertex past the change the new arc is the circle with the old piece's tangent
+    through it. Each end stops at a crease, at a vertex of its own line (met itself; its other end: a loop), where no
+    edge continues the curve, or where two do alike; its row and the dashboard say which. Another seam stops nothing:
+    lines cross, and a base point of one may lie on another. One seam is
     active at a time (yellow, with its base points), the others drawn quieter without theirs: Add seam's new line, a
     row, or a click on a line when none is active makes it so; **Done**, Escape or a click beside the part, none. A
     click on the part adds a base point to the active seam, at the vertex nearest, placed where it lies along the line
     (past an end: the new first or last point; beside the middle: between the points it lies between); the line
     passes through its points in order, routed over the edges between each two (shortest, turning least, folding like
-    the line, never across a crease, another seam's route or itself), and is tracked on past the outer ones only. A
-    click never makes another seam active while one is, and a vertex on another seam's line is refused. A right click
+    the line, never across a crease or itself), and is tracked on past the outer ones only. A click never makes
+    another seam active while one is. A right click
     (no drag; a right drag pans) on the active seam opens a menu: on a base point, **Stop here** (its first or last
     point only: that end stops there, untracked; a stop between two points does nothing, and the row says so if one is
     left there) or **Remove stop**, **Remove point** (a line left with one point goes), **Remove seam**; on a vertex of
