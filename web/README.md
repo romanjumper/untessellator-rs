@@ -170,7 +170,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     without exactly two facets: the painter sees those, and they are drawn, fixed (the Creases box hides them). A seam
     line is a border the painter cannot see, where two surfaces meet smoothly: a chain of mesh edges. **Add seam**,
     then a click on an edge of the mesh (the pointer lights the edge a click takes: the side of the facet under it
-    nearest it; a crease is refused); Escape or the button again cancels. That edge is the seam's first base edge, and
+    nearest it; a crease is refused). Add seam stays pressed, to draw seams one after the other: a right click (no
+    drag) ends the seam being drawn and the next click begins another; with no seam begun a right click lets Add seam
+    go, as Escape, Done or the button again do at any time (the seam drawn is kept). That edge is the seam's first base edge, and
     the line is tracked from it both ways, a vertex at a time: a curve (a straight line or a circle) fitted to
     the line's last vertices and extended, the edge ending nearest it taken, near ties to the edge folding most like
     the line. A base edge alone says nothing of the curve: the two edges either side of it that lie with it on one
@@ -181,14 +183,15 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     through it. Each end stops at a crease, at a vertex of its own line (met itself; its other end: a loop), where no
     edge continues the curve, or where two do alike; its row and the dashboard say which. Another seam stops nothing:
     lines cross and may share edges. One seam is active at a time (yellow, its base edges white over it), the others
-    drawn quieter without theirs: Add seam's new line, a row, or a click on a line when none is active makes it so;
-    **Done**, Escape or a click beside the part, none. A click on the part adds the edge there to the active seam's
+    drawn quieter without theirs: the seam Add seam is drawing, a row, or a click on a line when none is active makes
+    it so; **Done**, Escape or (Add seam not pressed) a click beside the part, none. A click on one of the active
+    seam's base edges again takes that one away; its only one: the seam goes (Add seam stays pressed). A click on the part adds the edge there to the active seam's
     base edges, placed where it lies along the line (past an end: the new first or last one; beside the middle:
     between the two it lies between); the line runs along each of its base edges, that very edge and not one beside
     it, in order, routed over the edges from the end of one to the start of the next (shortest, turning least,
     folding like the line, never across a crease or itself), and is tracked on past the outer ones only. A click never
-    makes another seam active while one is. A right click (no drag; a right drag pans) on the active seam's line opens
-    a menu: on a base edge, **Stop here** (its first or last one only: that end stops with it, untracked; a stop
+    makes another seam active while one is. With Add seam not pressed, a right click (no drag; a right drag pans) on
+    the active seam's line opens a menu: on a base edge, **Stop here** (its first or last one only: that end stops with it, untracked; a stop
     between two others does nothing, and the row says so if one is left there) or **Remove stop**, **Remove base
     edge** (a line left with none goes), **Remove seam**; on another edge of its line, **Add stop here** (on a tracked
     end), **Add base edge here**, Remove seam. Escape closes the menu, cancels
