@@ -142,7 +142,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     opens it (the Point and Face fields, else found as the flow finds them), which keeps the painting once applied.
     Entering leaves Surfaces and B-rep. The page draws one mesh of the input, each facet coloured as the bar's
     colouring asks (Plain, Group, Type, Deviation, Face distance, by each region's surface), the facets an operation
-    changed coloured again. Tools: **Bucket** (a click on an unpainted facet: one NG walk over the unpainted facets, its
+    changed coloured again. Tools: **Select** (the mouse paints nothing: a drag orbits, a click on a region says what
+    it is; the right-click menu as with any tool), **Bucket** (a click on an unpainted facet: one NG walk over the unpainted facets, its
     facets a new region; on a painted facet it says whose), **Brush** (a left drag on the part paints the facets under
     a ring drawn on the part: those whose centroids lie within its radius of the point hit, reached from it across
     shared edges, so never the far side of a thin wall; pressed on a region it grows it, on unpainted facets or with

@@ -245,7 +245,7 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 /* the Edit state's dashboard and its region menu */
 .edit-tools { margin: 6px 0 2px; }
 .edit-tools { flex-wrap: wrap; }
-.edit-tools button { flex: 1 1 40%; padding: 2px 6px; }
+.edit-tools button { flex: 1 1 30%; padding: 2px 6px; }
 .edit-hint { color: var(--muted); margin: 2px 0 4px; }
 .edit-size { display: flex; align-items: center; gap: 6px; flex: 1; }
 .edit-size input { flex: 1; min-width: 0; }

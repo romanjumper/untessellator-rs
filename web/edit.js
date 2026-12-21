@@ -13,6 +13,7 @@ const NONE = 0xffffffff;
 // the kinds by their numbers in the module's calls (0: Auto)
 const KINDS = ['auto', 'plane', 'cylinder', 'cone', 'sphere', 'torus'];
 const TOOLS = {
+  select: 'Nothing is painted here: drag to orbit, click a region to read what it is. Right-click a region for its menu.',
   bucket: 'Click an unpainted facet: one walk over the unpainted facets makes it a region. Right-click a region for its menu.',
   brush: 'Drag on the part to paint: pressed on a region it grows, on unpainted facets (or with Shift) a new region. [ and ] size the brush; Alt-drag or middle-drag orbits.',
   eraser: 'Drag on the part to unpaint. [ and ] size the eraser; Alt-drag or middle-drag orbits.',
@@ -208,7 +209,7 @@ export function editState(d) {
     const r = radius();
     const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : E.building ? 'Building the solid, to find the faces it demotes…' : '';
     panel.innerHTML = `<div class="dash-title"><b>Edit</b><span class="count">${E.opening ? '' : `${E.count} regions, ${E.unpainted} unpainted`}</span><button class="close" data-close title="Leave Edit: the edits applied, the painting edited shown">×</button></div>
-      <div class="dash-row edit-tools" role="group" aria-label="Tool">${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}</div>
+      <div class="dash-row edit-tools" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click on a region says what it is')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}</div>
       <div class="edit-hint">${TOOLS[E.tool]}</div>
       <div class="dash-row"><label title="A new region's kind: Auto reads it from the facets (the NG walk on them alone)">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
       <div class="dash-row"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>
@@ -422,6 +423,14 @@ export function editState(d) {
     down = null;
     if (!was || was.button !== e.button || Math.hypot(e.clientX - was.x, e.clientY - was.y) > 4) return;
     if (e.button === 2) { openMenu(e); return; }
+    // Select: nothing changes; the region clicked said
+    if (e.button === 0 && E.tool === 'select' && !e.altKey) {
+      const hit = hitAt(e.clientX, e.clientY);
+      if (!hit) return;
+      const r = E.owner[hit.facet], v = E.regions.get(r);
+      say(v ? `${name(r)}: ${v.facets} facets, worst deviation ${fmt(v.worst)} mm.` : `Facet ${hit.facet} is unpainted.`, false);
+      return;
+    }
     if (e.button === 0 && E.tool === 'bucket' && !e.altKey) {
       const hit = hitAt(e.clientX, e.clientY);
       // the seams drawn (the Barriers state): the bucket's walk crosses none
