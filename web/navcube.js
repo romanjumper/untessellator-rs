@@ -69,6 +69,8 @@ export function navCube(d) {
         const z = zones.get(key);
         const cell = document.createElement('button');
         cell.type = 'button';
+        // not a stop of the Tab key: 54 cells, most of them turned away
+        cell.tabIndex = -1;
         cell.className = i || j ? 'nc-cell' : 'nc-cell nc-mid';
         cell.dataset.zone = key;
         cell.title = z.name;
