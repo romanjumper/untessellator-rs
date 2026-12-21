@@ -11,6 +11,8 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { brepState } from './brep.js';
 import { editState, colourFacet, surfOf, splitGeometry } from './edit.js';
 import { navCube } from './navcube.js';
+import { barrierState } from './barriers.js';
+import * as seam from './seam.js';
 
 const $ = (id) => document.getElementById(id);
 window.untessellatorReady = true;
@@ -102,6 +104,8 @@ function frameAgain() {
 }
 addEventListener('keydown', (e) => {
   if (e.target.closest?.('input, textarea')) return;
+  // the Barriers state's Escape lets its line chosen go first (barriers.js); with none chosen, Escape frames as ever
+  if (e.key === 'Escape' && barriers?.escape()) { e.preventDefault(); return; }
   if (e.key === 'Escape' || e.key === 'Home') { frameAgain(); e.preventDefault(); }
 });
 
@@ -237,6 +241,8 @@ const S = { file: null, bytes: null, report: null, info: null, secs: 0, mode: 'g
 let brep = null;
 // the Edit state (edit.js), made alike
 let edit = null;
+// the Barriers state (barriers.js), made alike
+let barriers = null;
 
 // `warn`: a yellow warning sign before the text (the text itself stays plain text)
 function status(text, kind = '', warn = false) {
@@ -263,8 +269,9 @@ async function open(file) {
     return;
   }
   if (!bytes.length) { status(`${file.name}: the file is empty (0 bytes read).`, 'error'); return; }
-  // a painting being edited by hand goes with the file it was of
+  // a painting being edited by hand goes with the file it was of; the barriers drawn on it too
   edit?.drop();
+  barriers?.drop();
   S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; S.overlaps = null; S.sharing = []; S.whole = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null;
   S.shown = null; S.pickRay = null; S.previewError = null; meetReset(); meetLeave();
   $('fileName').textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
@@ -593,6 +600,7 @@ function stepButton() {
   // the B-rep state: for the same painting, built or not, refused or not; in the painting's view only
   brep?.button(S.running || !k || lab.view === 'debug' ? why : lab.view ? 'in the painting only (← Back to it)' : null);
   edit?.button();
+  barriers?.button();
 }
 // `n` bytes for people
 const sizeText = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} kB`);
@@ -1178,6 +1186,7 @@ function meetChanged() {
 // into the Surfaces state (the painting's view only): a selection empty starts with the group picked
 function meetEnter() {
   if (!S.report || lab.view) return;
+  barriers?.leave();
   if (!meet.chosen.length && S.picked !== null) meet.chosen = [S.picked];
   meet.on = true;
   $('surfaces').setAttribute('aria-pressed', 'true');
@@ -1266,8 +1275,8 @@ let down = null;
 renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
 renderer.domElement.addEventListener('pointerup', (e) => {
   if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
-  // the Edit state takes its own clicks (edit.js)
-  if (edit?.on) return;
+  // the Edit state takes its own clicks (edit.js), the Barriers state too (barriers.js): no group picked
+  if (edit?.on || barriers?.on) return;
   if (manual.on && lab.view === 'manual') { manualClick(e); return; }
   if (lab.view === 'borders') { bordersClick(e); return; }
   if (lab.view === 'regions') { regionsClick(e); return; }
@@ -1491,8 +1500,9 @@ function labMesh(owner, what) {
     for (let k = 0; k < 3; k++) colors.set([c.r, c.g, c.b], f * 9 + k * 3);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  // the Surfaces state is the painting's: left (its selection kept)
+  // the Surfaces state is the painting's: left (its selection kept); the Barriers state too (its lines kept)
   meetLeave();
+  barriers?.leave();
   if (lab.view) labClear();
   const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, roughness: 0.7 }));
   mesh.material.polygonOffset = true; mesh.material.polygonOffsetFactor = 2; mesh.material.polygonOffsetUnits = 4;
@@ -2144,6 +2154,8 @@ brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegmen
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
 edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
   facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState });
+// ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──
+barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, meetLeave, brep, editOf: () => edit, partSize: () => partSize });
 stepButton();
 // started: the status says so (until now it read "Starting…", from the page)
 status('Ready: open an STL or OpenCTM file, or try the sample bracket.');

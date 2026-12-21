@@ -108,6 +108,8 @@
     <button id="brep" class="state" aria-pressed="false" disabled title="B-rep: once painted"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/><circle cx="12" cy="12" r="1.6"/></svg><span>B-rep</span></button>
     <!-- Edit: paint by hand (the painting shown, or the part from nothing), with its dashboard on the right -->
     <button id="edit" class="state" aria-pressed="false" disabled title="Edit: once a file is open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 7l3 3"/></svg><span>Edit</span></button>
+    <!-- Barriers: seam lines drawn by hand where surfaces meet smoothly, the mesh's creases shown, with its dashboard on the right -->
+    <button id="barriers" class="state" aria-pressed="false" disabled title="Barriers: once a file is open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18c4-1 6-4 8-8s4-6 8-6"/><circle cx="8.5" cy="15.6" r="1.7"/><circle cx="15.5" cy="7" r="1.7"/><path d="M3 21l4-4"/></svg><span>Barriers</span></button>
     <button id="sideToggle" class="toggle" aria-pressed="true" title="Show or hide the side panel"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
   </nav>
   <!-- the states' dashboards on the right, one under the other, each scrolling when short of room -->
@@ -126,9 +128,12 @@
   <div id="brepPanel" class="dash brep small" hidden></div>
   <!-- the Edit state's dashboard: the tools, the brush's size, a new region's kind, undo and redo, what was done -->
   <div id="editPanel" class="dash editp small" hidden></div>
+  <!-- the Barriers state's dashboard: the creases, the tools, the seam lines, undo and redo, what was done -->
+  <div id="barriersPanel" class="dash barp small" hidden></div>
   </div>
   <!-- the Edit state's menu of a region, at the cursor (a right click on it) -->
   <div id="editMenu" class="edit-menu small" hidden></div>
+  <div id="barriersMenu" class="edit-menu barp-menu small" hidden></div>
   <div id="live" class="live" hidden><div id="live-now"></div><div class="bar"><div id="live-bar"></div></div><ol id="live-log"></ol></div>
   </div>
 </div>

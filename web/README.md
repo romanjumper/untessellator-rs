@@ -163,9 +163,40 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     becomes the painting shown and kept, as a painting does (its summary says how many regions changed and how many
     facets are unpainted), and Surfaces, B-rep and STEP take it, the solid built before dropped; left with no change,
     nothing is replaced. Paint on a painting edited by hand asks first.
+  - **Barriers** (the bar, beside Edit; `barriers.js`): border lines drawn by hand, with a dashboard of its own.
+    Enabled once a file is open and its part shown (before the painting too); entering leaves Surfaces, B-rep and Edit.
+    Entering reads the mesh once a file (the status strip says so, then its edges, its creases and the time): its
+    facets' corners welded into vertices, its edges and their folds. A crease is an edge folding 30° or more, or one
+    without exactly two facets: the painter sees those, and they are drawn, fixed (the Creases box hides them). A seam
+    line is a border the painter cannot see, where two surfaces meet smoothly: a chain of mesh edges. **Add seam**,
+    then two clicks on the part: a vertex of the seam (the pointer lights the facet's corner a click takes) and a
+    second one along it, the first to the second giving its direction; Escape or the button again cancels. From these
+    two base points the line is tracked both ways, a vertex at a time: a curve (a straight line or a circle) fitted to
+    the line's last vertices and extended, the edge ending nearest it taken, near ties to the edge folding most like
+    the line. Each end stops at a crease, at another seam, at a vertex of its own line (met itself; its other end: a
+    loop), where no edge continues the curve, or where two do alike; its row and the dashboard say which. One seam is
+    active at a time (yellow, with its base points), the others drawn quieter without theirs: Add seam's new line, a
+    row, or a click on a line when none is active makes it so; **Done**, Escape or a click beside the part, none. A
+    click on the part adds a base point to the active seam, at the vertex nearest, placed where it lies along the line
+    (past an end: the new first or last point; beside the middle: between the points it lies between); the line
+    passes through its points in order, routed over the edges between each two (shortest, turning least, folding like
+    the line, never across a crease, another seam's route or itself), and is tracked on past the outer ones only. A
+    click never makes another seam active while one is, and a vertex on another seam's line is refused. A right click
+    (no drag; a right drag pans) on the active seam opens a menu: on a base point, **Stop here** (its first or last
+    point only: that end stops there, untracked; a stop between two points does nothing, and the row says so if one is
+    left there) or **Remove stop**, **Remove point** (a line left with one point goes), **Remove seam**; on a vertex of
+    its line, **Add stop here** (on a tracked end), **Add point here**, Remove seam. Escape closes the menu, cancels
+    Add seam, lets the active seam go, and with nothing left frames the part as ever. Undo and redo (Ctrl+Z,
+    Ctrl+Shift+Z, the buttons) step through every change; Delete removes the active seam; Clear all asks first. The
+    lines are kept while the file stays open (leaving the state, a repaint) and dropped with another file; nothing goes
+    to the painter yet: `window.untessellatorBarriers.edges()` gives the creases and the seams as mesh edges, each its
+    facets and their sides, for the day it does.
 - `brep.js`: the B-rep state (above), a module app.js imports (in the one-file page, through its import map).
 - `edit.js`: the Edit state (above), imported alike; it also holds the per-facet colouring Manual uses.
 - `navcube.js`: the navigation cube (above), imported alike.
+- `barriers.js`: the Barriers state (above), imported alike; `seam.js`, the mesh read into vertices, edges and folds
+  and the seam lines tracked and routed on it: no page and no three.js, so Node imports it too (app.js hands it to
+  barriers.js).
 - `debugger.js`: the step-by-step debugger (debug mode, below), loaded only when it is used; the one-file page has none.
 - Experimental features: a bar of their own under the top bar, shown with the flask button (remembered). Each shows
   its result in a view of its own (the painting hidden, not lost) and the side panel, named on the bar over the preview;
