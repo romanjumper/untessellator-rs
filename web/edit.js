@@ -16,6 +16,7 @@ const TOOLS = {
   bucket: 'Click an unpainted facet: one walk over the unpainted facets makes it a region. Right-click a region for its menu.',
   brush: 'Drag on the part to paint: pressed on a region it grows, on unpainted facets (or with Shift) a new region. [ and ] size the brush; Alt-drag or middle-drag orbits.',
   eraser: 'Drag on the part to unpaint. [ and ] size the eraser; Alt-drag or middle-drag orbits.',
+  wipe: 'Click a region to remove it whole; drag on, and each region the pointer crosses goes. Alt-drag or middle-drag orbits.',
 };
 // the brush's radius, by the slider (0 to 1000), x the part's diagonal: logarithmic, 1e-3.5 to 1e-0.5
 const SLIDE = { from: -3.5, to: -0.5, steps: 1000 };
@@ -207,7 +208,7 @@ export function editState(d) {
     const r = radius();
     const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : E.building ? 'Building the solid, to find the faces it demotes…' : '';
     panel.innerHTML = `<div class="dash-title"><b>Edit</b><span class="count">${E.opening ? '' : `${E.count} regions, ${E.unpainted} unpainted`}</span><button class="close" data-close title="Leave Edit: the edits applied, the painting edited shown">×</button></div>
-      <div class="dash-row edit-tools" role="group" aria-label="Tool">${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}</div>
+      <div class="dash-row edit-tools" role="group" aria-label="Tool">${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}</div>
       <div class="edit-hint">${TOOLS[E.tool]}</div>
       <div class="dash-row"><label title="A new region's kind: Auto reads it from the facets (the NG walk on them alone)">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
       <div class="dash-row"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>
@@ -239,7 +240,7 @@ export function editState(d) {
     if (!b || b.disabled) return;
     const v = b.dataset;
     if (v.close !== undefined) { leave(); return; }
-    if (v.tool) { E.tool = v.tool; E.ring && (E.ring.visible = false); render(); return; }
+    if (v.tool) { E.tool = v.tool; wiping = false; E.ring && (E.ring.visible = false); render(); return; }
     if (v.undo !== undefined) op({ kind: 'editUndo' });
     else if (v.redo !== undefined) op({ kind: 'editRedo' });
     else if (v.clear !== undefined) op({ kind: 'editClear' });
@@ -296,20 +297,21 @@ export function editState(d) {
   // the brush's ring on the part at `hit`, its radius, facing the facet's normal
   function ringAt(hit) {
     if (!E.ring) return;
-    const show = !!hit && (E.tool === 'brush' || E.tool === 'eraser') && !E.leaving;
+    const show = !!hit && (E.tool === 'brush' || E.tool === 'eraser' || E.tool === 'wipe') && !E.leaving;
     E.ring.visible = show;
     if (!show) return;
     const n = hit.normal.clone().normalize();
     E.ring.position.copy(hit.point).addScaledVector(n, 1e-4 * diag());
     E.ring.lookAt(hit.point.clone().add(n));
     E.ring.scale.setScalar(radius());
-    E.ring.material.color.set(E.tool === 'eraser' ? 0xff6b6b : 0xffffff);
+    E.ring.material.color.set(E.tool === 'eraser' || E.tool === 'wipe' ? 0xff6b6b : 0xffffff);
   }
 
   // ── the brush ────────────────────────────────────────────────────────────
   // a left press with the brush or the eraser on the part (no Alt): a stroke begins, the press taken from the orbit
   // (app.js asks here first); false: not ours
   function press(e) {
+    if (E.on && e.button === 0 && !e.altKey && E.tool === 'wipe') return wipePress(e);
     if (!E.on || e.button !== 0 || e.altKey || (E.tool !== 'brush' && E.tool !== 'eraser')) return false;
     const hit = hitAt(e.clientX, e.clientY);
     if (!hit) return false;
@@ -325,14 +327,36 @@ export function editState(d) {
     return true;
   }
   function sample(hit) { E.stroke.samples.push(hit.facet, hit.point.x, hit.point.y, hit.point.z); }
+  // the region eraser: pressed on the part (the press taken from the orbit, as the brush's), the region under the
+  // pointer is removed whole, as the menu's Remove region does; dragged on, each region the pointer crosses, one step to
+  // undo each. The ring is the eraser's, but only the region at its centre goes. One request at a time: while one
+  // waits nothing is asked, and the pointer still on a region when its answer comes asks for that one
+  let wiping = false;
+  function wipeAt(hit, tell) {
+    const r = E.owner[hit.facet];
+    if (r === NONE || !E.regions.has(r)) { if (tell) say(`Facet ${hit.facet} is unpainted: no region to remove.`, false); return; }
+    op({ kind: 'editRemove', region: r });
+  }
+  function wipePress(e) {
+    const hit = hitAt(e.clientX, e.clientY);
+    if (!hit) return false;
+    if (E.opening || E.leaving || E.stroke) return true;
+    wiping = true;
+    try { renderer.domElement.setPointerCapture(e.pointerId); } catch { /* none */ }
+    wipeAt(hit, true);
+    return true;
+  }
   // the pointer moved: the ring follows it; in a stroke, the points between the last one and here sampled (a fast drag
   // leaves no gaps: a sample every third of the ring's width on the screen)
   function move(e) {
     if (!E.on) return;
-    if (E.tool !== 'brush' && E.tool !== 'eraser' && !E.stroke) return;
+    if (E.tool !== 'brush' && E.tool !== 'eraser' && E.tool !== 'wipe' && !E.stroke) return;
     const t0 = performance.now();
     const hit = hitAt(e.clientX, e.clientY);
     ringAt(hit);
+    // the region eraser dragged (the button still down): the region here goes too
+    if (wiping && !(e.buttons & 1)) wiping = false;
+    if (wiping && hit) wipeAt(hit, false);
     const st = E.stroke;
     if (!st || st.up) return;
     const [x0, y0] = st.last, dx = e.clientX - x0, dy = e.clientY - y0, len = Math.hypot(dx, dy);
@@ -393,6 +417,7 @@ export function editState(d) {
   function pointerUp(e) {
     if (!E.on) return;
     release(e);
+    if (e.button === 0) wiping = false;
     const was = down;
     down = null;
     if (!was || was.button !== e.button || Math.hypot(e.clientX - was.x, e.clientY - was.y) > 4) return;
@@ -432,7 +457,7 @@ export function editState(d) {
   canvas.addEventListener('pointerdown', pointerDown);
   canvas.addEventListener('pointermove', move);
   canvas.addEventListener('pointerup', pointerUp);
-  canvas.addEventListener('pointercancel', (e) => { release(e, true); down = null; });
+  canvas.addEventListener('pointercancel', (e) => { release(e, true); down = null; wiping = false; });
   canvas.addEventListener('pointerleave', () => { if (E.ring && !E.stroke) E.ring.visible = false; });
   // the browser's own menu: none over the part while editing (a right click opens the region's)
   canvas.addEventListener('contextmenu', (e) => { if (E.on) e.preventDefault(); });

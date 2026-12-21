@@ -147,7 +147,10 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     a ring drawn on the part: those whose centroids lie within its radius of the point hit, reached from it across
     shared edges, so never the far side of a thin wall; pressed on a region it grows it, on unpainted facets or with
     Shift it starts a new one, of the kind chosen in the dashboard, or Auto: the kind the NG walk reads on the
-    stroke's facets alone; it takes the facets other regions hold), **Eraser** (a left drag unpaints them). Once a
+    stroke's facets alone; it takes the facets other regions hold), **Eraser** (a left drag unpaints them),
+    **Region eraser** (the eraser's red ring, but the region under its centre goes whole, as the menu's Remove region:
+    on a click, and for each region the pointer crosses while dragged, one step to undo each; the ring's size does not
+    count). Once a
     stroke ends, each region that gained or lost facets is fitted again as its kind from its surface (refused: its
     surface kept, and said); a region left with none goes; a new region whose kind is refused undoes the stroke. A
     right click (no drag) on a region opens its menu: its name, facets and worst deviation; Change type (Plane to
