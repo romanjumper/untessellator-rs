@@ -169,27 +169,29 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     facets' corners welded into vertices, its edges and their folds. A crease is an edge folding 30° or more, or one
     without exactly two facets: the painter sees those, and they are drawn, fixed (the Creases box hides them). A seam
     line is a border the painter cannot see, where two surfaces meet smoothly: a chain of mesh edges. **Add seam**,
-    then two clicks on the part: a vertex of the seam (the pointer lights the facet's corner a click takes) and a
-    second one along it, the first to the second giving its direction; Escape or the button again cancels. From these
-    two base points the line is tracked both ways, a vertex at a time: a curve (a straight line or a circle) fitted to
+    then a click on an edge of the mesh (the pointer lights the edge a click takes: the side of the facet under it
+    nearest it; a crease is refused); Escape or the button again cancels. That edge is the seam's first base edge, and
+    the line is tracked from it both ways, a vertex at a time: a curve (a straight line or a circle) fitted to
     the line's last vertices and extended, the edge ending nearest it taken, near ties to the edge folding most like
-    the line. The curve may change at a vertex with its tangent kept (a line into an arc, an arc into a line or into
+    the line. A base edge alone says nothing of the curve: the two edges either side of it that lie with it on one
+    line or circle are taken at once when just one pair does, and of the two ends the one with the straighter way on
+    is tracked first, the other then fitted to its vertices. The curve may change at a vertex with its tangent kept (a line into an arc, an arc into a line or into
     another arc), whatever the lengths of the edges either side: an edge anywhere between the curve's tangent and its
     own chord continues it, and one vertex past the change the new arc is the circle with the old piece's tangent
     through it. Each end stops at a crease, at a vertex of its own line (met itself; its other end: a loop), where no
     edge continues the curve, or where two do alike; its row and the dashboard say which. Another seam stops nothing:
-    lines cross, and a base point of one may lie on another. One seam is
-    active at a time (yellow, with its base points), the others drawn quieter without theirs: Add seam's new line, a
-    row, or a click on a line when none is active makes it so; **Done**, Escape or a click beside the part, none. A
-    click on the part adds a base point to the active seam, at the vertex nearest, placed where it lies along the line
-    (past an end: the new first or last point; beside the middle: between the points it lies between); the line
-    passes through its points in order, routed over the edges between each two (shortest, turning least, folding like
-    the line, never across a crease or itself), and is tracked on past the outer ones only. A click never makes
-    another seam active while one is. A right click
-    (no drag; a right drag pans) on the active seam opens a menu: on a base point, **Stop here** (its first or last
-    point only: that end stops there, untracked; a stop between two points does nothing, and the row says so if one is
-    left there) or **Remove stop**, **Remove point** (a line left with one point goes), **Remove seam**; on a vertex of
-    its line, **Add stop here** (on a tracked end), **Add point here**, Remove seam. Escape closes the menu, cancels
+    lines cross and may share edges. One seam is active at a time (yellow, its base edges white over it), the others
+    drawn quieter without theirs: Add seam's new line, a row, or a click on a line when none is active makes it so;
+    **Done**, Escape or a click beside the part, none. A click on the part adds the edge there to the active seam's
+    base edges, placed where it lies along the line (past an end: the new first or last one; beside the middle:
+    between the two it lies between); the line runs along each of its base edges, that very edge and not one beside
+    it, in order, routed over the edges from the end of one to the start of the next (shortest, turning least,
+    folding like the line, never across a crease or itself), and is tracked on past the outer ones only. A click never
+    makes another seam active while one is. A right click (no drag; a right drag pans) on the active seam's line opens
+    a menu: on a base edge, **Stop here** (its first or last one only: that end stops with it, untracked; a stop
+    between two others does nothing, and the row says so if one is left there) or **Remove stop**, **Remove base
+    edge** (a line left with none goes), **Remove seam**; on another edge of its line, **Add stop here** (on a tracked
+    end), **Add base edge here**, Remove seam. Escape closes the menu, cancels
     Add seam, lets the active seam go, and with nothing left frames the part as ever. Undo and redo (Ctrl+Z,
     Ctrl+Shift+Z, the buttons) step through every change; Delete removes the active seam; Clear all asks first. The
     lines are kept while the file stays open (leaving the state, a repaint) and dropped with another file; nothing goes

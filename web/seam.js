@@ -8,15 +8,16 @@
 // painter cannot see as a crease: a chain of mesh edges, from welded vertex to welded vertex, so that it can be handed
 // to the painter later as a barrier between facets.
 //
-// A seam line is a list of base points (mesh vertices; the user's first two clicks give its direction), each perhaps
-// flagged as a stop. Between two points one after the other it takes the cheapest way over the mesh's edges (route:
-// length, turning and edges folding unlike the line cost more), whatever a curve would say: that is what the points
-// are for. Past its last point it is tracked forward and past its first point backward (extend): one vertex at a
+// A seam line is a list of base edges (mesh edges the user clicked: the line takes each of them, not one beside it),
+// each perhaps flagged as a stop. One base edge is a line already. Between two base edges one after the other it takes
+// the cheapest way over the mesh's edges (route: length, turning and edges folding unlike the line cost more),
+// whatever a curve would say: that is what the base edges are for. Past its last base edge it is tracked forward and
+// past its first backward (extend): one vertex at a
 // time, a curve fitted to the line's last vertices (a straight line, or the circle through them; where the line left
 // such a piece at its last vertex, the circle going on from the piece's end with its tangent) and extended past the
 // end, the edge whose far vertex lies nearest the curve's way on taken, near ties broken by the edge folding most like
 // the line. A tracked end stops at a crease, at a vertex of its own line (it met itself), where no edge continues the
-// curve, or where two do alike; a flagged first or last point is an end, not tracked past. Another seam line stops
+// curve, or where two do alike; a flagged first or last base edge is an end, not tracked past. Another seam line stops
 // nothing: lines cross.
 
 // an edge folding this much or more (degrees) is a crease
@@ -50,7 +51,7 @@ export const FIT_COUNT = 6, FIT_SPAN = 12;
 // the line's fold: the mean of its last this many edges' folds
 export const FOLD_COUNT = 6;
 
-// ── routing between base points ───────────────────────────────────────────
+// ── routing between base edges ────────────────────────────────────────────
 // A route's cost: each edge's length x (1 + FOLD_COST x how unlike the line's it folds, 0 to 1: the difference over the
 // line's fold, at least FOLD_FLOOR_DEG), + TURN_COST mean edge lengths for each radian it turns at a vertex. An edge
 // folding unlike the seam costs four times its length: a border is followed rather than cut across a face.
@@ -63,7 +64,7 @@ export const ROUTE_REACH = 2.5, ROUTE_SLACK = 4, ROUTE_STATES = 400000;
 // why an end stopped, in words
 export const REASONS = {
   crease: 'reached a crease',
-  stop: 'stop point',
+  stop: 'stop edge',
   closed: 'met its other end (a loop)',
   self: 'met itself',
   none: 'no edge continues the line',
@@ -202,15 +203,6 @@ const other = (M, e, v) => (M.ea[e] === v ? M.eb[e] : M.ea[e]);
 const dist = (M, a, b) => Math.hypot(M.vx[3 * b] - M.vx[3 * a], M.vx[3 * b + 1] - M.vx[3 * a + 1], M.vx[3 * b + 2] - M.vx[3 * a + 2]);
 const distTo = (M, a, p) => Math.hypot(M.vx[3 * a] - p[0], M.vx[3 * a + 1] - p[1], M.vx[3 * a + 2] - p[2]);
 
-// facet f's corner nearest point p (a vertex)
-export function nearestCorner(M, f, p) {
-  let best = -1, near = Infinity;
-  for (let k = 0; k < 3; k++) {
-    const v = M.corner[3 * f + k], d = distTo(M, v, p);
-    if (d < near) { near = d; best = v; }
-  }
-  return best;
-}
 // facet f's side nearest point p (an edge; -1 for a facet with no sides)
 export function nearestSide(M, f, p) {
   let best = -1, near = Infinity;
@@ -427,12 +419,12 @@ function extend(M, line, edges, stopAt, mark) {
 }
 
 // ── routing ─────────────────────────────────────────────────────────────────
-// The cheapest way from vertex a to vertex b over the mesh's edges (vertices a..b), or null: a shortest-path search over
+// The cheapest way from vertex a to vertex b over the mesh's edges ({ verts: a..b, cost }), or null: a shortest-path search over
 // directed edges, the cost as said at FOLD_COST; `ref` the line's fold (-1: not known, no fold cost), `inDir` the
 // direction the line arrives at a in (null: none, no turning cost for the first edge), `blocked(v)` a vertex the route
 // may not pass through (it may start or end on one).
 export function route(M, a, b, ref, inDir, blocked) {
-  if (a === b) return [a];
+  if (a === b) return { verts: [a], cost: 0 };
   const W = work(M), vx = M.vx;
   const reach = ROUTE_REACH * dist(M, a, b) + ROUTE_SLACK * M.meanLen;
   W.stamp++;
@@ -511,87 +503,161 @@ export function route(M, a, b, ref, inDir, blocked) {
   const out = [];
   for (let s = found; s >= 0; s = W.prev[s]) out.push(head(s));
   out.push(a);
-  return out.reverse();
+  return { verts: out.reverse(), cost: W.cost[found] };
 }
 
 // ── the lines ───────────────────────────────────────────────────────────────
-// A line runs through its base points in order (the first two clicks give its direction), routed between each two,
-// and is tracked on past its last point (forward) and back past its first (backward), each end until its own stop. A
-// stop flag makes a point an end: a flagged first point is not tracked back from, a flagged last point not on from; a
-// flag on a point between two others has no effect (said: `idle`). An end that comes to a vertex of its own line stops
-// there ('closed' at the line's other end, 'self' elsewhere); a route never passes a vertex of its line twice
-// (`crossing`: where the points would force it).
-// Every line of `model` ({ lines: [{ id, points: [{ v, stop }] }] }) as it runs on mesh M: its routes (each avoiding
-// the creases and its own line), then its tracked ends (each stopping at a crease or its own line). The lines do not
-// know of each other: one crosses another and runs along it freely. A pure function of the model: the same model, the
-// same lines.
-// Each line: { id, verts, edges (-1 where two points could not be joined), points (each base point's index in verts),
-// ends ([the backward end, the forward end]: { reason, at }; 'stop' at a flagged point), length, idle (the flagged
-// points between two others), broken (the points not joined to the next one: their index), crossing (the points whose
-// route to the next one would cross the line) }.
+// A line runs through its base edges in order, each of them an edge of the line itself (not a vertex it passes: the
+// line takes that very edge), routed from the end of one to the start of the next, and is tracked on past its last
+// base edge (forward) and back past its first (backward), each end until its own stop. One base edge is a line already:
+// it is tracked both ways from it. A stop flag makes a base edge an end: the line is not tracked back past a flagged
+// first one, nor on past a flagged last one; a flag on a base edge between two others has no effect (said: `idle`).
+// An end that comes to a vertex of its own line stops there ('closed' at the line's other end, 'self' elsewhere); a
+// route never passes a vertex of its line twice (`crossing`: where the base edges would force it).
+// Which way a base edge is run: the first two, the way round of each that makes the route between them cheapest (the
+// turn into the second counted); each one after, the cheaper end to come to it at.
+// Every line of `model` ({ lines: [{ id, bases: [{ e, stop }] }] }) as it runs on mesh M: its routes (each avoiding the
+// creases and its own line), then its tracked ends (each stopping at a crease or its own line). The lines do not know
+// of each other: one crosses another and runs along it freely. A pure function of the model: the same model, the same
+// lines.
+// Each line: { id, verts, edges (-1 where two base edges could not be joined), bases (each base edge's index in
+// edges), ends ([the backward end, the forward end]: { reason, at }; 'stop' at a flagged base edge), length, idle (the
+// flagged base edges between two others), broken (the base edges not joined to the next one: their index), crossing
+// (the base edges the next one could not be come to without crossing the line) }.
 export function solve(M, model) {
   const W = work(M);
   const out = [];
   const stopAt = (v) => (M.creaseV[v] === 1 ? 'crease' : null);
+  const dir = (p, q) => unit(sub(vp(M, q), vp(M, p)));
   for (const l of model.lines ?? []) {
-    // the routes
     W.stamp++;
     const own = W.stamp;
-    const blocked = (v) => M.creaseV[v] === 1 || W.line[v] === own;
-    const all = l.points, pts = all.map((p) => p.v), line = [pts[0]], edges = [], points = [0], broken = [], crossing = [];
-    W.line[pts[0]] = own;
-    for (let k = 0; k + 1 < pts.length; k++) {
-      const a = pts[k], b = pts[k + 1];
-      if (W.line[b] === own) { crossing.push(k); line.push(b); edges.push(-1); points.push(line.length - 1); continue; }
-      const ref = lineFold(M, edges.length ? edges : [edgeBetween(M, a, b)]);
-      const m = line.length;
-      const inDir = m >= 2 ? unit(sub(vp(M, line[m - 1]), vp(M, line[m - 2]))) : null;
-      const r = route(M, a, b, ref, inDir, blocked);
-      if (!r) { broken.push(k); line.push(b); edges.push(-1); W.line[b] = own; } else {
-        for (let q = 1; q < r.length; q++) { edges.push(edgeBetween(M, r[q - 1], r[q])); line.push(r[q]); W.line[r[q]] = own; }
+    const all = l.bases, line = [], edges = [], bases = [], broken = [], crossing = [];
+    // the way from the line's end `from` (arriving in direction `inDir`) to base edge e entered at its end `tail`:
+    // { verts, cost } with the turn into the edge counted, or null
+    const way = (from, inDir, e, tail, ref) => {
+      const head = other(M, e, tail);
+      if (W.line[head] === own || (tail !== from && W.line[tail] === own)) return null;
+      const r = route(M, from, tail, ref, inDir, (v) => M.creaseV[v] === 1 || W.line[v] === own || v === head);
+      if (!r) return null;
+      const n = r.verts.length, last = n >= 2 ? dir(r.verts[n - 2], r.verts[n - 1]) : inDir;
+      return { verts: r.verts, cost: r.cost + TURN_COST * M.meanLen * angle(last, dir(tail, head)) / DEG, head };
+    };
+    const take = (w, e) => {
+      for (let q = 1; q < w.verts.length; q++) { edges.push(edgeBetween(M, w.verts[q - 1], w.verts[q])); line.push(w.verts[q]); W.line[w.verts[q]] = own; }
+      bases.push(edges.length); edges.push(e); line.push(w.head); W.line[w.head] = own;
+    };
+    // the first base edge: from its first vertex to its second, unless the second base edge is nearer the other way
+    const e0 = all[0].e;
+    let a0 = M.ea[e0], b0 = M.eb[e0], first = null;
+    if (all.length > 1) {
+      const e1 = all[1].e, ref = lineFold(M, [e0]);
+      W.line[a0] = W.line[b0] = own;
+      for (const [t0, h0] of [[a0, b0], [b0, a0]]) for (const t1 of [M.ea[e1], M.eb[e1]]) {
+        const w = way(h0, dir(t0, h0), e1, t1, ref);
+        if (w && (!first || w.cost < first.w.cost)) first = { t0, h0, w };
       }
-      points.push(line.length - 1);
+      if (first) { a0 = first.t0; b0 = first.h0; }
+    }
+    line.push(a0, b0); edges.push(e0); bases.push(0);
+    W.line[a0] = W.line[b0] = own;
+    for (let k = 1; k < all.length; k++) {
+      const e = all[k].e, m = line.length, from = line[m - 1];
+      let best = k === 1 ? first?.w ?? null : null;
+      if (k > 1) {
+        const ref = lineFold(M, edges), inDir = dir(line[m - 2], from);
+        for (const t of [M.ea[e], M.eb[e]]) { const w = way(from, inDir, e, t, ref); if (w && (!best || w.cost < best.cost)) best = w; }
+      }
+      if (best) { take(best, e); continue; }
+      // not joined: the edge put after a gap, as it lies (a vertex of it on the line already: it would cross it)
+      const ea = M.ea[e], eb = M.eb[e];
+      ((W.line[ea] === own && ea !== from) || (W.line[eb] === own && eb !== from) ? crossing : broken).push(k - 1);
+      edges.push(-1); line.push(ea); bases.push(edges.length); edges.push(e); line.push(eb);
+      W.line[ea] = W.line[eb] = own;
     }
     const idle = [];
     all.forEach((p, k) => { if (p.stop && k > 0 && k < all.length - 1) idle.push(k); });
-    const stopFirst = all[0].stop, stopLast = all.length > 1 && all[all.length - 1].stop;
-    // the tracked ends
-    let fwd = 'none', back = 'none', shift = 0;
-    if (line.length >= 2) {
-      fwd = stopLast ? 'stop' : extend(M, line, edges, stopAt, own);
-      const before = line.length;
-      line.reverse(); edges.reverse();
+    const stopFirst = all[0].stop, stopLast = all[all.length - 1].stop;
+    // a base edge alone: the edges either side of it that lie with it on one line or circle, when just one pair does
+    if (line.length === 2 && !stopFirst && !stopLast) {
+      const pair = seedPair(M, line[0], line[1]);
+      if (pair) {
+        line.unshift(pair.p); edges.unshift(pair.ep); bases[0] = 1;
+        line.push(pair.q); edges.push(pair.eq);
+        W.line[pair.p] = W.line[pair.q] = own;
+      }
+    }
+    // the tracked ends: first the one with the straighter way on (a base edge alone says nothing of the curve: the end
+    // tracked second has the first one's vertices to fit it to), whichever way round the edge lies
+    const flip = () => { line.reverse(); edges.reverse(); };
+    const ahead = (stop) => { if (stop) return Infinity; const c = choose(M, line, edges); return c.stop ? Infinity : c.cands.find((x) => x.e === c.e).dev; };
+    const devFwd = ahead(stopLast);
+    flip();
+    const backFirst = ahead(stopFirst) < devFwd;
+    let fwd, back, shift;
+    if (backFirst) {
+      const n = line.length;
       back = stopFirst ? 'stop' : extend(M, line, edges, stopAt, own);
-      line.reverse(); edges.reverse();
-      // the backward end's vertices come before the first point
-      shift = line.length - before;
-    } else if (stopFirst) fwd = back = 'stop';
+      shift = line.length - n;
+      flip();
+      fwd = stopLast ? 'stop' : extend(M, line, edges, stopAt, own);
+    } else {
+      flip();
+      fwd = stopLast ? 'stop' : extend(M, line, edges, stopAt, own);
+      const n = line.length;
+      flip();
+      back = stopFirst ? 'stop' : extend(M, line, edges, stopAt, own);
+      shift = line.length - n;
+      flip();
+    }
+    // (shift: the backward end's edges come before the first base edge)
     let length = 0;
     for (let k = 1; k < line.length; k++) length += dist(M, line[k - 1], line[k]);
-    out.push({ id: l.id, verts: line, edges, points: points.map((p) => p + shift), ends: [{ reason: back, at: line[0] }, { reason: fwd, at: line[line.length - 1] }], length, idle, broken, crossing });
+    out.push({ id: l.id, verts: line, edges, bases: bases.map((p) => p + shift), ends: [{ reason: back, at: line[0] }, { reason: fwd, at: line[line.length - 1] }], length, idle, broken, crossing });
   }
   return out;
+}
+// The one way on from both ends of edge a-b at once: the vertices p before a and q after b (each within DEV_FIRST_DEG
+// of the edge's direction, neither end at a crease) such that p, a, b, q lie on one straight line or one circle; null
+// when no pair does, or more than one (the edge alone then, an end at a time)
+function seedPair(M, a, b) {
+  if (M.creaseV[a] === 1 || M.creaseV[b] === 1) return null;
+  const d = unit(sub(vp(M, b), vp(M, a)));
+  const round = (v, from, sign) => {
+    const out = [];
+    for (let i = M.vstart[v]; i < M.vstart[v + 1]; i++) {
+      const e = M.vedge[i], w = other(M, e, v);
+      if (w !== from && angle(sub(vp(M, w), vp(M, v)).map((x) => sign * x), d) <= DEV_FIRST_DEG) out.push([w, e]);
+    }
+    return out;
+  };
+  let found = null;
+  for (const [p, ep] of round(a, b, -1)) for (const [q, eq] of round(b, a, 1)) {
+    if (p === q || !fitThrough(M, [p, a, b, q], 0, 3)) continue;
+    if (found) return null;
+    found = { p, ep, q, eq };
+  }
+  return found;
 }
 const vp = (M, v) => [M.vx[3 * v], M.vx[3 * v + 1], M.vx[3 * v + 2]];
 const unit = (a) => { const l = Math.hypot(...a) || 1; return a.map((x) => x / l); };
 
-// where a new base point at vertex q goes in a line's points (`res`: the line as solve gave it): the place nearest it
-// along the line as it runs now. Its index in the points list (0: before the first, the line's new first point;
-// points.length: after the last)
-export function placeOf(M, res, q) {
-  const { verts, points } = res;
-  let near = Infinity, at = 0;
-  for (let i = 0; i < verts.length; i++) { const d = dist(M, verts[i], q); if (d < near) { near = d; at = i; } }
-  const k = points.length - 1;
-  if (at < points[0]) return 0;
-  if (at > points[k]) return k + 1;
-  for (let j = 0; j < k; j++) if (at > points[j] && at < points[j + 1]) return j + 1;
-  // at a base point: on the side of it q lies on, along the line
-  const j = points.indexOf(at);
-  const here = vp(M, verts[at]), toQ = sub(vp(M, q), here);
-  const ahead = at + 1 < verts.length ? sub(vp(M, verts[at + 1]), here) : at > 0 ? sub(here, vp(M, verts[at - 1])) : null;
-  const after = ahead ? dot(toQ, ahead) > 0 : true;
-  return after ? j + 1 : j;
+// where a new base edge e goes among a line's base edges (`res`: the line as solve gave it): where it lies along the
+// line as it runs now. An edge of the line: among the base edges either side of it. Any other: where the line's vertex
+// nearest its middle lies. Its index in the base edges (0: before the first; bases.length: after the last)
+export function placeOf(M, res, e) {
+  const { verts, edges, bases } = res;
+  let at = edges.indexOf(e);
+  if (at < 0) {
+    const mid = vp(M, M.ea[e]).map((x, i) => (x + M.vx[3 * M.eb[e] + i]) / 2);
+    let near = Infinity, v = 0;
+    for (let i = 0; i < verts.length; i++) { const d = distTo(M, verts[i], mid); if (d < near) { near = d; v = i; } }
+    // vertex v lies after the edges before it: edge i runs from vertex i to vertex i + 1
+    at = v - 0.5;
+  }
+  let k = 0;
+  while (k < bases.length && bases[k] < at) k++;
+  return k;
 }
 
 // the line's edges as barriers between facets: each { edge, facets: [f0, f1, ...], sides: [s0, s1, ...] } (a facet's side
