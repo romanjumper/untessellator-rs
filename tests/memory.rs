@@ -113,6 +113,33 @@ fn the_ledger_follows_the_heap() {
     }
 }
 
+/// The barriers a caller gives the NG loop (painting::Barriers): counted while they are made, a quota below them
+/// stopping that, and held by the loop with the mesh they are of.
+#[test]
+fn the_barriers_are_counted() {
+    let _alone = alone();
+    let m = mesh("SampleBracket");
+    let pairs: Vec<(usize, usize)> = (0..m.count).step_by(7).filter_map(|g| m.adjacency[g].first().map(|e| (g, e.neighbor))).collect();
+    let making = Watch::none();
+    let some = painting::Barriers::new(&m, &pairs, &making).unwrap();
+    assert!(
+        some.edges() > 0 && some.bytes() >= m.count && making.peak() >= m.count,
+        "{} edges, {} bytes, peak {}",
+        some.edges(),
+        some.bytes(),
+        making.peak()
+    );
+    let over = painting::Barriers::new(&m, &pairs, &Watch::none().with_quota(m.count / 2));
+    assert!(matches!(over, Err(Error::OverQuota { .. })), "{:?}", over.map(|b| b.edges()));
+    // barriers that shut no edge change no walk: the loop's ledger is the plain one's and their bytes
+    let none = painting::Barriers::new(&m, &[], &Watch::none()).unwrap();
+    let (plain, given) = (Watch::none(), Watch::none());
+    let a = painting::surfaces_ng(&m, FaceTol::Chord, painting::ExplorerNg::default(), &plain).unwrap();
+    let b = painting::surfaces_ng(&m, FaceTol::Chord, painting::ExplorerNg { barriers: Some(&none), ..Default::default() }, &given).unwrap();
+    assert_eq!(a.len(), b.len());
+    assert_eq!(given.peak(), plain.peak() + none.bytes());
+}
+
 /// The border finder (borders::find, experimental): its ledger follows the heap, and below its peak it stops over the quota.
 #[test]
 fn the_border_finder_is_counted() {

@@ -108,7 +108,7 @@ fn painted_of(dir: &Path, tol: Option<f64>) -> Result<(Mesh, painting::Painted, 
     let positions = stl::load(&step::mesh_path(dir).ok_or("no input.stl")?)?;
     let watch = untessellator::watch::Watch::none().with_quota(untessellator::watch::default_quota(positions.len() / 9));
     let mesh = Mesh::new_watched(positions, &watch).map_err(|e| e.to_string())?;
-    let options = pipeline::Options { tol, settings: Default::default(), solid: true, flow: pipeline::Flow::Classic };
+    let options = pipeline::Options { tol, settings: Default::default(), solid: true, flow: pipeline::Flow::Classic, barriers: None };
     let done = pipeline::untessellate(mesh, &options, &watch).map_err(|e| e.to_string())?;
     Ok((done.mesh, done.painted, watch))
 }

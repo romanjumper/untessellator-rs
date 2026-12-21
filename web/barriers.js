@@ -11,8 +11,10 @@
 // the outer ones); a click on one of its base edges again takes it away (the only one: the seam goes). With Add seam
 // not pressed, a right click on a base edge or on another edge of the active seam's line opens a menu: a stop flag on its first or last base edge (that end
 // stops with it), a base edge added or removed, the line removed. The other seams are drawn quieter, without their
-// base edges, and take no clicks. Nothing goes to the painter yet: the lines are kept while the file stays open
-// (leaving the state, a repaint), and `edges()` gives them as mesh edges between facets for the day they do. Taken
+// base edges, and take no clicks. The lines are kept while the file stays open (leaving the state, a repaint), and
+// are barriers to the NG pipeline's walks: `pairs()` gives their edges, each as the two facets it lies between, and
+// Paint, the debugger's recording and the Edit state's bucket send them along (app.js, seamPairs; the walks cross none:
+// painting::Barriers in the core). `edges()` gives them and the creases with their facets' sides. Taken
 // from app.js as brep.js is: `barrierState(deps)` gives the state, app.js calls it where the page changes.
 import * as THREE from 'three';
 
@@ -443,6 +445,7 @@ export function barrierState(d) {
       <div class="dash-row edit-tools"><button data-arm aria-pressed="${!!B.arm}" title="Add seam: click an edge of the seam; the line is tracked both ways from it. More clicks add the edges it must run along, a click on one of them again takes it away. A right click: the seam done, the next click begins another; with no seam begun it ends Add seam, as Escape or the button again do"${B.M ? '' : ' disabled'}>Add seam</button><button data-done title="Done: no seam active (Escape too)"${B.chosen === null ? ' disabled' : ''}>Done</button></div>
       <div class="edit-hint">${help}</div>
       <div class="barp-lines">${rows || '<div class="edit-hint">No seam lines yet.</div>'}</div>
+      <div class="edit-hint" data-use>${lines ? 'The NG pipeline\'s walks cross no seam: Paint again, or fill with the Edit state\'s bucket, to use them.' : 'Seams are barriers to the NG pipeline: Paint and the Edit state\'s bucket stop at them.'}</div>
       <div class="dash-row"><button data-undo title="Undo (Ctrl+Z)"${B.undo.length ? '' : ' disabled'}>Undo</button><button data-redo title="Redo (Ctrl+Shift+Z)"${B.redo.length ? '' : ' disabled'}>Redo</button><span class="grow"></span><button data-clear title="Remove every seam line (undoable)"${lines ? '' : ' disabled'}>Clear all</button></div>
       <div class="edit-said${B.error ? ' error' : ''}">${escHtml(B.reading ? 'Reading the mesh\'s edges…' : B.said || 'Nothing drawn yet.')}</div>`;
   }
@@ -500,7 +503,7 @@ export function barrierState(d) {
   function button() {
     const b = $('barriers'), w = why();
     b.disabled = w !== null;
-    b.title = w === null ? `Barriers: draw seam lines by hand where surfaces meet smoothly; the mesh's creases (${seam.CREASE_DEG}° or more) shown. Not passed to the painter yet` : `Barriers: ${w}`;
+    b.title = w === null ? `Barriers: draw seam lines by hand where surfaces meet smoothly; the mesh's creases (${seam.CREASE_DEG}° or more) shown. The NG pipeline's walks (Paint, the Edit state's bucket) cross no seam` : `Barriers: ${w}`;
     if (B.on && w !== null) leave();
   }
   async function enter() {
@@ -553,7 +556,7 @@ export function barrierState(d) {
     return true;
   }
   // the barriers as mesh edges, each its facets (the painting's order) and which side of each it is (side k from corner
-  // k to corner k + 1): { creases: [...], seams: [{ line, edge, facets, sides }] }. For the painter, later
+  // k to corner k + 1): { creases: [...], seams: [{ line, edge, facets, sides }] } (the painter takes the seams as `pairs` gives them)
   function edges() {
     if (!B.M) return { creases: [], seams: [] };
     const creases = [];
@@ -563,6 +566,21 @@ export function barrierState(d) {
     return { creases, seams };
   }
   B.edges = edges;
+  // the seams' edges as the painter takes them (web/wasm/src/lib.rs, seams): each edge once, as the two facets it lies
+  // between (the painting's facet numbers), pair after pair. An edge of one facet (the mesh's border) parts nothing
+  // and is left out; one of more than two gives each two of them
+  function pairs() {
+    if (!B.M || B.file !== S.file) return new Uint32Array(0);
+    const out = [], seen = new Set();
+    for (const r of B.res) for (const e of r.edges) {
+      if (e < 0 || seen.has(e)) continue;
+      seen.add(e);
+      const f = seam.edgeFacets(B.M, e).facets;
+      for (let i = 0; i < f.length; i++) for (let j = i + 1; j < f.length; j++) out.push(f[i], f[j]);
+    }
+    return Uint32Array.from(out);
+  }
+  B.pairs = pairs;
   // for the page's walk-throughs: a vertex, an edge's middle or a point on the screen and the facet seen there; the
   // model and the lines as a hash; what a click would do
   B.screenOf = (v) => { const s = screen(v); if (!s) return null; const h = hitAt(s[0], s[1]); return [s[0], s[1], h?.facet ?? -1]; };
@@ -574,5 +592,5 @@ export function barrierState(d) {
   // the other states entered from here: this one left first
   for (const id of ['brep', 'edit']) $(id).addEventListener('click', () => { if (B.on) leave(); }, true);
   $('barriers').addEventListener('click', () => (B.on ? leave() : enter()));
-  return { button, enter, leave, drop, escape, edges, get on() { return B.on; } };
+  return { button, enter, leave, drop, escape, edges, pairs, get on() { return B.on; } };
 }

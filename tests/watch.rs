@@ -160,6 +160,28 @@ fn the_ng_loop_stops_when_told_and_its_progress_goes_forward() {
             let after = when.lock().unwrap().map_or(Duration::ZERO, |w| w.elapsed());
             assert!(after <= STOPS_WITHIN, "{name}: stopped at ask {n} of {total}: returned {after:?} after");
         }
+        // the barriers a caller gives the loop (painting::Barriers), an edge of every facet: made, they stop when told too,
+        // and the loop given them still paints every facet
+        let pairs: Vec<(usize, usize)> = (0..m.count).filter_map(|g| m.adjacency[g].first().map(|e| (g, e.neighbor))).collect();
+        let asks = AtomicUsize::new(0);
+        let count = || {
+            asks.fetch_add(1, Ordering::Relaxed);
+            false
+        };
+        let barriers = painting::Barriers::new(&m, &pairs, &Watch::new(&count, &|_| {})).unwrap();
+        let total = asks.load(Ordering::Relaxed);
+        assert!(total > 0 && barriers.edges() > 0, "{name}: {total} asks, {} edges", barriers.edges());
+        for n in 1..=total {
+            let asked = AtomicUsize::new(0);
+            let stop = || asked.fetch_add(1, Ordering::Relaxed) + 1 >= n;
+            let got = painting::Barriers::new(&m, &pairs, &Watch::new(&stop, &|_| {}));
+            assert_eq!(got.err(), Some(Error::Cancelled), "{name}: the barriers stopped at ask {n} of {total}");
+        }
+        let shut = painting::ExplorerNg { barriers: Some(&barriers), ..painting::ExplorerNg::default() };
+        let regions = painting::surfaces_ng(&m, FaceTol::Chord, shut, &Watch::none()).unwrap();
+        let mut painted = facets(&regions);
+        painted.dedup();
+        assert_eq!(painted, held, "{name}: with barriers");
     }
 }
 

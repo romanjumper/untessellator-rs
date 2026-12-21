@@ -100,6 +100,12 @@ each no region has yet the NG walk explores, and what it wins is a region as it 
 detection, no passes: nothing is merged, claimed or fitted again after a walk, and no border is settled. The solid and the
 measurement are the classic flow's.
 
+A caller may give the NG flow barriers (`painting::Barriers`, `painting/barrier_ng.rs`; `pipeline::Options::barriers`,
+`painting::ExplorerNg::barriers`): edges of the mesh, each as the two facets it lies between, that no walk steps
+across, for borders it knows of where two surfaces meet smoothly and the facets show none. A barrier shuts its edges,
+not the facets beside them: a walk goes round the end of one that stops short. The web page gives the seams drawn in
+its Barriers state; the command line gives none, and the classic flow reads none.
+
 No freeform surface is fitted. Progress,
 stopping and the memory quota go through the watch.
 

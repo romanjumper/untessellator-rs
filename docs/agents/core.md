@@ -25,7 +25,8 @@ A workspace (see README, Crates); keep each to its part:
 - `pipeline::Flow` picks how the regions are read: `Classic` (the core's default, the gate's and the tests'; the CLI's `--classic`) or `Ng`
   (experimental; the CLI's and the web page's default):
   `painting::surfaces_ng` (`painting/loop_ng.rs`), the facets grouped by likeness (`painting/likeness_ng.rs`), then one NG walk from each facet no
-  region has, the best group's first; no game, planes or passes.
+  region has, the best group's first; no game, planes or passes. Its walks step across no edge the caller shut
+  (`painting::Barriers`, `painting/barrier_ng.rs`, given by `pipeline::Options::barriers`; the classic flow reads none).
 - The painter is `painting.rs` in the core, the only one: it reads surfaces straight from the facets (a patch
   round each facet no region holds yet, each kind fitted and grown, each region with a tolerance of its own up to 2.5x the
   mesh's, then the passes: filled, neighbours merged, facets claimed), and `painting::painted`

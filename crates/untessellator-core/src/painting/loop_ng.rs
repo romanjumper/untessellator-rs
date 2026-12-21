@@ -5,7 +5,8 @@
 //! again after. The regions may overlap if asked ([`ExplorerNg::overlap`]): a walk is still seeded only where nothing is painted,
 //! but takes what its surface holds, painted or not. A region whose surface was possible at most when it won is weak
 //! (painting::Region::weak): no seed is taken on its facets; by default its facets stop the walks after it as any other
-//! region's, else they may spread into them ([`ExplorerNg::weak_fences`]). Last, a region another holds every facet of is dropped (cover_ng.rs). The painting gives a facet of several to one of them (painting::painted).
+//! region's, else they may spread into them ([`ExplorerNg::weak_fences`]). No walk steps across an edge the caller shut
+//! ([`ExplorerNg::barriers`], barrier_ng.rs). Last, a region another holds every facet of is dropped (cover_ng.rs). The painting gives a facet of several to one of them (painting::painted).
 
 use super::cover_ng::uncovered;
 use super::likeness_ng::best_first;
@@ -17,7 +18,8 @@ use super::*;
 /// # Errors
 /// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota.
 pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: &Watch) -> Result<Vec<Region>, Error> {
-    watch.hold(Holder::Mesh, mesh.bytes())?;
+    // the barriers the walks are given are counted with the mesh they are of
+    watch.hold(Holder::Mesh, mesh.bytes() + explorer.barriers.map_or(0, Barriers::bytes))?;
     let step = watch.begin("4.1", "the facets grouped by likeness");
     let like = likeness(mesh, watch)?;
     step.done(|| match like.groups.first() {
@@ -91,7 +93,10 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: 
     }
     watch.check()?;
     watch.progress(Stage::Painting, order.len(), order.len());
-    step.done(|| format!("{} regions", regions.len()));
+    step.done(|| match explorer.barriers {
+        Some(b) => format!("{} regions; {} barrier edge{} shut to the walks", regions.len(), b.edges(), if b.edges() == 1 { "" } else { "s" }),
+        None => format!("{} regions", regions.len()),
+    });
     drop(charge);
 
     let step = watch.begin("4.4", "the cleanup: a region another holds every facet of dropped");

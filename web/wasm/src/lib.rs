@@ -133,11 +133,15 @@ pub struct Basis {
     from_bends: bool,
     steps: String,
     memory: (usize, Option<usize>),
+    // the edges the seams given shut to the NG flow's walks (none given, or the classic flow: none)
+    barriers: Option<usize>,
 }
 
 /// The buffers the page reads and writes.
 struct State {
     input: Vec<u8>,
+    // the seams the page drew, each edge as the two facets it lies between (seams()): barriers to the NG walks
+    seams: Vec<u32>,
     glb: Vec<u8>,
     report: Vec<u8>,
     info: Vec<u8>,
@@ -182,6 +186,7 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     input: Vec::new(),
+    seams: Vec::new(),
     glb: Vec::new(),
     report: Vec::new(),
     info: Vec::new(),
@@ -252,29 +257,55 @@ pub extern "C" fn input(len: usize) -> usize {
     st.input.as_mut_ptr() as usize
 }
 
+/// A buffer for the seams the page drew, `count` edges of the mesh, each as the two facets it lies between (two u32, the
+/// painting's facet numbers): its address in the module's memory (the page writes them there). From then on they are
+/// barriers no NG walk steps across (painting::Barriers): the NG flow's (`paint`; the debug build's recording) and the
+/// bucket's (edit.rs). The classic flow reads none. 0 edges: none.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn seams(count: usize) -> usize {
+    let mut st = state();
+    st.seams = vec![0; count.saturating_mul(2)];
+    st.seams.as_mut_ptr() as usize
+}
+
+/// The seams given (`seams`): each edge's two facets.
+fn seam_pairs(st: &State) -> Vec<(usize, usize)> {
+    st.seams.as_chunks::<2>().0.iter().map(|&[a, b]| (a as usize, b as usize)).collect()
+}
+
+/// The barriers the seam edges `pairs` make on `mesh` (none given: none).
+fn barriers_of(mesh: &Mesh, pairs: &[(usize, usize)], watch: &Watch) -> Result<Option<painting::Barriers>, String> {
+    if pairs.is_empty() {
+        return Ok(None);
+    }
+    painting::Barriers::new(mesh, pairs, watch).map(Some).map_err(|e| e.to_string())
+}
+
 /// What the page asks of the flow: the tolerances, each where given, and the flow by its number (1: the NG flow; 2: the same,
 /// its regions free to overlap, painting::ExplorerNg::overlap; else the classic), plus 4 when the NG flow's weak regions
 /// do not fence the walks after them (painting::ExplorerNg::weak_fences off).
-fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options {
+fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options<'static> {
     let settings = painting::Settings { face_tol: face, overlap: flow & 3 == 2, weak_fences: flow & 4 == 0, ..painting::Settings::default() };
-    Options { tol, settings, solid: false, flow: if matches!(flow & 3, 1 | 2) { Flow::Ng } else { Flow::Classic } }
+    Options { tol, settings, solid: false, flow: if matches!(flow & 3, 1 | 2) { Flow::Ng } else { Flow::Classic }, barriers: None }
 }
 
 /// Paints the input: `tol` the point tolerance (mm; 0 or less: read from the mesh's bends, then the tolerance game),
 /// `face` the face tolerance (mm; 0 or less: each chord's own sag, at least the floor read from the bends). 0 when
 /// painted (glb, report and info set), 1 on an error (info: {"error": ...}). `flow`: 1 the NG flow, 2 the same with
-/// regions that may overlap, else the classic; plus 4: the weak regions do not fence (asked). The last painting kept
-/// for its solid is let go first; this one is kept when it succeeds.
+/// regions that may overlap, else the classic; plus 4: the weak regions do not fence (asked). The seams given (`seams`)
+/// are barriers to the NG flow's walks (info: `barriers`, the edges they shut). The last painting kept for its solid is
+/// let go first; this one is kept when it succeeds.
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
 pub extern "C" fn paint(tol: f64, face: f64, flow: u32) -> u32 {
     let given = |x: f64| (x.is_finite() && x > 0.0).then_some(x);
-    let data = {
+    let (data, seams) = {
         let mut st = state();
         st.forget();
-        std::mem::take(&mut st.input)
+        (std::mem::take(&mut st.input), seam_pairs(&st))
     };
-    let out = run(&data, &asked(given(tol), given(face), flow), Some(&page_clock), &page_tell);
+    let out = run_with(&data, &asked(given(tol), given(face), flow), &seams, Some(&page_clock), &page_tell);
     shown(&mut state(), out)
 }
 
@@ -856,17 +887,18 @@ fn page_clock() -> f64 {
 /// step with what it did and its seconds by `clock` when given). `tell` is given each event as it happens (JSON, with
 /// `"t"` what it is): `begun` (a step: `n`, `name`), `step` (one ended: `n`, `name`, `said`, `s`), `note` (`said`),
 /// `done` (`stage`, `done` of `total`: at most once per thousandth).
-/// The file's bytes painted under `watch` (its recorder, its clock; the debug build), nothing kept but the facets'
-/// count: what the recorder recorded is the output.
+/// The file's bytes painted under `watch` (its recorder, its clock; the debug build), the edges `seams` barriers to the
+/// NG flow's walks, nothing kept but the facets' count: what the recorder recorded is the output.
 #[cfg_attr(not(feature = "steps"), allow(dead_code, reason = "the debug build's (the steps feature)"))]
-fn run_with_watch(data: &[u8], options: &Options, watch: &Watch) -> Result<usize, String> {
+fn run_with_watch(data: &[u8], options: &Options, seams: &[(usize, usize)], watch: &Watch) -> Result<usize, String> {
     let positions = if ctm::is_ctm(data) { ctm::parse(data)? } else { stl::parse(data)? };
     if positions.is_empty() {
         return Err("no facets in the file".into());
     }
     let mesh = Mesh::new_watched(positions, watch).map_err(|e| e.to_string())?;
     let count = mesh.count;
-    pipeline::untessellate(mesh, options, watch).map_err(|e| e.to_string())?;
+    let barriers = barriers_of(&mesh, seams, watch)?;
+    pipeline::untessellate(mesh, &Options { barriers: barriers.as_ref(), ..*options }, watch).map_err(|e| e.to_string())?;
     Ok(count)
 }
 
@@ -883,6 +915,17 @@ pub struct Output {
 }
 
 pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Sync)>, tell: &(dyn Fn(&str) + Sync)) -> Result<Output, String> {
+    run_with(data, options, &[], clock, tell)
+}
+
+/// [`run`], the edges `seams` (each the two facets it lies between) barriers to the NG flow's walks.
+pub fn run_with(
+    data: &[u8],
+    options: &Options,
+    seams: &[(usize, usize)],
+    clock: Option<&(dyn Fn() -> f64 + Sync)>,
+    tell: &(dyn Fn(&str) + Sync),
+) -> Result<Output, String> {
     let positions = if ctm::is_ctm(data) { ctm::parse(data)? } else { stl::parse(data)? };
     if positions.is_empty() {
         return Err("no facets in the file".into());
@@ -917,8 +960,11 @@ pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Syn
         None => watch,
     };
     let mesh = Mesh::new_watched(positions, &watch).map_err(|e| e.to_string())?;
+    let barriers = barriers_of(&mesh, seams, &watch)?;
+    // the classic flow reads none
+    let shut = barriers.as_ref().filter(|_| options.flow == Flow::Ng).map(painting::Barriers::edges);
     let Untessellated { mesh, settings, bends, no_chords, painted, deviation: dev, regions, .. } =
-        pipeline::untessellate(mesh, options, &watch).map_err(|e| e.to_string())?;
+        pipeline::untessellate(mesh, &Options { barriers: barriers.as_ref(), ..*options }, &watch).map_err(|e| e.to_string())?;
     let from_bends = bends.is_some() && !no_chords;
     let basis = Basis {
         tol_given: options.tol.is_some(),
@@ -927,13 +973,15 @@ pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Syn
         from_bends,
         steps: steps.lock().unwrap_or_else(PoisonError::into_inner).join(","),
         memory: (0, None),
+        barriers: shut,
     };
     painting_output(mesh, painted, &dev, &regions, settings.face_tol(), basis, None, &watch)
 }
 
 /// What a painting gives the page ([`Output`]), its painting kept for its solid: the borders against the surfaces
 /// (brep::conflicts, the report's `borders`), the report, the glTF binary, the info (JSON: the tolerances used, the
-/// regions that share facets, the flow's steps, and `edited` when given: what a hand edit changed, edit.rs), the
+/// regions that share facets, the flow's steps, `barriers` where seams shut edges to the walks: how many, and `edited`
+/// when given: what a hand edit changed, edit.rs), the
 /// regions' clouds and those that share facets. The report's memory: the basis's where it has some (a painting edited
 /// is the one painted's), else `watch`'s.
 #[allow(clippy::too_many_arguments, reason = "a painting's parts, as run and an edit applied have them")]
@@ -958,7 +1006,7 @@ pub(crate) fn painting_output(
     let sharing = sharing_of(&mesh, regions);
     let num = |x: Option<f64>| x.filter(|v| v.is_finite()).map_or("null".to_string(), |v| format!("{v:e}"));
     let info = format!(
-        "{{\"triangles\":{},\"diagonal\":{},\"tol\":{},\"tolRel\":{},\"tolGiven\":{},\"faceTol\":{},\"faceFloor\":{},\"fromBends\":{},\"sharing\":[{}],\"steps\":[{}]{}}}",
+        "{{\"triangles\":{},\"diagonal\":{},\"tol\":{},\"tolRel\":{},\"tolGiven\":{},\"faceTol\":{},\"faceFloor\":{},\"fromBends\":{},\"sharing\":[{}],\"steps\":[{}]{}{}}}",
         mesh.count,
         num(Some(mesh.diagonal)),
         num(Some(mesh.exact())),
@@ -969,6 +1017,7 @@ pub(crate) fn painting_output(
         basis.from_bends,
         sharing.iter().map(|v| report::region_json(v, &mesh)).collect::<Vec<_>>().join(","),
         basis.steps,
+        basis.barriers.map_or(String::new(), |n| format!(",\"barriers\":{n}")),
         edited.map_or(String::new(), |e| format!(",\"edited\":{e}"))
     );
     let clouds = clouds_of(&mesh, regions, &painted.owner);
@@ -1303,8 +1352,62 @@ fn esc(s: &str) -> String {
         .collect()
 }
 
+/// For the tests: the edges of `mesh` that cut the facets `tris` in two across the middle of their longest extent, each
+/// as its two facets (a seam drawn from one border of theirs to another), and whether a facet lies on the first side.
+#[cfg(test)]
+pub(crate) fn cut_of(mesh: &Mesh, tris: &[usize]) -> (Vec<(usize, usize)>, impl Fn(usize) -> bool) {
+    let span = |k: usize| tris.iter().map(|&t| mesh.centroids[t][k]).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    let axis = (0..3).max_by(|&a, &b| (span(a).1 - span(a).0).total_cmp(&(span(b).1 - span(b).0))).unwrap();
+    let middle = (span(axis).0 + span(axis).1) / 2.0;
+    let centroids = mesh.centroids.clone();
+    let first = move |t: usize| centroids[t][axis] < middle;
+    let among: std::collections::HashSet<usize> = tris.iter().copied().collect();
+    let pairs = tris
+        .iter()
+        .flat_map(|&g| mesh.adjacency[g].iter().map(move |e| (g, e.neighbor)))
+        .filter(|&(g, u)| g < u && among.contains(&u) && first(g) != first(u))
+        .collect();
+    (pairs, first)
+}
+
 #[cfg(test)]
 mod tests {
+    /// Seams are barriers to the NG flow's walks: the bracket's largest face, cut across by a seam, is painted as groups
+    /// each to one side of it, and the info says how many edges were shut; the classic flow reads none.
+    #[test]
+    fn seams_part_a_face_of_the_ng_flow_and_the_classic_reads_none() {
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let quiet = |_: &str| {};
+        let plain = super::run(data, &super::asked(None, None, 1), None, &quiet).expect("painted");
+        assert!(!plain.info.contains("\"barriers\""), "{}", plain.info);
+        let k = &plain.kept;
+        let face = k.painted.groups.iter().max_by_key(|g| g.tris.len()).expect("a group").tris.clone();
+        let (pairs, first) = super::cut_of(&k.mesh, &face);
+        assert!(pairs.len() > 2, "{} edges cut", pairs.len());
+        let cut = super::run_with(data, &super::asked(None, None, 1), &pairs, None, &quiet).expect("painted with seams");
+        assert!(cut.info.contains(&format!("\"barriers\":{}", pairs.len())), "{}", cut.info);
+        assert!(cut.info.contains(&format!("{} barrier edges shut to the walks", pairs.len())), "{}", cut.info);
+        let of: std::collections::HashSet<usize> = face.iter().copied().collect();
+        let mut sides = [0, 0];
+        for g in &cut.kept.painted.groups {
+            let mine: Vec<usize> = g.tris.iter().copied().filter(|t| of.contains(t)).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            assert!(mine.iter().all(|&t| first(t) == first(mine[0])), "group {}: on both sides of the seam", g.id);
+            sides[usize::from(first(mine[0]))] += mine.len();
+        }
+        assert!(sides[0] > 0 && sides[1] > 0 && sides[0] + sides[1] == face.len(), "{sides:?} of {}", face.len());
+        assert!(cut.kept.painted.groups.len() > k.painted.groups.len());
+        // pairs that are no edges of the mesh shut nothing, and the painting is the plain one
+        let none = super::run_with(data, &super::asked(None, None, 1), &[(0, 0), (usize::MAX, 3)], None, &quiet).expect("painted");
+        assert!(none.info.contains("\"barriers\":0") && none.kept.painted.owner == k.painted.owner, "{}", none.info);
+        // the classic flow: the seams given are not read
+        let classic = super::run(data, &super::asked(None, None, 0), None, &quiet).expect("painted");
+        let given = super::run_with(data, &super::asked(None, None, 0), &pairs, None, &quiet).expect("painted");
+        assert!(!given.info.contains("\"barriers\"") && given.kept.painted.owner == classic.kept.painted.owner);
+    }
+
     #[test]
     fn paints_the_sample_bracket() {
         let data = include_bytes!("../../../testdata/SampleBracket.stl");

@@ -197,9 +197,17 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     end), **Add base edge here**, Remove seam. Escape closes the menu, cancels
     Add seam, lets the active seam go, and with nothing left frames the part as ever. Undo and redo (Ctrl+Z,
     Ctrl+Shift+Z, the buttons) step through every change; Delete removes the active seam; Clear all asks first. The
-    lines are kept while the file stays open (leaving the state, a repaint) and dropped with another file; nothing goes
-    to the painter yet: `window.untessellatorBarriers.edges()` gives the creases and the seams as mesh edges, each its
-    facets and their sides, for the day it does.
+    lines are kept while the file stays open (leaving the state, a repaint) and dropped with another file.
+    The seams are barriers to the NG pipeline: no walk of it steps across a seam's edge (the core's
+    `painting::Barriers`), so a region ends at a seam that runs from one border of its face to another, or closes on
+    itself; round the end of a seam that stops short a walk still goes. **Paint** sends the seams drawn with the file
+    (the status says how many edges were kept as barriers, the steps' 4.3 too), the debugger's recording likewise, and
+    the Edit state's **bucket** stops at them; a brush stroke is one region whatever seams cross it, the Manual
+    pipeline's walks read none, and the classic pipeline reads none (the status says so). Seams drawn or changed after
+    a painting take effect with the next Paint or bucket fill. The module takes them as pairs of facets, one pair an
+    edge (`seams(count)`, a buffer of two u32 each; `window.untessellatorBarriers.pairs()` gives them);
+    `window.untessellatorBarriers.edges()` gives the creases and the seams as mesh edges, each its facets and their
+    sides.
 - `brep.js`: the B-rep state (above), a module app.js imports (in the one-file page, through its import map).
 - `edit.js`: the Edit state (above), imported alike; it also holds the per-facet colouring Manual uses.
 - `navcube.js`: the navigation cube (above), imported alike.

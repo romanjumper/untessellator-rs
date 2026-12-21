@@ -36,7 +36,7 @@ pub enum Flow {
 
 /// What the caller asks of the flow.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Options {
+pub struct Options<'a> {
     /// The point tolerance (model units); None: read from the mesh (steps 1 and 2).
     pub tol: Option<f64>,
     /// How the regions are read; its `face_tol` the face tolerance, None: read from the mesh (step 1).
@@ -45,6 +45,9 @@ pub struct Options {
     pub solid: bool,
     /// The flow that reads the regions.
     pub flow: Flow,
+    /// Edges of the mesh no walk of the NG flow steps across (painting::Barriers, made for the mesh given); None: every
+    /// edge is open. The classic flow reads none.
+    pub barriers: Option<&'a painting::Barriers>,
 }
 
 /// What the flow made.
@@ -137,7 +140,7 @@ pub fn untessellate(mut mesh: Mesh, options: &Options, watch: &Watch) -> Result<
         Flow::Ng => painting::surfaces_ng(
             &mesh,
             settings.face_tol(),
-            painting::ExplorerNg { overlap: settings.overlap, weak_fences: settings.weak_fences },
+            painting::ExplorerNg { overlap: settings.overlap, weak_fences: settings.weak_fences, barriers: options.barriers },
             watch,
         )?,
     };

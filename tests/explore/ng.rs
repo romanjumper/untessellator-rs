@@ -70,6 +70,77 @@ fn ng_leaves_facets_others_own_unless_they_may_overlap_and_stops_when_told() {
     assert!(got.facets.iter().all(|&f| f < m.count), "{:?}", got.facets);
 }
 
+/// The edges of `m` between two facets that `apart` tells apart, each as its two facets (painting::Barriers::new).
+fn edges_between(m: &Mesh, apart: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
+    (0..m.count).flat_map(|g| m.adjacency[g].iter().map(move |e| (g, e.neighbor))).filter(|&(g, u)| g < u && apart(g, u)).collect()
+}
+
+/// A walk steps across no barrier: on a plane running tangent into a cylinder of fine chords, whose first strips lie
+/// within the tolerance of both, a walk from either face takes facets of the other; the edges between the two faces
+/// shut, none, whether or not regions may overlap; shut along a part of the border only, it goes round the end.
+#[test]
+fn ng_steps_across_no_barrier() {
+    use shapes::Profile;
+    use untessellator::painting::{Barriers, surfaces_ng};
+    let swept = Profile::start((0.0, 0.0)).line((10.0, 0.0), 4).arc((10.0, 10.0), 30.0, 100).extrude(10.0, 2);
+    let m = swept.soup.mesh();
+    let faces = swept.faces();
+    let border = edges_between(&m, |g, u| swept.face[g] != swept.face[u]);
+    assert_eq!(border.len(), 2, "the border's edges: one for each row");
+    let all = Barriers::new(&m, &border, &Watch::none()).unwrap();
+    assert_eq!(all.edges(), border.len());
+    let free = vec![usize::MAX; m.count];
+    let across = |e: ExplorerNg, seed: usize| {
+        let got = e.explore(seed, &m, &free, FaceTol::Chord, m.exact(), &Watch::none());
+        assert!(got.facets.contains(&seed), "from {seed}: the seed not held");
+        got.facets.iter().filter(|&&t| swept.face[t] != swept.face[seed]).count()
+    };
+    let seeds = [faces[0][0], faces[0][faces[0].len() - 1], faces[1][0], faces[1][faces[1].len() / 2]];
+    let open: usize = seeds.iter().map(|&t| across(ExplorerNg::default(), t)).sum();
+    assert!(open > 0, "no walk took a facet of the other face: nothing for a barrier to stop");
+    for overlap in [false, true] {
+        let shut = ExplorerNg { overlap, barriers: Some(&all), ..ExplorerNg::default() };
+        for &t in &seeds {
+            assert_eq!(across(shut, t), 0, "from {t}, overlap {overlap}: across the barrier");
+        }
+        // the loop's regions: each on one face
+        let regions = surfaces_ng(&m, FaceTol::Chord, shut, &Watch::none()).unwrap();
+        for v in &regions {
+            let on: Vec<usize> = (0..faces.len()).map(|f| v.support.iter().filter(|&&t| swept.face[t] == f).count()).collect();
+            assert!(on.iter().filter(|&&n| n > 0).count() == 1, "overlap {overlap}: a {:?} on {on:?} facets by face", v.surface.kind());
+        }
+        assert_eq!(regions.iter().filter(|v| v.support.len() == faces[0].len()).count(), 1, "overlap {overlap}: the plane's face not one region");
+    }
+    // one row's edge of the border left open: the walks reach the other face through it
+    let part = Barriers::new(&m, &border[..1], &Watch::none()).unwrap();
+    let round: usize = seeds.iter().map(|&t| across(ExplorerNg { barriers: Some(&part), ..ExplorerNg::default() }, t)).sum();
+    assert!(round > 0, "a barrier along a part of the border stopped every walk");
+}
+
+/// A barrier across a face parts it: one plane read as two regions, each to its side; no barrier, or one that ends
+/// within the face, and it is one.
+#[test]
+fn a_barrier_across_a_face_parts_its_region() {
+    use shapes::Profile;
+    use untessellator::painting::{Barriers, surfaces_ng};
+    let m = Profile::start((0.0, 0.0)).line((10.0, 0.0), 4).extrude(10.0, 3).soup.mesh();
+    let left = |t: usize| m.centroids[t][0] < 5.0;
+    let cut = edges_between(&m, |g, u| left(g) != left(u));
+    assert_eq!(cut.len(), 3, "the cut's edges: one for each row");
+    let sizes = |pairs: &[(usize, usize)]| {
+        let b = Barriers::new(&m, pairs, &Watch::none()).unwrap();
+        let regions = surfaces_ng(&m, FaceTol::Chord, ExplorerNg { barriers: Some(&b), ..ExplorerNg::default() }, &Watch::none()).unwrap();
+        assert!(regions.iter().all(|v| v.surface.kind() == Kind::Plane));
+        for v in &regions {
+            assert!(pairs.len() < cut.len() || v.support.iter().all(|&t| left(t) == left(v.support[0])), "a region on both sides of the cut");
+        }
+        regions.iter().map(|v| v.support.len()).collect::<Vec<_>>()
+    };
+    assert_eq!(sizes(&[]), [m.count]);
+    assert_eq!(sizes(&cut), [m.count / 2, m.count / 2]);
+    assert_eq!(sizes(&cut[..2]), [m.count]);
+}
+
 #[test]
 fn ng_twice_gives_the_same_result() {
     let m = shapes::torus(10.0, 2.0, -45.0, 45.0, 6, 0.0, 60.0, 12).and(&shapes::cylinder(3.0, 2.0, 2, 0.0, 90.0, 8).moved([30.0, 0.0, 0.0])).mesh();

@@ -134,8 +134,8 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
     let fences = which & 4 == 0;
     let which = which & 3;
     let explorer: &dyn Explorer = match which {
-        1 => &ExplorerNg { overlap: false, weak_fences: fences },
-        2 => &ExplorerNg { overlap: true, weak_fences: fences },
+        1 => &ExplorerNg { overlap: false, weak_fences: fences, barriers: None },
+        2 => &ExplorerNg { overlap: true, weak_fences: fences, barriers: None },
         _ => &Classic,
     };
     let name = if matches!(which, 1 | 2) { "ng" } else { "classic" };

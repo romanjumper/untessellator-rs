@@ -200,7 +200,7 @@ fn main() -> ExitCode {
             std::process::exit(i32::from(CANCELLED));
         }
     });
-    let options = pipeline::Options { tol, settings, solid, flow };
+    let options = pipeline::Options { tol, settings, solid, flow, barriers: None };
     let result = run(&input, out_dir.as_deref(), memory, &options, quiet);
     match result {
         Ok(()) => ExitCode::SUCCESS,

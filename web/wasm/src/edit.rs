@@ -3,7 +3,8 @@
 //! its facets; the facets of the groups with none unpainted) or from the input (`edit_open(tol, face)`: the mesh at the
 //! flow's tolerances, as manual painting opens it, nothing painted). Then, each one step to undo:
 //! - `edit_bucket(facet)`: one NG walk from an unpainted facet over the unpainted facets (painting::ExplorerNg, as
-//!   manual painting's walk), its facets a new region on the walk's surface;
+//!   manual painting's walk), its facets a new region on the walk's surface; the seams the page drew (`seams`) are
+//!   barriers it steps across nowhere (painting::Barriers);
 //! - `edit_brush(facet, x, y, z, radius, target)` while the button is held: the facets round the point hit (their
 //!   centroids within `radius` of it, reached from the facet hit across its edges) painted into region `target` (-1: a
 //!   new one, made at the stroke's first call; -2: unpainted, the eraser), the facets other regions hold taken too;
@@ -307,7 +308,8 @@ fn walked(mesh: &Mesh, tris: &[usize], seed: usize, face: FaceTol) -> Surface {
     for &t in tris {
         walls[t] = NONE;
     }
-    let explorer = ExplorerNg { overlap: false, weak_fences: true };
+    // what was painted by hand is one region whatever seams cross it: no barriers
+    let explorer = ExplorerNg { overlap: false, weak_fences: true, barriers: None };
     explorer.explore(seed, mesh, &walls, face, mesh.exact(), &Watch::none()).surface
 }
 
@@ -502,6 +504,7 @@ pub extern "C" fn edit_open(tol: f64, face: f64) -> u32 {
                 from_bends,
                 steps: String::new(),
                 memory: (0, None),
+                barriers: None,
             };
             let (count, exact) = (mesh.count, mesh.exact());
             let ed = Editor::new(Some(mesh), count, settings.face_tol(), basis);
@@ -555,17 +558,20 @@ fn no_stroke(ed: &Editor) -> Result<(), String> {
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
 pub extern "C" fn edit_bucket(facet: f64) -> u32 {
-    with_editor(|m, ed| bucket(m, ed, facet))
+    let seams = super::seam_pairs(&state());
+    with_editor(|m, ed| bucket(m, ed, facet, &seams))
 }
 
-fn bucket(mesh: &Mesh, ed: &mut Editor, facet: f64) -> Result<Done, String> {
+/// The bucket: the edges `seams` (each the two facets it lies between) barriers to its walk.
+fn bucket(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]) -> Result<Done, String> {
     no_stroke(ed)?;
     let seed = facet_at(facet, mesh.count)?;
     let held = ed.owner[seed];
     if held != NONE {
         return Ok(Done::said(format!("facet {seed} is {}'s: nothing changed", name_of(held, ed.regions[held].as_ref()))));
     }
-    let explorer = ExplorerNg { overlap: false, weak_fences: true };
+    let barriers = super::barriers_of(mesh, seams, &Watch::none())?;
+    let explorer = ExplorerNg { overlap: false, weak_fences: true, barriers: barriers.as_ref() };
     let got = explorer.explore(seed, mesh, &ed.owner, ed.face, mesh.exact(), &Watch::none());
     let tris: Vec<usize> = got.facets.iter().copied().filter(|&t| t < mesh.count && ed.owner[t] == NONE).collect();
     if tris.is_empty() {
@@ -578,7 +584,8 @@ fn bucket(mesh: &Mesh, ed: &mut Editor, facet: f64) -> Result<Done, String> {
     for &t in &tris {
         ed.set_owner(t, r, &mut step);
     }
-    let said = format!("{} from facet {seed}: {} facets", name_of(r, ed.regions[r].as_ref()), tris.len());
+    let shut = barriers.map_or(String::new(), |b| format!("; {} shut to the walk by the seams drawn", counted(b.edges(), "edge")));
+    let said = format!("{} from facet {seed}: {} facets{shut}", name_of(r, ed.regions[r].as_ref()), tris.len());
     Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true })
 }
 
@@ -1145,7 +1152,7 @@ mod tests {
         undoes(&mut ed, &before);
         remove(mesh, &mut ed, cyl as f64).expect("removed");
         let before = snapshot(&ed);
-        let done = bucket(mesh, &mut ed, seed as f64).expect("filled");
+        let done = bucket(mesh, &mut ed, seed as f64, &[]).expect("filled");
         let made = ed.owner[seed];
         assert!(made != NONE && made != cyl, "{}", done.said);
         assert_eq!(kind_of(&ed, made), Some(Kind::Cylinder), "{}", done.said);
@@ -1153,7 +1160,7 @@ mod tests {
         // the bucket on a painted facet: nothing changes
         let before = snapshot(&ed);
         let painted = ed.facets_of(largest(&ed, Kind::Plane))[0];
-        let done = bucket(mesh, &mut ed, painted as f64).expect("said");
+        let done = bucket(mesh, &mut ed, painted as f64, &[]).expect("said");
         assert!(done.said.contains("nothing changed") && snapshot(&ed) == before, "{}", done.said);
         undo_redo(&mut ed, true).expect("the removal undone");
         assert!(!ed.changed());
@@ -1229,7 +1236,7 @@ mod tests {
             let was = kind_of(&ed, r);
             let seed = ed.facets_of(r)[0];
             remove(&k.mesh, &mut ed, r as f64).expect("removed");
-            bucket(&k.mesh, &mut ed, seed as f64).expect("filled");
+            bucket(&k.mesh, &mut ed, seed as f64, &[]).expect("filled");
             let now = kind_of(&ed, ed.owner[seed]);
             all += 1;
             same += usize::from(now == was);
@@ -1273,7 +1280,7 @@ mod tests {
         let mut regions = 0;
         for t in 0..n {
             if ed.owner[t] == NONE {
-                bucket(&mesh, &mut ed, t as f64).expect("filled");
+                bucket(&mesh, &mut ed, t as f64, &[]).expect("filled");
                 regions += 1;
             }
         }
@@ -1282,6 +1289,47 @@ mod tests {
         assert!(out.info.contains("\"edited\":"), "{}", out.info);
         let solid = super::super::solid_of(Some(&out.kept), b"scratch", None);
         assert!(solid.is_ok(), "{:?}", solid.err());
+    }
+
+    /// The bucket's walk steps across no seam: a face it fills whole is filled to the seed's side of a seam cut across it.
+    #[test]
+    fn the_bucket_stops_at_the_seams() {
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let Opened { mesh, settings, .. } = opened(data, None, None).expect("opened");
+        let fresh = || {
+            let mut ed = Editor::new(None, mesh.count, settings.face_tol(), Basis::default());
+            ed.seal();
+            ed
+        };
+        // the largest face a bucket fills from any of a few facets
+        let (seed, face) = (0..mesh.count)
+            .step_by(mesh.count / 12)
+            .map(|t| {
+                let mut ed = fresh();
+                bucket(&mesh, &mut ed, t as f64, &[]).expect("filled");
+                (t, ed.facets_of(0))
+            })
+            .max_by_key(|(_, f)| f.len())
+            .expect("a face");
+        let (pairs, first) = super::super::cut_of(&mesh, &face);
+        assert!(pairs.len() > 2 && face.contains(&seed));
+        let mut ed = fresh();
+        let done = bucket(&mesh, &mut ed, seed as f64, &pairs).expect("filled");
+        let got = ed.facets_of(0);
+        assert!(done.said.contains(&format!("{} edges shut", pairs.len())), "{}", done.said);
+        assert!(!got.is_empty() && got.len() < face.len(), "{} of {} facets", got.len(), face.len());
+        assert!(got.iter().all(|&t| first(t) == first(seed)), "the bucket crossed the seam");
+        // the other side, filled from a facet of it: the rest of the face
+        let other = *face.iter().find(|&&t| first(t) != first(seed)).expect("a facet beyond the seam");
+        bucket(&mesh, &mut ed, other as f64, &pairs).expect("filled");
+        let rest = ed.facets_of(1);
+        assert!(
+            rest.iter().all(|&t| first(t) != first(seed)) && got.len() + rest.len() == face.len(),
+            "{} and {} of {}",
+            got.len(),
+            rest.len(),
+            face.len()
+        );
     }
 
     /// A unit cube, two facets a side (top, bottom, y = 0, y = 1, x = 0, x = 1), painted by hand on the sides' planes,

@@ -88,7 +88,7 @@ export function splitGeometry(pos) {
 
 export function editState(d) {
   const { $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
-    facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState } = d;
+    facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs } = d;
   const group = new THREE.Group();
   group.visible = false;
   scene.add(group);
@@ -398,7 +398,8 @@ export function editState(d) {
     if (e.button === 2) { openMenu(e); return; }
     if (e.button === 0 && E.tool === 'bucket' && !e.altKey) {
       const hit = hitAt(e.clientX, e.clientY);
-      if (hit) op({ kind: 'editBucket', facet: hit.facet });
+      // the seams drawn (the Barriers state): the bucket's walk crosses none
+      if (hit) op({ kind: 'editBucket', facet: hit.facet, seams: seamPairs() });
     }
   }
   function openMenu(e) {

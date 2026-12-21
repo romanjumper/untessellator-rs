@@ -23,6 +23,7 @@ use super::watch::{Error, Holder, Stage, Watch};
 
 mod explore_classic;
 pub use explore_classic::Classic;
+mod barrier_ng;
 mod bend_ng;
 mod cover_ng;
 mod explore_ng;
@@ -31,6 +32,7 @@ mod loop_ng;
 mod outline_ng;
 mod proof_ng;
 mod spread_ng;
+pub use barrier_ng::Barriers;
 pub use explore_ng::{ExplorerNg, PHASES as EXPLORER_NG_PHASES};
 pub use likeness_ng::{Across, LIKE_LEAST, LikeGroup, Likeness, Perimeter, ROUGH_LEAST, across, likeness};
 pub use loop_ng::surfaces_ng;

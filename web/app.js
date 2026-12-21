@@ -424,13 +424,16 @@ function newWorker() {
   if (!ONE) return new Worker(new URL('worker.js', import.meta.url));
   return new Worker(URL.createObjectURL(new Blob([ONE.worker], { type: 'text/javascript' })));
 }
+// the seams drawn in the Barriers state, as the painter takes them (barriers.js, pairs): barriers to the NG pipeline's
+// walks, in Paint, the debugger's recording and the Edit state's bucket
+const seamPairs = () => barriers?.pairs() ?? new Uint32Array(0);
 // the painting on the page's own thread, when no worker can start (the page is still while it runs)
-async function paintHere(module, bytes, tol, face, flow) {
+async function paintHere(module, bytes, tol, face, flow, seams) {
   if (!self.untessellatorPaint) {
     if (!ONE) throw new Error('no worker could start');
     (0, eval)(ONE.worker);
   }
-  return self.untessellatorPaint(module, bytes, tol, face, flow, told);
+  return self.untessellatorPaint(module, bytes, tol, face, flow, told, seams);
 }
 // ── what the painting is doing, as the module tells it (env.tell) ───────────
 const live = { name: '', running: [], started: 0, file: '' };
@@ -497,14 +500,20 @@ async function finish(out, asked) {
   paintButton();
   // the borders judged unhealthy (the report's borders.faults, brep::Conflicts::faults): a warning sign before the status
   const faults = report.borders?.faults ?? [];
-  status(faults.length ? `Painted in ${secs.toFixed(1)} s; borders: ${faults.join('; ')}.` : `Painted in ${secs.toFixed(1)} s.`, '', faults.length > 0);
+  // the seams drawn (asked.seams: their edges, as Paint gave them): how many the walks were stopped by, or that the
+  // classic pipeline read none
+  const drawn = asked.seams ?? 0, shut = info.barriers, edge = (n) => `${n} seam edge${n === 1 ? '' : 's'}`;
+  const seams = !drawn ? '' : shut === undefined ? `; the ${edge(drawn)} drawn not used (the classic pipeline reads no seams)`
+    : `; ${edge(shut)} kept as ${shut === 1 ? 'a barrier' : 'barriers'}${shut < drawn ? ` (${drawn - shut} of the ${drawn} drawn are no edges between two facets of this mesh)` : ''}`;
+  status(faults.length ? `Painted in ${secs.toFixed(1)} s${seams}; borders: ${faults.join('; ')}.` : `Painted in ${secs.toFixed(1)} s${seams}.`, '', faults.length > 0);
 }
 // the painting, at the fields' tolerances and the pipeline asked for
 async function paint() {
   if (!S.bytes || S.running) return;
   // debug mode (the experimental bar shown): the debugger paints instead
   if (debugApplies()) { debug(); return; }
-  const asked = { tol: fieldNum('tol'), face: fieldNum('face'), flow: flowAsked() }, { tol, face, flow } = asked;
+  const pairs = seamPairs();
+  const asked = { tol: fieldNum('tol'), face: fieldNum('face'), flow: flowAsked(), seams: pairs.length / 2 }, { tol, face, flow } = asked;
   stopWorker();
   S.running = true;
   paintButton();
@@ -522,7 +531,7 @@ async function paint() {
     status(`Painting ${S.file.name} on the page's thread (no worker could start; the page is still until it ends)…`, 'busy');
     await new Promise((r) => setTimeout(r, 50));
     try {
-      const out = await paintHere(module, S.bytes.slice(), tol, face, flow);
+      const out = await paintHere(module, S.bytes.slice(), tol, face, flow, pairs);
       // painted: the instance kept here, for the solid
       if (!out.error) solidKeep(null);
       await finish(out, asked);
@@ -554,7 +563,7 @@ async function paint() {
   // a worker that fails before it answers (refused on a page opened from disk): the page's own thread instead
   worker.onerror = (e) => { if (S.worker !== worker) return; if (!answered) { e.preventDefault?.(); onThread(); return; } clearInterval(tick); stopWorker(); liveEnd(true); failed(e.message); };
   // a copy: the bytes stay here for the next painting
-  worker.postMessage({ bytes: S.bytes.slice(), tol, face, flow, module });
+  worker.postMessage({ bytes: S.bytes.slice(), tol, face, flow, module, seams: pairs });
 }
 
 // ── the painting's solid, as STEP ───────────────────────────────────────────
@@ -1443,6 +1452,8 @@ function labOpened() {
 $('labDebug').disabled = !!ONE;
 // runs `kind` in a worker (the page's own thread when none can start) with `args`: its answer
 async function labRun(kind, args) {
+  // the debugger's recording is a painting: the seams drawn are its barriers too
+  if (kind === 'steps') args = { ...args, seams: seamPairs() };
   const module = await wasmModule();
   const here = async () => {
     if (!self.untessellatorLab) { if (!ONE) throw new Error('no worker could start'); (0, eval)(ONE.worker); }
@@ -2153,7 +2164,7 @@ brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegmen
 
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
 edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
-  facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState });
+  facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs });
 // ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──
 barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, meetLeave, brep, editOf: () => edit, partSize: () => partSize });
 stepButton();

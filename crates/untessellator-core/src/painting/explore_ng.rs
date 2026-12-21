@@ -184,24 +184,27 @@ impl Hypothesis {
 /// (Candidate::score); fitted once more on them. None: a plane on fewer facets, as the classic walk's. No cloud
 /// returned: a region seeded with it builds its own.
 #[derive(Clone, Copy, Debug)]
-pub struct ExplorerNg {
+pub struct ExplorerNg<'a> {
     /// Whether a walk takes the facets other regions hold as it finds them: what is painted says nothing of the surface
     /// beside it, and a walk kept off it reads its own on what is left. Off, the default: it stops at them, as the classic walk.
     pub overlap: bool,
     /// Whether a weak region's facets (painting::Region::weak) stop the walks after it as any other region's do, the
     /// default. Off: they stay open to them, though no seed is taken on them. For the loop that seeds the walks (surfaces_ng).
     pub weak_fences: bool,
+    /// Edges of the mesh no walk steps across (barrier_ng.rs), whatever lies beyond; None, the default: every edge is
+    /// open. Made for the mesh walked ([`Barriers::new`]).
+    pub barriers: Option<&'a Barriers>,
 }
 
-impl Default for ExplorerNg {
+impl Default for ExplorerNg<'_> {
     fn default() -> Self {
-        ExplorerNg { overlap: false, weak_fences: true }
+        ExplorerNg { overlap: false, weak_fences: true, barriers: None }
     }
 }
 
-impl Explorer for ExplorerNg {
+impl Explorer for ExplorerNg<'_> {
     fn explore(&self, seed: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plane_tol: f64, watch: &Watch) -> Explored {
-        let mut walk = Walk::new(seed, mesh, (!self.overlap).then_some(owner), face_tol, plane_tol, watch);
+        let mut walk = Walk::new(seed, mesh, (!self.overlap).then_some(owner), self.barriers, face_tol, plane_tol, watch);
         let (surface, facets, weak) = walk.run();
         Explored { surface, facets, cloud: Cloud::default(), weak }
     }
@@ -257,6 +260,8 @@ struct Walk<'a, 'w, 'b> {
     mesh: &'a Mesh,
     /// Each facet's region, where the walk stops at another's; None: it takes them.
     owner: Option<&'a [usize]>,
+    /// The edges it steps across in no phase (ExplorerNg::barriers); None: it may any.
+    barriers: Option<&'a Barriers>,
     face_tol: FaceTol,
     plane_tol: f64,
     watch: &'w Watch<'b>,
@@ -272,9 +277,17 @@ struct Walk<'a, 'w, 'b> {
 }
 
 impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
-    fn new(seed: usize, mesh: &'a Mesh, owner: Option<&'a [usize]>, face_tol: FaceTol, plane_tol: f64, watch: &'w Watch<'b>) -> Self {
+    fn new(
+        seed: usize,
+        mesh: &'a Mesh,
+        owner: Option<&'a [usize]>,
+        barriers: Option<&'a Barriers>,
+        face_tol: FaceTol,
+        plane_tol: f64,
+        watch: &'w Watch<'b>,
+    ) -> Self {
         let (scout, trials, births, hyps) = (Scout::default(), Default::default(), Default::default(), Vec::new());
-        Walk { seed, mesh, owner, face_tol, plane_tol, watch, scout, trials, births, hyps, round_cap: ROUND_WIDER }
+        Walk { seed, mesh, owner, barriers, face_tol, plane_tol, watch, scout, trials, births, hyps, round_cap: ROUND_WIDER }
     }
 
     fn tol(&self, kind: Kind) -> f64 {
@@ -346,17 +359,22 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         }
     }
 
-    /// Whether the neighbour across edge `k` of `g` may join at all: not shut by another region, not degenerate, no sharp bend.
+    /// Whether the edge from `g` to its `k`-th neighbour is a barrier (ExplorerNg::barriers): no step is taken across it.
+    fn barred(&self, g: usize, k: usize) -> bool {
+        self.barriers.is_some_and(|b| b.shut(g, k))
+    }
+
+    /// Whether the neighbour across edge `k` of `g` may join at all: not shut by another region or a barrier, not degenerate, no sharp bend.
     fn open_edge(&self, g: usize, k: usize) -> bool {
         self.mesh.adjacency[g].get(k).is_some_and(|e| e.angle <= BEND_MAX) && self.open_to(g, k)
     }
 
-    /// Whether the neighbour across edge `k` of `g` may be held by a surface: not shut by another region, not degenerate.
+    /// Whether the neighbour across edge `k` of `g` may be held by a surface: not shut by another region or a barrier, not degenerate.
     /// How sharply the edge bends is the surface's to judge (Walk::bent), not the two facets' alone: on a curve cut in
     /// uneven triangles an edge bends as far as its surface does there.
     fn open_to(&self, g: usize, k: usize) -> bool {
         let m = self.mesh;
-        m.adjacency[g].get(k).is_some_and(|e| self.taken(e.neighbor).is_none() && !m.degenerate[e.neighbor])
+        m.adjacency[g].get(k).is_some_and(|e| self.taken(e.neighbor).is_none() && !m.degenerate[e.neighbor]) && !self.barred(g, k)
     }
 
     fn record(&self, i: usize, change: Change, other: Option<usize>) {
@@ -546,6 +564,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 let why = match self.taken(v) {
                     Some(o) => Refused::Taken(o),
                     _ if self.mesh.degenerate[v] => Refused::Degenerate,
+                    _ if self.barred(u, k) => Refused::Barrier,
                     _ => Refused::Bend(e.angle),
                 };
                 self.watch.record_step(|| Event::ExploreRefused { facet: v, from: u, why });
@@ -779,15 +798,15 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
     }
 
     /// Of the facets `tris`, the seed first, a surface `s` was fitted on for a birth, those the seed reaches over edges that bend as
-    /// it does, in their order, and their noise; None where that is less than half of them: no surface of the seed's.
+    /// it does (none of them a barrier), in their order, and their noise; None where that is less than half of them: no surface of the seed's.
     fn unbent(&self, s: &Surface, tris: &[usize]) -> Option<(Vec<usize>, Autonoise)> {
         let all: HashSet<usize> = self.watch.watched(tris).copied().collect();
         let noise = self.noise_of(s, tris, &all);
         let (mut reached, mut next) = ([self.seed].into_iter().collect::<HashSet<_>>(), vec![self.seed]);
         while let Some(f) = next.pop().filter(|_| !self.watch.ticks(1)) {
-            for e in &self.mesh.adjacency[f] {
+            for (k, e) in self.mesh.adjacency[f].iter().enumerate() {
                 let u = e.neighbor;
-                if all.contains(&u) && !reached.contains(&u) && noise.holds(&bend(f, u, self.mesh, s)) {
+                if all.contains(&u) && !reached.contains(&u) && !self.barred(f, k) && noise.holds(&bend(f, u, self.mesh, s)) {
                     reached.insert(u);
                     next.push(u);
                 }
@@ -1754,7 +1773,7 @@ mod tests {
         let m = Mesh::new(p).unwrap();
         let tris: Vec<usize> = (0..m.count).collect();
         let watch = Watch::none();
-        let walk = Walk::new(0, &m, None, FaceTol::Chord, m.exact(), &watch);
+        let walk = Walk::new(0, &m, None, None, FaceTol::Chord, m.exact(), &watch);
         // its axis across the cylinder's, ten times as wide
         let far = Surface::Cylinder { axis: normalize([1.0, 0.0, 0.2]), point: [0.0, -40.0, 2.0], radius: 50.0 };
         let refined = walk.shaped(Kind::Cylinder, &tris, &tris, Some(&far));

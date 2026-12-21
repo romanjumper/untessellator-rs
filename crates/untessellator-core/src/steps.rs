@@ -33,6 +33,8 @@ pub enum Refused {
     Degenerate,
     /// The edge between the two bends more than exploring crosses (degrees).
     Bend(f64),
+    /// The edge between the two is a barrier the caller gave (painting::Barriers).
+    Barrier,
     /// The two facets' sizes differ too much across a curved surface (a size crease).
     Crease,
     /// The region's surface does not hold it: its farthest corner, in tolerances of the region.

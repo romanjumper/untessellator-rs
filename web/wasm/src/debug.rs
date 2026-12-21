@@ -12,7 +12,7 @@
 //! - the info (JSON): the codes' names, the kinds', the reasons', the hypotheses' changes', the strings the events name
 //!   by index (stages' numbers and names, verdicts), how many events there were and whether the window was cut short.
 
-use super::{asked, esc, page_clock, run_with_watch, state};
+use super::{asked, esc, page_clock, run_with_watch, seam_pairs, state};
 use untessellator_core::steps::{Among, By, ClearTest, CloudChange, Deciding, Event, Given, Missed, Refused, Steps, Window};
 use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::{Progress, Watch};
@@ -54,7 +54,7 @@ pub const CODES: [&str; 33] = [
     "explore_deciding",
 ];
 const KINDS: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
-const REFUSED: [&str; 6] = ["taken", "degenerate", "bend", "crease", "off", "soft"];
+const REFUSED: [&str; 7] = ["taken", "degenerate", "bend", "crease", "off", "soft", "barrier"];
 /// A hypothesis's changes' names (steps::Change, in order: the `explore_hypothesis` event's change).
 const CHANGES: [&str; 16] = [
     "born",
@@ -99,6 +99,7 @@ fn refused(r: Refused) -> (u16, u32, f32) {
         Refused::Crease => (3, NONE, 0.0),
         Refused::Off(d) => (4, NONE, d as f32),
         Refused::Soft(d) => (5, NONE, d as f32),
+        Refused::Barrier => (6, NONE, 0.0),
     }
 }
 
@@ -490,18 +491,22 @@ pub(crate) fn kept(st: &mut super::State, recorded: &untessellator_core::steps::
 }
 
 /// Paints the input recording its decisions: the fine ones numbered `from` to `to` (sequence numbers, as f64: the
-/// page's numbers), the clock read every `sample` events, at most `most` events kept; `tol`, `face` and `flow` as `paint`'s.
+/// page's numbers), the clock read every `sample` events, at most `most` events kept; `tol`, `face` and `flow` as `paint`'s,
+/// and the seams given (`seams`) barriers to the NG flow's walks as there.
 /// 0 when recorded (steps, step_lists, step_times and info set), 1 on an error (info: {"error": ...}).
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
 pub extern "C" fn steps(tol: f64, face: f64, flow: u32, from: f64, to: f64, sample: f64, most: f64) -> u32 {
     let given = |x: f64| (x.is_finite() && x > 0.0).then_some(x);
     let count = |x: f64, or: u64| if x.is_finite() && x >= 0.0 { x as u64 } else { or };
-    let data = std::mem::take(&mut state().input);
+    let (data, seams) = {
+        let st = &mut state();
+        (std::mem::take(&mut st.input), seam_pairs(st))
+    };
     let recorder = Steps::new(Window { from: count(from, 0), to: count(to, u64::MAX) }, count(sample, 256), count(most, 5_000_000) as usize);
     let (never, told) = (|| false, |_: Progress<'_>| {});
     let watch = Watch::new(&never, &told).with_clock(&page_clock).with_steps(&recorder);
-    let out = run_with_watch(&data, &asked(given(tol), given(face), flow), &watch);
+    let out = run_with_watch(&data, &asked(given(tol), given(face), flow), &seams, &watch);
     drop(watch);
     let recorded = recorder.into_recorded();
     let mut st = state();

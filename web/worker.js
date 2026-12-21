@@ -8,6 +8,14 @@
 // painting by hand (the Edit state), or opens the file to be painted by hand and keeps the painting made.
 let compiled = null;
 
+// the seams drawn on the page (barriers.js), given to instance `w`: `pairs`, each seam edge as the two facets it lies
+// between (a Uint32Array; none: no seams). The NG painter's walks then cross none of them (web/wasm/src/lib.rs, seams)
+function seamsTo(w, pairs) {
+  if (!w.seams) return;
+  const p = pairs?.length ? pairs : new Uint32Array(0), at = w.seams(p.length >> 1);
+  if (p.length) new Uint32Array(w.memory.buffer, at, p.length & ~1).set(p.subarray(0, p.length & ~1));
+}
+
 async function moduleOf(given) {
   if (given) return given;
   if (!compiled) {
@@ -23,9 +31,9 @@ async function moduleOf(given) {
 let painted = null;
 
 // the painting on an instance of `module`: { glb, report, info, secs } or { error }; `told` is given each event the
-// module tells as it runs (env.tell: a step begun or ended, a note, how far the painting is). The instance is kept
-// when it painted (`painted`)
-async function paintWith(module, bytes, tol, face, flow, told = () => {}) {
+// module tells as it runs (env.tell: a step begun or ended, a note, how far the painting is); `seams`: the seams drawn,
+// barriers to the NG painter (seamsTo). The instance is kept when it painted (`painted`)
+async function paintWith(module, bytes, tol, face, flow, told = () => {}, seams = null) {
   painted = null;
   let w = null;
   const env = {
@@ -36,6 +44,7 @@ async function paintWith(module, bytes, tol, face, flow, told = () => {}) {
   w = (await WebAssembly.instantiate(module, { env })).exports;
   const at = w.input(bytes.length);
   new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+  seamsTo(w, seams);
   const t0 = performance.now();
   const failed = w.paint(tol, face, flow ?? 0);
   const secs = (performance.now() - t0) / 1000;
@@ -214,7 +223,8 @@ async function debugModule() {
 }
 
 // the debugger: the painting recorded decision by decision on an instance of the debug module, the fine events numbered
-// `from` to `to` (none: only the coarse ones, an index; Infinity: all), the clock read every `sample` events:
+// `from` to `to` (none: only the coarse ones, an index; Infinity: all), the clock read every `sample` events, the seams
+// drawn (`a.seams`) barriers as in the painting:
 // { steps (40 bytes an event, see web/wasm/src/debug.rs), lists (u32 facets), times (f64 pairs: event, seconds),
 // info, secs } or { error }
 async function stepsWith(bytes, a) {
@@ -222,6 +232,7 @@ async function stepsWith(bytes, a) {
   const w = (await WebAssembly.instantiate(await debugModule(), { env })).exports;
   const at = w.input(bytes.length);
   new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+  seamsTo(w, a.seams);
   const t0 = performance.now();
   const failed = w.steps(a.tol ?? 0, a.face ?? 0, a.flow ?? 0, a.from ?? 0, a.to ?? 0, a.sample ?? 256, a.most ?? 5e6);
   const secs = (performance.now() - t0) / 1000;
@@ -278,7 +289,7 @@ async function manualWith(module, bytes, a) {
 
 // the Edit state (web/wasm/src/edit.rs): `editStart` opens the painting kept (`painted`) for editing; `editOpen` the
 // file's bytes on a new instance of `module`, nothing painted, which keeps the painting once applied (`painted`); then
-// each operation on it by its kind (`editBucket`, `editBrush` with `samples` (four numbers each: the facet and the
+// each operation on it by its kind (`editBucket`, its walk stopped at the seams drawn (`seams`, as a painting's), `editBrush` with `samples` (four numbers each: the facet and the
 // point hit), `editStrokeEnd`, `editRemove`, `editRetype`, `editUndo`, `editRedo`, `editClear`, `editDiscard`,
 // `editRemoveDemoted`: the faces the solid built last demoted to facets unpainted):
 // { info, changes (two u32 a facet changed: its number and its region now; u32::MAX unpainted), secs } or { error };
@@ -320,7 +331,7 @@ async function editWith(a) {
     const call = {
       editOpen: () => w.edit_open(a.tol ?? 0, a.face ?? 0),
       editStart: () => w.edit_from_painting(),
-      editBucket: () => w.edit_bucket(a.facet),
+      editBucket: () => { seamsTo(w, a.seams); return w.edit_bucket(a.facet); },
       editStrokeEnd: () => w.edit_stroke_end(a.type ?? 0),
       editRemove: () => w.edit_remove(a.region),
       editRetype: () => w.edit_retype(a.region, a.type ?? 0, a.facet ?? -1),
@@ -375,7 +386,7 @@ async function labWith(kind, module, bytes, a) {
 
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
   self.onmessage = async (e) => {
-    const { bytes, tol, face, flow, module, kind } = e.data;
+    const { bytes, tol, face, flow, module, kind, seams } = e.data;
     try {
       // the solid of the painting this worker made (kept idle for it since)
       if (kind === 'solid' || kind === 'faults' || kind === 'gaps') {
@@ -394,7 +405,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
         self.postMessage(out, moved);
         return;
       }
-      const out = await paintWith(await moduleOf(module), bytes, tol, face, flow, (event) => self.postMessage({ event }));
+      const out = await paintWith(await moduleOf(module), bytes, tol, face, flow, (event) => self.postMessage({ event }), seams);
       self.postMessage(out, [out.glb, out.clouds, out.overlaps, out.sharing].filter(Boolean));
     } catch (err) {
       // a trap (the module stopped) or a load failure
