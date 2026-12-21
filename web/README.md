@@ -93,6 +93,16 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     the painting, Manual and the debugger; greyed in the experiments that have colours of their own.
   - **View** (the bar): Edges; Points, each region's sparse cloud (`cloud.rs`, from `clouds_ptr`/`clouds_len`),
     coloured by region.
+  - **Navigation** (the preview): a left drag orbits freely about the point of the part under the cursor (about the
+    view's centre over empty space), the wheel zooms about that point, the right button pans; Escape or Home frames
+    the whole part again from where the camera is. The navigation cube (`navcube.js`), at the bottom left, turns with
+    the camera and shows how the part lies (Z up: Front looks from -Y, Right from +X, Top from +Z; the axes X, Y, Z
+    from its corner). Each face is a 3 x 3 grid: the middle is the face, the sides are edges, the corners are corners,
+    26 views in all, each lit as a whole under the cursor and named in its tooltip ("Front and right"). A click turns
+    the camera, in a short turn, to look along that view at the point it looks at, from as far; up is +Z, or for Top and
+    Bottom the side axis nearest the camera's up. A drag on the cube orbits about that point; any press or wheel on
+    the view ends a turn under way. The button beside it frames the part as a file opened. Drawn with CSS 3D over the
+    canvas; hidden with no file open, in the debugger's view, and on a preview too narrow for it beside the others.
   - **Surfaces** (the bar, the painting's view only): a selection state of its own with a dashboard on the right of the
     preview. While it is on, a click adds a group to those chosen or takes it out (the group picked for its details
     is apart); each one's whole fitted surface is drawn half transparent over any colouring, and for each two the curve
@@ -155,6 +165,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     nothing is replaced. Paint on a painting edited by hand asks first.
 - `brep.js`: the B-rep state (above), a module app.js imports (in the one-file page, through its import map).
 - `edit.js`: the Edit state (above), imported alike; it also holds the per-facet colouring Manual uses.
+- `navcube.js`: the navigation cube (above), imported alike.
 - `debugger.js`: the step-by-step debugger (debug mode, below), loaded only when it is used; the one-file page has none.
 - Experimental features: a bar of their own under the top bar, shown with the flask button (remembered). Each shows
   its result in a view of its own (the painting hidden, not lost) and the side panel, named on the bar over the preview;

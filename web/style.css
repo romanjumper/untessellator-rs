@@ -250,3 +250,36 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .edit-menu-kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin-bottom: 6px; }
 .edit-menu button { padding: 1px 6px; font-size: 12px; line-height: 18px; }
 .edit-menu button[aria-pressed="true"] { background: var(--hi); border-color: var(--hi); color: #fff; }
+
+/* the navigation cube (navcube.js): bottom left of the preview, out of the layout; only its cells and its button take
+   the pointer. Hidden with no file open, in the debugger's view (its timeline along the bottom), and where it would
+   cover another float: a preview too narrow or too low, or too narrow beside the painting's progress */
+.navcube { position: absolute; left: 10px; bottom: 10px; width: var(--nc-box); height: var(--nc-box); pointer-events: none; z-index: 2;
+  --nc-x: #d0312d; --nc-y: #1e9440; --nc-z: #2b63d9; }
+:root[data-theme="dark"] .navcube { --nc-x: #ff6b63; --nc-y: #4fd474; --nc-z: #6aa2ff; }
+body.empty .navcube, .viewport:has(.dbg-bar) .navcube, .navcube.nc-narrow, .viewport:has(.live:not([hidden])) .navcube.nc-tight { display: none; }
+.nc-scene { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+.nc-cube { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-style: preserve-3d; }
+.nc-face { position: absolute; left: calc(var(--nc-edge) / -2); top: calc(var(--nc-edge) / -2); width: var(--nc-edge); height: var(--nc-edge);
+  display: grid; grid-template: 18% 64% 18% / 18% 64% 18%; backface-visibility: hidden; border: 1px solid var(--line-hover); border-radius: 3px;
+  background: var(--float); color: var(--soft); box-shadow: inset 0 0 0 1px var(--shadow); }
+/* the sides a shade apart, so the cube reads as a solid */
+.nc-face[data-face="front"], .nc-face[data-face="back"] { background: color-mix(in srgb, var(--text) 6%, var(--panel)); }
+.nc-face[data-face="right"], .nc-face[data-face="left"] { background: color-mix(in srgb, var(--text) 12%, var(--panel)); }
+.nc-face[data-face="top"], .nc-face[data-face="bottom"] { background: var(--panel); }
+.navcube button.nc-cell { display: flex; align-items: center; justify-content: center; margin: 0; padding: 0; border: 0; border-radius: 2px; background: transparent;
+  color: inherit; font: 600 11px/1 system-ui, sans-serif; letter-spacing: .02em; pointer-events: auto; cursor: pointer; overflow: hidden; }
+.navcube button.nc-cell.hot { background: color-mix(in srgb, var(--hi) 45%, transparent); color: var(--text); }
+.navcube button.nc-cell:focus-visible { outline: 2px solid var(--hi); outline-offset: -2px; }
+/* the axes: strips centred on their middle (navcube.js places them), 0.7 of the edge long, and their letters */
+.nc-axis { position: absolute; left: calc(var(--nc-edge) * -0.35); height: 2px; margin-top: -1px; pointer-events: none; }
+.nc-axis.nc-x { background: var(--nc-x); }
+.nc-axis.nc-y { background: var(--nc-y); }
+.nc-axis.nc-z { background: var(--nc-z); }
+.nc-letter { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; font: 700 11px/1 system-ui, sans-serif; text-shadow: 0 0 2px var(--bg), 0 0 2px var(--bg); }
+.nc-letter.nc-x { color: var(--nc-x); }
+.nc-letter.nc-y { color: var(--nc-y); }
+.nc-letter.nc-z { color: var(--nc-z); }
+.navcube button.nc-home { position: absolute; left: calc(100% + 2px); bottom: 4px; padding: 5px; border-radius: 6px; pointer-events: auto;
+  background: var(--float); border: 1px solid var(--line); color: var(--soft); box-shadow: 0 2px 10px var(--shadow); }
+.navcube button.nc-home:hover { background: var(--hover); border-color: var(--line-hover); }

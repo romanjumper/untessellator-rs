@@ -10,6 +10,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { brepState } from './brep.js';
 import { editState, colourFacet, surfOf, splitGeometry } from './edit.js';
+import { navCube } from './navcube.js';
 
 const $ = (id) => document.getElementById(id);
 window.untessellatorReady = true;
@@ -65,7 +66,11 @@ function resize() {
 let started = false;
 new ResizeObserver(resize).observe(view);
 resize();
-renderer.setAnimationLoop(() => { started = true; controls.update(); draw(); });
+// each frame: the navigation cube's turn stepped and the cube turned with the camera, then the scene drawn.
+// OrbitControls is not updated here: it only pans (its pan updates it), and its update would nudge a camera looking
+// straight along its polar axis (world Y: the Front and Back views) a millionth off it
+let nav = null;
+renderer.setAnimationLoop(() => { started = true; nav?.tick(); draw(); });
 
 // the camera on the part: looking at its middle from a little above, the whole of it in view
 // the part's size (its box's diagonal), for the camera's near plane and the closest zoom
@@ -73,6 +78,7 @@ let partSize = 1;
 // the part's box's centre: the empty-space zoom aims at the cursor on the plane through it, facing the camera
 const partMid = new THREE.Vector3();
 function frame(obj) {
+  nav?.stop();
   const box = new THREE.Box3().setFromObject(obj), size = box.getSize(new THREE.Vector3()).length() || 1;
   const mid = box.getCenter(new THREE.Vector3());
   partSize = size; partMid.copy(mid);
@@ -86,6 +92,7 @@ function frame(obj) {
 function frameAgain() {
   const box = new THREE.Box3().setFromObject(root);
   if (box.isEmpty()) return;
+  nav?.stop();
   const c = box.getCenter(new THREE.Vector3()), r = Math.max(box.getSize(new THREE.Vector3()).length(), 1e-9) / 2;
   const dir = camera.position.clone().sub(controls.target).normalize();
   controls.target.copy(c);
@@ -117,6 +124,8 @@ function pickPoint(e) {
   return navRay.intersectObject(root, true).find((h) => h.object.isMesh)?.point;
 }
 renderer.domElement.addEventListener('pointerdown', (e) => {
+  // a press on the view (orbit, pan, a pick, a stroke) ends the navigation cube's turn where it is
+  nav?.stop();
   // the Edit state's brush and eraser take a left press on the part (edit.js); while editing, the middle button orbits too
   if (edit?.press(e)) return;
   if (e.button === 1 && edit?.on) e.preventDefault();
@@ -135,15 +144,20 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   const yaw = -2 * Math.PI * (e.clientX - orbit.x) / h, pitch = -2 * Math.PI * (e.clientY - orbit.y) / h;
   orbit.x = e.clientX; orbit.y = e.clientY;
   if (Math.abs(e.clientX - pressed[0]) + Math.abs(e.clientY - pressed[1]) > 4) pivotMark.visible = true;
-  // free rotation: about the screen's own axes (its up for a sideways drag, its right for an up-down one), no axis
-  // kept vertical and no stop at the poles; the camera's up turns with it, so the view never flips
+  turnView(orbit.pivot, yaw, pitch);
+});
+// free rotation: about the screen's own axes (its up for a sideways drag, its right for an up-down one), no axis
+// kept vertical and no stop at the poles; the camera's up turns with it, so the view never flips. Camera and target
+// turn together about the pivot (the view's drag, and the navigation cube's about the target)
+function turnView(about, yaw, pitch) {
+  const pivot = about.clone();
   const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
   const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
   const q = new THREE.Quaternion().setFromAxisAngle(up, yaw).multiply(new THREE.Quaternion().setFromAxisAngle(right, pitch));
-  for (const p of [camera.position, controls.target]) p.sub(orbit.pivot).applyQuaternion(q).add(orbit.pivot);
+  for (const p of [camera.position, controls.target]) p.sub(pivot).applyQuaternion(q).add(pivot);
   camera.up.applyQuaternion(q).normalize();
   camera.lookAt(controls.target);
-});
+}
 const endOrbit = () => { orbit = null; pivotMark.visible = false; };
 renderer.domElement.addEventListener('pointerup', endOrbit);
 renderer.domElement.addEventListener('pointercancel', endOrbit);
@@ -160,6 +174,7 @@ const ZOOM_STEP = 1.3, ZOOM_NOTCH = 100, ZOOM_CLOSEST = 1e-6, ZOOM_NEAR = 0.05;
 let zoomedOut = null;
 renderer.domElement.addEventListener('wheel', (e) => {
   e.preventDefault();
+  nav?.stop();
   // a notch: 100 pixels, or 3 lines; a trackpad's smaller steps zoom as much less
   const delta = e.deltaY * (e.deltaMode === 1 ? ZOOM_NOTCH / 3 : e.deltaMode === 2 ? ZOOM_NOTCH * 10 : 1);
   if (!delta) return;
@@ -187,6 +202,8 @@ renderer.domElement.addEventListener('wheel', (e) => {
   controls.update();
   zoomedOut = f > 1 ? { x: e.clientX, y: e.clientY, at, camera: camera.position.clone() } : null;
 }, { passive: false });
+// the navigation cube at the bottom left (navcube.js); its home button frames the part as a file opened
+nav = navCube({ $, camera, controls, renderer, turn: turnView, home: () => frame(root.children.length ? root : labRoot) });
 function clearRoot() {
   root.traverse((o) => { if (o.userData.wide) wideLines.delete(o.userData.wide); o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
   root.clear();
