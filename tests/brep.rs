@@ -3054,3 +3054,43 @@ fn groups_sharing_facets_or_naming_none_are_built_or_refused() {
     let err = brep::build(&soup.mesh(), &painted).err().expect("a facet the mesh has not");
     assert!(err.contains("facet the mesh has not"), "{err}");
 }
+
+/// A frustum and a conical hole (through a cylinder) whose cone is painted with its axis pointing away from the face:
+/// the face lies on the cone's other nappe. Built at half angles 30 and 60 degrees, each is valid, reads back closed
+/// and holds the mesh's volume: the face placed on the cone round the axis reversed, its sense the surface's there (a
+/// sense taken against the given nappe's normal is wrong past 45 degrees, and the volume shows it).
+#[test]
+fn a_cone_face_on_the_nappe_its_axis_points_away_from_is_built_facing_its_way() {
+    let z = [0.0, 0.0, 1.0];
+    for degrees in [30.0f64, 60.0] {
+        let tan = degrees.to_radians().tan();
+        // radius 10 at z = 0 to 5 at z = 5 / tan, the apex at 10 / tan; the axis up, away from the face below the apex
+        let (top, apex) = (5.0 / tan, 10.0 / tan);
+        let cone = Some(Surface::Cone { axis: z, apex: [0.0, 0.0, apex], half_angle: degrees.to_radians() });
+        let frustum = revolve(&[(0.0, 0.0), (10.0, 0.0), (5.0, top), (0.0, top)], 96, false, &|k, _| k);
+        let hole = revolve(&[(10.0, 0.0), (15.0, 0.0), (15.0, top), (5.0, top)], 96, true, &|k, _| k);
+        let cases = [
+            (
+                "frustum",
+                frustum,
+                vec![Some(Surface::Plane { origin: [0.0; 3], normal: neg(z) }), cone, Some(Surface::Plane { origin: [0.0, 0.0, top], normal: z })],
+            ),
+            (
+                "conical hole",
+                hole,
+                vec![
+                    Some(Surface::Plane { origin: [0.0; 3], normal: neg(z) }),
+                    Some(Surface::Cylinder { axis: z, point: [0.0; 3], radius: 15.0 }),
+                    Some(Surface::Plane { origin: [0.0, 0.0, top], normal: z }),
+                    cone,
+                ],
+            ),
+        ];
+        for (what, soup, surfaces) in cases {
+            let name = format!("{what} at {degrees} degrees");
+            let b = built(&soup, &surfaces).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!((b.surface_faces(), b.demoted), (surfaces.len(), 0), "{name}");
+            reads_back_whole(&b, &soup, &name, 2e-3);
+        }
+    }
+}

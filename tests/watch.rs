@@ -248,6 +248,31 @@ fn stops_at_any_ask<T: std::fmt::Debug>(name: &str, least: usize, run: &dyn Fn(&
     }
 }
 
+/// Two surfaces' meeting (brep::meeting) along many points, a circle and a B-spline: stopped at any ask it says it
+/// was stopped, never that it had too few points.
+#[test]
+fn a_meeting_stops_when_told() {
+    use untessellator::surface::Surface;
+    let z = [0.0, 0.0, 1.0];
+    let cylinder = Surface::Cylinder { axis: z, point: [0.0; 3], radius: 5.0 };
+    let n = 3000;
+    let round = |f: &dyn Fn(f64) -> f64| -> Vec<[f64; 3]> {
+        (0..=n).map(|k| std::f64::consts::TAU * k as f64 / n as f64).map(|a| [5.0 * a.cos(), 5.0 * a.sin(), f(a)]).collect()
+    };
+    let flat = Surface::Plane { origin: [0.0, 0.0, 2.0], normal: z };
+    let s = 5f64.sqrt();
+    let tilted = Surface::Plane { origin: [0.0, 0.0, 2.0], normal: [1.0 / s, 0.0, 2.0 / s] };
+    let cases = [("a circle", flat, round(&|_| 2.0)), ("a B-spline", tilted, round(&|a| 2.0 - 2.5 * a.cos()))];
+    for (name, plane, points) in &cases {
+        let met = |w: &Watch| match brep::meeting(plane, &cylinder, points, 1e-4, 0.5, w) {
+            Ok(m) => Ok(m.points.len()),
+            Err(brep::Unmet::Stopped) => Err(Error::Cancelled),
+            Err(e) => Err(Error::from(format!("{e:?}"))),
+        };
+        stops_at_any_ask(name, 3, &met);
+    }
+}
+
 /// The borders located against the surfaces (brep::conflicts_located), the defects of a mesh that is no solid
 /// located (brep::defects_located) and the faults of a solid (Brep::faults): stopped at any ask they are cancelled,
 /// soon; unstopped, the counts are conflicts'.

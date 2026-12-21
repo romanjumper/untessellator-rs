@@ -241,6 +241,8 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
                 by_shell.entry(shell.get(t).copied().unwrap_or(NONE)).or_default().push(t);
             }
             for tris in watch.watched(by_shell.into_values()) {
+                // a cone turned to the nappe its facets lie on
+                let surface = facing(surface, watch.watched(&tris).flat_map(|&t| tv[t].map(|i| verts.get(i as usize).copied().unwrap_or_default())));
                 cands.push(Candidate { surface, doubtful: verdict == Verdict::Maybe, tris });
             }
         }
@@ -634,6 +636,8 @@ fn assemble(
         let Some(&t) = tris_of[f].first() else { return Err(String::from("a face with no facets").into()) };
         let (surface, same_sense) = match l.surfaces[f] {
             Some(s) => {
+                // a cone turned to the nappe the face lies on, its sense and its placement both on that one
+                let s = facing(s, watch.watched(&tris_of[f]).flat_map(|&t| corners(t)));
                 let along: f64 = watch
                     .watched(&tris_of[f])
                     .map(|&t| {
@@ -1620,6 +1624,8 @@ pub fn meeting(a: &Surface, b: &Surface, points: &[V3], tol: f64, reach: f64, wa
         return Err(Unmet::Stopped);
     }
     let (Some(&first), Some(&last)) = (p.first(), p.last()) else { return Err(Unmet::TooFew) };
+    // stopped, a step below may find nothing for want of what it did not reach: the watch says why
+    let failed = |e: Unmet| if watch.stopped() { Unmet::Stopped } else { e };
     let curve = if let Some(k) = Curve::meeting(a, b, &p, tol, watch) {
         let k = k.through(first, last, tol).unwrap_or(k);
         if p.len() < 2 && matches!(k, Curve::Line { .. }) {
@@ -1628,13 +1634,13 @@ pub fn meeting(a: &Surface, b: &Surface, points: &[V3], tol: f64, reach: f64, wa
         for q in watch.watched(p.iter_mut()) {
             *q = k.project(*q);
         }
-        known_curve(&k, &p, watch).ok_or(Unmet::TooFew)?
+        known_curve(&k, &p, watch).ok_or_else(|| failed(Unmet::TooFew))?
     } else {
         if p.len() < 2 {
             return Err(Unmet::TooFew);
         }
-        let fine = refine(&p, &on, tol, watch).ok_or(Unmet::Strays)?;
-        curve_through(&fine, Some(&on), tol, watch).ok_or(Unmet::TooFew)?
+        let fine = refine(&p, &on, tol, watch).ok_or_else(|| failed(Unmet::Strays))?;
+        curve_through(&fine, Some(&on), tol, watch).ok_or_else(|| failed(Unmet::TooFew))?
     };
     if watch.stopped() { Err(Unmet::Stopped) } else { Ok(Meeting { points: p, curve }) }
 }
@@ -1676,6 +1682,16 @@ impl EdgeCurve {
     }
 }
 
+/// The surface `s` turned to the points `pts`: a cone's distance and normal are those of the nappe its axis points
+/// to, so points lying on the whole behind its apex (on the other nappe) take the same cone round the axis reversed,
+/// its apex and half angle kept (there its normal is `u cos(a) + axis sin(a)`, not `u cos(a) - axis sin(a)`). Any other
+/// surface, or a cone the points lie in front of, as it is.
+fn facing(s: Surface, pts: impl Iterator<Item = V3>) -> Surface {
+    let Surface::Cone { axis, apex, half_angle } = s else { return s };
+    let behind = pts.map(|p| dot(sub(p, apex), axis)).sum::<f64>() < 0.0;
+    if behind { Surface::Cone { axis: neg(axis), apex, half_angle } } else { s }
+}
+
 /// A fitted surface placed: a cone at the face's mean height above its apex (`pts`: the face's points, read for a
 /// cone only), where its radius is.
 fn placed<I: Iterator<Item = V3>>(s: &Surface, pts: impl FnOnce() -> I) -> FaceSurface {
@@ -1686,8 +1702,8 @@ fn placed<I: Iterator<Item = V3>>(s: &Surface, pts: impl FnOnce() -> I) -> FaceS
             let mut count = 0usize;
             let sum = pts().inspect(|_| count += 1).map(|p| dot(sub(p, apex), axis)).sum::<f64>();
             let h = sum / count.max(1) as f64;
-            // a face on the nappe the axis points away from: the same cone placed round the axis reversed, its
-            // radius there positive (its normal, away from the axis on either nappe, the same)
+            // a guard: a face behind the apex (`facing` turns its cone before) placed round the axis reversed, its
+            // radius positive
             let (along, h) = if h < 0.0 { (neg(axis), -h) } else { (axis, h) };
             FaceSurface::Cone { frame: Frame::new(add(apex, scale(along, h)), along, perp(axis)), radius: h * half_angle.tan(), half_angle }
         }
@@ -2768,6 +2784,24 @@ mod tests {
                 let off = norm(sub(d, scale(frame.axis, h))) - (radius + h * half_angle.tan());
                 assert!(off.abs() < 1e-9, "z {z}, axis {axis:?}: {off}");
             }
+        }
+    }
+
+    /// Points behind a cone's apex (on the nappe its axis points away from): the given cone's normal there is
+    /// `u cos(a) - axis sin(a)`, the true one `u cos(a) + axis sin(a)`, their dot cos(2a), against each other past 45
+    /// degrees. `facing` turns the cone round, its normal there the true one; points in front leave it as it is.
+    #[test]
+    fn a_cone_is_turned_to_the_nappe_its_points_lie_on() {
+        for degrees in [30.0f64, 60.0] {
+            let a = degrees.to_radians();
+            let s = Surface::Cone { axis: Z, apex: [0.0; 3], half_angle: a };
+            let q = [4.0 * a.tan(), 0.0, -4.0];
+            let truth = [a.cos(), 0.0, a.sin()];
+            assert!((dot(s.normal(q), truth) - (2.0 * a).cos()).abs() < 1e-12);
+            let turned = facing(s, [q].into_iter());
+            assert_eq!(turned, Surface::Cone { axis: neg(Z), apex: [0.0; 3], half_angle: a });
+            assert!((dot(turned.normal(q), truth) - 1.0).abs() < 1e-12 && turned.distance(q).abs() < 1e-12);
+            assert_eq!(facing(s, [[q[0], 0.0, 4.0]].into_iter()), s);
         }
     }
 
