@@ -3094,3 +3094,77 @@ fn a_cone_face_on_the_nappe_its_axis_points_away_from_is_built_facing_its_way() 
         }
     }
 }
+
+/// A unit cube whose edge where its top (z = 1) meets its side y = 0 is chamfered by a strip `eps` wide, its six
+/// facets along it painted alternately on the side and the top, the third left unpainted: built, the strip's corners
+/// go onto the edge where both planes meet, so that facet's corners lie along a line, to the rounding of where they
+/// were moved, their cross product far below 1e-14. Its face's plane holds them, and the solid reads back closed
+/// with the cube's volume, as it stands and turned (about y, then z). (Turned, with a normal of at least 1e-14 asked
+/// of their cross product, the plane z = 1 through one corner missed the others, and no solid was built: "a facet's
+/// corner is off its own plane".)
+#[test]
+fn a_facet_whose_corners_lie_along_a_line_has_a_plane_through_them() {
+    for turned in [true, false] {
+        let name = if turned { "turned" } else { "as it stands" };
+        let eps = 1e-4;
+        let (ca, sa, cb, sb) = (0.5f64.cos(), 0.5f64.sin(), 0.3f64.cos(), 0.3f64.sin());
+        let turn = |p: V3| {
+            if !turned {
+                return p;
+            }
+            let q = [ca * p[0] + sa * p[2], p[1], -sa * p[0] + ca * p[2]];
+            [cb * q[0] - sb * q[1], sb * q[0] + cb * q[1], q[2]]
+        };
+        let centre = [0.5; 3];
+        let mut soup = Soup::default();
+        // each facet the way round that faces away from the cube's centre
+        let mut tri = |t: [V3; 3], label: usize| {
+            let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            let mid = scale(add(add(t[0], t[1]), t[2]), 1.0 / 3.0);
+            let t = if dot(n, sub(mid, centre)) > 0.0 { t } else { [t[0], t[2], t[1]] };
+            soup.tri(t.map(turn), label);
+        };
+        let mut fan = |poly: &[V3], label: usize| {
+            let c = scale(poly.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / poly.len() as f64);
+            for k in 0..poly.len() {
+                tri([c, poly[k], poly[(k + 1) % poly.len()]], label);
+            }
+        };
+        let xs = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
+        let up: Vec<V3> = xs.iter().map(|&x| [x, eps, 1.0]).collect();
+        let low: Vec<V3> = xs.iter().map(|&x| [x, 0.0, 1.0 - eps]).collect();
+        let (top, side, bottom, back, x0, x1) = (0, 1, 2, 3, 4, 5);
+        fan(&[up[0], up[1], up[2], up[3], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]], top);
+        fan(&[low[0], low[1], low[2], low[3], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]], side);
+        fan(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], bottom);
+        fan(&[[0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]], back);
+        fan(&[[0.0, 0.0, 0.0], low[0], up[0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]], x0);
+        fan(&[[1.0, 0.0, 0.0], low[3], up[3], [1.0, 1.0, 1.0], [1.0, 1.0, 0.0]], x1);
+        let strip = [(up[0], low[0], low[1], side), (up[0], low[1], up[1], top), (up[1], low[1], low[2], usize::MAX)];
+        let strip = strip.into_iter().chain([(up[1], low[2], up[2], side), (up[2], low[2], low[3], top), (up[2], low[3], up[3], side)]);
+        for (a, b, c, label) in strip {
+            tri([a, b, c], label);
+        }
+        let plane = |o: V3, n: V3| Some(Surface::Plane { origin: turn(o), normal: turn(n) });
+        let surfaces = [
+            plane([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]),
+            plane([0.0; 3], [0.0, -1.0, 0.0]),
+            plane([0.0; 3], [0.0, 0.0, -1.0]),
+            plane([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
+            plane([0.0; 3], [-1.0, 0.0, 0.0]),
+            plane([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        ];
+        let b = built(&soup, &surfaces).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // the strip's facets on the side or the top are faces of their own on its plane, apart from it: kept
+        assert_eq!((b.facet_faces(), b.demoted), (1, 0), "{name}");
+        let (i, f) = b.faces.iter().enumerate().find(|(_, f)| f.fit.is_none()).unwrap();
+        let brep::FaceSurface::Plane { frame } = f.surface else { panic!("{name}: face {i}: a facet not on a plane") };
+        let corners: Vec<V3> = f.loops.iter().flatten().map(|&(e, fw)| b.vertices[if fw { b.edges[e].start } else { b.edges[e].end }]).collect();
+        let along = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
+        assert!(norm(along) <= 1e-9 * b.tolerance, "{name}: face {i}: its corners {corners:?} not along a line");
+        for c in &corners {
+            assert!(dot(sub(*c, frame.origin), frame.axis).abs() <= 1e-12, "{name}: face {i}: corner {c:?} off its plane");
+        }
+        reads_back_whole(&b, &soup, name, 1e-6);
+    }
+}

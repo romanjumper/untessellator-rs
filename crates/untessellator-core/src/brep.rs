@@ -166,6 +166,8 @@ struct Candidate {
 struct Layout {
     /// Each face's surface (None: a facet).
     surfaces: Vec<Option<Surface>>,
+    /// Each face's surface for its edges: its own, or a facet's plane ([`facet_normal`]).
+    geo: Vec<Option<Surface>>,
     tri_face: Vec<usize>,
     pos: Vec<V3>,
     /// Each edge's points, start to end, on both its faces' surfaces.
@@ -422,11 +424,8 @@ fn lay_out(
     let mut geo = surfaces.clone();
     for (t, &f) in watch.watched(tri_face.iter().enumerate()) {
         if surfaces[f].is_none() {
-            let [a, b, c] = tv[t].map(|i| pos[i as usize]);
-            let n = cross(sub(b, a), sub(c, a));
-            if norm(n) > 0.0 {
-                geo[f] = Some(Surface::Plane { origin: a, normal: normalize(n) });
-            }
+            let a = pos[tv[t][0] as usize];
+            geo[f] = Some(Surface::Plane { origin: a, normal: facet_normal(t, tv, twin, &pos, watch) });
         }
     }
 
@@ -581,7 +580,62 @@ fn lay_out(
         }
     }
     let on = watch.watched(&sides).map(|&(fa, fb)| Some([geo[fa]?, geo[fb]?])).collect();
-    Ok(Ok(Layout { surfaces, tri_face, pos, edges, known, on, same, ends, fan_ends, loops }))
+    Ok(Ok(Layout { surfaces, geo, tri_face, pos, edges, known, on, same, ends, fan_ends, loops }))
+}
+
+/// The unit normal of facet `t` at its corners `pos`, outward. A facet whose corners span an area, however small,
+/// has its own, the one its loop runs round; one whose corners lie exactly along a line (moved onto two surfaces
+/// where they meet) or at one point has none to give, as any plane through that line holds them: it takes the
+/// normal of the nearest facet across its edges that has one, made square to its line, so its plane is the one the
+/// surface round it is near. A facet with no such facet near (none of some 64 nearest has an area that gives a
+/// normal square to the line) lies in the plane through its line square to it, or through its point, the one
+/// `perp` gives: any holds its corners.
+fn facet_normal(t: usize, tv: &[[u32; 3]], twin: &[usize], pos: &[V3], watch: &Watch) -> V3 {
+    let corners = |t: usize| tv.get(t).map(|v| v.map(|i| pos.get(i as usize).copied().unwrap_or_default()));
+    // its own: its sides' cross product, of any length (scaled by its own, not to a length of at least 1e-14)
+    let own = |t: usize| -> Option<V3> {
+        let [a, b, c] = corners(t)?;
+        let n = cross(sub(b, a), sub(c, a));
+        let m = norm(n);
+        (m > 0.0).then(|| [n[0] / m, n[1] / m, n[2] / m])
+    };
+    if let Some(n) = own(t) {
+        return n;
+    }
+    // its line: its longest side's direction (none: its corners at one point)
+    let line = corners(t).and_then(|[a, b, c]| {
+        let d = [sub(b, a), sub(c, b), sub(a, c)].into_iter().max_by(|u, v| dot(*u, *u).total_cmp(&dot(*v, *v)))?;
+        (norm(d) > 0.0).then(|| normalize_exact(d))
+    });
+    let square = |n: V3| -> Option<V3> {
+        let s = line.map_or(n, |d| sub(n, scale(d, dot(n, d))));
+        (norm(s) > 1e-6).then(|| normalize_exact(s))
+    };
+    // the facets nearest across their edges, breadth first
+    let mut seen = vec![t];
+    let mut next = 0;
+    while next < seen.len() && !watch.ticks(1) {
+        let u = seen[next];
+        next += 1;
+        if u != t
+            && let Some(n) = own(u).and_then(square)
+        {
+            return n;
+        }
+        for k in 0..3 {
+            let w = twin.get(3 * u + k).map_or(NONE, |h| h / 3);
+            if w < tv.len() && seen.len() < 64 && !seen.contains(&w) {
+                seen.push(w);
+            }
+        }
+    }
+    line.map_or([0.0, 0.0, 1.0], perp)
+}
+
+/// `v` scaled to unit length (`v` not of none).
+fn normalize_exact(v: V3) -> V3 {
+    let m = norm(v);
+    [v[0] / m, v[1] / m, v[2] / m]
 }
 
 /// The solid from its layout: each edge's curve and each face's surface placed, the vertices numbered as the edges
@@ -648,8 +702,13 @@ fn assemble(
                 (placed(&s, || watch.watched(&tris_of[f]).flat_map(|&t| corners(t))), along >= 0.0)
             }
             None => {
+                // a facet's plane, as its edges were laid out on
                 let [a, b, c] = corners(t);
-                let frame = Frame::new(a, normal_of([a, b, c]), sub(b, a));
+                let normal = match l.geo.get(f) {
+                    Some(Some(Surface::Plane { normal, .. })) => *normal,
+                    _ => normal_of([a, b, c]),
+                };
+                let frame = Frame::new(a, normal, sub(b, a));
                 (FaceSurface::Plane { frame }, true)
             }
         };
@@ -2803,6 +2862,43 @@ mod tests {
             assert!((dot(turned.normal(q), truth) - 1.0).abs() < 1e-12 && turned.distance(q).abs() < 1e-12);
             assert_eq!(facing(s, [[q[0], 0.0, 4.0]].into_iter()), s);
         }
+    }
+
+    /// A facet whose corners lie exactly along a line has no normal of its own: it takes its neighbour's across an
+    /// edge, made square to its line; corners at one point take it as it is; one with no neighbour that has a normal
+    /// lies in a plane through its line. A facet with an area, however small, keeps its own.
+    #[test]
+    fn a_facet_of_no_area_takes_the_plane_of_a_facet_that_has_one() {
+        let w = Watch::none();
+        // facet 0 along x (0 -> 2 -> 1), facet 1 across its edge 0 -> 1 rising to (1, -1, 1): normal (0, 1, 1) / sqrt 2
+        let tv = [[0, 1, 2], [1, 0, 3]];
+        let twin = [3, 1, 2, 0, 4, 5];
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let near = |a: V3, b: V3| norm(sub(a, b)) < 1e-12;
+        let pos = [[0.0; 3], [2.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, -1.0, 1.0]];
+        assert!(near(facet_normal(1, &tv, &twin, &pos, &w), [0.0, s, s]));
+        assert!(near(facet_normal(0, &tv, &twin, &pos, &w), [0.0, s, s]));
+        // its third corner off the line, its cross product 2e-20 long (below the 1e-14 normalize asks), or 2.8e-8:
+        // its own
+        for (off, want) in [([0.0, 1e-20, 0.0], Z), ([0.0, 1e-8, 1e-8], [0.0, -s, s])] {
+            let pos = [[0.0; 3], [2.0, 0.0, 0.0], add([1.0, 0.0, 0.0], off), [1.0, -1.0, 1.0]];
+            let n = facet_normal(0, &tv, &twin, &pos, &w);
+            assert!(near(n, want), "{off:?}: {n:?}");
+        }
+        // a neighbour along the line too: the next one's (rising to (1, 1, 1)), square to the line
+        let tv3 = [[0, 1, 2], [1, 0, 3], [3, 0, 4]];
+        let twin3 = [3, 1, 2, 0, 6, 5, 4, 7, 8];
+        let pos3 = [[0.0; 3], [2.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
+        let n = facet_normal(0, &tv3, &twin3, &pos3, &w);
+        assert!(near(n, [0.0, s, -s]), "{n:?}");
+        // all at one point: the neighbour's as it is
+        let pos = [[1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [0.0; 3], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0]];
+        let n = facet_normal(0, &[[0, 1, 2], [3, 4, 5]], &[3, 1, 2, 0, 4, 5], &pos, &w);
+        assert!(near(n, [1.0, 0.0, 0.0]), "{n:?}");
+        // alone: a plane through its line, square to it
+        let pos = [[0.0; 3], [2.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let n = facet_normal(0, &[[0, 1, 2]], &[0, 1, 2], &pos, &w);
+        assert!((norm(n) - 1.0).abs() < 1e-12 && n[0].abs() < 1e-12, "{n:?}");
     }
 
     /// The basis functions of the knots bspline makes sum to 1 at both ends, at every knot and between.
