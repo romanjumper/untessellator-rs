@@ -6,6 +6,7 @@ use untessellator_core::geom::*;
 use untessellator_core::measurements::{Deviation, face_angle, face_distances};
 use untessellator_core::mesh::Mesh;
 use untessellator_core::painting::Painted;
+use untessellator_core::pipeline::BodyPainted;
 use untessellator_core::surface::{Kind, Surface};
 
 /// Colour of a group: hues spread by the golden angle, so neighbours differ.
@@ -144,6 +145,13 @@ pub fn region_json(v: &untessellator_core::painting::Region, mesh: &Mesh) -> Str
 /// Watch::peak; 0: not measured), and `quota` the most it was allowed (Watch::quota; none: no quota, and `quota` and
 /// `used`, the peak's share of it, are null); `borders` the borders judged against the surfaces (brep::conflicts;
 /// none: not judged, null).
+///
+/// `bodies`: the bodies painted apart (pipeline::Untessellated::bodies; none for a mesh painted whole, whose report
+/// has no word of bodies). With them the report lists each body ("bodies": its facets, its own diagonal, the
+/// tolerance it was painted at as a length and x its diagonal with the bar past which a group is likely wrong, its
+/// groups' place in "groups", their kinds, and its own deviation), and each group names its body ("body", the
+/// index in "bodies"). Every deviation "x the diagonal" is then x its own body's diagonal, the part's too (the
+/// worst of the bodies'), and its bars are the widest body's.
 #[allow(clippy::too_many_arguments, reason = "the report's parts, each from another step of the flow")]
 pub fn report_json(
     name: &str,
@@ -154,6 +162,7 @@ pub fn report_json(
     memory: usize,
     quota: Option<usize>,
     borders: Option<&untessellator_core::brep::Conflicts>,
+    bodies: &[BodyPainted],
 ) -> String {
     let counts = untessellator_core::painting::type_counts(&painted.groups);
     let mut s = String::new();
@@ -204,9 +213,9 @@ pub fn report_json(
         ))
     );
     // the part's deviation: area shares by verdict, its farthest corner and RMS, x the diagonal, and the bars
-    let _ = write!(
+    let _ = writeln!(
         s,
-        "  \"deviation\": {{\"on\":{},\"maybe\":{},\"off\":{},\"none\":{},\"worstRel\":{},\"rmsRel\":{},\"onBar\":{},\"offBar\":{}}},\n  \"groups\": [\n",
+        "  \"deviation\": {{\"on\":{},\"maybe\":{},\"off\":{},\"none\":{},\"worstRel\":{},\"rmsRel\":{},\"onBar\":{},\"offBar\":{}}},",
         num(dev.share[0]),
         num(dev.share[1]),
         num(dev.share[2]),
@@ -216,12 +225,52 @@ pub fn report_json(
         mesh.on_rel,
         untessellator_core::measurements::doubt_rel(mesh.on_rel)
     );
+    // the bodies painted apart, and each group's body
+    let mut body_of: Vec<Option<usize>> = vec![None; painted.groups.len()];
+    if !bodies.is_empty() {
+        s.push_str("  \"bodies\": [\n");
+        for (k, b) in bodies.iter().enumerate() {
+            for of in body_of.get_mut(b.groups.clone()).into_iter().flatten() {
+                *of = Some(k);
+            }
+            let kinds = untessellator_core::painting::type_counts(painted.groups.get(b.groups.clone()).unwrap_or(&[]));
+            let _ = writeln!(
+                s,
+                "    {{\"id\":{},\"name\":\"Body {}\",\"triangles\":{},\"diagonal\":{},\"tolerance\":{},\"onBar\":{},\"offBar\":{},\"groups\":{{\"first\":{},\"count\":{}}},\"types\":{{\"plane\":{},\"cylinder\":{},\"cone\":{},\"sphere\":{},\"torus\":{},\"freeform\":{}}},\"deviation\":{{\"on\":{},\"maybe\":{},\"off\":{},\"none\":{},\"worstRel\":{},\"rmsRel\":{}}}}}{}",
+                k,
+                k + 1,
+                b.facets.len(),
+                num(b.diagonal),
+                num(b.tol),
+                b.on_rel,
+                untessellator_core::measurements::doubt_rel(b.on_rel),
+                b.groups.start,
+                b.groups.len(),
+                kinds[0],
+                kinds[1],
+                kinds[2],
+                kinds[3],
+                kinds[4],
+                kinds[5],
+                num(b.share[0]),
+                num(b.share[1]),
+                num(b.share[2]),
+                num(b.share[3]),
+                num(b.worst_rel),
+                num(b.rms_rel),
+                if k + 1 < bodies.len() { "," } else { "" }
+            );
+        }
+        s.push_str("  ],\n");
+    }
+    s.push_str("  \"groups\": [\n");
     for (i, g) in painted.groups.iter().enumerate() {
         let area: f64 = g.tris.iter().map(|&t| mesh.areas[t]).sum();
         let _ = writeln!(
             s,
-            "    {{\"id\":{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{}}}{}",
+            "    {{\"id\":{}{},\"name\":\"{}\",\"type\":{},\"typedBy\":\"{}\",\"triangles\":{},\"area\":{},\"surface\":{},\"rms\":{},\"deviation\":{}}}{}",
             g.id,
+            body_of[i].map_or(String::new(), |k| format!(",\"body\":{k}")),
             esc(&group_name(g)),
             kind_json(g.kind()),
             if g.surface.is_some() { "painted" } else { "painted: none" },
@@ -421,4 +470,51 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
 fn srgb_to_linear(c: f64) -> String {
     let v = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
     format!("{:.4}", v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use untessellator_core::pipeline::{Options, untessellate};
+    use untessellator_core::watch::Watch;
+
+    /// A cube's 12 facets, of side `s` at `o`.
+    fn cube(o: V3, s: f64) -> Vec<f64> {
+        let p = |i: usize| [o[0] + s * (i & 1) as f64, o[1] + s * ((i >> 1) & 1) as f64, o[2] + s * ((i >> 2) & 1) as f64];
+        let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).flatten().flat_map(p).collect()
+    }
+
+    /// The report of bodies painted apart lists each body (its facets, its own diagonal and tolerance, its groups'
+    /// place and kinds, its deviation) and names each group's body; the report of the same mesh painted whole has
+    /// no word of bodies, and is what it was.
+    #[test]
+    fn the_report_lists_the_bodies_painted_apart_and_each_groups_body() {
+        let mut two = cube([0.0; 3], 100.0);
+        two.extend(cube([200.0, 0.0, 0.0], 1.0));
+        let paint = |bodies: bool| untessellate(Mesh::new(two.clone()).unwrap(), &Options { bodies, ..Options::default() }, &Watch::none()).unwrap();
+        let report =
+            |u: &untessellator_core::pipeline::Untessellated| report_json("two", &u.mesh, &u.painted, &u.deviation, 0.0, 0, None, None, &u.bodies);
+        let (apart, whole) = (paint(true), paint(false));
+        let (r, plain) = (report(&apart), report(&whole));
+        for text in [&r, &plain] {
+            assert_eq!(text.matches(['{', '[']).count(), text.matches(['}', ']']).count(), "{text}");
+            assert!(!text.contains("NaN") && !text.contains("inf"), "{text}");
+        }
+        assert!(!plain.contains("bodies") && !plain.contains("\"body\""), "{plain}");
+        assert_eq!((r.matches("\"name\":\"Body ").count(), r.matches("\"body\":0,").count(), r.matches("\"body\":1,").count()), (2, 6, 6), "{r}");
+        let small = apart.bodies[1].diagonal;
+        for want in [
+            "  \"bodies\": [\n    {\"id\":0,\"name\":\"Body 1\",\"triangles\":12,",
+            "\"groups\":{\"first\":0,\"count\":6},\"types\":{\"plane\":6,\"cylinder\":0,\"cone\":0,\"sphere\":0,\"torus\":0,\"freeform\":0},",
+            &format!("{{\"id\":1,\"name\":\"Body 2\",\"triangles\":12,\"diagonal\":{},\"tolerance\":{},", num(small), num(apart.bodies[1].tol)),
+            "\"groups\":{\"first\":6,\"count\":6},",
+            "  ],\n  \"groups\": [\n    {\"id\":0,\"body\":0,\"name\":\"Plane 1\",",
+            "    {\"id\":11,\"body\":1,\"name\":\"Plane 12\",",
+        ] {
+            assert!(r.contains(want), "no {want} in\n{r}");
+        }
+        // a group's tolerance is its own body's
+        assert!(apart.painted.groups[6].tol.is_some_and(|t| t < 0.05 * apart.painted.groups[0].tol.unwrap_or(0.0)));
+    }
 }

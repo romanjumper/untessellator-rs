@@ -1001,7 +1001,7 @@ pub(crate) fn painting_output(
     if basis.memory == (0, None) {
         basis.memory = (watch.peak(), watch.quota());
     }
-    let report = report::report_json("part", &mesh, &painted, dev, 0.0, basis.memory.0, basis.memory.1, Some(&borders));
+    let report = report::report_json("part", &mesh, &painted, dev, 0.0, basis.memory.0, basis.memory.1, Some(&borders), &[]);
     let glb = report::glb(&mesh, &painted, dev);
     let sharing = sharing_of(&mesh, regions);
     let num = |x: Option<f64>| x.filter(|v| v.is_finite()).map_or("null".to_string(), |v| format!("{v:e}"));

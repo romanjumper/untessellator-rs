@@ -346,7 +346,7 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
         }
         Ok(c) => Some(c),
     };
-    let report = export::report_json(name, &mesh, &painted, &dev, secs, watch.peak(), watch.quota(), borders.as_ref());
+    let report = export::report_json(name, &mesh, &painted, &dev, secs, watch.peak(), watch.quota(), borders.as_ref(), &bodies);
     let glb = export::glb(&mesh, &painted, &dev);
     let write = |ext: &str, data: &[u8]| {
         let p = dir.join(format!("{stem}.{ext}"));
@@ -440,7 +440,7 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
             eprintln!("warning: {}", i.message);
         }
         if let Some((b, seams, omitted, measured, checked, whole)) = built {
-            if let Some(why) = whole {
+            if let Some(why) = &whole {
                 eprintln!("solid: built of the whole mesh, not body by body ({why})");
             }
             let curves = b.curve_counts();
@@ -466,6 +466,23 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
                     }
                 }
             );
+            // bodies built apart: each one's faces (its facets' faces' bodies in the solid are its own)
+            for (k, body) in bodies.iter().enumerate().filter(|_| whole.is_none()) {
+                let own: std::collections::BTreeSet<usize> =
+                    body.facets.iter().filter_map(|&t| b.facet_face.get(t).and_then(|&f| b.faces.get(f))).map(|f| f.body).collect();
+                let faces = || b.faces.iter().filter(|f| own.contains(&f.body));
+                let on = faces().filter(|f| f.fit.is_some()).count();
+                let given_up =
+                    b.demotions.iter().filter(|d| d.faces.first().and_then(|&f| b.faces.get(f)).is_some_and(|f| own.contains(&f.body))).count();
+                eprintln!(
+                    "  body {}: {} faces on surfaces and {} facets{}, within {:.1e} mm",
+                    k + 1,
+                    on,
+                    faces().count() - on,
+                    if given_up > 0 { format!(" ({given_up} faces as facets)") } else { String::new() },
+                    body.tol.max(1e-9 * body.diagonal)
+                );
+            }
             // what the file had to leave out of the solid to be valid STEP (nothing, for a solid the builder made)
             if !omitted.is_empty() {
                 eprintln!("warning: the STEP file leaves out {omitted}");

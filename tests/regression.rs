@@ -126,7 +126,7 @@ fn check_outputs(name: &str, mesh: &Mesh, painted: &Painted, dev: &Deviation) ->
         .filter(|i| i.severity == untessellator::validate::Severity::Bug)
         .map(|i| format!("{name}: bug ({}): {}", i.check, i.message))
         .collect();
-    let report = export::report_json(name, mesh, painted, dev, 0.0, 0, None, None);
+    let report = export::report_json(name, mesh, painted, dev, 0.0, 0, None, None, &[]);
     let (open, close) = (report.matches(['{', '[']).count(), report.matches(['}', ']']).count());
     if open != close || !report.trim_start().starts_with('{') || report.contains("NaN") || report.contains("inf") {
         bad.push(format!("{name}: report is not well-formed JSON"));

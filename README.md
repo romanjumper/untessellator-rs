@@ -45,7 +45,7 @@ This writes two files to `out/` (the web page, `web/`, shows a part painted):
 | File | What it holds |
 |---|---|
 | `SampleBracket.glb` | The part as glTF binary, one coloured node per face group, named by type and number from 1 (`Cylinder 3`). Its `extras` hold the group id (from 0, as in the JSON) and type, and each corner carries `_LEVEL`, its deviation level. Any glTF viewer opens it. |
-| `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`) and memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle). |
+| `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`) and memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle). Of bodies painted apart (`--bodies`): each body (`bodies`: its triangles, its own `diagonal`, its `tolerance`, its bars, its groups' place and kinds, its own `deviation`) and each group's body (`body`). |
 
 Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`, `--bodies`,
 `--classic`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
@@ -62,8 +62,9 @@ up to the most a small one can take. With `--solid` each body's solid is built o
 (`pipeline::solid`, `brep::build_apart`): of its own mesh, its vertices paired by its own size and its faces and
 edges meeting within its own tolerance, as that body loaded alone is built; the solids are put together into the one
 the file holds, whose stated tolerance is the widest of the bodies'. Where a body alone is refused (its facets no
-solid by its own size's measure), the solid is built of the whole mesh as before, and a line says why. A mesh in one
-piece, of one body (a cavity is its body's), or no solid is painted whole.
+solid by its own size's measure), the solid is built of the whole mesh as before, and a line says why. The report
+names each group's body and lists the bodies, and the summary has a line a body for the painting and one for the
+solid. A mesh in one piece, of one body (a cavity is its body's), or no solid is painted whole.
 
 `--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
 the part's diagonal, at most 1e-2 ×; a smaller value is taken as the default (below it the fitters' own precision
