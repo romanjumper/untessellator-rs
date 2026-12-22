@@ -211,22 +211,29 @@ as any group (its corners' levels too). `measure` asks the watch as it does. `pa
 
 ## 7. The module (`web/wasm`)
 
-- The editor's region holds a surface or a patch. Patch is the sixth kind in the calls (`edit_retype`,
-  `edit_stroke_end`): a region changed to a patch and back; a patch that gained or lost facets by the brush or the
-  eraser is fitted again as a patch (refused: its surface kept, and said).
+- The editor's region holds a surface or a patch (`Region::patch`, shared by the steps to undo). Patch is the sixth
+  kind in the calls (`edit_retype`, `edit_stroke_end`: 6; Auto never chooses it): a region changed to a patch and
+  back; a patch that gained or lost facets by the brush or the eraser is fitted again as a patch at its tolerance
+  (refused: its patch kept, and said). A hand's patch holds its vertices within the mesh's tolerance; one opened
+  from the painting keeps its own.
 - `edit_patch_space(facet)`: the space of section 5.1 round the facet, with the seams the page gave (`seams`).
-  It changes nothing; the answer is the facets (`edit_ptr`/`edit_len`).
-- `edit_patch(facet)`: that space fitted (section 5), a new region holding its facets, those other regions held
-  taken (each region that lost facets fitted again, one left with none gone): one step to undo. Refused: why,
-  nothing changed.
-- The regions' info: `kind` "patch", and what the page needs to colour a patch's facets by Deviation and Face
-  distance, which it works out itself from the surface's numbers for the other kinds: the distances come from the
-  module for a patch.
-- `edit_apply()` gives the painting its patches (`painted_with`), also body by body.
-- `patch(group)`, of the painting kept: the info (degrees, the net's size, both knot vectors, the domain, the
-  vertices, worst and RMS) and buffers: `patch_control_*` the control points, `patch_grid_*` the surface's points
-  and normals over its domain, `patch_lines_*` its knot lines as segments, each with its direction.
-- `faults()` and `gaps()` take a patch as a surface.
+  It changes nothing and is no step; the answer is the facets (`edit_ptr`/`edit_len`, each with its region now),
+  their count the info's `space`.
+- `edit_patch(facet)`: that space fitted (section 5) at the mesh's tolerance, a new region holding its facets, those
+  other regions held taken (each region that lost facets fitted again, one left with none gone): one step to undo.
+  The info's `patch`: region, degrees, net, worst, RMS, vertices, facets. Refused: why (`refused`), nothing changed.
+- The regions' info: `kind` "patch", `p` empty, `surface` its degrees, net and domain. What the page needs to colour
+  a patch's facets by Deviation and Face distance comes from the module: `edit_dist_*`, for every facet of each
+  patch region an answer lists, the signed distances of its corners and its sides' middles (the points the page
+  measures the other kinds at).
+- `edit_apply()` gives the painting its patches (`painted_with`), also body by body (`applied_to`).
+- `patch(group)` (`patches.rs`), of the painting kept: the info (degrees, the net's size, both knot vectors and
+  their distinct values, the domain, the grid's size, the vertices, worst and RMS, the facets, the tolerance) and
+  buffers: `patch_control_*` the control points, `patch_grid_*` the surface's points and normals over its domain
+  (eight steps a span, at most 128 each way), `patch_lines_*` its knot lines as segments, each with its direction.
+- `faults()` judges a patch's borders already (stage 4, `conflicts_located`); `gaps()` measures a patch's face from
+  its B-spline's nearest points. The solid's info counts `patchFaces`, and names each face demoted (`demotions`:
+  its group and kind), so a patch given up is told as one.
 
 ## 8. The page
 

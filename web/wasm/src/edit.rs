@@ -1,7 +1,8 @@
 //! The Edit state's editor (the page's edit.js): a painting made or changed by hand, then applied as the painting kept.
-//! Opened from the painting kept (`edit_from_painting`: each group on a surface a region, its surface, its tolerance,
-//! its facets; the facets of the groups with none unpainted) or from the input (`edit_open(tol, face)`: the mesh at the
-//! flow's tolerances, as manual painting opens it, nothing painted). Then, each one step to undo:
+//! Opened from the painting kept (`edit_from_painting`: each group on a surface or a patch a region, its surface or
+//! patch, its tolerance, its facets; the facets of the groups with neither unpainted) or from the input
+//! (`edit_open(tol, face)`: the mesh at the flow's tolerances, as manual painting opens it, nothing painted). Then,
+//! each one step to undo:
 //! - `edit_bucket(facet)`: one NG walk from an unpainted facet over the unpainted facets (painting::ExplorerNg, as
 //!   manual painting's walk), its facets a new region on the walk's surface; the seams the page drew (`seams`) are
 //!   barriers it steps across nowhere (painting::Barriers);
@@ -9,9 +10,17 @@
 //!   centroids within `radius` of it, reached from the facet hit across its edges) painted into region `target` (-1: a
 //!   new one, made at the stroke's first call; -2: unpainted, the eraser), the facets other regions hold taken too;
 //!   `edit_stroke_end(kind)` once released: each region that gained or lost facets fitted again as its own kind from its
-//!   surface (fit_ng::refit_region_why, else the search fit_ng::fit_region_why; both refused: its surface kept), a
-//!   region left with none gone; a new region fitted as `kind` (refused: the stroke undone), or as the kind the NG walk
-//!   reads on the stroke's facets alone (`kind` 0, Auto; that fit refused: the walk's own surface);
+//!   surface (fit_ng::refit_region_why, else the search fit_ng::fit_region_why; both refused: its surface kept; a
+//!   patch fitted again as a patch, patch::fit at its tolerance, refused: its patch kept, why said), a region left
+//!   with none gone; a new region fitted as `kind` (refused: the stroke undone), or as the kind the NG walk reads on
+//!   the stroke's facets alone (`kind` 0, Auto; that fit refused: the walk's own surface; Auto never makes a patch);
+//! - `edit_patch_space(facet)`: the space a patch would take round the facet (patch::space: reached across the
+//!   mesh's edges, never across a crease, a seam drawn (`seams`) or an edge of more than two facets), whoever holds
+//!   its facets: nothing changed, no step; the answer's facets are the space's, the info's `space` their count;
+//! - `edit_patch(facet)`: that space fitted as a patch (patch::fit at the mesh's tolerance), a new region on it
+//!   holding its facets, taken from the regions that held them (each fitted again as its kind, one left with none
+//!   gone); refused: why said (info `refused`), nothing changed. Info adds `patch`: `region`, `degree`, `net`, `worst`
+//!   and `rms` (mm), `vertices`, `facets`;
 //! - `edit_remove(region)`, `edit_retype(region, kind, seed)` (refused: nothing changed, why said), `edit_clear()`,
 //!   `edit_discard()` (back to the painting as it was opened), `edit_undo()`, `edit_redo()`;
 //! - `edit_remove_demoted()`: the faces the solid of the painting opened demoted to facets (brep's demotions: faces
@@ -23,29 +32,41 @@
 //!   demoted), `unpainted` (faces), `facets` (unpainted), `left` (faces whose region changed), `already` (faces with
 //!   no facet painted).
 //!
-//! A region a hand made holds its facets within the mesh's tolerance; one taken from the painting keeps its own.
-//! `edit_apply()` makes the regions a painting (painting::painted: each region's connected parts a group on its
-//! surface, the facets no region holds groups with none), measured and judged as a painting's (lib.rs,
+//! The kinds by number in the calls: 0 Auto, 1 plane, 2 cylinder, 3 cone, 4 sphere, 5 torus, 6 a patch.
+//!
+//! A region a hand made holds its facets within the mesh's tolerance, a patch too; one taken from the painting keeps
+//! its own. `edit_apply()` makes the regions a painting (painting::painted_with: each region's connected parts a group
+//! on its surface, each patch region's on its patch, the facets no region holds groups with none; of bodies painted
+//! apart, each body's own), measured and judged as a painting's (lib.rs,
 //! painting_output), which replaces the painting kept, its info's `edited` saying what the hand changed; the editor
 //! goes. `edit_close()` lets it go with nothing applied.
 //!
 //! Each call answers 0 (done) or 1 (an error: info {"error": ...}). Its info (JSON): `said` (what it did, or why it did
-//! nothing), `regions` (each region changed: `region` its number, `kind` (null while a new region's stroke is open),
-//! `p` its surface's numbers (manual.rs's), `surface`, `tol`, `facets`, `worst` its farthest corner from its surface,
+//! nothing), `regions` (each region changed: `region` its number, `kind` (null while a new region's stroke is open;
+//! "patch" for a patch), `p` its surface's numbers (manual.rs's; empty for a patch), `surface` (for a patch: its
+//! `degree`, `net` and `domain`), `tol`, `facets`, `worst` its farthest corner from its surface,
 //! `group` the painting's group it was opened from, or null), `gone` (the regions no more), `count` (regions),
 //! `unpainted` (facets), `undo` and `redo` (steps), `changed` (whether the painting differs from the one opened; not
 //! said by a brush's call: null), and for a brush call `region` (the region it paints, -1 for the eraser). And
 //! `edit_ptr`/`edit_len`: the facets it changed, each its number and its region now (two little-endian u32;
-//! u32::MAX unpainted); opened, every facet a region holds.
+//! u32::MAX unpainted); opened, every facet a region holds. And `edit_dist_ptr`/`edit_dist_len`: for every facet of
+//! each patch region the info lists, what the page colours it by (Deviation, Face distance), as it works out from `p`
+//! for the other kinds: 28 bytes a facet, little-endian: its number (u32), then the signed distances from the patch
+//! (mm, positive on the side its normal points, toward the facets' outside) of its corners 0, 1, 2 and of the middles
+//! of its sides 0-1, 1-2, 2-0 (six f32; NaN where no nearest point was found); empty when the info lists no patch
+//! region.
 
 use super::manual::{Opened, num, numbers, opened, surface_json};
 use super::{Basis, Kept, State, esc, painting_output, state};
+use std::sync::Arc;
 use untessellator_core::brep::Brep;
 use untessellator_core::cloud::Cloud;
 use untessellator_core::fit_ng::{fit_region_why, refit_region_why};
 use untessellator_core::measurements::{self, FaceTol};
 use untessellator_core::mesh::Mesh;
+use untessellator_core::nurbs::Nurbs;
 use untessellator_core::painting::{self, Explorer, ExplorerNg};
+use untessellator_core::patch;
 use untessellator_core::pipeline;
 use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::Watch;
@@ -57,15 +78,31 @@ const NONE: usize = usize::MAX;
 const REACH: f64 = 2.5;
 /// The kinds by their numbers in the calls (0: Auto).
 const KINDS: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus];
+/// A patch's number in the calls, after the five kinds (Auto never chooses it).
+const PATCH: u32 = 6;
 
-/// A region being edited: its surface (none while the stroke that makes it is open), the tolerance it holds its facets
-/// within, its farthest corner from its surface, and the painting's group it was opened from.
+/// A region being edited: its surface or its patch (neither while the stroke that makes it is open), the tolerance it
+/// holds its facets within, its farthest corner from its surface, and the painting's group it was opened from.
 #[derive(Clone, Debug, PartialEq)]
 struct Region {
     surface: Option<Surface>,
+    /// A patch's surface (`surface` none then); shared, as the steps to undo hold copies of the region.
+    patch: Option<Arc<Nurbs>>,
     tol: f64,
     worst: f64,
     group: Option<usize>,
+}
+
+impl Region {
+    /// Its kind's name ("plane" .. "torus", "patch"); none while its stroke is open.
+    fn kind_name(&self) -> Option<&'static str> {
+        if self.patch.is_some() { Some("patch") } else { self.surface.map(|s| kind_named(s.kind())) }
+    }
+
+    /// Whether it lies on a surface or a patch (not a new region whose stroke is open).
+    fn surfaced(&self) -> bool {
+        self.surface.is_some() || self.patch.is_some()
+    }
 }
 
 /// One step to undo: each facet's region before and after (in the order changed), each region's before and after.
@@ -146,17 +183,19 @@ impl Demoted {
     }
 }
 
-/// What an operation did: its changes and what it says.
+/// What an operation did: its changes and what it says; `listed`, facets the answer gives instead of those changed
+/// (the space of `edit_patch_space`, which changes nothing).
 struct Done {
     step: Step,
     said: String,
     extra: String,
     changed: bool,
+    listed: Option<Vec<usize>>,
 }
 
 impl Done {
     fn said(said: impl Into<String>) -> Done {
-        Done { step: Step::default(), said: said.into(), extra: String::new(), changed: true }
+        Done { step: Step::default(), said: said.into(), extra: String::new(), changed: true, listed: None }
     }
 }
 
@@ -303,6 +342,53 @@ fn kind_asked(kind: u32) -> Option<Kind> {
     usize::try_from(kind).ok().and_then(|k| k.checked_sub(1)).and_then(|k| KINDS.get(k).copied())
 }
 
+/// What a region is asked to be fitted as, by its number in the calls (0 Auto, 1 plane .. 5 torus, 6 a patch; any
+/// other: Auto).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Asked {
+    Auto,
+    Kind(Kind),
+    Patch,
+}
+
+impl Asked {
+    fn of(kind: u32) -> Asked {
+        if kind == PATCH { Asked::Patch } else { kind_asked(kind).map_or(Asked::Auto, Asked::Kind) }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Asked::Auto => "auto",
+            Asked::Kind(k) => kind_named(k),
+            Asked::Patch => "patch",
+        }
+    }
+}
+
+/// The farthest corner of `tris` from the patch `n` (0 for none).
+fn worst_on(mesh: &Mesh, tris: &[usize], n: &Nurbs) -> f64 {
+    let mut worst = 0.0f64;
+    for &t in tris {
+        for k in 0..3 {
+            worst = worst.max(n.distance(mesh.corner(t, k)).abs());
+        }
+    }
+    worst
+}
+
+/// A region's surface, its patch (one of the two), and their farthest corner from it.
+type OnFitted = (Option<Surface>, Option<Arc<Nurbs>>, f64);
+
+/// What `tris` lie on, fitted as `asked` and held within `tol`: an analytic surface ([`fit_as`]) or a patch
+/// (patch::fit), and their farthest corner from it. Refused: why.
+fn fitted(mesh: &Mesh, tris: &[usize], asked: Asked, seed: usize, tol: f64, face: FaceTol) -> Result<OnFitted, String> {
+    match asked {
+        Asked::Patch => patch::fit(mesh, tris, tol, &Watch::none()).map(|p| (None, Some(Arc::new(p.surface)), p.worst)).map_err(|r| r.why()),
+        Asked::Kind(k) => fit_as(mesh, tris, Some(k), seed, tol, face).map(|s| (Some(s), None, worst_of(mesh, tris, &s))),
+        Asked::Auto => fit_as(mesh, tris, None, seed, tol, face).map(|s| (Some(s), None, worst_of(mesh, tris, &s))),
+    }
+}
+
 /// The kind the NG walk reads from `seed` walking `tris` alone (every other facet fenced), and its surface.
 fn walked(mesh: &Mesh, tris: &[usize], seed: usize, face: FaceTol) -> Surface {
     let mut walls = vec![0usize; mesh.count];
@@ -329,7 +415,7 @@ fn fit_as(mesh: &Mesh, tris: &[usize], kind: Option<Kind>, seed: usize, tol: f64
 
 /// A region's name as the page shows it: its kind, numbered from 1 (a new one's before its kind is known: Region).
 fn name_of(r: usize, v: Option<&Region>) -> String {
-    let kind = v.and_then(|v| v.surface).map_or("region", |s| kind_named(s.kind()));
+    let kind = v.and_then(Region::kind_name).unwrap_or("region");
     let mut c = kind.chars();
     let head: String = c.next().map(|c| c.to_ascii_uppercase()).into_iter().chain(c).collect();
     format!("{head} {}", r + 1)
@@ -338,9 +424,12 @@ fn name_of(r: usize, v: Option<&Region>) -> String {
 /// Region `r` as the info says it.
 fn region_json(ed: &Editor, r: usize) -> String {
     let Some(Some(v)) = ed.regions.get(r) else { return String::new() };
-    let (kind, p, surface) = match &v.surface {
-        Some(s) => (format!("\"{}\"", kind_named(s.kind())), numbers(s).iter().map(|&x| num(x)).collect::<Vec<_>>().join(","), surface_json(s)),
-        None => ("null".into(), String::new(), "null".into()),
+    let (kind, p, surface) = match (&v.surface, &v.patch) {
+        (_, Some(n)) => ("\"patch\"".into(), String::new(), patch_json(n)),
+        (Some(s), None) => {
+            (format!("\"{}\"", kind_named(s.kind())), numbers(s).iter().map(|&x| num(x)).collect::<Vec<_>>().join(","), surface_json(s))
+        }
+        (None, None) => ("null".into(), String::new(), "null".into()),
     };
     format!(
         "{{\"region\":{r},\"kind\":{kind},\"p\":[{p}],\"surface\":{surface},\"tol\":{},\"facets\":{},\"worst\":{},\"group\":{}}}",
@@ -351,8 +440,62 @@ fn region_json(ed: &Editor, r: usize) -> String {
     )
 }
 
-/// The page's answer to an operation `done` on `ed`: the facets changed (each with its region now) and the info.
-fn answer(ed: &Editor, done: &Done, all: bool) -> (Vec<u8>, String) {
+/// A patch as a region's `surface` says it: its degrees, its net's size and its domain.
+fn patch_json(n: &Nurbs) -> String {
+    let (d, c, dom) = (n.degree(), n.count(), n.domain());
+    format!(
+        "{{\"degree\":[{},{}],\"net\":[{},{}],\"domain\":[[{},{}],[{},{}]]}}",
+        d[0],
+        d[1],
+        c[0],
+        c[1],
+        num(dom[0][0]),
+        num(dom[0][1]),
+        num(dom[1][0]),
+        num(dom[1][1])
+    )
+}
+
+/// The signed distances from the patch `n` of facet `t`'s corners and its sides' middles: corners 0, 1, 2, then the
+/// middles of sides 0-1, 1-2, 2-0 (Nurbs::nearest, each point's search started from the one before's foot).
+fn patch_distances(mesh: &Mesh, t: usize, n: &Nurbs) -> [f64; 6] {
+    let c = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
+    let mid = |a: [f64; 3], b: [f64; 3]| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
+    let at = [c[0], c[1], c[2], mid(c[0], c[1]), mid(c[1], c[2]), mid(c[2], c[0])];
+    let mut out = [f64::NAN; 6];
+    let mut start = None;
+    for (k, q) in at.into_iter().enumerate() {
+        if let Some(f) = n.nearest(q, start) {
+            out[k] = f.distance;
+            start = Some(f.uv);
+        }
+    }
+    out
+}
+
+/// The distances the page colours a patch's facets by (Deviation, Face distance), for every facet of each patch region
+/// of `regions`: 28 bytes a facet, little-endian: its number (u32), then six f32 ([`patch_distances`]).
+fn distances_of(mesh: &Mesh, ed: &Editor, regions: &[usize]) -> Vec<u8> {
+    let patches: Vec<(usize, &Nurbs)> =
+        regions.iter().filter_map(|&r| ed.regions.get(r).and_then(Option::as_ref).and_then(|v| v.patch.as_deref()).map(|n| (r, n))).collect();
+    let mut out = Vec::new();
+    if patches.is_empty() {
+        return out;
+    }
+    for (t, &r) in ed.owner.iter().enumerate() {
+        let Some(&(_, n)) = patches.iter().find(|(p, _)| *p == r) else { continue };
+        out.extend(u32::try_from(t).unwrap_or(u32::MAX).to_le_bytes());
+        for d in patch_distances(mesh, t, n) {
+            out.extend((d as f32).to_le_bytes());
+        }
+    }
+    out
+}
+
+/// The page's answer to an operation `done` on `ed`: the facets changed (each with its region now; `done.listed`'s
+/// instead where it has some), the info, and the distances of the facets of each patch region the info lists
+/// ([`distances_of`]).
+fn answer(mesh: &Mesh, ed: &Editor, done: &Done, all: bool) -> (Vec<u8>, String, Vec<u8>) {
     let mut out = Vec::new();
     let put = |out: &mut Vec<u8>, t: usize, r: usize| {
         out.extend(u32::try_from(t).unwrap_or(u32::MAX).to_le_bytes());
@@ -366,6 +509,10 @@ fn answer(ed: &Editor, done: &Done, all: bool) -> (Vec<u8>, String) {
             }
         }
         regions = (0..ed.regions.len()).collect();
+    } else if let Some(listed) = &done.listed {
+        for &t in listed {
+            put(&mut out, t, ed.owner.get(t).copied().unwrap_or(NONE));
+        }
     } else {
         // each facet changed once, as it is now; the regions it left or joined (their counts changed)
         let mut listed = Vec::with_capacity(done.step.facets.len());
@@ -396,7 +543,8 @@ fn answer(ed: &Editor, done: &Done, all: bool) -> (Vec<u8>, String) {
         if done.changed { ed.changed().to_string() } else { "null".into() },
         done.extra
     );
-    (out, info)
+    let dist = distances_of(mesh, ed, &alive);
+    (out, info, dist)
 }
 
 /// Runs `op` on the editor and its mesh, its answer set (0), or its error said (1).
@@ -415,24 +563,26 @@ fn with_editor(op: impl FnOnce(&Mesh, &mut Editor) -> Result<Done, String>) -> u
                 Err(e) => Err(e),
                 Ok(own) => {
                     let result = match (&own, &st.kept) {
-                        (Some(m), _) => op(m, ed),
-                        (None, Some(k)) => op(&k.mesh, ed),
+                        (Some(m), _) => op(m, ed).map(|done| answer(m, ed, &done, false)),
+                        (None, Some(k)) => op(&k.mesh, ed).map(|done| answer(&k.mesh, ed, &done, false)),
                         (None, None) => Err("no mesh".into()),
                     };
                     ed.own = own;
-                    result.map(|done| answer(ed, &done, false))
+                    result
                 }
             }
         }
     };
     match out {
-        Ok((changes, info)) => {
+        Ok((changes, info, dist)) => {
             st.edit_changes = changes;
+            st.edit_dist = dist;
             st.info = info.into_bytes();
             0
         }
         Err(e) => {
             st.edit_changes = Vec::new();
+            st.edit_dist = Vec::new();
             st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
             1
         }
@@ -442,7 +592,14 @@ fn with_editor(op: impl FnOnce(&Mesh, &mut Editor) -> Result<Done, String>) -> u
 /// The editor opened (`ed`), its answer set: every region and every facet painted.
 fn opened_answer(st: &mut State, mut ed: Editor, said: String) -> u32 {
     ed.seal();
-    let (changes, info) = answer(&ed, &Done { step: Step::default(), said, extra: String::new(), changed: true }, true);
+    let done = Done { step: Step::default(), said, extra: String::new(), changed: true, listed: None };
+    let answered = match (&ed.own, &st.kept) {
+        (Some(m), _) => answer(m, &ed, &done, true),
+        (None, Some(k)) => answer(&k.mesh, &ed, &done, true),
+        (None, None) => (Vec::new(), String::new(), Vec::new()),
+    };
+    let (changes, info, dist) = answered;
+    st.edit_dist = dist;
     st.edit_changes = changes;
     st.info = info.into_bytes();
     st.edit = Some(ed);
@@ -469,10 +626,20 @@ fn from_painting(k: &Kept) -> Editor {
     let mesh = &k.mesh;
     let mut ed = Editor::new(None, mesh.count, k.face_tol, k.basis.clone());
     for g in &k.painted.groups {
-        let Some(surface) = g.surface else { continue };
+        // a group on a surface, or on a patch (its surface none)
+        let (surface, patch) = match (g.surface, &g.patch) {
+            (Some(s), _) => (Some(s), None),
+            (None, Some(n)) => (None, Some(Arc::new(n.clone()))),
+            (None, None) => continue,
+        };
         let r = ed.add_region();
-        let worst = if g.max_deviation.is_finite() { g.max_deviation } else { worst_of(mesh, &g.tris, &surface) };
-        ed.regions[r] = Some(Region { surface: Some(surface), tol: g.tol.unwrap_or(mesh.exact()), worst, group: Some(g.id) });
+        let worst = match (g.max_deviation.is_finite(), &surface, &patch) {
+            (true, ..) => g.max_deviation,
+            (false, Some(s), _) => worst_of(mesh, &g.tris, s),
+            (false, None, Some(n)) => worst_on(mesh, &g.tris, n),
+            (false, None, None) => f64::NAN,
+        };
+        ed.regions[r] = Some(Region { surface, patch, tol: g.tol.unwrap_or(mesh.exact()), worst, group: Some(g.id) });
         for &t in &g.tris {
             if t < mesh.count {
                 ed.put_owner(t, r);
@@ -581,13 +748,99 @@ fn bucket(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]) ->
     let mut step = Step::default();
     let r = ed.add_region();
     let worst = worst_of(mesh, &tris, &got.surface);
-    ed.set_region(r, Some(Region { surface: Some(got.surface), tol: mesh.exact(), worst, group: None }), &mut step);
+    ed.set_region(r, Some(Region { surface: Some(got.surface), patch: None, tol: mesh.exact(), worst, group: None }), &mut step);
     for &t in &tris {
         ed.set_owner(t, r, &mut step);
     }
     let shut = barriers.map_or(String::new(), |b| format!("; {} shut to the walk by the seams drawn", counted(b.edges(), "edge")));
     let said = format!("{} from facet {seed}: {} facets{shut}", name_of(r, ed.regions[r].as_ref()), tris.len());
-    Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true })
+    Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None })
+}
+
+/// The space a patch would take round facet `facet` (patch::space: the facets reached from it across the mesh's edges,
+/// never across a crease, an edge the seams given (`seams`) shut, or one of more than two facets), whoever holds them.
+/// It changes nothing and is no step to undo: the answer's facets (`edit_ptr`/`edit_len`) are the space's, each with
+/// its region now. Info adds `space`: their count.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_patch_space(facet: f64) -> u32 {
+    let seams = super::seam_pairs(&state());
+    with_editor(|m, ed| patch_space(m, ed, facet, &seams))
+}
+
+/// The space round `facet` (see [`edit_patch_space`]).
+fn space_of(mesh: &Mesh, facet: f64, seams: &[(usize, usize)]) -> Result<Vec<usize>, String> {
+    let seed = facet_at(facet, mesh.count)?;
+    let watch = Watch::none();
+    let barriers = super::barriers_of(mesh, seams, &watch)?;
+    patch::space(mesh, seed, barriers.as_ref(), &watch).map_err(|e| e.to_string())
+}
+
+fn patch_space(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]) -> Result<Done, String> {
+    no_stroke(ed)?;
+    let space = space_of(mesh, facet, seams)?;
+    let n = space.len();
+    let said = format!("the space round facet {facet}: {}", counted(n, "facet"));
+    Ok(Done { step: Step::default(), said, extra: format!(",\"space\":{n}"), changed: true, listed: Some(space) })
+}
+
+/// The space round facet `facet` ([`edit_patch_space`]) fitted as a patch (patch::fit at the mesh's tolerance): a
+/// new region on it holding the space's facets, taken from the regions that held them (each fitted again as its kind,
+/// one left with none gone), one step to undo. Refused (no patch fits): why said, nothing changed. Info adds `patch`:
+/// `region`, `degree`, `net`, `worst` and `rms` (the vertices' distances from it, mm), `vertices`, `facets`; or
+/// `refused`: why.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_patch(facet: f64) -> u32 {
+    let seams = super::seam_pairs(&state());
+    with_editor(|m, ed| make_patch(m, ed, facet, &seams))
+}
+
+fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]) -> Result<Done, String> {
+    no_stroke(ed)?;
+    let space = space_of(mesh, facet, seams)?;
+    let fit = match patch::fit(mesh, &space, mesh.exact(), &Watch::none()) {
+        Ok(p) => p,
+        Err(why) => {
+            let why = why.why();
+            let extra = format!(",\"refused\":\"{}\"", esc(&why));
+            return Ok(Done { step: Step::default(), said: format!("no patch here: {why} Nothing changed."), extra, changed: true, listed: None });
+        }
+    };
+    // the space's facets into a new region on the patch, as a brush stroke paints them, then the stroke ended: the
+    // regions that lost facets fitted again, one left with none gone; the whole one step
+    let mut stroke = Stroke::default();
+    let r = ed.add_region();
+    let (degree, net) = (fit.surface.degree(), fit.surface.count());
+    let region = Region { surface: None, patch: Some(Arc::new(fit.surface)), tol: mesh.exact(), worst: fit.worst, group: None };
+    ed.set_region(r, Some(region), &mut stroke.step);
+    for &t in &space {
+        let from = ed.owner[t];
+        ed.set_owner(t, r, &mut stroke.step);
+        if from != NONE && !stroke.touched.contains(&from) {
+            stroke.touched.push(from);
+        }
+    }
+    ed.stroke = Some(stroke);
+    let done = stroke_end(mesh, ed, 0)?;
+    let name = name_of(r, ed.regions[r].as_ref());
+    let mut said = format!("{name}: a {} x {} net over {}, the vertices within {:.3e} mm", net[0], net[1], counted(space.len(), "facet"), fit.worst);
+    if done.said != "the stroke changed nothing" {
+        said.push_str("; ");
+        said.push_str(&condensed(&done.said));
+    }
+    let extra = format!(
+        ",\"patch\":{{\"region\":{r},\"degree\":[{},{}],\"net\":[{},{}],\"worst\":{},\"rms\":{},\"vertices\":{},\"facets\":{}}}",
+        degree[0],
+        degree[1],
+        net[0],
+        net[1],
+        num(fit.worst),
+        num(fit.rms),
+        fit.vertices,
+        space.len()
+    );
+    Ok(Done { step: done.step, said, extra, changed: true, listed: None })
 }
 
 /// The facets the brush reaches: those whose centroids lie within `radius` of `at`, reached from facet `hit` across
@@ -647,7 +900,7 @@ fn brush(mesh: &Mesh, ed: &mut Editor, facet: f64, x: f64, y: f64, z: f64, radiu
             Some(r) => r,
             None => {
                 let r = ed.add_region();
-                ed.set_region(r, Some(Region { surface: None, tol: mesh.exact(), worst: f64::NAN, group: None }), &mut stroke.step);
+                ed.set_region(r, Some(Region { surface: None, patch: None, tol: mesh.exact(), worst: f64::NAN, group: None }), &mut stroke.step);
                 stroke.made = Some(r);
                 stroke.first = Some(hit);
                 r
@@ -682,7 +935,7 @@ fn brush(mesh: &Mesh, ed: &mut Editor, facet: f64, x: f64, y: f64, z: f64, radiu
     stroke.step.facets.extend(step.facets.iter().copied());
     ed.stroke = Some(stroke);
     let region = if to == NONE { -1 } else { i64::try_from(to).unwrap_or(-1) };
-    Ok(Done { step, said: String::new(), extra: format!(",\"region\":{region}"), changed: false })
+    Ok(Done { step, said: String::new(), extra: format!(",\"region\":{region}"), changed: false, listed: None })
 }
 
 /// Ends the brush stroke open: each region it changed fitted again (see the module), a new region it made fitted as
@@ -716,18 +969,17 @@ fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32) -> Result<Done, String> {
             ed.set_region(r, None, &mut step);
         } else {
             let seed = first.filter(|t| tris.binary_search(t).is_ok()).unwrap_or(tris[0]);
-            let asked = kind_asked(kind);
-            match fit_as(mesh, &tris, asked, seed, mesh.exact(), ed.face) {
-                Ok(s) => {
-                    let worst = worst_of(mesh, &tris, &s);
-                    ed.set_region(r, Some(Region { surface: Some(s), tol: mesh.exact(), worst, group: None }), &mut step);
+            let asked = Asked::of(kind);
+            match fitted(mesh, &tris, asked, seed, mesh.exact(), ed.face) {
+                Ok((surface, patch, worst)) => {
+                    ed.set_region(r, Some(Region { surface, patch, tol: mesh.exact(), worst, group: None }), &mut step);
                     said.push(format!("{}: {} facets", name_of(r, ed.regions[r].as_ref()), tris.len()));
                 }
                 Err(why) => {
                     ed.replay(&step, true);
-                    let name = asked.map_or("auto", kind_named);
+                    let name = asked.name();
                     let said = format!("not a {name}: {why}; the stroke undone");
-                    return Ok(Done { step, said, extra: ",\"undone\":true".into(), changed: true });
+                    return Ok(Done { step, said, extra: ",\"undone\":true".into(), changed: true, listed: None });
                 }
             }
         }
@@ -744,9 +996,24 @@ fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32) -> Result<Done, String> {
             said.push(format!("{name} left with no facets: gone"));
             continue;
         }
+        let watch = Watch::none();
+        // a patch fitted again as a patch, at its tolerance
+        if let Some(n) = v.patch.clone() {
+            match patch::fit(mesh, &tris, v.tol, &watch) {
+                Ok(p) => {
+                    ed.set_region(r, Some(Region { patch: Some(Arc::new(p.surface)), worst: p.worst, ..v }), &mut step);
+                    said.push(format!("{name} fitted again on {} facets", tris.len()));
+                }
+                Err(why) => {
+                    let worst = worst_on(mesh, &tris, &n);
+                    ed.set_region(r, Some(Region { worst, ..v }), &mut step);
+                    said.push(format!("{name} kept its surface ({})", why.why()));
+                }
+            }
+            continue;
+        }
         let Some(s) = v.surface else { continue };
         let reach = REACH * v.tol;
-        let watch = Watch::none();
         let fit = refit_region_why(s.kind(), &tris, mesh, reach, &s, &watch).or_else(|_| fit_region_why(s.kind(), &tris, mesh, reach, &watch));
         match fit {
             Ok(f) => {
@@ -762,7 +1029,7 @@ fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32) -> Result<Done, String> {
         }
     }
     let said = if said.is_empty() { "the stroke changed nothing".to_string() } else { said.join("; ") };
-    Ok(Done { step: record(ed, step), said, extra: ",\"undone\":false".into(), changed: true })
+    Ok(Done { step: record(ed, step), said, extra: ",\"undone\":false".into(), changed: true, listed: None })
 }
 
 /// Region `region` removed, its facets unpainted.
@@ -781,7 +1048,7 @@ fn remove(_mesh: &Mesh, ed: &mut Editor, region: f64) -> Result<Done, String> {
         ed.set_owner(t, NONE, &mut step);
     }
     ed.set_region(r, None, &mut step);
-    Ok(Done { step: record(ed, step), said: format!("{name} removed"), extra: String::new(), changed: true })
+    Ok(Done { step: record(ed, step), said: format!("{name} removed"), extra: String::new(), changed: true, listed: None })
 }
 
 /// Region `region`'s facets fitted as `kind` (1 plane .. 5 torus; 0 Auto: the kind the NG walk reads on them from
@@ -799,17 +1066,16 @@ fn retype(mesh: &Mesh, ed: &mut Editor, region: f64, kind: u32, seed: f64) -> Re
     let tris = ed.facets_of(r);
     let Some(&head) = tris.first() else { return Err("the region has no facets".into()) };
     let seed = facet_at(seed, mesh.count).ok().filter(|&t| ed.owner[t] == r).unwrap_or(head);
-    let asked = kind_asked(kind);
+    let asked = Asked::of(kind);
     let name = name_of(r, Some(&v));
-    match fit_as(mesh, &tris, asked, seed, v.tol, ed.face) {
-        Ok(s) => {
+    match fitted(mesh, &tris, asked, seed, v.tol, ed.face) {
+        Ok((surface, patch, worst)) => {
             let mut step = Step::default();
-            let worst = worst_of(mesh, &tris, &s);
-            ed.set_region(r, Some(Region { surface: Some(s), worst, ..v }), &mut step);
+            ed.set_region(r, Some(Region { surface, patch, worst, ..v }), &mut step);
             let now = name_of(r, ed.regions[r].as_ref());
-            Ok(Done { step: record(ed, step), said: format!("{name} now {now}"), extra: String::new(), changed: true })
+            Ok(Done { step: record(ed, step), said: format!("{name} now {now}"), extra: String::new(), changed: true, listed: None })
         }
-        Err(why) => Ok(Done::said(format!("{name} is no {}: {why}; nothing changed", asked.map_or("auto", kind_named)))),
+        Err(why) => Ok(Done::said(format!("{name} is no {}: {why}; nothing changed", asked.name()))),
     }
 }
 
@@ -829,7 +1095,7 @@ fn clear(_mesh: &Mesh, ed: &mut Editor) -> Result<Done, String> {
     for r in 0..ed.regions.len() {
         ed.set_region(r, None, &mut step);
     }
-    Ok(Done { step: record(ed, step), said: "every region removed".into(), extra: String::new(), changed: true })
+    Ok(Done { step: record(ed, step), said: "every region removed".into(), extra: String::new(), changed: true, listed: None })
 }
 
 /// Back to the painting as it was opened (one step, undone as any other).
@@ -850,7 +1116,7 @@ fn discard(_mesh: &Mesh, ed: &mut Editor) -> Result<Done, String> {
         ed.set_region(r, regions.get(r).cloned().flatten(), &mut step);
     }
     ed.opened = (owner, regions);
-    Ok(Done { step: record(ed, step), said: "the edits discarded".into(), extra: String::new(), changed: true })
+    Ok(Done { step: record(ed, step), said: "the edits discarded".into(), extra: String::new(), changed: true, listed: None })
 }
 
 /// The faces the solid of the painting opened demoted to facets, unpainted (see the module): one step.
@@ -887,13 +1153,14 @@ fn remove_demoted(mesh: &Mesh, ed: &mut Editor, demoted: &Demoted) -> Result<Don
             said: "the solid demoted no face: nothing changed".into(),
             extra: tally(0, 0, 0, 0),
             changed: true,
+            listed: None,
         });
     }
     // each face's facets painted now, all still in the region that held them when opened, on the surface it had then;
     // else the face is left (its region changed since), or has none painted (already unpainted)
     let (owner, regions) = &ed.opened;
     let unchanged = |r: usize| match (regions.get(r), ed.regions.get(r)) {
-        (Some(Some(then)), Some(Some(now))) => then.surface.is_some() && then.surface == now.surface && then.tol == now.tol,
+        (Some(Some(then)), Some(Some(now))) => then.surfaced() && then.surface == now.surface && then.patch == now.patch && then.tol == now.tol,
         _ => false,
     };
     let mut taken: Vec<usize> = Vec::new();
@@ -921,7 +1188,7 @@ fn remove_demoted(mesh: &Mesh, ed: &mut Editor, demoted: &Demoted) -> Result<Don
     }
     if taken.is_empty() {
         let said = format!("no demoted face to unpaint: {}; nothing changed", rest.join("; "));
-        return Ok(Done { step: Step::default(), said, extra: tally(0, 0, left, already), changed: true });
+        return Ok(Done { step: Step::default(), said, extra: tally(0, 0, left, already), changed: true, listed: None });
     }
     // unpainted as the eraser's stroke does it, then the stroke ended: the regions that lost facets fitted again, one
     // left with none gone, the whole one step
@@ -935,21 +1202,26 @@ fn remove_demoted(mesh: &Mesh, ed: &mut Editor, demoted: &Demoted) -> Result<Don
     }
     ed.stroke = Some(stroke);
     let done = stroke_end(mesh, ed, 0)?;
-    // the regions refitted each said; those gone counted when they are many
+    let mut said = format!("{} unpainted: {} ({})", counted(faces, "demoted face"), counted(taken.len(), "facet"), condensed(&done.said));
+    for r in rest {
+        said.push_str("; ");
+        said.push_str(&r);
+    }
+    Ok(Done { step: done.step, said, extra: tally(faces, taken.len(), left, already), changed: true, listed: None })
+}
+
+/// What a stroke's end said (its parts joined by "; "): the regions refitted each said, those gone counted when they
+/// are many.
+fn condensed(said: &str) -> String {
     const GONE: &str = " left with no facets: gone";
-    let (gone, refit): (Vec<&str>, Vec<&str>) = done.said.split("; ").partition(|p| p.ends_with(GONE));
+    let (gone, refit): (Vec<&str>, Vec<&str>) = said.split("; ").partition(|p| p.ends_with(GONE));
     let mut parts: Vec<String> = refit.iter().map(|p| p.to_string()).collect();
     if gone.len() > 3 {
         parts.push(format!("{} regions{GONE}", gone.len()));
     } else {
         parts.extend(gone.iter().map(|p| p.to_string()));
     }
-    let mut said = format!("{} unpainted: {} ({})", counted(faces, "demoted face"), counted(taken.len(), "facet"), parts.join("; "));
-    for r in rest {
-        said.push_str("; ");
-        said.push_str(&r);
-    }
-    Ok(Done { step: done.step, said, extra: tally(faces, taken.len(), left, already), changed: true })
+    parts.join("; ")
 }
 
 /// The last step undone (`back`) or the last undone done again.
@@ -964,7 +1236,7 @@ fn undo_redo(ed: &mut Editor, back: bool) -> Result<Done, String> {
     } else {
         ed.undo.push(copy)
     }
-    Ok(Done { step, said: if back { "undone".into() } else { "done again".into() }, extra: String::new(), changed: true })
+    Ok(Done { step, said: if back { "undone".into() } else { "done again".into() }, extra: String::new(), changed: true, listed: None })
 }
 
 /// The last step undone.
@@ -988,6 +1260,7 @@ pub extern "C" fn edit_close() {
     let mut st = state();
     st.edit = None;
     st.edit_changes = Vec::new();
+    st.edit_dist = Vec::new();
 }
 
 /// The edits applied: the regions made a painting, measured and judged as a painting is, its outputs set as `paint`
@@ -1040,16 +1313,8 @@ fn applied_to(kept: Kept, ed: &Editor) -> Result<super::Output, String> {
                 support.entry(r).or_default().push(own);
             }
         }
-        let regions: Vec<painting::Region> = support
-            .into_iter()
-            .filter_map(|(r, support)| {
-                let v = ed.regions.get(r)?.as_ref()?;
-                let surface = v.surface?;
-                let cloud = Cloud::build(&b.mesh, &support, &watch).facets;
-                Some(painting::Region { surface, support, tol: v.tol, kept: false, cloud, weak: false })
-            })
-            .collect();
-        let painted = painting::painted(&b.mesh, &regions, &watch).map_err(|e| e.to_string())?;
+        let (regions, patches) = regions_and_patches(&b.mesh, ed, support.into_iter(), &watch);
+        let painted = painting::painted_with(&b.mesh, &regions, &patches, &watch).map_err(|e| e.to_string())?;
         let deviation = measurements::measure(&b.mesh, &painted, &watch);
         u = pipeline::put(u, k, pipeline::Piece { regions, painted, deviation }, &watch).map_err(|e| e.to_string())?;
     }
@@ -1065,22 +1330,8 @@ fn applied(mesh: Mesh, ed: &Editor, basis: Basis) -> Result<super::Output, Strin
             s.push(t);
         }
     }
-    let regions: Vec<painting::Region> = ed
-        .regions
-        .iter()
-        .zip(support)
-        .filter_map(|(v, support)| {
-            let v = v.as_ref()?;
-            let surface = v.surface?;
-            if support.is_empty() {
-                return None;
-            }
-            // its sparse cloud for the Points view, as a region filled has one
-            let cloud = Cloud::build(&mesh, &support, &watch).facets;
-            Some(painting::Region { surface, support, tol: v.tol, kept: false, cloud, weak: false })
-        })
-        .collect();
-    let painted = painting::painted(&mesh, &regions, &watch).map_err(|e| e.to_string())?;
+    let (regions, patches) = regions_and_patches(&mesh, ed, support.into_iter().enumerate().filter(|(_, s)| !s.is_empty()), &watch);
+    let painted = painting::painted_with(&mesh, &regions, &patches, &watch).map_err(|e| e.to_string())?;
     let deviation = measurements::measure(&mesh, &painted, &watch);
     let u = pipeline::Untessellated {
         mesh,
@@ -1093,6 +1344,30 @@ fn applied(mesh: Mesh, ed: &Editor, basis: Basis) -> Result<super::Output, Strin
         bodies: Vec::new(),
     };
     painting_output(u, ed.face, basis, Some(&ed.edited()), &watch)
+}
+
+/// `ed`'s regions on `mesh`, each given as its number and its facets (as `mesh` numbers them): those on a surface the
+/// painting's regions (each with its sparse cloud for the Points view, as a region filled has one), those on a patch
+/// its patches (painting::Patched), in the regions' order.
+fn regions_and_patches(
+    mesh: &Mesh,
+    ed: &Editor,
+    support: impl Iterator<Item = (usize, Vec<usize>)>,
+    watch: &Watch,
+) -> (Vec<painting::Region>, Vec<painting::Patched>) {
+    let (mut regions, mut patches) = (Vec::new(), Vec::new());
+    for (r, support) in support {
+        let Some(Some(v)) = ed.regions.get(r) else { continue };
+        match (v.surface, &v.patch) {
+            (_, Some(n)) => patches.push(painting::Patched { surface: Nurbs::clone(n), facets: support, tol: v.tol }),
+            (Some(surface), None) => {
+                let cloud = Cloud::build(mesh, &support, watch).facets;
+                regions.push(painting::Region { surface, support, tol: v.tol, kept: false, cloud, weak: false });
+            }
+            (None, None) => {}
+        }
+    }
+    (regions, patches)
 }
 
 impl Editor {
@@ -1308,7 +1583,7 @@ mod tests {
         let hit2 = ed.facets_of(cyl)[0];
         let c = mesh.centroids[hit2];
         let done = brush(mesh, &mut ed, hit2 as f64, c[0], c[1], c[2], 0.03 * mesh.diagonal, -2.0).expect("erased");
-        let (bytes, info) = answer(&ed, &done, false);
+        let (bytes, info, _) = answer(mesh, &ed, &done, false);
         assert!(!bytes.is_empty() && bytes.chunks(8).all(|r| r[4..] == [0xff; 4]), "{info}");
         assert!(info.contains("\"region\":-1") && info.contains("\"changed\":null"), "{info}");
         stroke_end(mesh, &mut ed, 0).expect("ended");
@@ -1480,7 +1755,7 @@ mod tests {
         assert!((0..12).all(|t| (ed.owner[t] == NONE) == (t < 2) && (t < 2 || ed.owner[t] == before.0[t])));
         assert!(ed.regions[0].is_none() && ed.regions[1..] == before.1[1..]);
         assert_eq!((ed.unpainted, ed.undo.len()), (2, 1));
-        let (bytes, info) = answer(&ed, &done, false);
+        let (bytes, info, _) = answer(&k.mesh, &ed, &done, false);
         assert!(bytes.len() == 16 && info.contains("\"gone\":[0]"), "{info}");
         assert!(info.contains("\"demoted\":{\"faces\":1,\"unpainted\":1,\"facets\":2,\"left\":0,\"already\":0}"), "{info}");
         // one step: undone exactly, done again
@@ -1547,5 +1822,282 @@ mod tests {
         let mut input = Editor::new(None, 12, FaceTol::Chord, Basis::default());
         assert!(remove_demoted(&k.mesh, &mut input, &Demoted { serial: None, faces: vec![vec![0]] }).is_err());
         assert!(snapshot(&ed) == before);
+    }
+
+    // ── patches ─────────────────────────────────────────────────────────────
+
+    /// The waved box (lib.rs's `waved_stl`, `n` x `n` cells a side) opened from the input as `edit_open` opens it: the
+    /// mesh and an editor with nothing painted.
+    fn waved_open(n: usize) -> (Mesh, Editor) {
+        waved_at(n, None)
+    }
+
+    /// [`waved_open`] at the point tolerance `tol` (mm; none: found from the bends).
+    fn waved_at(n: usize, tol: Option<f64>) -> (Mesh, Editor) {
+        let data = super::super::waved_stl(&[[0.0; 3]], n);
+        let Opened { mesh, settings, .. } = opened(&data, tol, None).expect("opened");
+        let mut ed = Editor::new(None, mesh.count, settings.face_tol(), Basis::default());
+        ed.seal();
+        (mesh, ed)
+    }
+
+    /// The facets of the waved tops of `mesh`: facing up, above the bottom.
+    fn tops(mesh: &Mesh) -> Vec<usize> {
+        (0..mesh.count).filter(|&t| mesh.centroids[t][2] > 1.0 && mesh.normals[t][2] > 0.5).collect()
+    }
+
+    fn patch_of(ed: &Editor, r: usize) -> Option<&Nurbs> {
+        ed.regions.get(r)?.as_ref()?.patch.as_deref()
+    }
+
+    /// The space of a top facet: the whole top (its border creases all round), whoever holds it; across a seam cut
+    /// over it, the seed's side alone. Nothing changes, no step to undo; the answer lists the space's facets.
+    #[test]
+    fn the_space_is_the_face_and_changes_nothing() {
+        let (mesh, mut ed) = waved_open(12);
+        let top = tops(&mesh);
+        assert_eq!(top.len(), 2 * 12 * 12);
+        let seed = top[top.len() / 2];
+        let before = snapshot(&ed);
+        let done = patch_space(&mesh, &mut ed, seed as f64, &[]).expect("the space");
+        let mut got = done.listed.clone().expect("listed");
+        got.sort_unstable();
+        assert_eq!(got, top, "{}", done.said);
+        assert!(snapshot(&ed) == before && ed.undo.is_empty() && done.extra == format!(",\"space\":{}", top.len()));
+        let (bytes, info, dist) = answer(&mesh, &ed, &done, false);
+        assert!(bytes.len() == 8 * top.len() && dist.is_empty() && info.contains("\"space\":288"), "{info}");
+        // a seam across the top: the seed's side alone
+        let (pairs, first) = super::super::cut_of(&mesh, &top);
+        let done = patch_space(&mesh, &mut ed, seed as f64, &pairs).expect("the space");
+        let half = done.listed.expect("listed");
+        assert!(!half.is_empty() && half.len() < top.len() && half.iter().all(|&t| first(t) == first(seed)), "{}", half.len());
+        assert!(snapshot(&ed) == before && ed.undo.is_empty());
+    }
+
+    /// A patch made on the top: one step, undone and done again exactly; its info and the distances of its facets.
+    #[test]
+    fn a_patch_is_made_and_undone_exactly() {
+        let (mesh, mut ed) = waved_open(24);
+        let top = tops(&mesh);
+        let before = snapshot(&ed);
+        let clock = std::time::Instant::now();
+        let done = make_patch(&mesh, &mut ed, top[7] as f64, &[]).expect("a patch");
+        println!("a patch on the waved top ({} facets): {:?}; {}", top.len(), clock.elapsed(), done.said);
+        let r = ed.owner[top[7]];
+        let n = patch_of(&ed, r).expect("a patch region").clone();
+        assert!(top.iter().all(|&t| ed.owner[t] == r) && ed.counts[r] == top.len() && ed.undo.len() == 1, "{}", done.said);
+        let v = ed.regions[r].clone().expect("alive");
+        assert!(v.tol == mesh.exact() && v.worst <= mesh.exact() && v.surface.is_none() && v.group.is_none());
+        assert!(
+            done.extra.contains(&format!("\"net\":[{},{}]", n.count()[0], n.count()[1])) && done.extra.contains("\"vertices\":"),
+            "{}",
+            done.extra
+        );
+        let (bytes, info, dist) = answer(&mesh, &ed, &done, false);
+        assert!(bytes.len() == 8 * top.len() && info.contains("\"kind\":\"patch\"") && info.contains("\"net\":["), "{info}");
+        // the distances: a record a facet of the patch, each within the tolerance at the corners
+        assert_eq!(dist.len(), 28 * top.len());
+        for rec in dist.chunks(28) {
+            let t = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]) as usize;
+            assert_eq!(ed.owner[t], r);
+            let d: Vec<f32> = rec[4..].chunks(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            assert!(d[..3].iter().all(|x| f64::from(x.abs()) <= 1.001 * mesh.exact()), "{d:?}");
+            assert!((f64::from(d[0]) - n.distance(mesh.corner(t, 0))).abs() < 1e-6);
+        }
+        undoes(&mut ed, &before);
+        // a second time the same patch
+        make_patch(&mesh, &mut ed, top[7] as f64, &[]).expect("again");
+        assert_eq!(patch_of(&ed, ed.owner[top[7]]), Some(&n));
+    }
+
+    /// The top bucketed into regions first: a patch takes their facets, each region that lost facets fitted again or
+    /// gone, the side's region untouched; undone exactly.
+    #[test]
+    fn a_patch_takes_the_facets_of_other_regions() {
+        let (mesh, mut ed) = waved_open(12);
+        let top = tops(&mesh);
+        for &t in &top {
+            if ed.owner[t] == NONE {
+                bucket(&mesh, &mut ed, t as f64, &[]).expect("filled");
+            }
+        }
+        let side = (0..mesh.count).find(|&t| mesh.normals[t][0] < -0.9).expect("a side facet");
+        bucket(&mesh, &mut ed, side as f64, &[]).expect("filled");
+        let held: Vec<usize> = (0..ed.regions.len()).filter(|&r| top.iter().any(|&t| ed.owner[t] == r)).collect();
+        let side_region = (ed.owner[side], ed.regions[ed.owner[side]].clone());
+        let before = snapshot(&ed);
+        let done = make_patch(&mesh, &mut ed, top[0] as f64, &[]).expect("a patch");
+        println!("{} regions held the top: {}", held.len(), done.said);
+        let r = ed.owner[top[0]];
+        assert!(patch_of(&ed, r).is_some() && top.iter().all(|&t| ed.owner[t] == r));
+        assert!(held.iter().all(|&h| ed.regions[h].is_none()), "every region held only top facets: gone");
+        assert_eq!((ed.owner[side], ed.regions[side_region.0].clone()), side_region);
+        undoes(&mut ed, &before);
+    }
+
+    /// A refused fit (an open tube, which goes all round): nothing changes, and why is said.
+    #[test]
+    fn a_refused_patch_changes_nothing() {
+        let (n, m) = (24, 6);
+        let at = |i: usize, j: usize| {
+            let a = std::f64::consts::TAU * (i % n) as f64 / n as f64;
+            [5.0 * a.cos(), 5.0 * a.sin(), 2.0 * j as f64]
+        };
+        let mut flat = Vec::new();
+        for i in 0..n {
+            for j in 0..m {
+                for tri in [[at(i, j), at(i + 1, j), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i, j + 1)]] {
+                    flat.extend(tri.iter().flatten());
+                }
+            }
+        }
+        let mesh = Mesh::new(flat).expect("a tube");
+        let mut ed = Editor::new(None, mesh.count, FaceTol::Chord, Basis::default());
+        ed.seal();
+        let before = snapshot(&ed);
+        let done = make_patch(&mesh, &mut ed, 0.0, &[]).expect("said");
+        assert!(done.said.starts_with("no patch here: ") && done.said.contains("tube") && done.extra.contains("\"refused\":"), "{}", done.said);
+        assert!(snapshot(&ed) == before && ed.undo.is_empty());
+    }
+
+    /// Every facet of the waved box painted by the bucket, then the top made a patch: the regions.
+    fn waved_painted(n: usize) -> (Mesh, Editor, usize) {
+        let (mesh, mut ed) = waved_open(n);
+        let top = tops(&mesh);
+        for t in 0..mesh.count {
+            if ed.owner[t] == NONE && !top.contains(&t) {
+                bucket(&mesh, &mut ed, t as f64, &[]).expect("filled");
+            }
+        }
+        make_patch(&mesh, &mut ed, top[0] as f64, &[]).expect("a patch");
+        let r = ed.owner[top[0]];
+        (mesh, ed, r)
+    }
+
+    /// Applied: the painting has the patch's group, measured; its solid builds with the patch's face on a B-spline
+    /// surface, its STEP holds one; `patch(group)` gives the patch; `gaps()` measures its face; opened again from that
+    /// painting, the region is the same patch.
+    #[test]
+    fn a_patch_applied_is_a_face_of_the_solid() {
+        let (mesh, ed, r) = waved_painted(16);
+        let n = patch_of(&ed, r).expect("a patch").clone();
+        let facets = ed.facets_of(r);
+        let out = applied(mesh, &ed, Basis::default()).expect("applied");
+        let k = &out.kept;
+        let g = k.painted.groups.iter().find(|g| g.patch.is_some()).expect("the patch's group");
+        assert!(g.surface.is_none() && g.patch.as_ref() == Some(&n) && g.tris == facets && g.max_deviation <= k.mesh.exact(), "{}", g.max_deviation);
+        assert_eq!(k.painted.groups.iter().filter(|g| g.patch.is_some()).count(), 1);
+        assert!(out.report.contains("\"type\":\"patch\""), "the report names it");
+        let built = super::super::solid_of(Some(k), b"waved", None).unwrap_or_else(|e| panic!("no solid: {}", e.why));
+        println!("{}", built.info);
+        assert!(built.info.contains("\"patchFaces\":1,") && built.info.contains("\"demoted\":0,"), "{}", built.info);
+        assert!(built.text.contains("B_SPLINE_SURFACE_WITH_KNOTS"));
+        // patch(group): the info and the buffers' sizes agree with the surface; an error for a group with none
+        let d = super::super::patches::drawn(&k.mesh, &k.painted.groups, g.id as f64).expect("drawn");
+        let [nu, nv] = n.count();
+        assert_eq!(d.control.len(), 12 * nu * nv);
+        assert!(d.info.contains(&format!("\"net\":[{nu},{nv}]")) && d.info.contains(&format!("\"facets\":{}", facets.len())), "{}", d.info);
+        let grid: Vec<usize> = {
+            let at = d.info.find("\"grid\":[").expect("grid") + 8;
+            d.info[at..].split(']').next().expect("grid").split(',').map(|x| x.parse().expect("a number")).collect()
+        };
+        assert_eq!(d.grid.len(), 24 * grid[0] * grid[1]);
+        assert!(grid.iter().all(|&g| (9..=129).contains(&g)), "{grid:?}");
+        assert!(!d.lines.is_empty() && d.lines.len().is_multiple_of(28));
+        let breaks = [n.breaks(0, &Watch::none()).len(), n.breaks(1, &Watch::none()).len()];
+        assert_eq!(d.lines.len() / 28, breaks[0] * (grid[1] - 1) + breaks[1] * (grid[0] - 1));
+        let plain = k.painted.groups.iter().find(|g| g.surface.is_some()).expect("a plane");
+        assert!(super::super::patches::drawn(&k.mesh, &k.painted.groups, plain.id as f64).is_err());
+        assert!(super::super::patches::drawn(&k.mesh, &k.painted.groups, 1e6).is_err());
+        // gaps(): the patch's face measured, its gaps small
+        let (_, _, info) = super::super::gap::gaps_of(&k.mesh, &built.solid.gaps).expect("gaps");
+        assert!(info.contains("\"kind\":\"patch\",\"curved\":true,\"facets\":"), "{info}");
+        // opened again: the region the same patch, on the same facets
+        let again = opened_on(k);
+        let back = again.owner[facets[0]];
+        assert_eq!(patch_of(&again, back), Some(&n));
+        assert_eq!(again.facets_of(back), facets);
+        assert_eq!(again.regions[back].as_ref().map(|v| (v.tol, v.group)), Some((k.mesh.exact(), Some(g.id))));
+    }
+
+    /// A plane made a patch and back; a patch brushed larger fitted again as a patch.
+    #[test]
+    fn to_a_patch_and_back_and_brushed_larger() {
+        let (mesh, mut ed) = waved_open(12);
+        let side = (0..mesh.count).find(|&t| mesh.normals[t][0] < -0.9).expect("a side facet");
+        bucket(&mesh, &mut ed, side as f64, &[]).expect("filled");
+        let r = ed.owner[side];
+        assert_eq!(kind_of(&ed, r), Some(Kind::Plane));
+        let before = snapshot(&ed);
+        let done = retype(&mesh, &mut ed, r as f64, PATCH, -1.0).expect("retyped");
+        assert!(patch_of(&ed, r).is_some() && ed.regions[r].as_ref().is_some_and(|v| v.surface.is_none()), "{}", done.said);
+        assert!(done.said.ends_with(&format!("now Patch {}", r + 1)), "{}", done.said);
+        let back = retype(&mesh, &mut ed, r as f64, 1, -1.0).expect("retyped");
+        assert!(kind_of(&ed, r) == Some(Kind::Plane) && patch_of(&ed, r).is_none(), "{}", back.said);
+        undo_redo(&mut ed, true).expect("undone");
+        undoes(&mut ed, &before);
+        // a patch on half the top (a seam across it), brushed over the other half: fitted again, larger
+        let top = tops(&mesh);
+        let (pairs, first) = super::super::cut_of(&mesh, &top);
+        make_patch(&mesh, &mut ed, top[0] as f64, &pairs).expect("half");
+        let p = ed.owner[top[0]];
+        let small = patch_of(&ed, p).expect("a patch").clone();
+        // the other half's facet nearest the top's middle (beside the seam), brushed within the top's border
+        let near = |t: usize| (mesh.centroids[t][0] - 5.0).hypot(mesh.centroids[t][1] - 5.0);
+        let other = *top.iter().filter(|&&t| first(t) != first(top[0])).min_by(|&&a, &&b| near(a).total_cmp(&near(b))).expect("the other half");
+        let c = mesh.centroids[other];
+        brush(&mesh, &mut ed, other as f64, c[0], c[1], c[2], 2.0, p as f64).expect("brushed");
+        let done = stroke_end(&mesh, &mut ed, 0).expect("ended");
+        assert!(done.said.contains(&format!("Patch {} fitted again", p + 1)), "{}", done.said);
+        assert!(patch_of(&ed, p).is_some_and(|n| *n != small) && ed.owner[other] == p);
+    }
+
+    /// Two waved boxes painted body by body: a patch on the second's top, applied, keeps the bodies; its solid each
+    /// body's on its own, the patch's face on a B-spline.
+    #[test]
+    fn a_patch_on_one_body_of_two_keeps_the_bodies() {
+        let data = super::super::waved_stl(&[[0.0; 3], [30.0, 0.0, 0.0]], 12);
+        let out = super::super::run(&data, &super::super::asked(None, None, 1), None, &|_: &str| {}).expect("painted");
+        assert_eq!(out.kept.bodies().len(), 2);
+        let tols: Vec<f64> = out.kept.bodies().iter().map(|b| b.tol).collect();
+        let mesh = &out.kept.mesh;
+        let mut ed = opened_on(&out.kept);
+        let seed = tops(mesh).into_iter().find(|&t| mesh.centroids[t][0] > 25.0).expect("the second's top");
+        let done = make_patch(mesh, &mut ed, seed as f64, &[]).expect("a patch");
+        assert!(patch_of(&ed, ed.owner[seed]).is_some(), "{}", done.said);
+        let cut = applied_to(out.kept, &ed).expect("applied");
+        assert_eq!(cut.kept.bodies().iter().map(|b| b.tol).collect::<Vec<_>>(), tols);
+        assert!(cut.info.contains("\"bodies\":2,"), "{}", cut.info);
+        let [_, second] = cut.kept.bodies() else { panic!("{} bodies", cut.kept.bodies().len()) };
+        let own = &cut.kept.painted.groups[second.groups.clone()];
+        assert_eq!(own.iter().filter(|g| g.patch.is_some()).count(), 1);
+        assert!(cut.kept.painted.groups[..second.groups.start].iter().all(|g| g.patch.is_none()));
+        let built = super::super::solid_of(Some(&cut.kept), b"two", None).unwrap_or_else(|e| panic!("no solid: {}", e.why));
+        assert!(built.info.contains("\"apart\":true,") && built.info.contains("\"patchFaces\":1,"), "{}", built.info);
+    }
+
+    /// A patch beside unpainted facets of the waved top, which the solid gives up (their planes meet it away from
+    /// the mesh): the solid's info says which group the face demoted was, and that it was a patch.
+    #[test]
+    fn a_patch_given_up_is_named_in_the_solid() {
+        // a tolerance below the facets' sag off the wave
+        let (mesh, mut ed) = waved_at(24, Some(2e-4));
+        let top = tops(&mesh);
+        for t in 0..mesh.count {
+            if ed.owner[t] == NONE && !top.contains(&t) {
+                bucket(&mesh, &mut ed, t as f64, &[]).expect("filled");
+            }
+        }
+        let (pairs, _) = super::super::cut_of(&mesh, &top);
+        make_patch(&mesh, &mut ed, top[0] as f64, &pairs).expect("half the top");
+        let r = ed.owner[top[0]];
+        assert!(patch_of(&ed, r).is_some());
+        let out = applied(mesh, &ed, Basis::default()).expect("applied");
+        let g = out.kept.painted.groups.iter().find(|g| g.patch.is_some()).expect("the patch's group").id;
+        let built = super::super::solid_of(Some(&out.kept), b"half", None).unwrap_or_else(|e| panic!("no solid: {}", e.why));
+        println!("{}", built.info);
+        assert!(built.info.contains(&format!("\"demotions\":[{{\"group\":{g},\"kind\":\"patch\",\"facets\":")), "{}", built.info);
+        assert!(built.info.contains("\"patchFaces\":0,"), "{}", built.info);
+        assert_eq!(ed.regions[r].as_ref().map(|v| v.tol), Some(2e-4));
     }
 }

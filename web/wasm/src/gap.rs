@@ -9,17 +9,54 @@
 //! gives the vector from points of it to the nearest of the surface (the same from both the facets sharing an edge).
 
 use super::manual::num;
-use untessellator_core::brep::Brep;
+use std::sync::Arc;
+use untessellator_core::brep::{Brep, FaceSurface};
 use untessellator_core::geom::{V3, add, cross, dot, norm, scale, sub};
 use untessellator_core::mesh::Mesh;
+use untessellator_core::nurbs::Nurbs;
 use untessellator_core::painting::Painted;
 use untessellator_core::surface::{Kind, Surface};
+use untessellator_core::watch::Watch;
+
+/// A surface a face of the solid lies on: a fitted one, or a patch's B-spline.
+#[derive(Clone, Debug)]
+enum Shape {
+    Fitted(Surface),
+    Patch(Arc<Nurbs>),
+}
+
+impl Shape {
+    /// The signed distance of `q` from it and its unit normal at the point of it nearest `q` (a patch's, from one
+    /// search for that point).
+    fn foot(&self, q: V3) -> (f64, V3) {
+        match self {
+            Shape::Fitted(s) => (s.distance(q), s.normal(q)),
+            Shape::Patch(n) => n.nearest(q, None).map_or((f64::NAN, [0.0, 0.0, 1.0]), |f| (f.distance, f.normal)),
+        }
+    }
+
+    fn distance(&self, q: V3) -> f64 {
+        self.foot(q).0
+    }
+
+    fn normal(&self, q: V3) -> V3 {
+        self.foot(q).1
+    }
+
+    /// Its kind's name ("plane" .. "torus", "patch"), and whether it is curved.
+    fn kind(&self) -> (&'static str, bool) {
+        match self {
+            Shape::Fitted(s) => (s.kind().name(), s.kind() != Kind::Plane),
+            Shape::Patch(_) => ("patch", true),
+        }
+    }
+}
 
 /// A face of the solid on a surface: the surface, which way is out of the material along its normal (1 or -1), and the
 /// painting's group it came from (usize::MAX: none).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct On {
-    surface: Surface,
+    surface: Shape,
     out: f64,
     group: usize,
 }
@@ -44,9 +81,22 @@ pub fn basis(b: &Brep, painted: &Painted) -> Basis {
     let mut entry = vec![u32::MAX; b.faces.len()];
     let mut faces = Vec::new();
     let mut of = Vec::with_capacity(b.facet_face.len());
+    // each patch face's surface, made once from the face's numbers
+    let mut made: Vec<Option<Arc<Nurbs>>> = vec![None; b.faces.len()];
+    let shape = |f: usize, made: &mut Vec<Option<Arc<Nurbs>>>| -> Option<Shape> {
+        let face = b.faces.get(f)?;
+        if let Some(s) = face.fit {
+            return Some(Shape::Fitted(s));
+        }
+        let FaceSurface::BSpline { degree, count, control, knots } = &face.surface else { return None };
+        if made[f].is_none() {
+            made[f] = Nurbs::new(*degree, *count, control.clone(), knots.clone(), &Watch::none()).map(Arc::new);
+        }
+        made[f].clone().map(Shape::Patch)
+    };
     for (t, &f) in b.facet_face.iter().enumerate() {
-        // a face on a fitted surface; a patch's face (no `fit`) is passed over here until the module knows patches
-        let Some((face, surface)) = b.faces.get(f).and_then(|face| face.fit.map(|s| (face, s))) else {
+        // a face on a fitted surface or a patch; a facet face has no gap
+        let Some((face, surface)) = shape(f, &mut made).and_then(|s| b.faces.get(f).map(|face| (face, s))) else {
             of.push(u32::MAX);
             continue;
         };
@@ -77,16 +127,17 @@ const PARTS: usize = 4;
 /// How far along the unit `n` from `p` the surface lies (negative: behind): where the line meets it, found from `p`
 /// by Newton's steps. `out`: which way along the surface's normal `n` points. A line that runs along the surface, or
 /// finds it nowhere near: the surface's own distance, signed along `n`.
-fn height(s: &Surface, p: V3, n: V3, out: f64) -> f64 {
+fn height(s: &Shape, p: V3, n: V3, out: f64) -> f64 {
     let near = -s.distance(p) * out;
     let mut t = 0.0;
     for _ in 0..8 {
         let q = add(p, scale(n, t));
-        let slope = dot(s.normal(q), n);
+        let (dq, nq) = s.foot(q);
+        let slope = dot(nq, n);
         if slope.abs() < 0.25 {
             return near;
         }
-        let step = s.distance(q) / slope;
+        let step = dq / slope;
         t -= step;
         if step.abs() <= 1e-13 * (1.0 + t.abs()) {
             break;
@@ -120,9 +171,9 @@ struct Sum {
 /// to the nearest of the surface, and its length signed, positive where the surface lies outside the material's
 /// facet; a plane's facet its three corners, a curved face's the fifteen points of its sides each in four, row by
 /// row from the first corner: toward the second within a row, toward the third from row to row), in the facets'
-/// order, and the info (JSON: `faces`, each with its `group`, `kind`, `curved`, `facets`, `area`, the volume it
-/// `added` and `removed` (negative), its `worst` gap, signed, `at` where, and its `box`; `added` and `removed` in
-/// all).
+/// order, and the info (JSON: `faces`, each with its `group`, `kind` ("plane" .. "torus", "patch"), `curved`,
+/// `facets`, `area`, the volume it `added` and `removed` (negative), its `worst` gap, signed, `at` where, and its
+/// `box`; `added` and `removed` in all).
 ///
 /// # Errors
 /// No solid was built of this mesh.
@@ -140,12 +191,12 @@ pub fn gaps_of(mesh: &Mesh, basis: &Basis) -> Result<(Vec<u8>, Vec<u8>, String),
         let p = &mesh.positions[9 * t..9 * t + 9];
         let tri = [[p[0], p[1], p[2]], [p[3], p[4], p[5]], [p[6], p[7], p[8]]];
         let s = &on.surface;
-        let curved = s.kind() != Kind::Plane;
+        let curved = s.kind().1;
         // the points drawn, and the gap farthest from none among them
         let parts = if curved { PARTS } else { 1 };
         let mut point = |q: V3| {
-            let d = s.distance(q);
-            let v = scale(s.normal(q), -d);
+            let (d, normal) = s.foot(q);
+            let v = scale(normal, -d);
             let signed = -d * on.out;
             for x in [v[0], v[1], v[2], signed] {
                 vectors.extend((x as f32).to_le_bytes());
@@ -208,8 +259,8 @@ pub fn gaps_of(mesh: &Mesh, basis: &Basis) -> Result<(Vec<u8>, Vec<u8>, String),
             format!(
                 "{{\"group\":{},\"kind\":\"{}\",\"curved\":{},\"facets\":{},\"area\":{},\"added\":{},\"removed\":{},\"worst\":{},\"at\":{},\"box\":[{},{}]}}",
                 if on.group == usize::MAX { "null".to_string() } else { on.group.to_string() },
-                on.surface.kind().name(),
-                on.surface.kind() != Kind::Plane,
+                on.surface.kind().0,
+                on.surface.kind().1,
                 s.facets,
                 num(s.area),
                 num(s.added),

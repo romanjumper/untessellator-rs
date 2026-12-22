@@ -35,7 +35,9 @@
 //! `solid_facets_ptr`/`_len` the faces left as facets (44 bytes a triangle: nine f32 corners; u32 0 a face on a surface
 //! demoted, 1 a facet with no trusted surface; u32 its demotion, or for 1 its face), `solid_demotions_ptr`/`_len`
 //! (16 bytes a face demoted: where its neighbours' surfaces missed, three f32, NaN when not known; its facet faces,
-//! u32); the info adds `demotedFacets`, `vertices`, and the volumes to compare: `meshVolume` (the mesh's, as the
+//! u32); the info adds `patchFaces` (faces on patches, among `surfaceFaces`), `demotedFacets`, `demotions` (each face
+//! demoted, in the records' order: `group` the painting's group it was, `kind` its surface's ("patch" for a patch),
+//! `facets` the mesh's it lies on), `vertices`, and the volumes to compare: `meshVolume` (the mesh's, as the
 //! builder closed it) and `volume` (the solid's, read back; null where not measured). Refused, `defects_ptr`/`defects_len` say where the mesh is no
 //! solid (brep::defects_located; 40 bytes a defect: u32 0 an open edge, 1 an edge of more than two facets, 2 an edge
 //! two facets run the same way, 3 a facet lying on another, 4 one lying on another the same way round; nine f32, an
@@ -44,8 +46,8 @@
 //! `gaps()` measures where the solid built last differs from its mesh (gap.rs): `gap_facets_ptr`/`gap_facets_len`
 //! each facet's face of the solid on a surface (u32, an index into the info's `faces`; u32::MAX: the solid keeps it
 //! as a facet), `gap_vectors_ptr`/`gap_vectors_len` the vectors from points of each such facet to the surface (four
-//! f32 a point; three points a plane's facet, fifteen a curved face's), and the info (JSON): each face's group, the
-//! volume its surface adds to the mesh's and takes from it, and its largest gap.
+//! f32 a point; three points a plane's facet, fifteen a curved face's, a patch's among them), and the info (JSON):
+//! each face's group, the volume its surface adds to the mesh's and takes from it, and its largest gap.
 //!
 //! `faults()` judges the painting kept's borders against its surfaces (brep::conflicts_located, as the report's
 //! `borders` counts them; no shell built, so an open mesh too): the info (JSON) the counts by the report's names
@@ -95,9 +97,13 @@
 //! The Edit state (edit.rs): the painting kept edited by hand (`edit_from_painting`), or the input painted by hand
 //! from nothing (`edit_open(tol, face)`), each operation one step to undo (`edit_bucket`, `edit_brush` and
 //! `edit_stroke_end`, `edit_remove`, `edit_retype`, `edit_clear`, `edit_discard`, `edit_undo`, `edit_redo`, and
-//! `edit_remove_demoted`: the faces the solid built last demoted to facets unpainted; the facets each changed in
-//! `edit_ptr`/`edit_len`), then `edit_apply()`: the regions made a painting, its outputs set as
+//! `edit_remove_demoted`: the faces the solid built last demoted to facets unpainted; `edit_patch`, a patch made on
+//! the space round a facet, which `edit_patch_space` gives without changing anything; the facets each changed in
+//! `edit_ptr`/`edit_len`, the distances a patch's facets are coloured by in `edit_dist_ptr`/`edit_dist_len`), then
+//! `edit_apply()`: the regions made a painting, its outputs set as
 //! `paint` sets them and kept for its solid in place of the painting kept (`edit_close()`: nothing applied).
+//!
+//! `patch(group)`: a patch of the painting kept, its numbers and its net, grid and knot lines to draw (patches.rs).
 //!
 //! The debug build (the `steps` feature: pkg/untessellator_web_debug.wasm) adds `steps(..)`: the painting recorded
 //! decision by decision for the page's debugger (see debug.rs).
@@ -115,6 +121,7 @@ pub mod edit;
 pub mod gap;
 pub mod manual;
 pub mod meet;
+pub mod patches;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use untessellator_core::pipeline::{self, BodyPainted, Flow, Options, Untessellated};
@@ -220,9 +227,15 @@ struct State {
     // the gaps between the mesh's facets and the faces of the solid built last (gaps())
     gap_facets: Vec<u8>,
     gap_vectors: Vec<u8>,
-    // the painting kept edited by hand (edit.rs), and the facets its last operation changed
+    // the painting kept edited by hand (edit.rs), the facets its last operation changed, and the distances of the
+    // facets of the patch regions it said
     edit: Option<edit::Editor>,
     edit_changes: Vec<u8>,
+    edit_dist: Vec<u8>,
+    // a patch of the painting kept, as `patch(group)` gave it last (patches.rs)
+    patch_control: Vec<u8>,
+    patch_grid: Vec<u8>,
+    patch_lines: Vec<u8>,
     // which painting is kept: counted up each time one is, so what was drawn from one is never taken for another's
     kept_serial: u64,
     // the debug build's recording (debug.rs)
@@ -271,6 +284,10 @@ static STATE: Mutex<State> = Mutex::new(State {
     gap_vectors: Vec::new(),
     edit: None,
     edit_changes: Vec::new(),
+    edit_dist: Vec::new(),
+    patch_control: Vec::new(),
+    patch_grid: Vec::new(),
+    patch_lines: Vec::new(),
     kept_serial: 0,
     #[cfg(feature = "steps")]
     steps: Vec::new(),
@@ -290,6 +307,10 @@ impl State {
         self.kept = None;
         self.edit = None;
         self.edit_changes = Vec::new();
+        self.edit_dist = Vec::new();
+        self.patch_control = Vec::new();
+        self.patch_grid = Vec::new();
+        self.patch_lines = Vec::new();
         self.step = Vec::new();
         self.faults = Faults::default();
         self.solid = Solid::default();
@@ -680,6 +701,10 @@ getters! {
     region_lines_ptr, region_lines_len, region_lines;
     manual_ptr, manual_len, manual;
     edit_ptr, edit_len, edit_changes;
+    edit_dist_ptr, edit_dist_len, edit_dist;
+    patch_control_ptr, patch_control_len, patch_control;
+    patch_grid_ptr, patch_grid_len, patch_grid;
+    patch_lines_ptr, patch_lines_len, patch_lines;
     step_ptr, step_len, step;
     defects_ptr, defects_len, defects;
     gap_facets_ptr, gap_facets_len, gap_facets;
@@ -1205,7 +1230,8 @@ pub(crate) fn painting_output(
 /// The solid of the painting `kept` (none: an error), as the command line's `--solid` makes it: built
 /// (brep::build_watched; an error with the builder's reason when the mesh is no solid), written as STEP, its product
 /// named `name` (UTF-8; empty or not UTF-8: "part"), and read back from the text. The STEP text and the info (JSON: the
-/// bodies, the faces on surfaces and as facets, those demoted, the edges and their curves by kind, `solid` the command
+/// bodies, the faces on surfaces (`patchFaces` those on patches) and as facets, those demoted (`demotions`: each one's
+/// group, kind and facets, [`demotions_json`]), the edges and their curves by kind, `solid` the command
 /// line's `solid:` line, `readBack` the read-back summary or `readBackError` why it could not be read, `closed`:
 /// read back as bodies all closed, `apart`: each body built on its own, of bodies painted apart (pipeline::solid),
 /// `whole`: why the mesh was built whole instead, where a body alone was refused (else null), `meshVolume` the volume the mesh encloses as the builder closed it (the bodies' less
@@ -1276,13 +1302,15 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         .ok()
         .filter(|m| !m.bodies.is_empty())
         .and_then(|m| m.bodies.iter().map(|v| v.volume.as_ref().ok().copied()).sum::<Option<f64>>());
+    let patch_faces = b.faces.iter().filter(|f| matches!(f.surface, brep::FaceSurface::BSpline { .. })).count();
     let info = format!(
-        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"demoted\":{},\"demotedFacets\":{},\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed},\"apart\":{apart},\"whole\":{whole},\"meshVolume\":{},\"volume\":{}}}",
+        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"patchFaces\":{patch_faces},\"demoted\":{},\"demotedFacets\":{},\"demotions\":[{}],\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed},\"apart\":{apart},\"whole\":{whole},\"meshVolume\":{},\"volume\":{}}}",
         b.bodies,
         b.surface_faces(),
         b.facet_faces(),
         b.demoted,
         b.demotions.iter().map(|d| d.faces.len()).sum::<usize>(),
+        demotions_json(&b, painted),
         b.vertices.len(),
         b.edges.len(),
         curves[0],
@@ -1293,6 +1321,45 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         volume.map_or("null".to_string(), num)
     );
     Ok(Built { text, info, solid })
+}
+
+/// The faces the solid `b` demoted to facets, in the order of its demotions (`solid_demotions`), as the info says
+/// them: each one's `group` (the painting's group whose face it was; null where not known), its `kind` ("plane" ..
+/// "torus", "patch"; null), and `facets`, the mesh's facets it lies on.
+fn demotions_json(b: &brep::Brep, painted: &painting::Painted) -> String {
+    let mut of = vec![usize::MAX; b.faces.len()];
+    for (k, d) in b.demotions.iter().enumerate() {
+        for &f in &d.faces {
+            if let Some(o) = of.get_mut(f) {
+                *o = k;
+            }
+        }
+    }
+    let mut group = vec![None; b.demotions.len()];
+    let mut facets = vec![0usize; b.demotions.len()];
+    for (t, &f) in b.facet_face.iter().enumerate() {
+        let Some(&k) = of.get(f).filter(|&&k| k < b.demotions.len()) else { continue };
+        facets[k] += 1;
+        if group[k].is_none() {
+            group[k] = painted.owner.get(t).and_then(|&g| usize::try_from(g).ok());
+        }
+    }
+    let kind = |g: usize| {
+        painted.groups.iter().find(|x| x.id == g).and_then(|x| match (&x.patch, x.surface) {
+            (Some(_), _) => Some("patch"),
+            (None, Some(s)) => Some(s.kind().name()),
+            (None, None) => None,
+        })
+    };
+    group
+        .iter()
+        .zip(&facets)
+        .map(|(g, n)| {
+            let k = g.and_then(kind).map_or("null".to_string(), |k| format!("\"{k}\""));
+            format!("{{\"group\":{},\"kind\":{k},\"facets\":{n}}}", g.map_or("null".to_string(), |g| g.to_string()))
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// A solid built ([`solid_of`]): its STEP text, the info (JSON), and what it is made of for the page.
@@ -1575,6 +1642,57 @@ pub(crate) fn cubes_stl(cubes: &[([f64; 3], f64)]) -> Vec<u8> {
             out.extend(t.into_iter().flat_map(p).flat_map(|x| (x as f32).to_le_bytes()));
             out.extend([0u8; 2]);
         }
+    }
+    out
+}
+
+/// For the tests: a binary STL of boxes over [0, 10] x [0, 10] each moved by its `o`, the top of each the wave
+/// z = 5 + 0.6 sin(x / 2) cos(0.35 y) + 0.02 x y (x, y the box's own) and the rest planes: `n` x `n` cells of two
+/// facets on the top and the bottom, `n` quads along each side, every facet facing out, one box's after the other.
+#[cfg(test)]
+pub(crate) fn waved_stl(boxes: &[[f64; 3]], n: usize) -> Vec<u8> {
+    use untessellator_core::geom::{cross, dot, sub};
+    let wave = |x: f64, y: f64| 5.0 + 0.6 * (0.5 * x).sin() * (0.35 * y).cos() + 0.02 * x * y;
+    let at = |i: usize| 10.0 * i as f64 / n as f64;
+    let mut tris: Vec<[[f64; 3]; 3]> = Vec::new();
+    for &o in boxes {
+        let mv = |p: [f64; 3]| [p[0] + o[0], p[1] + o[1], p[2] + o[2]];
+        let mut tri = |p: [[f64; 3]; 3], out: [f64; 3]| {
+            let p = if dot(cross(sub(p[1], p[0]), sub(p[2], p[0])), out) < 0.0 { [p[0], p[2], p[1]] } else { p };
+            tris.push(p.map(mv));
+        };
+        for i in 0..n {
+            for j in 0..n {
+                let (x0, x1, y0, y1) = (at(i), at(i + 1), at(j), at(j + 1));
+                let t = |x: f64, y: f64| [x, y, wave(x, y)];
+                tri([t(x0, y0), t(x1, y0), t(x0, y1)], [0.0, 0.0, 1.0]);
+                tri([t(x1, y0), t(x1, y1), t(x0, y1)], [0.0, 0.0, 1.0]);
+                let b = |x: f64, y: f64| [x, y, 0.0];
+                tri([b(x0, y0), b(x1, y0), b(x0, y1)], [0.0, 0.0, -1.0]);
+                tri([b(x1, y0), b(x1, y1), b(x0, y1)], [0.0, 0.0, -1.0]);
+            }
+        }
+        for j in 0..n {
+            let (a, b) = (at(j), at(j + 1));
+            for (out, p, q) in [
+                ([-1.0, 0.0, 0.0], [0.0, a], [0.0, b]),
+                ([1.0, 0.0, 0.0], [10.0, a], [10.0, b]),
+                ([0.0, -1.0, 0.0], [a, 0.0], [b, 0.0]),
+                ([0.0, 1.0, 0.0], [a, 10.0], [b, 10.0]),
+            ] {
+                let (lp, lq) = ([p[0], p[1], 0.0], [q[0], q[1], 0.0]);
+                let (up, uq) = ([p[0], p[1], wave(p[0], p[1])], [q[0], q[1], wave(q[0], q[1])]);
+                tri([lp, lq, uq], out);
+                tri([lp, uq, up], out);
+            }
+        }
+    }
+    let mut out = vec![0u8; 80];
+    out.extend(u32::try_from(tris.len()).unwrap_or(0).to_le_bytes());
+    for t in tris {
+        out.extend([0u8; 12]);
+        out.extend(t.iter().flatten().flat_map(|&x| (x as f32).to_le_bytes()));
+        out.extend([0u8; 2]);
     }
     out
 }

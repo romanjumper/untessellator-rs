@@ -42,7 +42,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     circle, 2 B-spline; u32 its edge); `solid_vertices_*` three f32 a vertex; `solid_facets_*` the faces left as
     facets, 44 bytes a triangle (nine f32; u32 0 a face on a surface demoted, 1 a facet with no trusted surface; u32 its
     demotion, or its face); `solid_demotions_*` 16 bytes a face demoted (where its neighbours' surfaces missed, three
-    f32, NaN when not known; u32 its facet faces). The info adds `demotedFacets`, `vertices`, and the
+    f32, NaN when not known; u32 its facet faces). The info adds `patchFaces` (faces on patches, among the faces on
+    surfaces), `demotedFacets`, `demotions` (each face demoted, in the records' order: `group`, the painting's group
+    it was, `kind`, its surface's, "patch" for a patch, and `facets`), `vertices`, and the
     volumes to compare: `meshVolume` (the mesh's, as the builder closed it) and `volume` (the solid's, read back; null
     where not measured).
   - `solid()` refused: `defects_*` where the mesh is no solid (`brep::defects_located`), 40 bytes (u32 class: 0 an
@@ -54,30 +56,51 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     facet); `gap_vectors_*` for each facet with such a face, in the facets' order, the vectors from points of it to
     the nearest of the face's surface, four f32 a point (the vector, and its length signed: positive where the
     surface lies outside the material's facet): a plane's facet its three corners, a curved face's fifteen points
-    (its sides each in four, row by row from the first corner). The info: `faces`, each with its `group`, `kind`,
+    (its sides each in four, row by row from the first corner); a patch's face as a curved one. The info: `faces`,
+    each with its `group`, `kind` ("patch" for a patch),
     `curved`, `facets`, `area`, the volume it `added` to the mesh's and `removed` from it (negative; the surface's
     height over each facet along the facet's normal, integrated), its `worst` gap (signed) and `at` where, its `box`;
     `added` and `removed` in all. What the faces' borders add or take where they leave the mesh's edges is not in it.
   - The Edit state's editor (`edit.rs`; the page's `edit.js`, below): `edit_from_painting()` opens the painting kept
-    (each group on a surface a region: its surface, its tolerance, its facets; the rest unpainted), `edit_open(tol,
-    face)` the input with nothing painted (the mesh at the flow's tolerances, as `manual_open`). Then each operation is
-    one step to undo: `edit_bucket(facet)` (one NG walk over the unpainted facets, a new region), `edit_brush(facet, x,
-    y, z, radius, target)` while a stroke lasts (the facets whose centroids lie within the radius, reached across
-    shared edges from the facet hit, painted into a region, a new one, or unpainted) and `edit_stroke_end(kind)` (each
-    region changed fitted again as its kind from its surface, `fit_ng::refit_region_why` then the search
-    `fit_region_why`, a refusal keeping the old surface; a new region fitted as the kind chosen, refused: the stroke
-    undone; Auto: the kind the NG walk reads on the stroke's facets alone), `edit_remove(region)`,
-    `edit_retype(region, kind, seed)` (refused: why, nothing changed), `edit_clear()`, `edit_discard()`, `edit_undo()`,
-    `edit_redo()`, `edit_remove_demoted()` (the faces the solid built last of the painting opened demoted to facets,
-    `brep::Brep::demotions`, unpainted as the eraser unpaints them: each region that lost facets fitted again, one left
-    with none gone; a face whose facets left the region that held them on opening, or whose region's surface changed
-    since, is left and counted; refused with no solid built of that painting, or opened from the input; `solid()`
-    keeps each demoted face's mesh facets from `Brep::facet_face`, until the next painting kept). Each answers the facets it changed (`edit_ptr`/`edit_len`: two u32 a facet, its number and its
-    region now) and the info (the regions changed: kind, surface numbers, tolerance, facets, worst deviation; the
-    counts; what it did). `edit_apply()` makes the regions a painting (`painting::painted`, measured and judged as a
-    painting is; its info's `edited` says how many regions changed and how many facets are unpainted), which replaces
-    the painting kept, as `paint` leaves its outputs; `edit_close()` applies nothing. A manual region holds its facets
-    within the mesh's tolerance; one taken from the painting keeps its own.
+    (each group on a surface or a patch a region: its surface or patch, its tolerance, its facets; the rest unpainted),
+    `edit_open(tol, face)` the input with nothing painted (the mesh at the flow's tolerances, as `manual_open`). Then
+    each operation is one step to undo: `edit_bucket(facet)` (one NG walk over the unpainted facets, a new region),
+    `edit_brush(facet, x, y, z, radius, target)` while a stroke lasts (the facets whose centroids lie within the radius,
+    reached across shared edges from the facet hit, painted into a region, a new one, or unpainted) and
+    `edit_stroke_end(kind)` (each region changed fitted again as its kind from its surface, `fit_ng::refit_region_why`
+    then the search `fit_region_why`, a refusal keeping the old surface; a new region fitted as the kind chosen,
+    refused: the stroke undone; Auto: the kind the NG walk reads on the stroke's facets alone), `edit_remove(region)`,
+    `edit_retype(region, kind, seed)` (refused: why, nothing changed; the kinds 0 Auto, 1 plane to 5 torus, 6 a patch,
+    which Auto never chooses; a patch that gains or loses facets is fitted again as a patch, refused: its patch kept,
+    and said), `edit_patch_space(facet)` (the space a patch would take round the facet, `patch::space`: reached across
+    the mesh's edges, never a crease, a seam drawn or an edge of more than two facets, whoever holds its facets; nothing
+    changed and no step: the answer's facets are the space's, `space` their count), `edit_patch(facet)` (that space
+    fitted as a patch at the mesh's tolerance, a new region holding its facets, taken from the regions that held them,
+    each fitted again as its kind, one left with none gone; the info's `patch`: `region`, `degree`, `net`, `worst` and
+    `rms` in mm, `vertices`, `facets`; refused: why, `refused`, nothing changed), `edit_clear()`, `edit_discard()`,
+    `edit_undo()`, `edit_redo()`, `edit_remove_demoted()` (the faces the solid built last of the painting opened demoted
+    to facets, `brep::Brep::demotions`, unpainted as the eraser unpaints them: each region that lost facets fitted
+    again, one left with none gone; a face whose facets left the region that held them on opening, or whose region's
+    surface changed since, is left and counted; refused with no solid built of that painting, or opened from the input;
+    `solid()` keeps each demoted face's mesh facets from `Brep::facet_face`, until the next painting kept). Each answers
+    the facets it changed (`edit_ptr`/`edit_len`: two u32 a facet, its number and its region now) and the info (the
+    regions changed: kind, surface numbers, tolerance, facets, worst deviation; the counts; what it did). A patch
+    region's `kind` is "patch", its `p` empty and its `surface` its `degree`, `net` and `domain`: the page cannot
+    measure from it, so `edit_dist_*` gives, for every facet of each patch region the info lists, 28 bytes: its number
+    (u32) and the signed distances from the patch (mm) of its corners 0, 1, 2 and the middles of its sides 0-1, 1-2, 2-0
+    (six f32, NaN where not found): Deviation colours by the corners', Face distance by all six (its twelve points: a,
+    ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca). `edit_apply()` makes the regions a painting (`painting::painted_with`,
+    each patch region's facets a group on its patch; measured and judged as a painting is; its info's `edited` says how
+    many regions changed and how many facets are unpainted), which replaces the painting kept, as `paint` leaves its
+    outputs; `edit_close()` applies nothing. A manual region holds its facets within the mesh's tolerance, a patch too;
+    one taken from the painting keeps its own.
+  - `patch(group)` (`patches.rs`): a patch of the painting kept (`group` its id; refused: no such group, or no patch on
+    it), its info (`degree`, `net`, `knots` in full and `breaks` their distinct values, `domain`, `grid`, `lines`,
+    `facets`, `vertices`, `worst` and `rms` in mm, `tol`) and, little-endian: `patch_control_*` its control points
+    (12 bytes, three f32; point (i, j), the i-th along u, at i x net[1] + j); `patch_grid_*` its points and unit
+    normals over its domain (24 bytes, six f32; grid[0] values of u by grid[1] of v, evenly spaced, point (i, j) at i
+    x grid[1] + j; eight steps a span each way, at most 128: 129 x 129 points); `patch_lines_*` its knot lines as
+    segments (28 bytes: the ends, six f32; u32 0 a line of one u, running along v, 1 a line of one v).
 - `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker. The
   worker that painted is kept, idle, while its painting is shown, for the painting's solid and its editing by hand (on
   the page's own thread when no worker could start); Edit from nothing starts one of its own, kept as the painter's
