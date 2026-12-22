@@ -385,7 +385,7 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
     if !quiet {
         let counts = untessellator::painting::type_counts(&painted.groups);
         eprintln!(
-            "{} groups in {:.2} s from {} regions: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} with no surface{}",
+            "{} groups in {:.2} s from {} regions: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} with no surface{}{}",
             painted.groups.len(),
             secs,
             regions.len(),
@@ -395,6 +395,10 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
             counts[3],
             counts[4],
             counts[5],
+            match untessellator::painting::patch_count(&painted.groups) {
+                0 => String::new(),
+                n => format!(", {n} patches"),
+            },
             if painted.unpainted > 0 { format!("; {} triangles unpainted", painted.unpainted) } else { String::new() }
         );
         eprintln!(

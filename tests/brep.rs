@@ -937,6 +937,7 @@ fn hand(labels: &[usize], surfaces: &[Option<Surface>]) -> painting::Painted {
             id,
             tris: (0..labels.len()).filter(|&t| labels[t] == id).collect(),
             surface: *s,
+            patch: None,
             max_deviation: if s.is_some() { 0.0 } else { f64::NAN },
             tol: None,
         })

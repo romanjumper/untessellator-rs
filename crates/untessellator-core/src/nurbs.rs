@@ -208,6 +208,12 @@ impl Nurbs {
         Some(s)
     }
 
+    /// The bytes its arrays hold beside its own size (see watch.rs, the ledger): the control points, the knots and the
+    /// seeds of the search for the nearest.
+    pub fn bytes(&self) -> usize {
+        vec_bytes(&self.control) + vec_bytes(&self.knots[0]) + vec_bytes(&self.knots[1]) + vec_bytes(&self.seeds)
+    }
+
     pub fn degree(&self) -> [usize; 2] {
         self.degree
     }

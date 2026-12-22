@@ -450,4 +450,13 @@ fn a_patch_stops_when_told() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => Err(Error::from(e.why())),
     });
+    // a painting with the patch, and its measurement against it
+    let fitted = patch::fit(&m, &all, m.exact(), &Watch::none()).unwrap();
+    let given = [untessellator::painting::Patched { surface: fitted.surface, facets: all.clone(), tol: m.exact() }];
+    stops_at_any_ask("a painting with a patch", 3, &|w| {
+        let p = untessellator::painting::painted_with(&m, &[], &given, w)?;
+        let d = untessellator::measurements::measure(&m, &p, w);
+        w.check()?;
+        Ok(d.worst_rel)
+    });
 }

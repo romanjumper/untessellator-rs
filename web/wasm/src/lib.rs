@@ -1816,6 +1816,7 @@ mod tests {
                     origin: if k == 1 { [0., 0., 1.0 + 1000.0 * mesh.exact()] } else { quads[k][0] },
                     normal: normals[k],
                 }),
+                patch: None,
                 max_deviation: 0.0,
                 tol: None,
             })

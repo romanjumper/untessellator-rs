@@ -1446,7 +1446,7 @@ mod tests {
         let groups: Vec<Group> = surfaces
             .iter()
             .enumerate()
-            .map(|(id, s)| Group { id, tris: vec![2 * id, 2 * id + 1], surface: Some(*s), max_deviation: 0.0, tol: None })
+            .map(|(id, s)| Group { id, tris: vec![2 * id, 2 * id + 1], surface: Some(*s), patch: None, max_deviation: 0.0, tol: None })
             .collect();
         let painted = Painted { fills: 6, owner: (0..12).map(|t| t / 2).collect(), groups, unpainted: 0 };
         Kept { mesh, painted, face_tol: FaceTol::Chord, basis: Basis::default(), apart: None }

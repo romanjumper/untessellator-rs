@@ -715,7 +715,14 @@ fn copied(p: &painting::Painted) -> painting::Painted {
     let groups = p
         .groups
         .iter()
-        .map(|g| painting::Group { id: g.id, tris: g.tris.clone(), surface: g.surface, max_deviation: g.max_deviation, tol: g.tol })
+        .map(|g| painting::Group {
+            id: g.id,
+            tris: g.tris.clone(),
+            surface: g.surface,
+            patch: g.patch.clone(),
+            max_deviation: g.max_deviation,
+            tol: g.tol,
+        })
         .collect();
     painting::Painted { groups, owner: p.owner.clone(), fills: p.fills, unpainted: p.unpainted }
 }

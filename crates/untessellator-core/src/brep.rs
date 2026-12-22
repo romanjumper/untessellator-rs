@@ -264,7 +264,14 @@ pub fn build_apart(painted: &Painted, bodies: &[Apart], watch: &Watch) -> Result
             for &l in watch.watched(&tris) {
                 own.owner[l] = id as i64;
             }
-            own.groups.push(super::painting::Group { id, tris, surface: g.surface, max_deviation: g.max_deviation, tol: g.tol });
+            own.groups.push(super::painting::Group {
+                id,
+                tris,
+                surface: g.surface,
+                patch: g.patch.clone(),
+                max_deviation: g.max_deviation,
+                tol: g.tol,
+            });
         }
         own.unpainted = watch.watched(&own.owner).filter(|&&o| o < 0).count();
         let painting: usize = own.groups.iter().map(|g| size_of_val(g) + g.tris.len() * size_of::<usize>()).sum();

@@ -39,9 +39,13 @@ So `Surface` and `Kind` do not change. A patch is a `nurbs::Nurbs`, and:
 - `painting::Group` gets `patch: Option<Nurbs>`. A group with a patch has `surface: None`, so everything that
   knows only the analytic kinds reads it as it reads a freeform group today. `Group::kind()` stays `None` for it;
   `group_name` says "Patch N".
-- `painting::painted` keeps its signature and makes no patch. A new `painting::painted_with(mesh, regions, patches,
-  watch)` takes the patches too, each its surface, its facets and its tolerance; each connected part a group, as a
-  region's are. A facet a patch names is the patch's.
+- `painting::painted` keeps its signature and makes no patch: it calls `painted_with` with none. A new
+  `painting::painted_with(mesh, regions, patches: &[Patched], watch)` takes the patches too, each a
+  `Patched { surface, facets, tol }`; each connected part a group, as a region's are, after the regions' groups and
+  before those with no surface. A facet a patch names is the patch's, whatever region holds it; one two patches
+  name, the first one's. The group's `max_deviation` is its farthest corner from its foot on the patch.
+- `type_counts` counts no patch (not among the freeform groups); `patch_count` counts them. `Nurbs::bytes()` is
+  counted with a group's facets in the ledger.
 - `painting::Region` does not change: the painters' regions never hold a patch.
 
 **The invariant:** a painting with no patch gives the same output as before this RFC, byte for byte: the report,
@@ -179,12 +183,16 @@ have no line or circle in common. So:
   section 10 prove it on our own files.
 - `report.rs`: a patch's group has `"type":"patch"` and
   `"surface":{"type":"patch","degree":[..],"control":[nu,nv],"knots":[[..],[..]]}`, its `rms` and `deviation` as
-  measured; a colour of its own for Type. Nothing new is written for a painting with no patch.
+  measured; `"types"` (the whole's and each body's) gains `"patch":N` only when there are some; a colour of its
+  own for Type (`PATCH_RGB`, `group_type_rgb`). The GLB's node extras say `"type":"patch"`, and its face angle and
+  face distances are measured against the patch, from the feet. Nothing new is written for a painting with no
+  patch.
 
 ### 6.3 `measurements.rs`
 
 A patch's group is measured against its surface, each corner's distance to its foot, and judged by its tolerance
-as any group. `measure` asks the watch as it does.
+as any group (its corners' levels too). `measure` asks the watch as it does. `patch_face_angle` and
+`patch_face_distances` mirror `face_angle` and `face_distances` from the feet.
 
 ## 7. The module (`web/wasm`)
 

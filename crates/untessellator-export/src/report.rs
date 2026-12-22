@@ -3,9 +3,10 @@
 
 use std::fmt::{self, Display, Write as _};
 use untessellator_core::geom::*;
-use untessellator_core::measurements::{Deviation, face_angle, face_distances};
+use untessellator_core::measurements::{Deviation, face_angle, face_distances, patch_face_angle, patch_face_distances};
 use untessellator_core::mesh::Mesh;
-use untessellator_core::painting::Painted;
+use untessellator_core::nurbs::Nurbs;
+use untessellator_core::painting::{Group, Painted, patch_count};
 use untessellator_core::pipeline::BodyPainted;
 use untessellator_core::surface::{Kind, Surface};
 
@@ -25,6 +26,14 @@ pub fn type_rgb(kind: Option<Kind>) -> [f64; 3] {
         Some(Kind::Torus) => [0.95, 0.35, 0.48],
         None => [0.55, 0.38, 0.27],
     }
+}
+
+/// Colour of a patch's type: apart from the analytic kinds' and freeform's.
+pub const PATCH_RGB: [f64; 3] = [0.55, 0.80, 0.25];
+
+/// Colour of a group's type: its kind's, or a patch's.
+pub fn group_type_rgb(g: &Group) -> [f64; 3] {
+    if g.patch.is_some() { PATCH_RGB } else { type_rgb(g.kind()) }
 }
 
 fn hsl(h: f64, s: f64, l: f64) -> [f64; 3] {
@@ -101,6 +110,36 @@ pub(crate) fn kind_json(kind: Option<Kind>) -> String {
     kind.map_or("null".to_string(), |k| format!("\"{}\"", k.name()))
 }
 
+/// A group's type (JSON): its kind's name, "patch", or null.
+fn group_type_json(g: &Group) -> String {
+    if g.patch.is_some() { "\"patch\"".to_string() } else { kind_json(g.kind()) }
+}
+
+/// A patch (JSON): its degrees, its net's size and both ways' knots.
+pub(crate) fn patch_json(n: &Nurbs) -> String {
+    let knots = |k: &[f64]| k.iter().map(|&x| num(x)).collect::<Vec<_>>().join(",");
+    let [du, dv] = n.degree();
+    let [nu, nv] = n.count();
+    let [ku, kv] = n.knots();
+    format!("{{\"type\":\"patch\",\"degree\":[{du},{dv}],\"control\":[{nu},{nv}],\"knots\":[[{}],[{}]]}}", knots(ku), knots(kv))
+}
+
+/// The types' counts (JSON), the patches' only when there are some.
+fn types_json(groups: &[Group]) -> String {
+    let c = untessellator_core::painting::type_counts(groups);
+    let patches = patch_count(groups);
+    format!(
+        "{{\"plane\":{},\"cylinder\":{},\"cone\":{},\"sphere\":{},\"torus\":{},\"freeform\":{}{}}}",
+        c[0],
+        c[1],
+        c[2],
+        c[3],
+        c[4],
+        c[5],
+        if patches > 0 { format!(",\"patch\":{patches}") } else { String::new() }
+    )
+}
+
 /// The facets in no group, in order: the GLB's last node.
 pub(crate) fn unpainted(mesh: &Mesh, painted: &Painted) -> Vec<usize> {
     (0..mesh.count).filter(|&t| painted.owner.get(t).is_some_and(|&o| o < 0)).collect()
@@ -164,7 +203,6 @@ pub fn report_json(
     borders: Option<&untessellator_core::brep::Conflicts>,
     bodies: &[BodyPainted],
 ) -> String {
-    let counts = untessellator_core::painting::type_counts(&painted.groups);
     let mut s = String::new();
     let _ = write!(
         s,
@@ -180,11 +218,7 @@ pub fn report_json(
         painted.fills,
         painted.unpainted
     );
-    let _ = writeln!(
-        s,
-        "  \"types\": {{\"plane\":{},\"cylinder\":{},\"cone\":{},\"sphere\":{},\"torus\":{},\"freeform\":{}}},",
-        counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]
-    );
+    let _ = writeln!(s, "  \"types\": {},", types_json(&painted.groups));
     // how smooth the groups' outlines are: total turning, in turns, and their length (the perimeter)
     let o = untessellator_core::measurements::outline(mesh, &painted.owner, &untessellator_core::watch::Watch::none());
     let _ = writeln!(s, "  \"outline\": {{\"turns\":{},\"perimeter\":{}}},", num(o.turns), num(o.length));
@@ -233,10 +267,10 @@ pub fn report_json(
             for of in body_of.get_mut(b.groups.clone()).into_iter().flatten() {
                 *of = Some(k);
             }
-            let kinds = untessellator_core::painting::type_counts(painted.groups.get(b.groups.clone()).unwrap_or(&[]));
+            let kinds = types_json(painted.groups.get(b.groups.clone()).unwrap_or(&[]));
             let _ = writeln!(
                 s,
-                "    {{\"id\":{},\"name\":\"Body {}\",\"triangles\":{},\"diagonal\":{},\"tolerance\":{},\"onBar\":{},\"offBar\":{},\"groups\":{{\"first\":{},\"count\":{}}},\"types\":{{\"plane\":{},\"cylinder\":{},\"cone\":{},\"sphere\":{},\"torus\":{},\"freeform\":{}}},\"deviation\":{{\"on\":{},\"maybe\":{},\"off\":{},\"none\":{},\"worstRel\":{},\"rmsRel\":{}}}}}{}",
+                "    {{\"id\":{},\"name\":\"Body {}\",\"triangles\":{},\"diagonal\":{},\"tolerance\":{},\"onBar\":{},\"offBar\":{},\"groups\":{{\"first\":{},\"count\":{}}},\"types\":{},\"deviation\":{{\"on\":{},\"maybe\":{},\"off\":{},\"none\":{},\"worstRel\":{},\"rmsRel\":{}}}}}{}",
                 k,
                 k + 1,
                 b.facets.len(),
@@ -246,12 +280,7 @@ pub fn report_json(
                 untessellator_core::measurements::doubt_rel(b.on_rel),
                 b.groups.start,
                 b.groups.len(),
-                kinds[0],
-                kinds[1],
-                kinds[2],
-                kinds[3],
-                kinds[4],
-                kinds[5],
+                kinds,
                 num(b.share[0]),
                 num(b.share[1]),
                 num(b.share[2]),
@@ -272,12 +301,16 @@ pub fn report_json(
             g.id,
             body_of[i].map_or(String::new(), |k| format!(",\"body\":{k}")),
             esc(&group_name(g)),
-            kind_json(g.kind()),
-            if g.surface.is_some() { "painted" } else { "painted: none" },
+            group_type_json(g),
+            if g.surface.is_some() || g.patch.is_some() { "painted" } else { "painted: none" },
             g.tris.len(),
             num(area),
-            g.surface.map_or("null".to_string(), |s| surface_json(&s)),
-            g.surface.map_or("null".to_string(), |_| num(g.max_deviation)),
+            match (&g.surface, &g.patch) {
+                (Some(s), _) => surface_json(s),
+                (None, Some(n)) => patch_json(n),
+                (None, None) => "null".to_string(),
+            },
+            if g.surface.is_some() || g.patch.is_some() { num(g.max_deviation) } else { "null".to_string() },
             group_deviation_json(&dev.groups[i], g.tol),
             if i + 1 < painted.groups.len() { "," } else { "" }
         );
@@ -315,16 +348,23 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
     let mut angle = vec![-1.0f32; mesh.count];
     let mut face = vec![[-1.0f32; 6]; mesh.count];
     for g in &painted.groups {
-        let Some(surface) = g.surface else { continue };
+        if g.surface.is_none() && g.patch.is_none() {
+            continue;
+        }
         for &t in &g.tris {
             if mesh.degenerate[t] {
                 continue;
             }
-            if let Some(a) = angle.get_mut(t) {
-                *a = face_angle(t, mesh, &surface) as f32;
+            let (a, f) = match (&g.surface, &g.patch) {
+                (Some(s), _) => (face_angle(t, mesh, s), face_distances(t, mesh, s)),
+                (None, Some(n)) => (patch_face_angle(t, mesh, n), patch_face_distances(t, mesh, n)),
+                (None, None) => continue,
+            };
+            if let Some(x) = angle.get_mut(t) {
+                *x = a as f32;
             }
-            if let Some(f) = face.get_mut(t) {
-                *f = face_distances(t, mesh, &surface).map(|d| d as f32);
+            if let Some(x) = face.get_mut(t) {
+                *x = f.map(|d| d as f32);
             }
         }
     }
@@ -332,7 +372,7 @@ pub fn glb(mesh: &Mesh, painted: &Painted, dev: &Deviation) -> Vec<u8> {
         .groups
         .iter()
         .map(|g| {
-            let extras = format!("{{\"group\":{},\"type\":{},\"triangles\":{}}}", g.id, kind_json(g.kind()), g.tris.len());
+            let extras = format!("{{\"group\":{},\"type\":{},\"triangles\":{}}}", g.id, group_type_json(g), g.tris.len());
             (group_name(g), extras, group_rgb(g.id), &g.tris[..])
         })
         .collect();
@@ -516,5 +556,44 @@ mod tests {
         }
         // a group's tolerance is its own body's
         assert!(apart.painted.groups[6].tol.is_some_and(|t| t < 0.05 * apart.painted.groups[0].tol.unwrap_or(0.0)));
+    }
+
+    /// A patch's group is reported as a patch: its type, its name, its surface's degrees, net and knots, its
+    /// deviation measured against it, the patches counted among the types; in the GLB, its type and face measures.
+    /// A painting with no patch says nothing of patches.
+    #[test]
+    fn a_patchs_group_is_reported_as_a_patch() {
+        let w = Watch::none();
+        let u = untessellate(Mesh::new(cube([0.0; 3], 10.0)).unwrap(), &Options::default(), &w).unwrap();
+        let face = u.regions[0].support.clone();
+        let tol = u.mesh.exact();
+        let fitted = untessellator_core::patch::fit(&u.mesh, &face, tol, &w).unwrap_or_else(|e| panic!("{}", e.why()));
+        let given = untessellator_core::painting::Patched { surface: fitted.surface.clone(), facets: face.clone(), tol };
+        let painted = untessellator_core::painting::painted_with(&u.mesh, &u.regions, std::slice::from_ref(&given), &w).unwrap();
+        let dev = untessellator_core::measurements::measure(&u.mesh, &painted, &w);
+        let r = report_json("cube", &u.mesh, &painted, &dev, 0.0, 0, None, None, &[]);
+        let plain = report_json("cube", &u.mesh, &u.painted, &u.deviation, 0.0, 0, None, None, &[]);
+        assert!(!plain.contains("patch") && !plain.contains("Patch"), "{plain}");
+        assert_eq!(r.matches(['{', '[']).count(), r.matches(['}', ']']).count(), "{r}");
+        assert!(!r.contains("NaN") && !r.contains("inf"), "{r}");
+        let g = painted.groups.iter().find(|g| g.patch.is_some()).expect("a patch's group");
+        let [nu, nv] = fitted.surface.count();
+        let [ku, kv] = fitted.surface.knots();
+        let knots = |k: &[f64]| k.iter().map(|&x| num(x)).collect::<Vec<_>>().join(",");
+        for want in [
+            "\"types\": {\"plane\":5,\"cylinder\":0,\"cone\":0,\"sphere\":0,\"torus\":0,\"freeform\":0,\"patch\":1},".to_string(),
+            format!("{{\"id\":{},\"name\":\"Patch {}\",\"type\":\"patch\",\"typedBy\":\"painted\",\"triangles\":2,", g.id, g.id + 1),
+            format!(
+                "\"surface\":{{\"type\":\"patch\",\"degree\":[3,3],\"control\":[{nu},{nv}],\"knots\":[[{}],[{}]]}},\"rms\":{},\"deviation\":{{\"verdict\":\"on\",",
+                knots(ku),
+                knots(kv),
+                num(g.max_deviation)
+            ),
+        ] {
+            assert!(r.contains(&want), "no {want} in\n{r}");
+        }
+        let glb = String::from_utf8_lossy(&glb(&u.mesh, &painted, &dev)).to_string();
+        assert!(glb.contains(&format!("{{\"group\":{},\"type\":\"patch\",\"triangles\":2}}", g.id)), "{glb:.2000}");
+        assert_eq!(group_type_rgb(g), PATCH_RGB);
     }
 }

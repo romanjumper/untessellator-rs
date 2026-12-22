@@ -165,7 +165,8 @@ pub fn untessellate(mesh: Mesh, options: &Options, watch: &Watch) -> Result<Unte
 
 /// The bytes a painting's groups and owners take, and the regions' facets.
 fn painting_bytes(painted: &Painted, regions: &[Region]) -> usize {
-    let groups: usize = painted.groups.iter().map(|g| size_of_val(g) + g.tris.len() * size_of::<usize>()).sum();
+    let groups: usize =
+        painted.groups.iter().map(|g| size_of_val(g) + g.tris.len() * size_of::<usize>() + g.patch.as_ref().map_or(0, |n| n.bytes())).sum();
     let held: usize = regions.iter().map(|r| size_of_val(r) + (r.support.len() + r.cloud.len()) * size_of::<usize>()).sum();
     groups + painted.owner.len() * size_of::<i64>() + held
 }
@@ -250,7 +251,7 @@ fn lay(
     let mut new_groups = Vec::with_capacity(piece.painted.groups.len());
     for g in watch.watched(piece.painted.groups) {
         let (id, tris) = (old_groups.start + new_groups.len(), at(&g.tris));
-        if g.surface.is_some() {
+        if g.surface.is_some() || g.patch.is_some() {
             surfaced += tris.iter().map(|&t| area(t)).sum::<f64>();
         }
         // a group judged by its mesh's tolerance is judged by its body's
@@ -892,6 +893,58 @@ mod tests {
         }
         let whole = untessellate(cube(), &Options::default(), &none).unwrap();
         assert!(matches!(repaint(whole, 0, &Options::default(), &none), Err(Error::Refused(_))));
+    }
+
+    /// A body's painting with a patch, put in its place, keeps the patch: a group on it, its facets the whole mesh's,
+    /// measured against it; a painting of another body anew keeps it too; the body painted anew has none (the
+    /// painters make no patch).
+    #[test]
+    fn a_body_painted_with_a_patch_keeps_it_in_the_whole() {
+        let mut p = cube_at([0.0; 3], 100.0, false);
+        p.extend(cube_at([200.0, 0.0, 0.0], 1.0, false));
+        p.extend(cube_at([300.0, 0.0, 0.0], 10.0, false));
+        let none = Watch::none();
+        let options = Options { bodies: true, ..Options::default() };
+        let first = untessellate(Mesh::new(p).unwrap(), &options, &none).unwrap();
+        let b = &first.bodies[1];
+        let own: Vec<Region> = first.regions[b.regions.clone()]
+            .iter()
+            .map(|r| Region { support: b.own(&r.support, &none), cloud: b.own(&r.cloud, &none), ..r.clone() })
+            .collect();
+        // the first face a patch, the others their regions
+        let face = own[0].support.clone();
+        let fitted = super::super::patch::fit(&b.mesh, &face, b.mesh.exact(), &none).unwrap_or_else(|e| panic!("{}", e.why()));
+        let given = painting::Patched { surface: fitted.surface.clone(), facets: face.clone(), tol: b.mesh.exact() };
+        let regions = own[1..].to_vec();
+        let painted = painting::painted_with(&b.mesh, &regions, std::slice::from_ref(&given), &none).unwrap();
+        let deviation = measurements::measure(&b.mesh, &painted, &none);
+        let global: Vec<usize> = face.iter().map(|&t| b.facets[t]).collect();
+        let put_in = put(first, 1, Piece { regions, painted, deviation }, &none).unwrap();
+        sound(&put_in);
+        let on = |u: &Untessellated| -> Vec<(Vec<usize>, f64)> {
+            u.painted
+                .groups
+                .iter()
+                .filter(|g| g.patch.as_ref() == Some(&fitted.surface))
+                .map(|g| {
+                    let mut t = g.tris.clone();
+                    t.sort_unstable();
+                    (t, u.deviation.groups[g.id].max)
+                })
+                .collect()
+        };
+        let mut want = global.clone();
+        want.sort_unstable();
+        let laid = on(&put_in);
+        assert_eq!(laid.len(), 1);
+        assert_eq!(laid[0].0, want);
+        assert!(laid[0].1 <= given.tol, "{} past {}", laid[0].1, given.tol);
+        assert_eq!(painting::patch_count(&put_in.painted.groups), 1);
+        let other = repaint(put_in, 0, &options, &none).unwrap();
+        sound(&other);
+        assert_eq!(on(&other), laid);
+        let again = repaint(other, 1, &options, &none).unwrap();
+        assert_eq!(painting::patch_count(&again.painted.groups), 0);
     }
 
     /// What is not a solid of several bodies is painted whole, asked or not: a cube, a cube with a cavity (two

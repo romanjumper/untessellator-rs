@@ -13,10 +13,11 @@ use super::fit::{Fit, Rejected, fit_region_why};
 use super::geom::*;
 use super::hashing::{HashMap, HashSet};
 use super::measurements::{
-    FaceTol, corner_dist, face_distance, grown_outline, holds_all_faces, holds_face, lies_along, outline_ratio, owners_perimeter, shared_edge,
-    shrunk_outline, worst_distance,
+    FaceTol, corner_dist, face_distance, grown_outline, holds_all_faces, holds_face, lies_along, outline_ratio, owners_perimeter, patch_worst,
+    shared_edge, shrunk_outline, worst_distance,
 };
 use super::mesh::{Mesh, exact_key};
+use super::nurbs::Nurbs;
 use super::steps::{CloudChange, Event, Given, Refused};
 use super::surface::{Kind, Surface};
 use super::watch::{Error, Holder, Stage, Watch};
@@ -30,6 +31,8 @@ mod explore_ng;
 mod likeness_ng;
 mod loop_ng;
 mod outline_ng;
+#[cfg(test)]
+mod patch_tests;
 mod proof_ng;
 mod spread_ng;
 pub use barrier_ng::Barriers;
@@ -2538,14 +2541,17 @@ pub(crate) const SHORT_REACH: f64 = 2.5;
 /// The facets [`surfaces`] fits in all, per facet of the mesh, before it stops fitting.
 const WORK_PER_FACET: f64 = 8.0;
 
-/// A face group of the painting: a connected piece of one region's facets on its surface, or of the facets no region
-/// kept, with none.
+/// A face group of the painting: a connected piece of one region's facets on its surface, of one patch's on the
+/// patch, or of the facets neither kept, with none.
 pub struct Group {
     pub id: usize,
     pub tris: Vec<usize>,
-    /// Its region's surface (None: its facets no region's).
+    /// Its region's surface (None: its facets no region's, or a patch's).
     pub surface: Option<Surface>,
-    /// The largest distance of its vertices from its surface (NaN: none).
+    /// Its patch (with `surface` None): a B-spline surface fitted to its facets by hand (patch.rs). What knows only
+    /// the analytic kinds reads a patch's group as one with no surface.
+    pub patch: Option<Nurbs>,
+    /// The largest distance of its vertices from its surface or its patch (NaN: none).
     pub max_deviation: f64,
     /// Its region's tolerance (model units), which the deviation verdicts judge it against; None: the mesh's.
     pub tol: Option<f64>,
@@ -2568,22 +2574,42 @@ pub struct Painted {
     pub unpainted: usize,
 }
 
-/// A group's name as the report and the viewer show it: its kind, numbered from 1.
+/// A group's name as the report and the viewer show it: its kind (or Patch), numbered from 1.
 pub fn group_name(g: &Group) -> String {
     // the kind's name, capitalised
-    let mut name = g.kind().map_or("freeform", Kind::name).chars();
+    let kind = if g.patch.is_some() { "patch" } else { g.kind().map_or("freeform", Kind::name) };
+    let mut name = kind.chars();
     let t: String = name.next().map(|c| c.to_ascii_uppercase()).into_iter().chain(name).collect();
     format!("{t} {}", g.id + 1)
 }
 
-/// How many groups of each type: plane, cylinder, cone, sphere, torus, then untyped.
+/// How many groups of each type: plane, cylinder, cone, sphere, torus, then untyped (a patch's group is none of
+/// these: [`patch_count`]).
 pub fn type_counts(groups: &[Group]) -> [usize; 6] {
     let mut counts = [0usize; 6];
-    for g in groups {
+    for g in groups.iter().filter(|g| g.patch.is_none()) {
         counts[g.kind().map_or(5, |k| k.rank())] += 1;
     }
     counts
 }
+
+/// How many groups are on patches.
+pub fn patch_count(groups: &[Group]) -> usize {
+    groups.iter().filter(|g| g.patch.is_some()).count()
+}
+
+/// A patch given to the painting ([`painted_with`]): its surface, the facets it holds and its tolerance (model
+/// units).
+pub struct Patched {
+    pub surface: Nurbs,
+    pub facets: Vec<usize>,
+    pub tol: f64,
+}
+
+/// A facet a patch names, not yet taken (`parts_painted`'s owners).
+const PATCHED: i64 = -2;
+/// A facet a patch names, taken by the patch now being laid.
+const IN_HAND: i64 = -3;
 
 /// The regions as a painting, to look at and measure as one (the partition a solid built from them would have): each
 /// region's facets, in their connected parts, a group on its surface, a facet several regions hold the first one's; the facets no region kept, in their parts, groups
@@ -2593,12 +2619,25 @@ pub fn type_counts(groups: &[Group]) -> [usize; 6] {
 /// # Errors
 /// Error::Cancelled once `watch` says so.
 pub fn painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Result<Painted, Error> {
+    painted_with(mesh, regions, &[], watch)
+}
+
+/// [`painted`], with patches: each patch's facets, in their connected parts, a group on the patch (after the
+/// regions' groups, before those with no surface), judged by the patch's tolerance. A facet a patch names is the
+/// patch's, whatever region holds it; one two patches name, the first one's.
+///
+/// # Errors
+/// Error::Cancelled once `watch` says so.
+pub fn painted_with(mesh: &Mesh, regions: &[Region], patches: &[Patched], watch: &Watch) -> Result<Painted, Error> {
     watch.check()?;
     watch.progress(Stage::Grouping, 0, 1);
-    let p = parts_painted(mesh, regions, watch);
-    // the groups' facets and each facet's group, in the ledger
+    let p = parts_painted(mesh, regions, patches, watch);
+    // the groups' facets and patches, and each facet's group, in the ledger
     let painting = |p: &Painted| {
-        watch.watched(&p.groups).map(|g| std::mem::size_of_val(g) + g.tris.len() * std::mem::size_of::<usize>()).sum::<usize>()
+        watch
+            .watched(&p.groups)
+            .map(|g| std::mem::size_of_val(g) + g.tris.len() * std::mem::size_of::<usize>() + g.patch.as_ref().map_or(0, Nurbs::bytes))
+            .sum::<usize>()
             + p.owner.len() * std::mem::size_of::<i64>()
     };
     watch.hold(Holder::Painting, painting(&p))?;
@@ -2609,9 +2648,17 @@ pub fn painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Result<Painted
 
 /// The regions' facets, each region's connected parts a group on its surface, the rest groups with no surface. A facet
 /// several regions hold is the first one's: the largest, as the flows give them.
-fn parts_painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Painted {
+fn parts_painted(mesh: &Mesh, regions: &[Region], patches: &[Patched], watch: &Watch) -> Painted {
     let mut groups: Vec<Group> = Vec::new();
     let mut owner = vec![-1i64; mesh.count];
+    // the facets the patches name are theirs: no region takes them
+    for p in watch.watched(patches) {
+        for &t in watch.watched(&p.facets) {
+            if let Some(o) = owner.get_mut(t) {
+                *o = PATCHED;
+            }
+        }
+    }
     for v in watch.watched(regions) {
         let t0 = watch.step_clock();
         let free: Vec<usize> = watch.watched(&v.support).copied().filter(|&t| owner.get(t) == Some(&-1)).collect();
@@ -2620,9 +2667,26 @@ fn parts_painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Painted {
             for &t in watch.watched(&part) {
                 owner[t] = groups.len() as i64;
             }
-            groups.push(Group { id: groups.len(), tris: part, surface: Some(v.surface), max_deviation, tol: Some(v.tol) });
+            groups.push(Group { id: groups.len(), tris: part, surface: Some(v.surface), patch: None, max_deviation, tol: Some(v.tol) });
         }
         watch.worked("a region's connected parts made groups", v.support.len(), t0);
+    }
+    for p in watch.watched(patches) {
+        // its facets no patch before it took, each once
+        let mut free = Vec::new();
+        for &t in watch.watched(&p.facets) {
+            if let Some(o) = owner.get_mut(t).filter(|o| **o == PATCHED) {
+                *o = IN_HAND;
+                free.push(t);
+            }
+        }
+        for part in mesh.parts(&free, watch) {
+            let max_deviation = patch_worst(&part, mesh, &p.surface, watch);
+            for &t in watch.watched(&part) {
+                owner[t] = groups.len() as i64;
+            }
+            groups.push(Group { id: groups.len(), tris: part, surface: None, patch: Some(p.surface.clone()), max_deviation, tol: Some(p.tol) });
+        }
     }
     let t0 = watch.step_clock();
     let left: Vec<usize> = watch.indices(mesh.count).filter(|&t| owner[t] < 0).collect();
@@ -2630,7 +2694,7 @@ fn parts_painted(mesh: &Mesh, regions: &[Region], watch: &Watch) -> Painted {
         for &t in watch.watched(&part) {
             owner[t] = groups.len() as i64;
         }
-        groups.push(Group { id: groups.len(), tris: part, surface: None, max_deviation: f64::NAN, tol: None });
+        groups.push(Group { id: groups.len(), tris: part, surface: None, patch: None, max_deviation: f64::NAN, tol: None });
     }
     // the facets in no group (those no region kept are in groups with no surface)
     let unpainted = watch.watched(&owner).filter(|&&o| o < 0).count();
