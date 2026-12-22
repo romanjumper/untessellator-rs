@@ -336,13 +336,15 @@ function runPart(set, id, dir, solve, seam, opts, fixes) {
           for (const [s0, name] of [[0, 'second'], [Math.max(0, bx - 1), 'first'], [bx, 'first']]) {
             const line = verts.slice(s0, bx + 2 + step), le = edges.slice(s0, bx + 1 + step);
             const crease = M.creaseV[line[line.length - 1]] === 1;
-            const c = crease ? null : seam.choose(M, line, le);
+            const c = crease ? null : seam.choose(M, line, le, opts);
             const same = crease ? taken === undefined : c.stop ? taken === undefined && c.stop === reason : c.e === taken;
             if (!pick) pick = { line, c, name: closed ? 'loop' : 'differs' };
             if (same) { pick = { line, c, name }; break; }
           }
           const f = seam.fitEnd ? seam.fitEnd(M, pick.line) : null;
           fit = !f ? '' : f.open ? 'open' : f.joined ? 'joined' : f.c ? 'circle' : f.first ? 'first' : 'line';
+          // the way on measured from the harmonic curve (a tracker with harmonics): its count
+          if (pick.c?.harm && pick.c.by !== 'harmonics') fit = `harmonic ${pick.c.harm.K}`;
           replay = pick.name;
           const c = pick.c;
           if (!c) by = 'crease';
@@ -553,6 +555,8 @@ async function main() {
   writeFileSync(path, [...head, COLUMNS.join('\t'), ...rows, ''].join('\n'));
   console.log(summary(readRun(path)));
   if (errors.length) console.log(`\n${errors.length} part(s) failed:\n  ${errors.join('\n  ')}`);
+  const cost = [...results.values()].reduce((a, m) => (m.cost ? { steps: a.steps + m.cost.steps, counts: a.counts + m.cost.counts } : a), { steps: 0, counts: 0 });
+  if (cost.steps) console.log(`\nharmonics: ${cost.counts} harmonic counts over ${cost.steps} choices with harmonics on (${(cost.counts / cost.steps).toFixed(3)} a choice)`);
   console.log(`\nwrote ${path} (${rows.length} sides) in ${((Date.now() - t0) / 1000).toFixed(0)} s of the wall clock, ${workers} workers`);
 }
 
@@ -561,8 +565,10 @@ async function worker() {
   const seam = await import(tracker);
   parentPort.on('message', (job) => {
     try {
+      const s0 = seam.stats ? { ...seam.stats } : null;
       const r = runPart(job.set, job.id, job.dir, seam.solve, seam, options, fixes);
-      parentPort.postMessage({ set: job.set, id: job.id, ...r });
+      const cost = s0 ? { steps: seam.stats.steps - s0.steps, counts: seam.stats.counts - s0.counts } : null;
+      parentPort.postMessage({ set: job.set, id: job.id, ...r, cost });
     } catch (e) {
       parentPort.postMessage({ set: job.set, id: job.id, error: String(e?.stack ?? e) });
     }

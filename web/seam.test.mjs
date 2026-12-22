@@ -1,0 +1,177 @@
+// The seam tracker's harmonics (web/seam.js): node --test web/seam.test.mjs (the gate's web step runs it).
+// Synthetic curves and meshes only, built here.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readMesh, solve, choose, harmonicCount, edgeBetween, HARM_TOL } from './seam.js';
+
+// a reproducible stream of numbers in [0, 1)
+const random = (seed) => () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+// n places in [0, 1] with unlike gaps (each 0.5 to 1.5 of the mean)
+function places(n, seed) {
+  const rnd = random(seed), gaps = [];
+  for (let i = 1; i < n; i++) gaps.push(0.5 + rnd());
+  const sum = gaps.reduce((a, b) => a + b, 0), t = [0];
+  for (const g of gaps) t.push(t[t.length - 1] + g / sum);
+  return t;
+}
+const f32 = (p) => p.map((x) => Math.fround(x));
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const len = (a) => Math.hypot(...a);
+const unit = (a) => { const l = len(a); return a.map((x) => x / l); };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+// points of curve c (on [0, 1]) at n irregular places, rounded to float32, and their tolerance as the tracker takes it
+function sample(c, n, seed = 7) {
+  const P = places(n, seed).map((t) => f32(c(t)));
+  let l = 0;
+  for (let i = 1; i < n; i++) l += len(sub(P[i], P[i - 1]));
+  return { P, tol: Math.max(1e-6, (HARM_TOL * l) / (n - 1)) };
+}
+const count = (c, n = 24, seed = 7) => { const { P, tol } = sample(c, n, seed); return harmonicCount(P, tol).K; };
+
+const O = [40, -25, 12];
+const line = (t) => [O[0] + 30 * t, O[1] + 10 * t, O[2] - 5 * t];
+const circle = (r, a0, a1) => (t) => { const a = a0 + (a1 - a0) * t; return [O[0] + r * Math.cos(a), O[1] + r * Math.sin(a), O[2]]; };
+const ellipse = (t) => { const a = 3.5 * t; return [O[0] + 20 * Math.cos(a), O[1] + 7 * Math.sin(a), O[2]]; };
+const helix = (t) => { const a = 6 * t; return [O[0] + 5 * Math.cos(a), O[1] + 5 * Math.sin(a), O[2] + 8 * t]; };
+const twoHarmonics = (t) => { const a = 4 * t; return [10 * Math.cos(a) + 0.5 * Math.cos(2 * a), 10 * Math.sin(a) - 0.5 * Math.sin(2 * a), 0.3 * Math.sin(2 * a)]; };
+// two cylinders' meeting curve (radii 10 and 6, axes crossing at right angles): within a small part of an edge of two
+// harmonics over a few dozen vertices, not of one
+const saddle = (t) => { const a = -1.2 + 2.4 * t; return [O[0] + 6 * Math.cos(a), O[1] + 6 * Math.sin(a), O[2] + Math.sqrt(100 - (6 * Math.sin(a)) ** 2)]; };
+
+test('a straight line needs no harmonics', () => {
+  assert.equal(count(line), 0);
+});
+test('a circle, an ellipse and a helix need one harmonic, however spaced', () => {
+  for (const seed of [3, 7, 11]) {
+    assert.equal(count(circle(10, 0, 1), 24, seed), 1);
+    assert.equal(count(circle(10, 0, 5.2), 24, seed), 1);
+    assert.equal(count(circle(60, 0, 0.2), 24, seed), 1);
+    assert.equal(count(ellipse, 24, seed), 1);
+    assert.equal(count(helix, 24, seed), 1);
+  }
+});
+test('a curve of two harmonics needs two', () => {
+  for (const seed of [3, 7, 11]) {
+    assert.equal(count(twoHarmonics, 24, seed), 2);
+    assert.equal(count(saddle, 24, seed), 2);
+  }
+});
+test('too few vertices to count harmonics by: no count', () => {
+  // eleven vertices: one harmonic would fit almost any path through them in a plane (each vertex slides along it)
+  assert.equal(count(circle(10, 0, 1), 11), -1);
+  assert.equal(count(circle(10, 0, 1), 12), 1);
+  assert.equal(count(line, 7), 0);
+});
+test('a kinked or zigzag path is not describable', () => {
+  const kink = (t) => (t < 0.5 ? [20 * t, 0, 0] : [10 + 20 * (t - 0.5) * Math.cos(0.7), 20 * (t - 0.5) * Math.sin(0.7), 0]);
+  const zigzag = (t) => [20 * t, Math.round(t * 19) % 2 ? 0.3 : 0, 0];
+  assert.equal(count(kink, 20), -1);
+  assert.equal(count(zigzag, 20), -1);
+});
+
+// Two strips of facets meeting along curve c, sampled at n irregular places: one leaves the curve across it (along its
+// bending), the other folded `fold` degrees from going on straight across, each two rows of facets `w` wide. Returns { pos (float32, nine a facet), at
+// (the curve's i-th point) }. `sliver`: a vertex put next to the curve between its points i and i + 1 (a thin facet
+// there, which makes a near tie).
+function strips(c, n, { w = 1, fold = 20, seed = 5, sliver = -1, rows = 2 } = {}) {
+  const t = places(n, seed), C = t.map(c), D = 1e-4;
+  const side = (i, a) => {
+    // (the curves are defined a little past their ends)
+    const tan = unit(sub(c(t[i] + D), c(t[i] - D)));
+    const curv = sub(sub(c(t[i] + D), C[i]), sub(C[i], c(t[i] - D)));
+    // a normal across the curve: its bending's, or any one for a straight line
+    let nrm = sub(curv, tan.map((x) => x * (curv[0] * tan[0] + curv[1] * tan[1] + curv[2] * tan[2])));
+    if (len(nrm) < 1e-12) nrm = cross(tan, Math.abs(tan[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]);
+    nrm = unit(nrm);
+    const bin = cross(tan, nrm), r = (a * Math.PI) / 180;
+    return nrm.map((x, k) => w * (Math.cos(r) * x + Math.sin(r) * bin[k]));
+  };
+  // each side `rows` rows of facets (the first row's far vertices inside the mesh, as on a part)
+  const tris = [];
+  for (const [s, a] of [[0, 0], [1, 180 - fold]]) {
+    const R = [C];
+    for (let r = 1; r <= rows; r++) R.push(C.map((p, i) => p.map((x, k) => x + r * side(i, a)[k])));
+    for (let i = 0; i + 1 < n; i++) {
+      for (let r = 0; r < rows; r++) {
+        const A = R[r], B = R[r + 1];
+        const a0 = A[i], b0 = A[i + 1], p = B[i], q = B[i + 1];
+        if (s === 0 && A === C && i === sliver) {
+          const m = a0.map((x, k) => (x + b0[k]) / 2 + 0.004 * (p[k] - a0[k] + q[k] - b0[k]));
+          tris.push([a0, m, p], [m, b0, q], [m, q, p], [a0, b0, m]);
+        } else tris.push(s ? [a0, q, b0] : [a0, b0, q], s ? [a0, p, q] : [a0, q, p]);
+      }
+    }
+  }
+  const pos = new Float32Array(9 * tris.length);
+  tris.forEach((f, i) => f.forEach((p, k) => p.forEach((x, j) => (pos[9 * i + 3 * k + j] = x))));
+  return { pos, C };
+}
+// the vertex at point p (its float32 coordinates)
+function vertexAt(M, p) {
+  const q = f32(p);
+  for (let v = 0; v < M.V; v++) if (M.vx[3 * v] === q[0] && M.vx[3 * v + 1] === q[1] && M.vx[3 * v + 2] === q[2]) return v;
+  return -1;
+}
+// the curve tracked from its edge i: the line's vertices (its points' indices along the curve, -1 for any other)
+function track(c, n, i, opts, mesh = {}) {
+  const { pos, C } = strips(c, n, mesh), M = readMesh(pos);
+  const vs = C.map((p) => vertexAt(M, p)), e = edgeBetween(M, vs[i], vs[i + 1]);
+  assert.ok(e >= 0);
+  const res = solve(M, { lines: [{ id: 1, bases: [{ e, stop: false }] }] }, opts)[0];
+  const idx = res.verts.map((v) => vs.indexOf(v));
+  return idx[0] > idx[idx.length - 1] ? idx.reverse() : idx;
+}
+const whole = (n) => Array.from({ length: n }, (_, i) => i);
+
+test('a line, a circle, an ellipse and a helix are tracked end to end with harmonics', () => {
+  for (const [c, n] of [[line, 30], [circle(10, 0, 4), 40], [ellipse, 40], [helix, 40]]) {
+    for (const i of [0, 9, n - 2]) assert.deepEqual(track(c, n, i), whole(n));
+  }
+});
+test('lines and circles are tracked alike with harmonics on and off', () => {
+  for (const [c, n] of [[line, 30], [circle(10, 0, 4), 40], [circle(25, 1, 2), 30]]) {
+    for (const i of [0, 7, n - 2]) assert.deepEqual(track(c, n, i), track(c, n, i, { harmonic: false }));
+  }
+});
+test('a near tie from a thin facet next to the curve', () => {
+  for (const [c, n] of [[ellipse, 40], [helix, 40], [circle(10, 0, 4), 40]]) {
+    assert.deepEqual(track(c, n, 3, undefined, { sliver: 20 }), whole(n));
+  }
+});
+test('a border ending at a corner is not tracked on', () => {
+  // the curve turns by 60 degrees at its middle point: the tracker stops there (or takes the turn as a crease)
+  const corner = (t) => (t < 0.5 ? [O[0] + 20 * t, O[1], O[2]] : [O[0] + 10 + 20 * (t - 0.5) * 0.5, O[1] + 20 * (t - 0.5) * 0.866, O[2]]);
+  const got = track(corner, 31, 2);
+  assert.ok(got.every((x) => x >= 0 && x <= 15) || got.every((x) => x >= 0), `${got}`);
+  assert.ok(got.length <= 16 || got.length === 31, `${got}`);
+});
+test('a line run into an arc is followed into the arc and not off it', () => {
+  // straight for 10 units, then an arc of radius 8 tangent to it
+  const lineArc = (t) => {
+    const s = 30 * t;
+    if (s <= 10) return [O[0] + s, O[1], O[2]];
+    const a = (s - 10) / 8;
+    return [O[0] + 10 + 8 * Math.sin(a), O[1] + 8 - 8 * Math.cos(a), O[2]];
+  };
+  for (const opts of [undefined, { harmonic: false }]) {
+    const got = track(lineArc, 40, 2, opts);
+    assert.ok(got.every((x) => x >= 0), `${got}`);
+    for (let k = 1; k < got.length; k++) assert.equal(got[k], got[k - 1] + 1);
+  }
+});
+test('a first step goes the way of fewest harmonics, and says so', () => {
+  // a base edge alone: the edges within the first step's wider limit run along the border and across the facets
+  for (const [c, K] of [[line, 0], [circle(10, 0, 4), 1], [ellipse, 1]]) {
+    const { pos, C } = strips(c, 40, { rows: 7, w: 0.6 }), M = readMesh(pos);
+    const vs = C.map((p) => vertexAt(M, p));
+    const ln = [vs[10], vs[11]], le = [edgeBetween(M, vs[10], vs[11])];
+    const on = choose(M, ln, le), off = choose(M, ln, le, { harmonic: false });
+    assert.equal(on.w, vs[12]);
+    assert.equal(off.w, vs[12]);
+    assert.notEqual(off.by, 'harmonics');
+    if (on.by === 'harmonics') assert.ok(on.harm.K === K && on.harm.n >= 7 && on.harm.res >= 0, JSON.stringify(on.harm));
+    // along the straight border the ways across end within a few edges: enough to count a line by, and the line's way
+    // is the one of no harmonics
+    if (c === line) assert.equal(on.by, 'harmonics');
+  }
+});

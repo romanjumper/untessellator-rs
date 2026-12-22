@@ -236,7 +236,10 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     the line's last vertices and extended, the edge ending nearest it taken, near ties to the edge folding most like
     the line. A base edge alone says nothing of the curve: the two edges either side of it that lie with it on one
     line or circle are taken at once when just one pair does, and of the two ends the one with the straighter way on
-    is tracked first, the other then fitted to its vertices. The curve may change at a vertex with its tangent kept (a line into an arc, an arc into a line or into
+    is tracked first, the other then fitted to its vertices. Otherwise a first step knows no curve: of the edges within
+    its wider limit, each is followed a few edges ahead and the one whose way makes with the base edge a curve of
+    fewest harmonics (a straight line none, a circle, an ellipse or a helix one, a curve two surfaces meet in two or
+    three) is taken when one clearly does; else the nearest, as before. The curve may change at a vertex with its tangent kept (a line into an arc, an arc into a line or into
     another arc), whatever the lengths of the edges either side: an edge anywhere between the curve's tangent and its
     own chord continues it, and one vertex past the change the new arc is the circle with the old piece's tangent
     through it. Each end stops at a crease, at a vertex of its own line (met itself; its other end: a loop), where no

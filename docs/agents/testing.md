@@ -289,9 +289,11 @@ edge, on the gallery, the private set and the testdata parts with a truth file.
   defines it all.
 - Output: `target/seam-check/<name>.tsv`, one row a side in a fixed order, nothing timed, and a printed summary.
   `--fixes` also measures a stop at the border's end for sides that ran on and one more base edge for the others
-  (minutes more). `--options '<json>'` hands an options object to `solve`, `--tracker <file>` measures another
+  (minutes more). `--options '<json>'` hands an options object to `solve` (and to `choose` where a failing step is
+  replayed: `'{"harmonic":false}'` measures the tracker without its harmonics), `--tracker <file>` measures another
   `seam.js`, and `--compare a.tsv b.tsv` prints the class transitions between two runs and every side that changed:
-  run it before and after a tracker change.
+  run it before and after a tracker change. A tracker that exports `stats` has its harmonic counts per choice
+  printed (the work its harmonics add).
 
 ## Test data
 

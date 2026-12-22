@@ -16,9 +16,11 @@
 // time, a curve fitted to the line's last vertices (a straight line, or the circle through them; where the line left
 // such a piece at its last vertex, the circle going on from the piece's end with its tangent) and extended past the
 // end, the edge whose far vertex lies nearest the curve's way on taken, near ties broken by the edge folding most like
-// the line. A tracked end stops at a crease, at a vertex of its own line (it met itself), where no edge continues the
-// curve, or where two do alike; a flagged first or last base edge is an end, not tracked past. Another seam line stops
-// nothing: lines cross.
+// the line. A first step, from a base edge alone, knows no curve: of the ways within its limit, the one whose way a
+// few edges ahead makes with the line a curve of fewest harmonics (a line, a circle or ellipse or helix, a curve two
+// surfaces meet in) is taken when one clearly does (see harmonics). A tracked end stops at a crease, at a vertex of
+// its own line (it met itself), where no edge continues the curve, or where two do alike; a flagged first or last base
+// edge is an end, not tracked past. Another seam line stops nothing: lines cross.
 
 // an edge folding this much or more (degrees) is a crease
 export const CREASE_DEG = 30;
@@ -338,7 +340,14 @@ const angle = (a, b) => Math.atan2(Math.hypot(...cross(a, b)), dot(a, b)) * DEG;
 function deviation(M, fit, u, v, dir, L) {
   if (fit.d) return angle(dir, fit.d);
   let t, side, most;
-  if (fit.open) { t = fit.t; side = fit.side; most = fit.turn + Math.asin(Math.min(1, L * fit.k)); } else {
+  if (fit.harm) {
+    // the harmonic curve: from its tangent at the end to its own chord of length L
+    t = fit.harm.T;
+    const c = fit.harm.chord(L), across = sub(c, t.map((x) => x * dot(c, t))), l = Math.hypot(...across);
+    if (!(l > 1e-12)) return angle(dir, t);
+    side = across.map((x) => x / l);
+    most = Math.atan2(l, dot(c, t));
+  } else if (fit.open) { t = fit.t; side = fit.side; most = fit.turn + Math.asin(Math.min(1, L * fit.k)); } else {
     const p = [M.vx[3 * v], M.vx[3 * v + 1], M.vx[3 * v + 2]], rv = sub(p, fit.c);
     t = tangentAt(fit, p, sub(p, [M.vx[3 * u], M.vx[3 * u + 1], M.vx[3 * u + 2]]));
     side = unit(rv.map((x) => -x));
@@ -347,6 +356,443 @@ function deviation(M, fit, u, v, dir, L) {
   }
   const q = Math.min(Math.max(Math.atan2(dot(dir, side), dot(dir, t)), 0), most);
   return angle(dir, [0, 1, 2].map((i) => Math.cos(q) * t[i] + Math.sin(q) * side[i]));
+}
+
+// ── harmonics ───────────────────────────────────────────────────────────────
+// A run of vertices as one smooth curve: p(u) = a + b u + sum_{k=1..K} (A_k cos k theta u + B_k sin k theta u), u each
+// vertex's place along the run (over the run's length, from its middle), theta the run's fundamental angle, free.
+// K = 0 is a straight line; K = 1 a circle, an ellipse or a helix exactly, whatever their size and the spacing of their
+// vertices; two or three harmonics the curves two surfaces meet in and gentle splines, over a window of a few dozen
+// vertices. The run's harmonic count: the least K whose best fit passes within the tolerance of every vertex, or -1
+// when none up to HARM_MAX does. A curve needing fewer harmonics is the simpler one: along a border the run keeps its
+// count, and an edge leaving it into a face (a turn at a triangle's angle, or a zigzag between two rows of facets)
+// needs more of them, or none fits.
+// The fit (a nonlinear least squares on the points' distances from the curve): theta from a grid of half octaves
+// about the run's own turning (at each theta the coefficients are a linear least squares) at the places the chord
+// lengths give, and at the places the equi-affine length gives (an ellipse's angle); then the coefficients, theta and
+// every place together by damped Gauss-Newton steps, so that chords of unlike lengths along the curve are no error.
+export const HARM_MAX = 3;
+// K harmonics are fitted to HARM_SPARE vertices more than they have freedoms in a plane: each vertex gives two
+// equations and has one place of its own along the curve, and the curve has 4K + 4 coefficients in the plane, theta
+// (for K > 0), less two (the places may be shifted and scaled with the coefficients alike); so a vertex more than
+// 4K + 2 (+ 1) leaves one equation over. With fewer vertices than that, K harmonics fit any path: no count
+export const HARM_SPARE = 5;
+export const harmonicLeast = (K) => 4 * K + 2 + (K > 0 ? 1 : 0) + HARM_SPARE;
+// a window holds the line's last HARM_WINDOW vertices at most, with the way ahead
+export const HARM_WINDOW = 24;
+// a vertex lies on the fitted curve within HARM_TOL of the window's mean edge (or 16 x the coordinates' rounding): an
+// edge leaving the curve by a degree ends 0.017 of its length off it
+export const HARM_TOL = 0.005;
+// the fundamental angle over a window: HARM_THETA_MIN (radians) at least, below which a harmonic's cosine and sine are
+// the constant and the drift again (theta -> 0: no fit to tell apart), and a whole turn at most (its harmonics cover
+// more)
+export const HARM_THETA_MIN = 0.2;
+// the fit is refined by HARM_STEPS damped Gauss-Newton steps at most, till its farthest point is HARM_SETTLED x the
+// tolerance from it (residuals below that are alike: two ways are not told apart by them)
+export const HARM_STEPS = 30, HARM_SETTLED = 0.1;
+// a fit whose farthest point lies HARM_HOPELESS x the tolerance off at the first places is not refined: moving points
+// along the curve does not bring a curve that far off within the tolerance
+export const HARM_HOPELESS = 50;
+// the ways from a first step (two vertices: no curve known yet; by default) or a near tie (on request): each candidate
+// followed HARM_LOOK edges ahead by the curve alone (no harmonics), and the window (the line's last vertices, the
+// candidate, its way ahead) counted; the candidate needing fewest harmonics wins, or at the same count the one whose
+// residual is under HARM_MARGIN x every other's; else the step is settled as without harmonics. Ten edges ahead and
+// the line's two vertices count one harmonic (harmonicLeast)
+export const HARM_LOOK = 10, HARM_MARGIN = 0.25;
+// on request (`harmonicA`), the way on from an end with no line or circle known (three vertices of no piece) is the
+// harmonic curve's, where the window without its last vertex leads on to that vertex within HARM_ON_DEG (the curve
+// has not changed at the end): the angle a vertex on the curve may lie off a tangent chord
+export const HARM_ON_DEG = 0.5;
+const NO_HARM = { harmonic: false };
+
+// the least squares solution of A C = Y (A: n x m, row-major; Y: n x 3), by Householder reflections; null when a column
+// of A is (numerically) a combination of the others
+function lsq(A, n, m, Y) {
+  const a = Float64Array.from(A), y = Float64Array.from(Y), rd = new Float64Array(m);
+  for (let j = 0; j < m; j++) {
+    let cn = 0, s = 0;
+    for (let i = 0; i < n; i++) cn += A[i * m + j] * A[i * m + j];
+    for (let i = j; i < n; i++) s += a[i * m + j] * a[i * m + j];
+    const nrm = Math.sqrt(s);
+    if (!(nrm > 1e-11 * Math.sqrt(cn))) return null;
+    const alpha = a[j * m + j] > 0 ? -nrm : nrm;
+    a[j * m + j] -= alpha;
+    let vv = 0;
+    for (let i = j; i < n; i++) vv += a[i * m + j] * a[i * m + j];
+    if (!(vv > 0)) return null;
+    for (let k = j + 1; k < m; k++) {
+      let d = 0;
+      for (let i = j; i < n; i++) d += a[i * m + j] * a[i * m + k];
+      const f = (2 * d) / vv;
+      for (let i = j; i < n; i++) a[i * m + k] -= f * a[i * m + j];
+    }
+    for (let c = 0; c < 3; c++) {
+      let d = 0;
+      for (let i = j; i < n; i++) d += a[i * m + j] * y[i * 3 + c];
+      const f = (2 * d) / vv;
+      for (let i = j; i < n; i++) y[i * 3 + c] -= f * a[i * m + j];
+    }
+    rd[j] = alpha;
+  }
+  const C = new Float64Array(m * 3);
+  for (let c = 0; c < 3; c++) {
+    for (let j = m - 1; j >= 0; j--) {
+      let s = y[j * 3 + c];
+      for (let k = j + 1; k < m; k++) s -= a[j * m + k] * C[k * 3 + c];
+      C[j * 3 + c] = s / rd[j];
+    }
+  }
+  return C;
+}
+// the curve's point, first and second derivatives (by u) at u: three arrays of three
+function curveAt(C, K, th, u) {
+  const p = [C[0] + C[3] * u, C[1] + C[4] * u, C[2] + C[5] * u], d1 = [C[3], C[4], C[5]], d2 = [0, 0, 0];
+  for (let k = 1; k <= K; k++) {
+    const w = k * th, c = Math.cos(w * u), s = Math.sin(w * u), o = 6 * k;
+    for (let i = 0; i < 3; i++) {
+      const A = C[o + i], B = C[o + 3 + i];
+      p[i] += A * c + B * s;
+      d1[i] += w * (B * c - A * s);
+      d2[i] -= w * w * (A * c + B * s);
+    }
+  }
+  return [p, d1, d2];
+}
+// the K-harmonic fit at angle th to points Q (n x 3, centred and over the run's length) at places u: { C, rss, res
+// (the farthest point's distance) }, or null
+function fitAt(Q, u, n, K, th) {
+  const m = 2 + 2 * K, A = new Float64Array(n * m);
+  for (let i = 0; i < n; i++) {
+    A[i * m] = 1; A[i * m + 1] = u[i];
+    for (let k = 1; k <= K; k++) { A[i * m + 2 * k] = Math.cos(k * th * u[i]); A[i * m + 2 * k + 1] = Math.sin(k * th * u[i]); }
+  }
+  const X = lsq(A, n, m, Q);
+  if (!X) return null;
+  // C as [a, b, A_1, B_1, ...], three numbers each
+  const C = X;
+  let rss = 0, res = 0;
+  for (let i = 0; i < n; i++) {
+    const p = curveAt(C, K, th, u[i])[0];
+    const d2 = (p[0] - Q[3 * i]) ** 2 + (p[1] - Q[3 * i + 1]) ** 2 + (p[2] - Q[3 * i + 2]) ** 2;
+    rss += d2; res = Math.max(res, d2);
+  }
+  return { C, rss, res: Math.sqrt(res) };
+}
+// each point moved to the curve's nearest point about its place (two Newton steps), its places kept in order
+function reproject(Q, u, n, K, th, C) {
+  const out = Float64Array.from(u);
+  for (let i = 0; i < n; i++) {
+    let t = u[i];
+    for (let it = 0; it < 2; it++) {
+      const [p, d1, d2] = curveAt(C, K, th, t), r = [p[0] - Q[3 * i], p[1] - Q[3 * i + 1], p[2] - Q[3 * i + 2]];
+      const g = dot(r, d1), h = dot(d1, d1) + dot(r, d2);
+      if (!(h > 0)) break;
+      t -= g / h;
+    }
+    out[i] = Number.isFinite(t) ? t : u[i];
+  }
+  for (let i = 1; i < n; i++) if (!(out[i] > out[i - 1])) return u;
+  return out;
+}
+// a K-harmonic fit (at angle th, points Q at places u, as fitAt gave it) refined at once in its coefficients, its
+// angle and each point's place along it, by damped Gauss-Newton steps on the points' distances from the curve (each
+// place eliminated from the normal equations, one small dense system a step): { th, f, u }
+function refine(Q, u0, n, K, th0, f0, tol) {
+  const m = 2 + 2 * K, N = 3 * m + 1;
+  let u = Float64Array.from(u0), th = th0, C = Float64Array.from(f0.C), rss = f0.rss, lam = 1e-3;
+  const phi = new Float64Array(m), dphi = new Float64Array(m), tphi = new Float64Array(m);
+  const S = new Float64Array(N * N), g = new Float64Array(N);
+  const D = new Float64Array(n), gu = new Float64Array(n), Bi = new Float64Array(n * N);
+  const basis = (x, t) => {
+    phi[0] = 1; phi[1] = x; dphi[0] = 0; dphi[1] = 1; tphi[0] = 0; tphi[1] = 0;
+    for (let k = 1; k <= K; k++) {
+      const c = Math.cos(k * t * x), sn = Math.sin(k * t * x);
+      phi[2 * k] = c; phi[2 * k + 1] = sn;
+      dphi[2 * k] = -k * t * sn; dphi[2 * k + 1] = k * t * c;
+      tphi[2 * k] = -k * x * sn; tphi[2 * k + 1] = k * x * c;
+    }
+  };
+  const rssOf = (Cn, tn, un) => {
+    let sum = 0, most = 0;
+    for (let i = 0; i < n; i++) {
+      basis(un[i], tn);
+      let d2 = 0;
+      for (let c = 0; c < 3; c++) { let p = -Q[3 * i + c]; for (let j = 0; j < m; j++) p += phi[j] * Cn[3 * j + c]; d2 += p * p; }
+      sum += d2; most = Math.max(most, d2);
+    }
+    return [sum, Math.sqrt(most)];
+  };
+  for (let it = 0, tries = 0; it < HARM_STEPS && tries < 4 * HARM_STEPS; tries++) {
+    S.fill(0); g.fill(0);
+    for (let i = 0; i < n; i++) {
+      basis(u[i], th);
+      const r = [0, 0, 0], d = [0, 0, 0], gt = [0, 0, 0];
+      for (let c = 0; c < 3; c++) {
+        let p = -Q[3 * i + c], dp = 0, tp = 0;
+        for (let j = 0; j < m; j++) { const x = C[3 * j + c]; p += phi[j] * x; dp += dphi[j] * x; tp += tphi[j] * x; }
+        r[c] = p; d[c] = dp; gt[c] = tp;
+      }
+      // the dense block (coefficients, angle) and its gradient
+      for (let c = 0; c < 3; c++) {
+        for (let j = 0; j < m; j++) {
+          const a = 3 * j + c;
+          g[a] += phi[j] * r[c];
+          for (let k = j; k < m; k++) S[a * N + 3 * k + c] += phi[j] * phi[k];
+          S[a * N + N - 1] += phi[j] * gt[c];
+        }
+        g[N - 1] += gt[c] * r[c];
+        S[N * N - 1] += gt[c] * gt[c];
+      }
+      // the place's column: d, coupled to the block by b = J_i^T d
+      D[i] = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+      gu[i] = d[0] * r[0] + d[1] * r[1] + d[2] * r[2];
+      for (let j = 0; j < m; j++) for (let c = 0; c < 3; c++) Bi[i * N + 3 * j + c] = phi[j] * d[c];
+      Bi[i * N + N - 1] = gt[0] * d[0] + gt[1] * d[1] + gt[2] * d[2];
+    }
+    for (let a = 0; a < N; a++) for (let k = 0; k < a; k++) S[a * N + k] = S[k * N + a];
+    // the places eliminated (Marquardt's damping on every diagonal)
+    const M2 = new Float64Array(N * N), rhs = new Float64Array(N);
+    for (let a = 0; a < N; a++) { rhs[a] = -g[a]; for (let k = 0; k < N; k++) M2[a * N + k] = S[a * N + k]; M2[a * N + a] += lam * (S[a * N + a] + 1e-12); }
+    for (let i = 0; i < n; i++) {
+      const Di = D[i] * (1 + lam) + 1e-12;
+      for (let a = 0; a < N; a++) {
+        const ba = Bi[i * N + a];
+        if (ba === 0) continue;
+        rhs[a] += (ba * gu[i]) / Di;
+        for (let k = 0; k < N; k++) M2[a * N + k] -= (ba * Bi[i * N + k]) / Di;
+      }
+    }
+    const dx = solveDense(M2, rhs, N);
+    if (!dx) { lam *= 10; continue; }
+    const Cn = Float64Array.from(C), un = new Float64Array(n);
+    for (let a = 0; a < N - 1; a++) Cn[a] += dx[a];
+    const tn = th + dx[N - 1];
+    let ok = tn >= HARM_THETA_MIN && tn <= 2 * Math.PI;
+    for (let i = 0; i < n && ok; i++) {
+      let dot = 0;
+      for (let a = 0; a < N; a++) dot += Bi[i * N + a] * dx[a];
+      un[i] = u[i] - (gu[i] + dot) / (D[i] * (1 + lam) + 1e-12);
+      if (!Number.isFinite(un[i]) || (i && !(un[i] > un[i - 1]))) ok = false;
+    }
+    const [sum] = ok ? rssOf(Cn, tn, un) : [Infinity];
+    if (sum < rss) {
+      const gain = (rss - sum) / rss;
+      C = Cn; th = tn; u = un; rss = sum; lam = Math.max(lam / 3, 1e-9); it++;
+      // settled; or the farthest point well within the tolerance (no step changes the count); or slow far outside it
+      if (gain < 1e-4 || (it % 3 === 0 && (rssOf(C, th, u)[1] <= HARM_SETTLED * tol || (gain < 0.01 && rss > 9 * n * tol * tol)))) break;
+    } else lam *= 4;
+  }
+  const [sum, res] = rssOf(C, th, u);
+  return { th, u, f: { C, rss: sum, res } };
+}
+// x solving A x = y (A: N x N, row-major, overwritten) by Gaussian elimination with partial pivoting; null when singular
+function solveDense(A, y, N) {
+  const x = Float64Array.from(y);
+  for (let c = 0; c < N; c++) {
+    let p = c;
+    for (let r = c + 1; r < N; r++) if (Math.abs(A[r * N + c]) > Math.abs(A[p * N + c])) p = r;
+    if (!(Math.abs(A[p * N + c]) > 1e-300)) return null;
+    if (p !== c) {
+      for (let k = 0; k < N; k++) { const t = A[c * N + k]; A[c * N + k] = A[p * N + k]; A[p * N + k] = t; }
+      const t = x[c]; x[c] = x[p]; x[p] = t;
+    }
+    for (let r = c + 1; r < N; r++) {
+      const f = A[r * N + c] / A[c * N + c];
+      if (f === 0) continue;
+      for (let k = c; k < N; k++) A[r * N + k] -= f * A[c * N + k];
+      x[r] -= f * x[c];
+    }
+  }
+  for (let c = N - 1; c >= 0; c--) {
+    let v = x[c];
+    for (let k = c + 1; k < N; k++) v -= A[c * N + k] * x[k];
+    x[c] = v / A[c * N + c];
+    if (!Number.isFinite(x[c])) return null;
+  }
+  return x;
+}
+// the best fit of K harmonics to points P (arrays of three): { K, th, C, u, res, scale, centre } in the points' own
+// units, or null with too few points
+function harmonicFit(P, K, tol = 0) {
+  const n = P.length;
+  if (n < harmonicLeast(K)) return null;
+  const s = new Float64Array(n);
+  for (let i = 1; i < n; i++) s[i] = s[i - 1] + Math.hypot(...sub(P[i], P[i - 1]));
+  const L = s[n - 1];
+  if (!(L > 0)) return null;
+  const ctr = [0, 1, 2].map((k) => P.reduce((a, p) => a + p[k], 0) / n);
+  const Q = new Float64Array(3 * n);
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) Q[3 * i + k] = (P[i][k] - ctr[k]) / L;
+  let u = s.map((x) => x / L - 0.5);
+  const done = (th, f) => ({ K, th, C: f.C, u, res: f.res * L, scale: L, centre: ctr });
+  if (K === 0) {
+    let f = fitAt(Q, u, n, 0, 0);
+    if (!f) return null;
+    u = reproject(Q, u, n, 0, 0, f.C);
+    f = fitAt(Q, u, n, 0, 0) ?? f;
+    return done(0, f);
+  }
+  // theta: about the run's turning (a circle's whole angle over the window)
+  let turning = 0;
+  const turn = new Float64Array(n);
+  for (let i = 1; i < n - 1; i++) { turn[i] = angle(sub(P[i], P[i - 1]), sub(P[i + 1], P[i])) / DEG; turning += turn[i]; }
+  const lo = HARM_THETA_MIN, hi = 2 * Math.PI, clamp = (x) => Math.min(hi, Math.max(lo, x));
+  const seed = clamp(turning / K);
+  // theta at the places u0: the best of a grid of half octaves, narrowed by a golden section search on log theta to
+  // a fiftieth; then refined with the rest
+  const search = (u0) => {
+    const rssAt = (th) => fitAt(Q, u0, n, K, th)?.rss ?? Infinity;
+    const grid = [];
+    for (let j = -4; j <= 4; j++) { const th = clamp(seed * 2 ** (j / 2)); if (!grid.length || th > grid[grid.length - 1] * 1.0001) grid.push(th); }
+    const vals = grid.map(rssAt);
+    let b = 0;
+    for (let j = 1; j < grid.length; j++) if (vals[j] < vals[b]) b = j;
+    let th = grid[b];
+    if (grid.length > 1) {
+      let x = Math.log(grid[Math.max(0, b - 1)]), z = Math.log(grid[Math.min(grid.length - 1, b + 1)]);
+      const g = (Math.sqrt(5) - 1) / 2;
+      let p = z - g * (z - x), q = x + g * (z - x), fp = rssAt(Math.exp(p)), fq = rssAt(Math.exp(q));
+      while (z - x > 0.02) {
+        if (fp < fq) { z = q; q = p; fq = fp; p = z - g * (z - x); fp = rssAt(Math.exp(p)); } else { x = p; p = q; fp = fq; q = x + g * (z - x); fq = rssAt(Math.exp(q)); }
+      }
+      if (Math.min(fp, fq) < vals[b]) th = Math.exp(fp < fq ? p : q);
+    }
+    const f = fitAt(Q, u0, n, K, th);
+    if (!f) return null;
+    // far off at the places as they are: no refinement brings it within (the places move the points along the curve,
+    // not across it)
+    if (f.res > HARM_HOPELESS * (tol / L)) return { th, f, u: u0 };
+    // then the curve, its angle and the points' places all at once (least squares on the points' distances)
+    return refine(Q, u0, n, K, th, f, tol / L);
+  };
+  // the places from two starts: the chord lengths (a circle's or a helix's angle), and the equi-affine length, each
+  // chord x the cube root of the curvature at it (an ellipse's angle, whatever its spacing); the better fit kept
+  const byChord = search(u);
+  let best = byChord;
+  if (turning > 0 && !(byChord && byChord.f.res * L <= tol)) {
+    const k = new Float64Array(n);
+    for (let i = 1; i < n - 1; i++) k[i] = turn[i] / ((s[i + 1] - s[i - 1]) / 2);
+    k[0] = k[1]; k[n - 1] = k[n - 2];
+    const floor = 1e-3 * (turning / L);
+    const a = new Float64Array(n);
+    for (let i = 1; i < n; i++) a[i] = a[i - 1] + (s[i] - s[i - 1]) * Math.cbrt(Math.max(floor, (k[i - 1] + k[i]) / 2));
+    const byAffine = a[n - 1] > 0 ? search(a.map((x) => x / a[n - 1] - 0.5)) : null;
+    if (byAffine && (!best || byAffine.f.rss < best.f.rss)) best = byAffine;
+  }
+  if (!best) return null;
+  u = best.u;
+  const th = best.th, f = best.f;
+  return done(th, f);
+}
+// points P's harmonic count within `tol`: { K (-1: none up to `most`), fit (the passing one, or the closest), res }; from
+// `least` harmonics (fewer known not to do: a part of the points needs that many)
+export function harmonicCount(P, tol, most = HARM_MAX, least = 0) {
+  stats.counts++;
+  let best = null;
+  for (let K = least; K <= Math.min(most, HARM_MAX); K++) {
+    const f = harmonicFit(P, K, tol);
+    if (!f) { if (K > 0) break; continue; }
+    if (f.res <= tol) return { K, fit: f, res: f.res };
+    if (!best || f.res < best.res) best = f;
+  }
+  return { K: -1, fit: best, res: best ? best.res : Infinity };
+}
+// a run of vertices' points and its tolerance (HARM_TOL x its mean edge, or the coordinates' rounding)
+function runOf(M, verts) {
+  const P = verts.map((v) => [M.vx[3 * v], M.vx[3 * v + 1], M.vx[3 * v + 2]]);
+  let len = 0;
+  for (let i = 1; i < P.length; i++) len += Math.hypot(...sub(P[i], P[i - 1]));
+  return { P, tol: Math.max(16 * M.noise, (HARM_TOL * len) / Math.max(1, P.length - 1)) };
+}
+// a fitted curve's way on from the end of its points: { T (unit tangent there), chord(L) (unit chord of the curve's
+// next length L) }, or null
+function wayOn(f) {
+  const ue = f.u[f.u.length - 1], [a, d1] = curveAt(f.C, f.K, f.th, ue), sp = Math.hypot(...d1);
+  if (!(sp > 0)) return null;
+  const T = d1.map((x) => x / sp);
+  const chord = (L) => {
+    // the place along the curve where its chord from the end is L long (a few secant steps from the tangent's)
+    const want = L / f.scale;
+    let du = want / sp, c = T;
+    for (let it = 0; it < 4; it++) {
+      const d = sub(curveAt(f.C, f.K, f.th, ue + du)[0], a), l = Math.hypot(...d);
+      if (!(l > 0)) break;
+      c = d.map((x) => x / l);
+      du *= want / l;
+    }
+    return c;
+  };
+  return { T, chord };
+}
+// the harmonic way on from the line's end, or null. The window: the line's last vertices, HARM_WINDOW at most, fewer
+// where the longer one is not describable; and the curve must not have changed at its end: the window without its
+// last vertex, counted alone, must lead on to that vertex (its last edge within HARM_ON_DEG of the way on it gives).
+// A line run into an arc, or an arc into a spline, holds a few vertices of the new curve at most: harmonics fitted
+// over both bend wherever the points let them, and their way on is no guide (today's guesses are then the better)
+function harmonicWay(M, line) {
+  const m = line.length;
+  for (const want of [HARM_WINDOW, 12, harmonicLeast(0) + 1]) {
+    const n = Math.min(m, want);
+    if (n < harmonicLeast(0) + 1 || (want !== HARM_WINDOW && n >= Math.min(m, HARM_WINDOW))) continue;
+    const verts = line.slice(m - n), run = runOf(M, verts);
+    // the window without its last vertex, counted with the whole window's tolerance
+    const h0 = harmonicCount(run.P.slice(0, n - 1), run.tol);
+    if (h0.K < 0) continue;
+    const w0 = wayOn(h0.fit), last = sub(run.P[n - 1], run.P[n - 2]), L = Math.hypot(...last);
+    if (!w0 || !(L > 0) || angle(last, w0.chord(L)) > HARM_ON_DEG) return null;
+    const h = harmonicCount(run.P, run.tol, HARM_MAX, h0.K);
+    if (h.K < 0) continue;
+    const w = wayOn(h.fit);
+    if (!w) return null;
+    return { harm: { K: h.K, n, res: h.res, T: w.T, chord: w.chord } };
+  }
+  return null;
+}
+// a tie settled by harmonics: of `pool` (candidates at the end of `line`), the one whose window (the line's last
+// vertices, the candidate and its way ahead) needs fewest harmonics, or clearly the least residual at the same count;
+// { c, info } or null when none is clearly so
+function byHarmonics(M, line, edges, pool, opts) {
+  const keep = HARM_WINDOW - 1 - HARM_LOOK;
+  const tail = line.slice(-keep), tailE = edges.slice(-keep);
+  const ways = pool.map((c) => {
+    const l = [...tail, c.w], e = [...tailE, c.e];
+    for (let s = 0; s < HARM_LOOK; s++) {
+      if (M.creaseV[l[l.length - 1]] === 1) break;
+      const r = choose(M, l, e, NO_HARM);
+      if (r.stop || l.includes(r.w)) break;
+      l.push(r.w); e.push(r.e);
+    }
+    return { c, l, look: l.length - tail.length - 1 };
+  });
+  // the same number of vertices for each: the shortest way ahead (on request, `harmonicDead: 'lose'`, the longest, a
+  // way ending before it not describable); too few to count a straight line by, no opinion
+  const dead = opts?.harmonicDead === 'lose';
+  const look = dead ? Math.max(...ways.map((x) => x.look)) : Math.min(...ways.map((x) => x.look));
+  for (const back of [tail.length, 6, 2]) {
+    if (back > tail.length || back + 1 + look < harmonicLeast(0)) continue;
+    const runs = ways.map((x) => runOf(M, x.l.slice(tail.length - back, tail.length + 1 + look)));
+    // the line's own vertices alone, at the loosest of the windows' tolerances: no window needs fewer harmonics, and
+    // none is describable when they are not
+    const own = harmonicCount(runs[0].P.slice(0, back), Math.max(...runs.map((r) => r.tol)));
+    if (back >= 3 && own.K < 0) continue;
+    // each counted from there, up to the fewest harmonics found so far (needing more, it has lost)
+    let most = HARM_MAX;
+    const counted = ways.map((x, i) => {
+      if (x.look < look) return { ...x, K: Infinity, res: Infinity, n: 0, tol: 0 };
+      const { P, tol } = runs[i], verts = P;
+      const h = harmonicCount(P, tol, most, Math.max(0, own.K));
+      if (h.K >= 0) most = h.K;
+      return { ...x, K: h.K < 0 ? Infinity : h.K, res: h.res, n: verts.length, tol };
+    });
+    counted.sort((a, b) => a.K - b.K || a.res - b.res);
+    const [b0, b1] = counted;
+    if (b0.K === Infinity) continue;
+    const info = { K: b0.K, n: b0.n, res: b0.res, look };
+    const floor = HARM_SETTLED * b0.tol;
+    if (b0.K < b1.K || Math.max(b0.res, floor) <= HARM_MARGIN * Math.max(b1.res, floor)) return { c: b0.c, info };
+    return null;
+  }
+  return null;
 }
 
 // the line's fold: the mean of its last FOLD_COUNT known folds (-1: none known)
@@ -358,10 +804,26 @@ function lineFold(M, edges) {
 
 // ── tracking ────────────────────────────────────────────────────────────────
 // One step's choice at the end of `line` (its edges `edges`): { e, w } the edge taken and its far vertex, or { stop }
-// with the reason. Exported for the tests (`why` the candidates weighed).
-export function choose(M, line, edges) {
+// with the reason. Exported for the tests (`cands` the candidates weighed, `by` what settled it).
+// Harmonics: a first step (two vertices, no curve known: every way within its limit is open) with two ways or more
+// goes to the one whose way ahead needs fewest harmonics with the line, when one clearly does (`by: 'harmonics'`,
+// `harm`: its count K, window n, residual res, the edges ahead look); else, and at every later step, as without
+// harmonics. `opts`: { harmonic: false } chooses without them; `harmonicB`: where they weigh in, 'first' (the
+// default), 'after' (also near ties the fold does not settle) or 'before' (also every near tie, before the fold);
+// `harmonicA: true` measures the deviations at an end with no line or circle known from the harmonic curve's way on
+// (`harm` then says its count). The defaults are the ones that measured best against true borders (ci/seam-check.sh).
+export function choose(M, line, edges, opts) {
+  const harm = opts?.harmonic !== false;
+  const order = opts?.harmonicB ?? 'first';
+  if (harm) stats.steps++;
   const m = line.length, v = line[m - 1], u = line[m - 2];
-  const fit = fitEnd(M, line);
+  let fit = fitEnd(M, line);
+  // no piece known at the end (on request): the harmonic curve's way on, where the window is describable
+  let way = null;
+  if (harm && opts?.harmonicA === true && fit.open) {
+    way = harmonicWay(M, line);
+    if (way) fit = way;
+  }
   const limit = fit.first ? DEV_FIRST_DEG : DEV_MAX_DEG;
   const lf = lineFold(M, edges);
   const cands = [];
@@ -376,33 +838,48 @@ export function choose(M, line, edges) {
     cands.push({ e, w, L, dev, fd: f >= 0 && lf >= 0 ? Math.abs(f - lf) : null });
   }
   cands.sort((a, b) => a.dev - b.dev);
-  if (!cands.length || cands[0].dev > limit) return { stop: 'none', cands };
+  const hw = way ? { K: way.harm.K, n: way.harm.n, res: way.harm.res } : undefined;
+  const out = (c, by) => ({ e: c.e, w: c.w, cands, by, harm: hw });
+  if (!cands.length || cands[0].dev > limit) return { stop: 'none', cands, harm: hw };
   const best = cands[0];
   // the candidates the curve does not tell apart: within the limit and near the best one
   const near = cands.filter((c) => c.dev <= limit && c.dev <= TIE_RATIO * best.dev + TIE_DEG);
-  if (near.length === 1) return { e: best.e, w: best.w, cands };
+  // harmonics: a first step's ways within its limit, or a tie
+  const pool = fit.first ? cands.filter((c) => c.dev <= limit) : near;
+  const harmonics = () => {
+    const h = byHarmonics(M, line, edges, pool, opts);
+    return h ? { e: h.c.e, w: h.c.w, cands, by: 'harmonics', harm: h.info } : null;
+  };
+  // where harmonics weigh in: 'before' the fold, 'after' it (a first step's ways within its limit but not near ties:
+  // before), 'first' as 'after' but on first steps alone
+  const useB = harm && order && pool.length > 1 && (order !== 'first' || fit.first);
+  if (useB && (order === 'before' || near.length === 1)) { const h = harmonics(); if (h) return h; }
+  if (near.length === 1) return out(best);
   // near ties: the edge folding most like the line, when that is clear
   const foldTie = Math.max(FOLD_NOISE_DEG, FOLD_TIE_FRAC * Math.max(lf, 0));
   let tied = near;
   if (near.every((c) => c.fd !== null)) {
     const byFold = [...near].sort((a, b) => a.fd - b.fd);
-    if (byFold[1].fd - byFold[0].fd >= foldTie) return { e: byFold[0].e, w: byFold[0].w, cands, by: 'fold' };
+    if (byFold[1].fd - byFold[0].fd >= foldTie) return out(byFold[0], 'fold');
     tied = byFold.filter((c) => c.fd - byFold[0].fd < foldTie);
-    if (tied.length === 1) return { e: tied[0].e, w: tied[0].w, cands, by: 'fold' };
+    if (tied.length === 1) return out(tied[0], 'fold');
   }
+  if (useB && order !== 'before') { const h = harmonics(); if (h) return h; }
   // still tied: on the curve, the nearest vertex along it; one on it and the others off, that one
   const on = tied.filter((c) => c.dev <= ON_CURVE_DEG);
   if (on.length >= 1 && (on.length === tied.length || on.length === 1)) {
     const pick = on.reduce((a, b) => (b.L < a.L ? b : a));
-    return { e: pick.e, w: pick.w, cands, by: 'on the curve' };
+    return out(pick, 'on the curve');
   }
-  return { stop: 'ambiguous', cands };
+  return { stop: 'ambiguous', cands, harm: hw };
 }
+// what the harmonics cost (for ci/seam-check.mjs): choices made with harmonics on, and harmonic counts run
+export const stats = { steps: 0, counts: 0 };
 
 // `line` (vertices, its end last) and `edges` (between them) extended in place from its end until it stops; `stopAt(v)`
 // says why it stops at vertex v (a crease; null: it does not). The line's vertices are stamped in
 // `W.line` with `mark`. Returns the reason.
-function extend(M, line, edges, stopAt, mark) {
+function extend(M, line, edges, stopAt, mark, opts) {
   const W = work(M);
   for (let steps = 0; ; steps++) {
     const v = line[line.length - 1];
@@ -410,7 +887,7 @@ function extend(M, line, edges, stopAt, mark) {
     if (why) return why;
     if (line.length > 2 && v === line[0]) return 'closed';
     if (steps > M.E) return 'guard';
-    const c = choose(M, line, edges);
+    const c = choose(M, line, edges, opts);
     if (c.stop) return c.stop;
     // a vertex of its own line: the end stops there (its other end: a loop)
     if (W.line[c.w] === mark && c.w !== line[0]) { line.push(c.w); edges.push(c.e); return 'self'; }
@@ -520,12 +997,12 @@ export function route(M, a, b, ref, inDir, blocked) {
 // Every line of `model` ({ lines: [{ id, bases: [{ e, stop }] }] }) as it runs on mesh M: its routes (each avoiding the
 // creases and its own line), then its tracked ends (each stopping at a crease or its own line). The lines do not know
 // of each other: one crosses another and runs along it freely. A pure function of the model: the same model, the same
-// lines.
+// lines. `opts` goes to each step's choice (choose): { harmonic: false } tracks without harmonics.
 // Each line: { id, verts, edges (-1 where two base edges could not be joined), bases (each base edge's index in
 // edges), ends ([the backward end, the forward end]: { reason, at }; 'stop' at a flagged base edge), length, idle (the
 // flagged base edges between two others), broken (the base edges not joined to the next one: their index), crossing
 // (the base edges the next one could not be come to without crossing the line) }.
-export function solve(M, model) {
+export function solve(M, model, opts) {
   const W = work(M);
   const out = [];
   const stopAt = (v) => (M.creaseV[v] === 1 ? 'crease' : null);
@@ -591,23 +1068,23 @@ export function solve(M, model) {
     // the tracked ends: first the one with the straighter way on (a base edge alone says nothing of the curve: the end
     // tracked second has the first one's vertices to fit it to), whichever way round the edge lies
     const flip = () => { line.reverse(); edges.reverse(); };
-    const ahead = (stop) => { if (stop) return Infinity; const c = choose(M, line, edges); return c.stop ? Infinity : c.cands.find((x) => x.e === c.e).dev; };
+    const ahead = (stop) => { if (stop) return Infinity; const c = choose(M, line, edges, opts); return c.stop ? Infinity : c.cands.find((x) => x.e === c.e).dev; };
     const devFwd = ahead(stopLast);
     flip();
     const backFirst = ahead(stopFirst) < devFwd;
     let fwd, back, shift;
     if (backFirst) {
       const n = line.length;
-      back = stopFirst ? 'stop' : extend(M, line, edges, stopAt, own);
+      back = stopFirst ? 'stop' : extend(M, line, edges, stopAt, own, opts);
       shift = line.length - n;
       flip();
-      fwd = stopLast ? 'stop' : extend(M, line, edges, stopAt, own);
+      fwd = stopLast ? 'stop' : extend(M, line, edges, stopAt, own, opts);
     } else {
       flip();
-      fwd = stopLast ? 'stop' : extend(M, line, edges, stopAt, own);
+      fwd = stopLast ? 'stop' : extend(M, line, edges, stopAt, own, opts);
       const n = line.length;
       flip();
-      back = stopFirst ? 'stop' : extend(M, line, edges, stopAt, own);
+      back = stopFirst ? 'stop' : extend(M, line, edges, stopAt, own, opts);
       shift = line.length - n;
       flip();
     }
