@@ -13,12 +13,21 @@
 //! Those regions themselves, the largest first, are the info's `sharing`, and `sharing_ptr`/`sharing_len` their facets: each
 //! region's one after the other (u32 each, ascending; as many as its `triangles`).
 //!
+//! A solid of several bodies is painted body by body (pipeline::Options::bodies): each body at its own tolerances, by
+//! its own size, the groups numbered body after body and every facet numbered as the file numbers it. The report then
+//! lists the bodies (`bodies`) and names each group's (`body`), the info counts them (`bodies`; 0: painted whole), and
+//! `bodies_ptr`/`bodies_len` say each facet's body (u32; empty when painted whole). `paint_body(body, tol, face, flow)`
+//! paints one body of the painting kept anew, at the tolerances given, the others kept as they are: every output is
+//! set as `paint` sets it. Refused (a tolerance the body cannot take, say), the painting kept and its outputs stay.
+//!
 //! The solid of the last painting, when asked: a painting that succeeded keeps its mesh and its groups (a failed one, or
 //! any new `paint`, lets them go). `solid()` then builds the solid of the painting kept (untessellator_core::brep, as
 //! the command line's `--solid`), writes it as STEP (AP214: each group on its surface a face) and reads the text back
 //! for its summary: `step_ptr`/`step_len`, the STEP text (UTF-8), and the info (JSON: the solid's bodies, faces on
 //! surfaces and as facets, those demoted, edges and curves by kind, the command line's `solid:` line, and the read-back
-//! summary or its error). The STEP's product name is passed through the input buffer: `input(len)`, the name's UTF-8
+//! summary or its error; of bodies painted apart each body's solid is built on its own, at its own tolerance, and the
+//! solids put together, pipeline::solid: `apart` says so, and `whole` why not, where a body alone was refused and
+//! the mesh was built whole). The STEP's product name is passed through the input buffer: `input(len)`, the name's UTF-8
 //! bytes written there, then `solid()` (empty or not UTF-8: "part"). Nothing is painted again.
 //! Built, `solid()` also leaves what the solid is made of for the page's B-rep view (little-endian records, see
 //! [`Solid`]): `solid_edges_ptr`/`solid_edges_len` each edge drawn as segments (32 bytes: its two ends, six f32; its
@@ -108,7 +117,7 @@ pub mod manual;
 pub mod meet;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use untessellator_core::pipeline::{self, Flow, Options, Untessellated};
+use untessellator_core::pipeline::{self, BodyPainted, Flow, Options, Untessellated};
 use untessellator_core::watch::{Progress, Watch};
 use untessellator_core::{bends, borders, brep, merged, mesh::Mesh, painting, plane_detection};
 use untessellator_export::{ctm, report, step, stl};
@@ -120,6 +129,45 @@ pub struct Kept {
     painted: painting::Painted,
     face_tol: untessellator_core::measurements::FaceTol,
     basis: Basis,
+    /// Of bodies painted apart, the rest of the painting; none of a mesh painted whole.
+    apart: Option<Apart>,
+}
+
+/// What a painting of bodies apart is besides its mesh and its groups (pipeline::Untessellated's): the bodies, each
+/// with its own mesh (its solid is built of it), and what painting one of them anew lays its painting into: the
+/// regions, the measurement and the settings.
+pub struct Apart {
+    bodies: Vec<BodyPainted>,
+    regions: Vec<painting::Region>,
+    deviation: untessellator_core::measurements::Deviation,
+    settings: painting::Settings,
+}
+
+impl Kept {
+    /// The painting kept as the flow made it, of bodies apart (none: the painting given back), with its face
+    /// tolerance and its basis.
+    #[allow(clippy::result_large_err, reason = "the painting given back whole")]
+    fn into_flow(self) -> Result<(Untessellated, untessellator_core::measurements::FaceTol, Basis), Kept> {
+        let Kept { mesh, painted, face_tol, basis, apart } = self;
+        match apart {
+            Some(Apart { bodies, regions, deviation, settings }) => {
+                let no_chords = bodies.iter().all(|b| b.no_chords);
+                Ok((Untessellated { mesh, settings, bends: None, no_chords, regions, painted, deviation, bodies }, face_tol, basis))
+            }
+            None => Err(Kept { mesh, painted, face_tol, basis, apart: None }),
+        }
+    }
+
+    /// The bodies painted apart (none of a mesh painted whole).
+    fn bodies(&self) -> &[BodyPainted] {
+        self.apart.as_ref().map_or(&[], |a| &a.bodies)
+    }
+}
+
+/// A painting of bodies apart kept again as it was (after one of its bodies could not be painted anew).
+fn kept_again(u: Untessellated, face_tol: untessellator_core::measurements::FaceTol, basis: Basis) -> Kept {
+    let Untessellated { mesh, settings, regions, painted, deviation, bodies, .. } = u;
+    Kept { mesh, painted, face_tol, basis, apart: Some(Apart { bodies, regions, deviation, settings }) }
 }
 
 /// What a painting's info and report say besides its groups, kept with it to say them again of the same mesh painted
@@ -150,6 +198,8 @@ struct State {
     clouds: Vec<u8>,
     overlaps: Vec<u8>,
     sharing: Vec<u8>,
+    // each facet's body, of bodies painted apart (u32; empty of a mesh painted whole)
+    bodies: Vec<u8>,
     likeness: Vec<u8>,
     like_owner: Vec<u8>,
     like_outlines: Vec<u8>,
@@ -195,6 +245,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     clouds: Vec::new(),
     overlaps: Vec::new(),
     sharing: Vec::new(),
+    bodies: Vec::new(),
     likeness: Vec::new(),
     like_owner: Vec::new(),
     like_outlines: Vec::new(),
@@ -284,10 +335,11 @@ fn barriers_of(mesh: &Mesh, pairs: &[(usize, usize)], watch: &Watch) -> Result<O
 
 /// What the page asks of the flow: the tolerances, each where given, and the flow by its number (1: the NG flow; 2: the same,
 /// its regions free to overlap, painting::ExplorerNg::overlap; else the classic), plus 4 when the NG flow's weak regions
-/// do not fence the walks after them (painting::ExplorerNg::weak_fences off).
+/// do not fence the walks after them (painting::ExplorerNg::weak_fences off). A solid of several bodies is painted body
+/// by body (pipeline::Options::bodies).
 fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options<'static> {
     let settings = painting::Settings { face_tol: face, overlap: flow & 3 == 2, weak_fences: flow & 4 == 0, ..painting::Settings::default() };
-    Options { tol, settings, solid: false, flow: if matches!(flow & 3, 1 | 2) { Flow::Ng } else { Flow::Classic }, barriers: None, bodies: false }
+    Options { tol, settings, solid: false, flow: if matches!(flow & 3, 1 | 2) { Flow::Ng } else { Flow::Classic }, barriers: None, bodies: true }
 }
 
 /// Paints the input: `tol` the point tolerance (mm; 0 or less: read from the mesh's bends, then the tolerance game),
@@ -309,11 +361,49 @@ pub extern "C" fn paint(tol: f64, face: f64, flow: u32) -> u32 {
     shown(&mut state(), out)
 }
 
+/// Paints one body of the painting kept anew ([`body_anew`]): `body` its place among the bodies (the report's `bodies`),
+/// `tol`, `face` and `flow` as `paint` reads them, the tolerances the body's own (0 or less: read from the body). The
+/// other bodies' paintings are kept as they are. 0 when painted: every output set as `paint` sets it, the painting kept
+/// for its solid in place of the one before, and whatever was drawn from that one let go. 1 on an error (info:
+/// {"error": ...}): refused (no painting kept, one painted whole, no such body, a tolerance the body cannot take), the
+/// painting kept and its outputs stay as they were.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn paint_body(body: u32, tol: f64, face: f64, flow: u32) -> u32 {
+    let given = |x: f64| (x.is_finite() && x > 0.0).then_some(x);
+    let (kept, seams) = {
+        let mut st = state();
+        (st.kept.take(), seam_pairs(&st))
+    };
+    let refused = |st: &mut State, why: &str| {
+        st.info = format!("{{\"error\":\"{}\"}}", esc(why)).into_bytes();
+        1
+    };
+    let Some(kept) = kept else { return refused(&mut state(), "no painting kept: paint first") };
+    match body_anew(kept, body as usize, &asked(given(tol), given(face), flow), &seams, Some(&page_clock), &page_tell) {
+        Ok(out) => {
+            let mut st = state();
+            st.forget();
+            shown(&mut st, Ok(out))
+        }
+        Err((why, Some(kept))) => {
+            let mut st = state();
+            st.kept = Some(kept);
+            refused(&mut st, &why)
+        }
+        Err((why, None)) => {
+            let mut st = state();
+            st.forget();
+            shown(&mut st, Err(why))
+        }
+    }
+}
+
 /// A painting's outputs set (`out`: the painting, kept for its solid; or why there is none, every output emptied): 0
 /// when painted, 1 on an error (info: {"error": ...}). For `paint` and an edit applied (edit.rs).
 fn shown(st: &mut State, out: Result<Output, String>) -> u32 {
     match out {
-        Ok(Output { glb, report, info, clouds, overlaps, sharing, kept }) => {
+        Ok(Output { glb, report, info, clouds, overlaps, sharing, bodies, kept }) => {
             st.kept = Some(kept);
             st.kept_serial = st.kept_serial.wrapping_add(1);
             // the solid built last was another painting's: its gaps and its faces demoted are not this one's
@@ -323,6 +413,7 @@ fn shown(st: &mut State, out: Result<Output, String>) -> u32 {
             st.clouds = clouds;
             st.overlaps = overlaps;
             st.sharing = sharing;
+            st.bodies = bodies;
             st.report = report.into_bytes();
             st.info = info.into_bytes();
             0
@@ -332,6 +423,7 @@ fn shown(st: &mut State, out: Result<Output, String>) -> u32 {
             st.clouds = Vec::new();
             st.overlaps = Vec::new();
             st.sharing = Vec::new();
+            st.bodies = Vec::new();
             st.report = Vec::new();
             st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
             1
@@ -577,6 +669,7 @@ getters! {
     clouds_ptr, clouds_len, clouds;
     overlaps_ptr, overlaps_len, overlaps;
     sharing_ptr, sharing_len, sharing;
+    bodies_ptr, bodies_len, bodies;
     likeness_ptr, likeness_len, likeness;
     like_owner_ptr, like_owner_len, like_owner;
     like_outlines_ptr, like_outlines_len, like_outlines;
@@ -910,8 +1003,48 @@ pub struct Output {
     clouds: Vec<u8>,
     overlaps: Vec<u8>,
     sharing: Vec<u8>,
+    // each facet's body, of bodies painted apart (u32; empty of a mesh painted whole)
+    bodies: Vec<u8>,
     // what the solid needs, kept for it
     kept: Kept,
+}
+
+/// What the flow tells while it runs, passed on to the page as it happens (JSON events, see [`run`]), and each step
+/// ended kept for the info.
+#[derive(Default)]
+struct Telling {
+    steps: Mutex<Vec<String>>,
+    shown: Mutex<Option<(String, usize)>>,
+}
+
+impl Telling {
+    fn heard(&self, p: Progress<'_>, tell: &(dyn Fn(&str) + Sync)) {
+        match p {
+            Progress::Begun { number, name } => tell(&format!("{{\"t\":\"begun\",\"n\":\"{}\",\"name\":\"{}\"}}", esc(number), esc(name))),
+            Progress::Step(s) => {
+                let secs = s.seconds.filter(|t| t.is_finite()).map_or("null".to_string(), |t| format!("{t:e}"));
+                let step = format!("\"n\":\"{}\",\"name\":\"{}\",\"said\":\"{}\",\"s\":{secs}", esc(s.number), esc(s.name), esc(s.said));
+                tell(&format!("{{\"t\":\"step\",{step}}}"));
+                self.steps.lock().unwrap_or_else(PoisonError::into_inner).push(format!("{{{step}}}"));
+            }
+            Progress::Note(note) => tell(&format!("{{\"t\":\"note\",\"said\":\"{}\"}}", esc(note))),
+            Progress::Done { stage, done, total } => {
+                // at most once per thousandth of each stage
+                let stage = format!("{stage:?}").to_lowercase();
+                let mille = done.saturating_mul(1000) / total.max(1);
+                let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+                if shown.as_ref() != Some(&(stage.clone(), mille)) {
+                    tell(&format!("{{\"t\":\"done\",\"stage\":\"{stage}\",\"done\":{done},\"total\":{total}}}"));
+                    *shown = Some((stage, mille));
+                }
+            }
+        }
+    }
+
+    /// The steps ended, as the info lists them.
+    fn steps(&self) -> String {
+        self.steps.lock().unwrap_or_else(PoisonError::into_inner).join(",")
+    }
 }
 
 pub fn run(data: &[u8], options: &Options, clock: Option<&(dyn Fn() -> f64 + Sync)>, tell: &(dyn Fn(&str) + Sync)) -> Result<Output, String> {
@@ -931,28 +1064,8 @@ pub fn run_with(
         return Err("no facets in the file".into());
     }
     // each step of the flow, as it ends: a JSON object for the info; and every event told to the page as it happens
-    let steps = Mutex::new(Vec::<String>::new());
-    let shown = Mutex::new(None::<(String, usize)>);
-    let told = |p: Progress<'_>| match p {
-        Progress::Begun { number, name } => tell(&format!("{{\"t\":\"begun\",\"n\":\"{}\",\"name\":\"{}\"}}", esc(number), esc(name))),
-        Progress::Step(s) => {
-            let secs = s.seconds.filter(|t| t.is_finite()).map_or("null".to_string(), |t| format!("{t:e}"));
-            let step = format!("\"n\":\"{}\",\"name\":\"{}\",\"said\":\"{}\",\"s\":{secs}", esc(s.number), esc(s.name), esc(s.said));
-            tell(&format!("{{\"t\":\"step\",{step}}}"));
-            steps.lock().unwrap_or_else(PoisonError::into_inner).push(format!("{{{step}}}"));
-        }
-        Progress::Note(note) => tell(&format!("{{\"t\":\"note\",\"said\":\"{}\"}}", esc(note))),
-        Progress::Done { stage, done, total } => {
-            // at most once per thousandth of each stage
-            let stage = format!("{stage:?}").to_lowercase();
-            let mille = done.saturating_mul(1000) / total.max(1);
-            let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
-            if shown.as_ref() != Some(&(stage.clone(), mille)) {
-                tell(&format!("{{\"t\":\"done\",\"stage\":\"{stage}\",\"done\":{done},\"total\":{total}}}"));
-                *shown = Some((stage, mille));
-            }
-        }
-    };
+    let telling = Telling::default();
+    let told = |p: Progress<'_>| telling.heard(p, tell);
     let never = || false;
     let watch = Watch::new(&never, &told);
     let watch = match clock {
@@ -963,19 +1076,70 @@ pub fn run_with(
     let barriers = barriers_of(&mesh, seams, &watch)?;
     // the classic flow reads none
     let shut = barriers.as_ref().filter(|_| options.flow == Flow::Ng).map(painting::Barriers::edges);
-    let Untessellated { mesh, settings, bends, no_chords, painted, deviation: dev, regions, .. } =
-        pipeline::untessellate(mesh, &Options { barriers: barriers.as_ref(), ..*options }, &watch).map_err(|e| e.to_string())?;
-    let from_bends = bends.is_some() && !no_chords;
+    let u = pipeline::untessellate(mesh, &Options { barriers: barriers.as_ref(), ..*options }, &watch).map_err(|e| e.to_string())?;
+    // read from the bends: the mesh's, or of bodies painted apart every body's
+    let from_bends = if u.bodies.is_empty() { u.bends.is_some() && !u.no_chords } else { u.bodies.iter().all(|b| b.bends.is_some() && !b.no_chords) };
     let basis = Basis {
         tol_given: options.tol.is_some(),
-        face_tol: settings.face_tol,
-        face_floor: settings.face_floor,
+        face_tol: u.settings.face_tol,
+        face_floor: u.settings.face_floor,
         from_bends,
-        steps: steps.lock().unwrap_or_else(PoisonError::into_inner).join(","),
+        steps: telling.steps(),
         memory: (0, None),
         barriers: shut,
     };
-    painting_output(mesh, painted, &dev, &regions, settings.face_tol(), basis, None, &watch)
+    let face_tol = u.settings.face_tol();
+    painting_output(u, face_tol, basis, None, &watch)
+}
+
+/// One body of the painting `kept` painted anew as `options` asks (pipeline::anew, then pipeline::with), the others
+/// kept as they are, the edges `seams` barriers to the NG flow's walks: what the painting gives the page ([`Output`]),
+/// the info's steps those of this painting (the body's, then the bodies joined). `clock` and `tell` as [`run`]'s.
+///
+/// # Errors
+/// Why not, and the painting kept as it was: one painted whole, a body it has not, a tolerance the body cannot take.
+/// With no painting given back, it is gone (the work was stopped while the body's painting was laid in).
+#[allow(clippy::result_large_err, reason = "the painting given back whole")]
+pub fn body_anew(
+    kept: Kept,
+    body: usize,
+    options: &Options,
+    seams: &[(usize, usize)],
+    clock: Option<&(dyn Fn() -> f64 + Sync)>,
+    tell: &(dyn Fn(&str) + Sync),
+) -> Result<Output, (String, Option<Kept>)> {
+    let (u, face_tol, basis) = match kept.into_flow() {
+        Ok(flow) => flow,
+        Err(kept) => return Err(("the painting kept is of the whole mesh: it has no bodies painted apart".into(), Some(kept))),
+    };
+    let telling = Telling::default();
+    let told = |p: Progress<'_>| telling.heard(p, tell);
+    let never = || false;
+    let watch = Watch::new(&never, &told);
+    let watch = match clock {
+        Some(c) => watch.with_clock(c),
+        None => watch,
+    };
+    let painted = barriers_of(&u.mesh, seams, &watch).and_then(|barriers| {
+        // the classic flow reads none
+        let shut = barriers.as_ref().filter(|_| options.flow == Flow::Ng).map(painting::Barriers::edges);
+        let anew = pipeline::anew(&u, body, &Options { barriers: barriers.as_ref(), ..*options }, &watch).map_err(|e| e.to_string())?;
+        Ok((anew, shut))
+    });
+    let (anew, shut) = match painted {
+        Ok(painted) => painted,
+        Err(why) => return Err((why, Some(kept_again(u, face_tol, basis)))),
+    };
+    let u = pipeline::with(u, anew, &watch).map_err(|e| (e.to_string(), None))?;
+    let basis = Basis {
+        face_tol: u.settings.face_tol,
+        face_floor: u.settings.face_floor,
+        steps: telling.steps(),
+        memory: (0, None),
+        barriers: shut,
+        ..basis
+    };
+    painting_output(u, face_tol, basis, None, &watch).map_err(|e| (e, None))
 }
 
 /// What a painting gives the page ([`Output`]), its painting kept for its solid: the borders against the surfaces
@@ -983,31 +1147,32 @@ pub fn run_with(
 /// regions that share facets, the flow's steps, `barriers` where seams shut edges to the walks: how many, and `edited`
 /// when given: what a hand edit changed, edit.rs), the
 /// regions' clouds and those that share facets. The report's memory: the basis's where it has some (a painting edited
-/// is the one painted's), else `watch`'s.
-#[allow(clippy::too_many_arguments, reason = "a painting's parts, as run and an edit applied have them")]
+/// is the one painted's), else `watch`'s. Of bodies painted apart (`u.bodies`): the report lists them and names each
+/// group's, the info counts them (`bodies`; 0 of a mesh painted whole), each facet's body is given, and the painting
+/// kept holds them, for each one's solid and to paint one anew.
 pub(crate) fn painting_output(
-    mesh: Mesh,
-    painted: painting::Painted,
-    dev: &untessellator_core::measurements::Deviation,
-    regions: &[painting::Region],
+    u: Untessellated,
     face_tol: untessellator_core::measurements::FaceTol,
     mut basis: Basis,
     edited: Option<&str>,
     watch: &Watch,
 ) -> Result<Output, String> {
+    let Untessellated { mesh, settings, regions: held, painted, deviation, bodies, .. } = u;
+    let (dev, regions) = (&deviation, &held[..]);
     // no clock here: the page times the painting
     // the borders against the surfaces (brep::conflicts): in the report, for the summary
     let borders = untessellator_core::brep::conflicts(&mesh, &painted, face_tol, watch).map_err(|e| e.to_string())?;
     if basis.memory == (0, None) {
         basis.memory = (watch.peak(), watch.quota());
     }
-    let report = report::report_json("part", &mesh, &painted, dev, 0.0, basis.memory.0, basis.memory.1, Some(&borders), &[]);
+    let report = report::report_json("part", &mesh, &painted, dev, 0.0, basis.memory.0, basis.memory.1, Some(&borders), &bodies);
     let glb = report::glb(&mesh, &painted, dev);
     let sharing = sharing_of(&mesh, regions);
     let num = |x: Option<f64>| x.filter(|v| v.is_finite()).map_or("null".to_string(), |v| format!("{v:e}"));
     let info = format!(
-        "{{\"triangles\":{},\"diagonal\":{},\"tol\":{},\"tolRel\":{},\"tolGiven\":{},\"faceTol\":{},\"faceFloor\":{},\"fromBends\":{},\"sharing\":[{}],\"steps\":[{}]{}{}}}",
+        "{{\"triangles\":{},\"bodies\":{},\"diagonal\":{},\"tol\":{},\"tolRel\":{},\"tolGiven\":{},\"faceTol\":{},\"faceFloor\":{},\"fromBends\":{},\"sharing\":[{}],\"steps\":[{}]{}{}}}",
         mesh.count,
+        bodies.len(),
         num(Some(mesh.diagonal)),
         num(Some(mesh.exact())),
         num(Some(mesh.on_rel)),
@@ -1023,7 +1188,18 @@ pub(crate) fn painting_output(
     let clouds = clouds_of(&mesh, regions, &painted.owner);
     let facets = sharing.iter().flat_map(|v| &v.support).flat_map(|&t| u32::try_from(t).unwrap_or(u32::MAX).to_le_bytes()).collect();
     let overlaps = overlaps_of(&mesh, &sharing);
-    Ok(Output { glb, report, info, clouds, overlaps, sharing: facets, kept: Kept { mesh, painted, face_tol, basis } })
+    // each facet's body
+    let mut of = if bodies.is_empty() { Vec::new() } else { vec![u32::MAX; mesh.count] };
+    for (k, b) in bodies.iter().enumerate() {
+        for &t in &b.facets {
+            if let Some(body) = of.get_mut(t) {
+                *body = u32::try_from(k).unwrap_or(u32::MAX);
+            }
+        }
+    }
+    let of = of.into_iter().flat_map(u32::to_le_bytes).collect();
+    let apart = if bodies.is_empty() { None } else { Some(Apart { bodies, regions: held, deviation, settings }) };
+    Ok(Output { glb, report, info, clouds, overlaps, sharing: facets, bodies: of, kept: Kept { mesh, painted, face_tol, basis, apart } })
 }
 
 /// The solid of the painting `kept` (none: an error), as the command line's `--solid` makes it: built
@@ -1031,14 +1207,16 @@ pub(crate) fn painting_output(
 /// named `name` (UTF-8; empty or not UTF-8: "part"), and read back from the text. The STEP text and the info (JSON: the
 /// bodies, the faces on surfaces and as facets, those demoted, the edges and their curves by kind, `solid` the command
 /// line's `solid:` line, `readBack` the read-back summary or `readBackError` why it could not be read, `closed`:
-/// read back as bodies all closed, `meshVolume` the volume the mesh encloses as the builder closed it (the bodies' less
+/// read back as bodies all closed, `apart`: each body built on its own, of bodies painted apart (pipeline::solid),
+/// `whole`: why the mesh was built whole instead, where a body alone was refused (else null), `meshVolume` the volume the mesh encloses as the builder closed it (the bodies' less
 /// their voids') and `volume` the solid's, read back from its faces (null where it could not be measured), both in the
 /// mesh's units cubed), and what the solid is made of for the page to draw ([`Solid`]); refused, why, and
 /// where the mesh is no solid when the builder says it ([`Refused`]). The watch as a painting's: no quota, the page's
 /// clock.
 pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<Built, Refused> {
     let refused = |why: String| Refused { why, defects: Vec::new() };
-    let Some(Kept { mesh, painted, .. }) = kept else { return Err(refused("no painting kept: paint first".into())) };
+    let Some(kept) = kept else { return Err(refused("no painting kept: paint first".into())) };
+    let Kept { mesh, painted, .. } = kept;
     let name = std::str::from_utf8(name).ok().filter(|s| !s.is_empty()).unwrap_or("part");
     let never = || false;
     let quiet = |_: Progress<'_>| {};
@@ -1047,8 +1225,10 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         Some(c) => watch.with_clock(c),
         None => watch,
     };
-    let b = match brep::build_watched(mesh, painted, &watch) {
-        Ok(b) => b,
+    // of bodies painted apart, each body's solid of its own mesh at its own tolerance, the solids put together; the
+    // whole mesh's where one of them alone is refused (`whole`: why)
+    let (b, whole) = match pipeline::solid(mesh, painted, kept.bodies(), &watch) {
+        Ok(built) => built,
         Err(e @ untessellator_core::watch::Error::Refused(_)) => {
             // where the mesh is no solid, as far as its defects say (none for a refusal of another kind)
             let defects = brep::defects_located(mesh, &watch).map(|d| defects_bytes(&d)).unwrap_or_default();
@@ -1077,6 +1257,8 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
     );
     // what the file had to leave out of the solid to be valid STEP (nothing, for a solid the builder made)
     let line = if omitted.is_empty() { line } else { format!("{line}; the STEP file leaves out {omitted}") };
+    let apart = !kept.bodies().is_empty() && whole.is_none();
+    let whole = whole.map_or("null".to_string(), |why| format!("\"{}\"", esc(&why)));
     let (closed, read_back) = match &measured {
         Ok(m) => {
             (!m.bodies.is_empty() && m.bodies.iter().all(|v| v.closed), format!("\"readBack\":\"{}\",\"readBackError\":null", esc(&m.summary())))
@@ -1095,7 +1277,7 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         .filter(|m| !m.bodies.is_empty())
         .and_then(|m| m.bodies.iter().map(|v| v.volume.as_ref().ok().copied()).sum::<Option<f64>>());
     let info = format!(
-        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"demoted\":{},\"demotedFacets\":{},\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed},\"meshVolume\":{},\"volume\":{}}}",
+        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"demoted\":{},\"demotedFacets\":{},\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed},\"apart\":{apart},\"whole\":{whole},\"meshVolume\":{},\"volume\":{}}}",
         b.bodies,
         b.surface_faces(),
         b.facet_faces(),
@@ -1372,8 +1554,90 @@ pub(crate) fn cut_of(mesh: &Mesh, tris: &[usize]) -> (Vec<(usize, usize)>, impl 
     (pairs, first)
 }
 
+/// A binary STL of cubes, each of side `s` at `o`: twelve facets a cube, one cube's after the other.
+#[cfg(test)]
+pub(crate) fn cubes_stl(cubes: &[([f64; 3], f64)]) -> Vec<u8> {
+    let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+    let mut out = vec![0u8; 80];
+    out.extend(u32::try_from(12 * cubes.len()).unwrap_or(0).to_le_bytes());
+    for &(o, s) in cubes {
+        let p = |i: usize| [o[0] + s * (i & 1) as f64, o[1] + s * ((i >> 1) & 1) as f64, o[2] + s * ((i >> 2) & 1) as f64];
+        for t in quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]) {
+            out.extend([0u8; 12]);
+            out.extend(t.into_iter().flat_map(p).flat_map(|x| (x as f32).to_le_bytes()));
+            out.extend([0u8; 2]);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    /// Three cubes in one file, of sides 100, 1 and 10, are painted body by body, by each flow: the info counts the
+    /// bodies, the report lists them, each facet's body is given, each body is at a tolerance of its own size, and the
+    /// solid is each body's built on its own, the three in one STEP file. The middle body painted anew at a tolerance
+    /// given takes that, the others keep theirs, and the steps told are that body's and the joining; a body the
+    /// painting has not is refused and the painting kept stays. A mesh in one piece is painted whole: no bodies, and
+    /// none to paint anew.
+    #[test]
+    fn bodies_are_painted_apart_and_one_of_them_anew() {
+        let data = super::cubes_stl(&[([0.0; 3], 100.0), ([200.0, 0.0, 0.0], 1.0), ([300.0, 0.0, 0.0], 10.0)]);
+        let quiet = |_: &str| {};
+        for flow in [0, 1] {
+            let out = super::run(&data, &super::asked(None, None, flow), None, &quiet).expect("painted");
+            assert!(out.info.contains("\"triangles\":36,\"bodies\":3,"), "{}", out.info);
+            let of: Vec<u32> = out.bodies.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)).collect();
+            assert_eq!(of, (0..36).map(|t| t / 12).collect::<Vec<u32>>());
+            assert!(out.report.contains("\"bodies\": [") && out.report.matches("\"name\":\"Body ").count() == 3, "{}", out.report);
+            assert!(out.report.contains("{\"id\":17,\"body\":2,\"name\":\"Plane 18\","), "{}", out.report);
+            let tols: Vec<f64> = out.kept.bodies().iter().map(|b| b.tol).collect();
+            assert!((tols[0] / tols[1] - 100.0).abs() < 1e-6 && (tols[2] / tols[1] - 10.0).abs() < 1e-6, "{tols:?}");
+            assert_eq!(out.kept.painted.groups.len(), 18);
+
+            let built = super::solid_of(Some(&out.kept), b"cubes", None).expect("a solid");
+            assert!(built.info.contains("\"bodies\":3,\"surfaceFaces\":18,\"facetFaces\":0,"), "{}", built.info);
+            assert!(built.info.contains("\"closed\":true,\"apart\":true,\"whole\":null,"), "{}", built.info);
+            let read = super::step::measure(&super::step::read(&built.text).expect("read back"));
+            assert!(read.bodies.len() == 3 && read.bodies.iter().all(|b| b.closed && b.faces.values().sum::<usize>() == 6));
+
+            let heard = std::sync::Mutex::new(Vec::<String>::new());
+            let hear = |e: &str| heard.lock().unwrap().push(e.to_string());
+            let (tol, bodies) = (3.0 * tols[1], out.bodies.clone());
+            let again = super::body_anew(out.kept, 1, &super::asked(Some(tol), None, flow), &[], None, &hear).map_err(|e| e.0).expect("painted anew");
+            let now: Vec<f64> = again.kept.bodies().iter().map(|b| b.tol).collect();
+            assert!(now[0] == tols[0] && now[2] == tols[2] && (now[1] / tol - 1.0).abs() < 1e-9, "{now:?} of {tols:?}");
+            assert!(again.info.contains("\"triangles\":36,\"bodies\":3,") && again.bodies == bodies, "{}", again.info);
+            let steps = &again.info[again.info.find("\"steps\":[").expect("steps")..];
+            assert!(steps.starts_with("\"steps\":[{\"n\":\"1\",") && steps.contains("{\"n\":\"0.2\",\"name\":\"body\","), "{steps}");
+            assert!(
+                steps.contains("{\"n\":\"7\",\"name\":\"bodies joined\",") && !steps.contains("\"n\":\"0.1\"") && !steps.contains("\"n\":\"0.3\""),
+                "{steps}"
+            );
+            assert_eq!(heard.lock().unwrap().first().map(String::as_str), Some("{\"t\":\"begun\",\"n\":\"0.2\",\"name\":\"body\"}"));
+            assert_eq!(again.kept.painted.groups.len(), 18);
+            assert!(
+                again.report.contains(&format!("\"tolerance\":{:e}", now[1])) || again.report.contains("\"name\":\"Body 2\""),
+                "{}",
+                again.report
+            );
+            let solid = super::solid_of(Some(&again.kept), b"cubes", None).expect("a solid").info;
+            assert!(solid.contains("\"bodies\":3,\"surfaceFaces\":18,") && solid.contains("\"apart\":true,"), "{solid}");
+
+            let Err((why, Some(kept))) = super::body_anew(again.kept, 5, &super::asked(None, None, flow), &[], None, &quiet) else {
+                panic!("a body the painting has not, painted")
+            };
+            assert!(why == "no body 6 to paint: the painting is of 3" && kept.bodies().len() == 3 && kept.painted.groups.len() == 18, "{why}");
+        }
+        let one = super::run(include_bytes!("../../../testdata/SampleBracket.stl"), &super::asked(None, None, 1), None, &quiet).expect("painted");
+        assert!(one.info.contains("\"bodies\":0,") && one.bodies.is_empty() && !one.report.contains("\"bodies\""), "{}", one.info);
+        let Err((why, Some(kept))) = super::body_anew(one.kept, 0, &super::asked(None, None, 1), &[], None, &quiet) else {
+            panic!("a body of a mesh painted whole, painted")
+        };
+        assert!(why.contains("of the whole mesh") && kept.bodies().is_empty(), "{why}");
+        let solid = super::solid_of(Some(&kept), b"SampleBracket", None).expect("a solid").info;
+        assert!(solid.contains("\"apart\":false,\"whole\":null,"), "{solid}");
+    }
+
     /// Seams are barriers to the NG flow's walks: the bracket's largest face, cut across by a seam, is painted as groups
     /// each to one side of it, and the info says how many edges were shut; the classic flow reads none.
     #[test]
@@ -1502,7 +1766,8 @@ mod tests {
             })
             .collect();
         let painted = super::painting::Painted { fills: 6, groups, owner: (0..12).map(|t| t / 2).collect(), unpainted: 0 };
-        let kept = super::Kept { mesh, painted, face_tol: untessellator_core::measurements::FaceTol::Chord, basis: super::Basis::default() };
+        let kept =
+            super::Kept { mesh, painted, face_tol: untessellator_core::measurements::FaceTol::Chord, basis: super::Basis::default(), apart: None };
         let super::Built { info, solid, .. } = super::solid_of(Some(&kept), b"cube", None).expect("a solid");
         assert!(info.contains("\"demoted\":1,\"demotedFacets\":2,"), "{info}");
         // two triangles, demotion 0's; the demotion where it was given up, on the top, of two facet faces

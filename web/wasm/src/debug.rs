@@ -506,7 +506,9 @@ pub extern "C" fn steps(tol: f64, face: f64, flow: u32, from: f64, to: f64, samp
     let recorder = Steps::new(Window { from: count(from, 0), to: count(to, u64::MAX) }, count(sample, 256), count(most, 5_000_000) as usize);
     let (never, told) = (|| false, |_: Progress<'_>| {});
     let watch = Watch::new(&never, &told).with_clock(&page_clock).with_steps(&recorder);
-    let out = run_with_watch(&data, &asked(given(tol), given(face), flow), &seams, &watch);
+    // the mesh painted whole: what is recorded numbers the facets as the file does
+    let options = untessellator_core::pipeline::Options { bodies: false, ..asked(given(tol), given(face), flow) };
+    let out = run_with_watch(&data, &options, &seams, &watch);
     drop(watch);
     let recorded = recorder.into_recorded();
     let mut st = state();

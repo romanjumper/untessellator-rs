@@ -46,6 +46,7 @@ use untessellator_core::fit_ng::{fit_region_why, refit_region_why};
 use untessellator_core::measurements::{self, FaceTol};
 use untessellator_core::mesh::Mesh;
 use untessellator_core::painting::{self, Explorer, ExplorerNg};
+use untessellator_core::pipeline;
 use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::Watch;
 
@@ -1006,19 +1007,53 @@ pub extern "C" fn edit_apply() -> u32 {
         st.info = "{\"error\":\"a brush stroke is open: end it first\"}".as_bytes().to_vec();
         return 1;
     }
-    let (mesh, basis) = match ed.own.take() {
-        Some(m) => (m, ed.basis.clone()),
+    let out = match ed.own.take() {
+        Some(m) => applied(m, &ed, ed.basis.clone()),
         None => match st.kept.take() {
-            Some(k) => (k.mesh, k.basis),
+            Some(k) => applied_to(k, &ed),
             None => {
                 st.info = "{\"error\":\"no mesh to edit: the painting kept was let go\"}".as_bytes().to_vec();
                 return 1;
             }
         },
     };
-    let out = applied(mesh, &ed, basis);
     st.forget();
     super::shown(&mut st, out)
+}
+
+/// The painting of `ed`'s regions on the mesh of the painting `kept` it was opened from ([`applied`]). Of bodies
+/// painted apart it stays one: each body's painting made of the regions' facets on it, of its own mesh and measured by
+/// its own tolerance (a region that lies on several bodies is one on each), and laid in place of the one the body had
+/// (pipeline::put), so the bodies keep their tolerances and each one's solid is still built on its own.
+fn applied_to(kept: Kept, ed: &Editor) -> Result<super::Output, String> {
+    let (mut u, _, basis) = match kept.into_flow() {
+        Ok(flow) => flow,
+        Err(kept) => return applied(kept.mesh, ed, kept.basis),
+    };
+    let watch = Watch::none();
+    for k in 0..u.bodies.len() {
+        let Some(b) = u.bodies.get(k) else { break };
+        // the regions' facets on this body, as it numbers them, the regions in their order
+        let mut support: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+        for (own, &t) in b.facets.iter().enumerate() {
+            if let Some(&r) = ed.owner.get(t).filter(|&&r| r < ed.regions.len()) {
+                support.entry(r).or_default().push(own);
+            }
+        }
+        let regions: Vec<painting::Region> = support
+            .into_iter()
+            .filter_map(|(r, support)| {
+                let v = ed.regions.get(r)?.as_ref()?;
+                let surface = v.surface?;
+                let cloud = Cloud::build(&b.mesh, &support, &watch).facets;
+                Some(painting::Region { surface, support, tol: v.tol, kept: false, cloud, weak: false })
+            })
+            .collect();
+        let painted = painting::painted(&b.mesh, &regions, &watch).map_err(|e| e.to_string())?;
+        let deviation = measurements::measure(&b.mesh, &painted, &watch);
+        u = pipeline::put(u, k, pipeline::Piece { regions, painted, deviation }, &watch).map_err(|e| e.to_string())?;
+    }
+    painting_output(u, ed.face, basis, Some(&ed.edited()), &watch)
 }
 
 /// The painting of `ed`'s regions on `mesh` ([`Editor`]), as lib.rs's painting_output gives it, `edited` in its info.
@@ -1046,14 +1081,30 @@ fn applied(mesh: Mesh, ed: &Editor, basis: Basis) -> Result<super::Output, Strin
         })
         .collect();
     let painted = painting::painted(&mesh, &regions, &watch).map_err(|e| e.to_string())?;
-    let dev = measurements::measure(&mesh, &painted, &watch);
-    let edited = format!(
-        "{{\"regions\":{},\"unpainted\":{},\"from\":\"{}\"}}",
-        ed.regions_changed(),
-        ed.unpainted,
-        if ed.from_input { "input" } else { "painting" }
-    );
-    painting_output(mesh, painted, &dev, &regions, ed.face, basis, Some(&edited), &watch)
+    let deviation = measurements::measure(&mesh, &painted, &watch);
+    let u = pipeline::Untessellated {
+        mesh,
+        settings: painting::Settings::default(),
+        bends: None,
+        no_chords: false,
+        regions,
+        painted,
+        deviation,
+        bodies: Vec::new(),
+    };
+    painting_output(u, ed.face, basis, Some(&ed.edited()), &watch)
+}
+
+impl Editor {
+    /// What the hand changed, for the info's `edited`.
+    fn edited(&self) -> String {
+        format!(
+            "{{\"regions\":{},\"unpainted\":{},\"from\":\"{}\"}}",
+            self.regions_changed(),
+            self.unpainted,
+            if self.from_input { "input" } else { "painting" }
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1107,6 +1158,47 @@ mod tests {
 
     fn kind_of(ed: &Editor, r: usize) -> Option<Kind> {
         ed.regions.get(r)?.as_ref()?.surface.map(|s| s.kind())
+    }
+
+    /// Two cubes painted body by body, opened and applied: unchanged, the same painting and report, the bodies and
+    /// their tolerances kept; with one face of the small cube removed, still two bodies at their tolerances, that body
+    /// with a group on no surface, the other's groups as they were, and the solid each body's built on its own.
+    #[test]
+    fn an_edit_applied_to_bodies_painted_apart_keeps_them() {
+        let data = super::super::cubes_stl(&[([0.0; 3], 100.0), ([200.0, 0.0, 0.0], 1.0)]);
+        let paint = || super::super::run(&data, &super::super::asked(None, None, 1), None, &|_: &str| {}).expect("painted");
+        let (first, again) = (paint(), paint());
+        let tols: Vec<f64> = first.kept.bodies().iter().map(|b| b.tol).collect();
+        assert!(tols.len() == 2 && tols[1] < 0.02 * tols[0], "{tols:?}");
+        let ed = opened_on(&again.kept);
+        assert!(ed.alive() == 12 && !ed.changed());
+        let same = applied_to(again.kept, &ed).expect("applied");
+        assert_eq!(same.kept.bodies().iter().map(|b| b.tol).collect::<Vec<_>>(), tols);
+        assert_eq!((&same.kept.painted.owner, &same.bodies), (&first.kept.painted.owner, &first.bodies));
+        for (g, h) in first.kept.painted.groups.iter().zip(&same.kept.painted.groups) {
+            assert_eq!((g.id, &g.tris, g.surface, g.tol), (h.id, &h.tris, h.surface, h.tol));
+        }
+        assert_eq!(first.report, same.report);
+        assert!(same.info.contains("\"bodies\":2,") && same.info.contains("\"edited\":{\"regions\":0,"), "{}", same.info);
+
+        let mut ed = opened_on(&same.kept);
+        let face = ed.owner[23];
+        remove(&same.kept.mesh, &mut ed, face as f64).expect("removed");
+        let cut = applied_to(same.kept, &ed).expect("applied");
+        assert_eq!(cut.kept.bodies().iter().map(|b| b.tol).collect::<Vec<_>>(), tols);
+        assert!(cut.info.contains("\"bodies\":2,") && cut.info.contains("\"edited\":{\"regions\":1,\"unpainted\":2,"), "{}", cut.info);
+        let [big, small] = cut.kept.bodies() else { panic!("{} bodies", cut.kept.bodies().len()) };
+        assert_eq!((big.groups.clone(), small.groups.start), (0..6, 6));
+        let groups = &cut.kept.painted.groups;
+        assert!(
+            groups[..6].iter().zip(&first.kept.painted.groups).all(|(g, h)| (g.id, &g.tris, g.surface, g.tol) == (h.id, &h.tris, h.surface, h.tol))
+        );
+        let own = &groups[small.groups.clone()];
+        assert_eq!(own.iter().filter(|g| g.surface.is_some()).count(), 5);
+        assert!(own.iter().all(|g| g.tris.iter().all(|&t| t >= 12)) && own.iter().any(|g| g.surface.is_none() && g.tris.contains(&23)));
+        assert!(cut.report.contains("\"name\":\"Body 2\"") && cut.report.contains("\"plane\":5,"), "{}", cut.report);
+        let solid = super::super::solid_of(Some(&cut.kept), b"cubes", None).expect("a solid").info;
+        assert!(solid.contains("\"bodies\":2,\"surfaceFaces\":11,\"facetFaces\":2,") && solid.contains("\"apart\":true,"), "{solid}");
     }
 
     #[test]
@@ -1357,7 +1449,7 @@ mod tests {
             .map(|(id, s)| Group { id, tris: vec![2 * id, 2 * id + 1], surface: Some(*s), max_deviation: 0.0, tol: None })
             .collect();
         let painted = Painted { fills: 6, owner: (0..12).map(|t| t / 2).collect(), groups, unpainted: 0 };
-        Kept { mesh, painted, face_tol: FaceTol::Chord, basis: Basis::default() }
+        Kept { mesh, painted, face_tol: FaceTol::Chord, basis: Basis::default(), apart: None }
     }
 
     /// The faces demoted in the solid of `k`, as built for the page, said to be of painting `serial`.

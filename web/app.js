@@ -1244,7 +1244,7 @@ function legend() {
   else if (S.mode === 'type') {
     const n = { ...r.types, unpainted: r.unpainted };
     el.innerHTML = `<div class="key">${Object.keys(TYPE_RGB).map((t) => `${sw('#' + typeColor(t).getHexString(THREE.SRGBColorSpace))}<span>${t}</span><span>${n[t] ?? 0}</span>`).join('')}</div>`;
-  } else if (S.mode === 'deviation') el.innerHTML = ramp(HEAT.deviation, '', "Each corner's distance from its group's surface, by the part's diagonal");
+  } else if (S.mode === 'deviation') el.innerHTML = ramp(HEAT.deviation, '', `Each corner's distance from its group's surface, by ${S.report?.bodies?.length ? "its own body's" : "the part's"} diagonal`);
   else if (S.mode === 'face') el.innerHTML = ramp(HEAT.face, ' mm', "Distance from its group's surface at each facet's corners and edge midpoints (the facet split in four), in mm");
 }
 
@@ -1254,16 +1254,22 @@ const pct = (x) => `${(100 * x).toFixed(1)}%`;
 // the result in the side panel, then the rest under Details (collapsed): the tolerances used, the outline, the
 // borders, the neighbours and the steps
 function summarize() {
-  const r = S.report, i = S.info, d = r.deviation;
+  // bodies: those painted apart (a solid of several bodies; none of a mesh painted whole)
+  const r = S.report, i = S.info, d = r.deviation, bodies = r.bodies ?? [];
   const types = Object.entries(r.types).filter(([, n]) => n).map(([t, n]) => `${n} ${t}`).join(', ');
   $('summary').innerHTML = `<table>
-    <tr><td>Triangles</td><td>${r.triangles}</td></tr>
+    <tr><td>Triangles</td><td>${r.triangles}</td></tr>${bodies.length ? `
+    <tr><td>Bodies</td><td>${bodies.length}, each painted on its own, at its own tolerance</td></tr>` : ''}
     <tr><td>Groups</td><td>${r.groups.length}${types ? ` (${types})` : ''}, ${r.unpainted} unpainted</td></tr>
     <tr><td>On surface</td><td>${pct(d.on)} of the area, doubtful ${pct(d.maybe)}, likely wrong ${pct(d.off)}, none ${pct(d.none)}</td></tr>
-    <tr><td>Deviation</td><td>worst ${fmt(d.worstRel)}, RMS ${fmt(d.rmsRel)} of the diagonal (${fmt(r.diagonal)} mm)</td></tr>
+    <tr><td>Deviation</td><td>worst ${fmt(d.worstRel)}, RMS ${fmt(d.rmsRel)} ${bodies.length ? "of each body's own diagonal" : `of the diagonal (${fmt(r.diagonal)} mm)`}</td></tr>
     <tr><td>Time</td><td>${S.secs.toFixed(1)} s</td></tr>${i.edited ? `
     <tr><td>Edited</td><td>by hand: ${i.edited.regions} region${i.edited.regions === 1 ? '' : 's'} changed, ${i.edited.unpainted} facet${i.edited.unpainted === 1 ? '' : 's'} unpainted${i.edited.from === 'input' ? ', painted from nothing' : ''}</td></tr>` : ''}</table>`;
-  $('used').innerHTML = `Tolerances used: point ${fmt(i.tol)} mm (${fmt(i.tolRel)} of the diagonal${i.tolGiven ? ', as given' : ', auto'}),
+  // of bodies painted apart, each body's own point tolerance: the least and the largest of them
+  const tols = bodies.map((b) => b.tolerance), least = Math.min(...tols), most = Math.max(...tols);
+  const point = bodies.length ? `each body's own, ${least === most ? fmt(most) : `${fmt(least)} to ${fmt(most)}`} mm${i.tolGiven ? ' (as given, or the most a body can take)' : ' (auto)'}`
+    : `${fmt(i.tol)} mm (${fmt(i.tolRel)} of the diagonal${i.tolGiven ? ', as given' : ', auto'})`;
+  $('used').innerHTML = `Tolerances used: point ${point},
     face ${i.faceTol ? fmt(i.faceTol) + ' mm' : `each chord's sag${i.faceFloor ? ', at least ' + fmt(i.faceFloor) + ' mm' : ''}`}`;
   $('detailRows').innerHTML = `<table>
     <tr><td>Outline</td><td>${fmt(r.outline.turns)} turns, perimeter ${fmt(r.outline.perimeter)}</td></tr>${bordersRows(r.borders)}
@@ -1842,7 +1848,7 @@ function manualKey() {
   const v = S.mode;
   const key = (pairs) => `<div class="key">${pairs.map(([c, t]) => `${swatch(c)}<span>${t}</span><span></span>`).join('')}</div>`;
   if (v === 'type') return key([...new Set(manual.regions.filter(Boolean).map((g) => g.kind))].map((k) => [typeColor(k), k]).concat([[PREVIEW, 'not painted']]));
-  if (v === 'deviation') return `<div class="small">Each corner's distance from its region's surface, by the part's diagonal (10<sup>${HEAT.deviation}</sup> and up).</div>`;
+  if (v === 'deviation') return `<div class="small">Each corner's distance from its region's surface, by ${S.report?.bodies?.length ? "its own body's" : "the part's"} diagonal (10<sup>${HEAT.deviation}</sup> and up).</div>`;
   if (v === 'face') return `<div class="small">How far each facet's edge midpoints lie from its region's surface (mm, 10<sup>${HEAT.face}</sup> and up).</div>`;
   if (v === 'mesh') return '<div class="small">The mesh plain, as read.</div>';
   return '';

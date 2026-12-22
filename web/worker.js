@@ -4,7 +4,8 @@
 // of the last one is let go; the page stops a painting by ending this worker. The instance that painted is kept, the
 // worker idle, while its painting is shown: asked (`kind: 'solid'`), it builds the painting's solid as STEP; asked
 // (`kind: 'faults'`), it says where the painting's borders lie off its surfaces; asked (`kind: 'gaps'`), where the
-// solid built differs from the mesh; asked (`kind: 'edit…'`), it edits the
+// solid built differs from the mesh; asked (`kind: 'body'`), it paints one body of the painting anew, the others kept
+// (a solid of several bodies is painted body by body); asked (`kind: 'edit…'`), it edits the
 // painting by hand (the Edit state), or opens the file to be painted by hand and keeps the painting made.
 let compiled = null;
 
@@ -53,7 +54,7 @@ async function paintWith(module, bytes, tol, face, flow, told = () => {}, seams 
   return out;
 }
 // a painting's outputs as the instance `w` left them (`failed`: its call's answer): { glb, report, info, secs, clouds,
-// overlaps, sharing } or { error }
+// overlaps, sharing, bodies } or { error }
 function paintingOf(w, failed, secs) {
   // the memory may have grown during the painting: read through its buffer as it is now
   const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
@@ -68,7 +69,35 @@ function paintingOf(w, failed, secs) {
   const overlaps = take(w.overlaps_ptr(), w.overlaps_len()).buffer;
   // those regions' facets, one region's after the other (u32; info.sharing tells each)
   const sharing = take(w.sharing_ptr(), w.sharing_len()).buffer;
-  return { glb: glb.buffer, report, info, secs, clouds, overlaps, sharing };
+  // each facet's body, of bodies painted apart (a u32, numbered as report.bodies; empty: the mesh painted whole)
+  const bodies = take(w.bodies_ptr(), w.bodies_len()).buffer;
+  return { glb: glb.buffer, report, info, secs, clouds, overlaps, sharing, bodies };
+}
+// the buffers of a painting's answer, to hand over
+const paintingMoved = (out) => [out.glb, out.clouds, out.overlaps, out.sharing, out.bodies].filter(Boolean);
+
+// one body of the painting kept (`painted`) painted anew, the others kept as they are (web/wasm/src/lib.rs,
+// paint_body): `a.body` its number in report.bodies, `a.tol`, `a.face` its own tolerances (0 or none: read from the
+// body), `a.flow` and `a.seams` as a painting's. It answers as a painting does (paintingOf), the events told as that
+// painting's were; refused, { error, kept }: `kept` whether the painting kept is still there, as it was
+function bodyWith(a) {
+  const w = painted;
+  if (!w) return { error: 'no painting kept: paint again', kept: false };
+  const t0 = performance.now();
+  let failed;
+  try {
+    seamsTo(w, a.seams);
+    failed = w.paint_body(a.body, a.tol ?? 0, a.face ?? 0, a.flow ?? 0);
+  } catch (err) {
+    // a trap (the module stopped): the instance is of no more use
+    painted = null;
+    return { error: String(err?.message ?? err), broken: true, kept: false };
+  }
+  const out = paintingOf(w, failed, (performance.now() - t0) / 1000);
+  // refused, the module leaves the outputs of the painting kept where they were; with none kept they are empty
+  if (out.error) out.kept = w.glb_len() > 0;
+  if (out.error && !out.kept) painted = null;
+  return out;
 }
 
 // the solid of the painting kept (`painted`), its STEP product named `name`: { step (the STEP text's UTF-8 bytes, a
@@ -354,7 +383,7 @@ async function editWith(a) {
   }
 }
 // the buffers of an answer of editWith, to hand over
-const editMoved = (out) => [out.changes, out.glb, out.clouds, out.overlaps, out.sharing].filter(Boolean);
+const editMoved = (out) => [out.changes, out.glb, out.clouds, out.overlaps, out.sharing, out.bodies].filter(Boolean);
 
 // where pairs of fitted surfaces meet (the Surface view; web/wasm/src/meet.rs), on one instance kept: `a.jobs`, each its
 // request as the module reads it (`data`, a Float64Array) and `reach`: { id, met: [the module's info, or { error }] }
@@ -394,6 +423,12 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
         self.postMessage(out, solidMoved(out));
         return;
       }
+      // one body of the painting this worker made, painted anew
+      if (kind === 'body') {
+        const out = bodyWith(e.data);
+        self.postMessage(out, paintingMoved(out));
+        return;
+      }
       // the painting kept edited by hand (the Edit state), or the file opened to be painted by hand
       if (kind?.startsWith('edit')) {
         const out = await editWith({ ...e.data, module: kind === 'editOpen' ? await moduleOf(module) : null });
@@ -406,7 +441,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
         return;
       }
       const out = await paintWith(await moduleOf(module), bytes, tol, face, flow, (event) => self.postMessage({ event }), seams);
-      self.postMessage(out, [out.glb, out.clouds, out.overlaps, out.sharing].filter(Boolean));
+      self.postMessage(out, paintingMoved(out));
     } catch (err) {
       // a trap (the module stopped) or a load failure
       self.postMessage({ error: String(err?.message ?? err) });
@@ -418,6 +453,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   self.untessellatorSolid = solidWith;
   self.untessellatorFaults = faultsWith;
   self.untessellatorGaps = gapsWith;
+  self.untessellatorBody = bodyWith;
   // (not untessellatorEdit: that is the Edit state's own, edit.js)
   self.untessellatorEditing = async (a) => editWith({ ...a, module: a.kind === 'editOpen' ? await moduleOf(a.module) : null });
   // a new file: the painting kept on the page's thread let go

@@ -64,7 +64,8 @@ edges meeting within its own tolerance, as that body loaded alone is built; the 
 the file holds, whose stated tolerance is the widest of the bodies'. Where a body alone is refused (its facets no
 solid by its own size's measure), the solid is built of the whole mesh as before, and a line says why. The report
 names each group's body and lists the bodies, and the summary has a line a body for the painting and one for the
-solid. A mesh in one piece, of one body (a cavity is its body's), or no solid is painted whole.
+solid. The browser page (`web/`) paints this way always, and can paint one body anew at tolerances of its own, the
+others kept. A mesh in one piece, of one body (a cavity is its body's), or no solid is painted whole.
 
 `--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
 the part's diagonal, at most 1e-2 ×; a smaller value is taken as the default (below it the fitters' own precision

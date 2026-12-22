@@ -18,14 +18,19 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 - `wasm/`: the `untessellator-web` crate (a workspace of its own), the core and export crates' painting behind a few
   functions exported by name with plain numbers, so the page needs no glue: `input(len)` (where to write the file),
   `paint(tol, face, flow)` (mm; 0: auto; `flow` the pipeline, below), and each output's pointer and length (`glb_*`,
-  `report_*`, `info_*`). The steps
-  are the command line's: the tolerances from the mesh's bends, the tolerance game, the painting, the measurements,
-  the report (JSON) and the painted mesh (glTF binary, with each corner's deviation and face distances). A painting
-  that succeeded is kept (its mesh and groups) for `solid()`: the solid built from it as the command line's `--solid`
-  builds it, its STEP text in `step_*` and the info (the solid's counts, the read-back summary); the STEP's name goes in
-  through `input(len)`. Nothing is painted again for it. For the B-rep state, `solid()` also leaves what the solid is
-  made of, and `faults()` judges the painting's borders against its surfaces; each buffer of little-endian records,
-  let go with the painting kept:
+  `report_*`, `info_*`). The steps are the command line's: the tolerances from the mesh's bends, the tolerance game,
+  the painting, the measurements, the report (JSON) and the painted mesh (glTF binary, with each corner's deviation
+  and face distances). A painting that succeeded is kept (its mesh and groups) for `solid()`: the solid built from it
+  as the command line's `--solid` builds it, its STEP text in `step_*` and the info (the solid's counts, the read-back
+  summary); the STEP's name goes in through `input(len)`. Nothing is painted again for it. A solid of several bodies
+  is painted body by body (`pipeline::Options::bodies`: each body at its own tolerances, by its own size; the report's
+  `bodies` and each group's `body`, the info's `bodies` count, `bodies_*` each facet's body as a u32), and
+  `paint_body(body, tol, face, flow)` paints one body of the painting kept anew, at tolerances of its own, the others
+  kept as they are (refused, the painting kept stays). Its solid is each body's built on its own, at its own
+  tolerance, in one STEP file (`pipeline::solid`; the solid's info: `apart`, and `whole`: why not), and a hand edit
+  applied keeps the bodies (each body's regions painted of its own mesh). For the B-rep state, `solid()` also leaves
+  what the solid is made of, and `faults()` judges the painting's borders against its surfaces; each buffer of
+  little-endian records, let go with the painting kept:
   - `faults()` (`brep::conflicts_located`, no shell built, so an open mesh too; the info: the counts by the report's
     `borders` names, `misplacedBy` in mm): `fault_vertices_*` the border vertices not on both surfaces, 40 bytes each
     (u32 class: 0 near tangent, 1 off the intersection, 2 the surfaces do not meet; two u32 groups; where, three f32;
@@ -74,10 +79,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     the painting kept, as `paint` leaves its outputs; `edit_close()` applies nothing. A manual region holds its facets
     within the mesh's tolerance; one taken from the painting keeps its own.
 - `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker. The
-  worker that painted is kept, idle, while its painting is shown, for the painting's solid and its editing by hand
-  (on the page's own thread when no worker could start); Edit from nothing starts one of its own, kept as the
-  painter's once its edits are applied. So the module's memory of the last painting (the mesh and its groups) stays allocated
-  until the next painting or file: the price of not painting again for the solid.
+  worker that painted is kept, idle, while its painting is shown, for the painting's solid and its editing by hand (on
+  the page's own thread when no worker could start); Edit from nothing starts one of its own, kept as the painter's
+  once its edits are applied. It also paints one body of the painting anew on the instance kept (`kind: 'body'`, with
+  `body`, `tol`, `face`, `flow`, `seams`; the answer a painting's, or `{ error, kept }`). So the module's memory of
+  the last painting (the mesh and its groups) stays allocated until the next painting or file: the price of not
+  painting again for the solid.
   While it paints, the module tells the page what it is doing (`env.tell`: each step as it begins and ends, how far
   a counted stage is), and the page shows the running step and the steps done, each with its time.
 - `index.html`, `app.js`, `style.css`: the page: a bar on top (the name, the build its tooltip; Open, the tolerances,
