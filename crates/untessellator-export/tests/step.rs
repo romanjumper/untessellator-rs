@@ -70,19 +70,20 @@ fn a_whole_torus_is_bounded_by_its_seams() {
     assert_eq!((oriented.iter().filter(|o| o.ends_with(".T.")).count(), oriented.iter().filter(|o| o.ends_with(".F.")).count()), (2, 2));
 }
 
-/// Two nested boxes' worth of faces, the inner a void: written as one BREP_WITH_VOIDS whose void is an
+/// Two nested spheres, each whole (a face with no loops is legal only as the whole of a closed surface), the inner a
+/// void: written as one BREP_WITH_VOIDS whose void is an
 /// ORIENTED_CLOSED_SHELL turned round, its faces written facing out of the cavity (sense and bounds reversed).
 #[test]
 fn a_body_with_a_void_is_a_brep_with_voids() {
-    let plane = |z: f64| FaceSurface::Plane { frame: Frame { origin: [0.0, 0.0, z], axis: [0.0, 0.0, 1.0], ref_dir: [1.0, 0.0, 0.0] } };
-    let face = |z: f64, shell: usize| Face { surface: plane(z), same_sense: true, loops: vec![], body: 0, shell, fit: None };
+    let sphere = |radius: f64| FaceSurface::Sphere { frame: Frame { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], ref_dir: [1.0, 0.0, 0.0] }, radius };
+    let face = |radius: f64, shell: usize| Face { surface: sphere(radius), same_sense: true, loops: vec![], body: 0, shell, fit: None };
     let b = Brep {
         tolerance: 1e-5,
         bodies: 1,
         shells: vec![Shell { body: 0, void: false }, Shell { body: 0, void: true }],
         vertices: vec![],
         edges: vec![],
-        faces: vec![face(0.0, 0), face(1.0, 1)],
+        faces: vec![face(2.0, 0), face(1.0, 1)],
         demoted: 0,
         demotions: Vec::new(),
         mesh_volume: 0.0,
