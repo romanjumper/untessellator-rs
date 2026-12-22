@@ -11,7 +11,7 @@ mod measure;
 mod read;
 mod seams;
 
-pub use measure::{BodyMeasure, Measure, edge_points, measure};
+pub use measure::{BodyMeasure, Checks, Defect, DefectKind, Measure, check, check_at, edge_points, measure};
 
 pub use read::{BSplineCurve, BSplineSurface, Body, Bound, Curve, Edge, Face, Loop, Model, Shell, Surface, read};
 

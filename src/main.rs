@@ -219,6 +219,34 @@ fn main() -> ExitCode {
     }
 }
 
+/// Whether the mesh passes through itself within `r` of `p`: two of its facets with a corner in that reach that
+/// share no corner, an edge of one through the inside of the other.
+fn mesh_crosses(mesh: &Mesh, p: [f64; 3], r: f64) -> bool {
+    use untessellator::geom::{add, cross, dot, norm, scale, sub};
+    let near: Vec<[[f64; 3]; 3]> = (0..mesh.count)
+        .map(|t| [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)])
+        .filter(|c| {
+            (0..3).all(|k| {
+                p[k] >= c.iter().map(|q| q[k]).fold(f64::INFINITY, f64::min) - r
+                    && p[k] <= c.iter().map(|q| q[k]).fold(f64::NEG_INFINITY, f64::max) + r
+            })
+        })
+        .collect();
+    let pierces = |a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]| {
+        let n = cross(sub(b[1], b[0]), sub(b[2], b[0]));
+        (0..3).any(|k| {
+            let (s, e) = (a[k], a[(k + 1) % 3]);
+            let (ds, de) = (dot(sub(s, b[0]), n), dot(sub(e, b[0]), n));
+            if !(ds * de < 0.0) {
+                return false;
+            }
+            let q = add(s, scale(sub(e, s), ds / (ds - de)));
+            norm(sub(q, p)) <= r && (0..3).all(|j| dot(cross(sub(b[(j + 1) % 3], b[j]), sub(q, b[j])), n) > 0.0)
+        })
+    };
+    near.iter().enumerate().any(|(i, a)| near[i + 1..].iter().any(|b| !a.iter().any(|q| b.contains(q)) && (pierces(a, b) || pierces(b, a))))
+}
+
 /// The bends' table on stderr: each bucket's pairs of edges, their lengths and the vertices' sags.
 fn say_bends(b: &untessellator::bends::Bends) {
     eprintln!("bends: {} vertices; pairs of edges by the angle they meet at (180 straight on)", b.vertices);
@@ -343,8 +371,15 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
                 let (text, seams, omitted) = untessellator::step::write_reported(&b, stem);
                 written.push(write("step", text.as_bytes())?);
                 // the solid as the file holds it, read back from the text written
-                let measured = untessellator::step::read(&text).map(|m| untessellator::step::measure(&m).summary());
-                built = Some((b, seams, omitted, measured));
+                let model = untessellator::step::read(&text);
+                let measured = model.as_ref().map(|m| untessellator::step::measure(m).summary()).map_err(Clone::clone);
+                // and what would stop a modeller taking it as a solid, with the bodies and voids it reads as (told
+                // on stderr only: not looked for where nothing is told)
+                let checked = model.as_ref().ok().filter(|_| !quiet).map(|m| {
+                    let voids: usize = m.bodies.iter().map(|b| b.shells.iter().filter(|s| s.void).count()).sum();
+                    (untessellator::step::check(m), m.bodies.len(), voids)
+                });
+                built = Some((b, seams, omitted, measured, checked));
             }
             Err(e) => failed = Some(format!("no solid: {e}")),
         }
@@ -410,7 +445,7 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
         for i in untessellator::validate::validate(&mesh, &painted, &dev, &watch).iter().filter(|i| i.check == "single-facet") {
             eprintln!("warning: {}", i.message);
         }
-        if let Some((b, seams, omitted, measured)) = built {
+        if let Some((b, seams, omitted, measured, checked)) = built {
             let curves = b.curve_counts();
             eprintln!(
                 "solid: {}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines){}",
@@ -441,6 +476,19 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
             match measured {
                 Ok(summary) => eprintln!("read back: {summary}"),
                 Err(e) => eprintln!("read back: {e}"),
+            }
+            if let Some((checks, bodies, voids)) = checked {
+                eprintln!("checks: {}", checks.summary());
+                let built = (b.bodies, b.shells.iter().filter(|s| s.void).count());
+                if built != (bodies, voids) {
+                    eprintln!("  the solid built has {} bodies and {} voids, the file read back {bodies} and {voids}", built.0, built.1);
+                }
+                // where faces pass through each other: whether the mesh does so there itself
+                let through: Vec<_> = checks.defects.iter().filter(|d| d.kind == untessellator::step::DefectKind::FacesCross).collect();
+                if !through.is_empty() {
+                    let own = through.iter().filter(|d| mesh_crosses(&mesh, d.at, 2.0 * (checks.tolerance + d.size))).count();
+                    eprintln!("  at {own} of the {} places where faces pass through each other the mesh passes through itself", through.len());
+                }
             }
         }
         for p in written {

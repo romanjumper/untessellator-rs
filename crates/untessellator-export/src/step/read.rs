@@ -26,6 +26,8 @@ const DEGREE_MAX: usize = 32;
 #[derive(Clone, Debug, Default)]
 pub struct Model {
     pub vertices: Vec<V3>,
+    /// Each vertex's record (its VERTEX_POINT), as `vertices` holds them.
+    pub vertex_records: Vec<u64>,
     pub edges: Vec<Edge>,
     /// Every face: those of the bodies, then any face record no body reaches (`body` None), each in the file's
     /// order within its body.
@@ -1254,6 +1256,7 @@ impl<'a> Reader<'a> {
         let pt = self.point(reference(a.get(1))?, p)?;
         let v = self.m.vertices.len();
         self.m.vertices.push(pt);
+        self.m.vertex_records.push(id);
         self.vertex_at.insert(id, v);
         Some(v)
     }

@@ -173,7 +173,36 @@ surfaces past the file's tolerance, or a volume that could not be measured.
 $ untessellator testdata/countersunk-plate.stl --solid
 solid: 1 body, 5 faces on surfaces and 0 facets, 5 edges (0 lines, 5 circles, 0 B-splines); in the file 3 seams, on faces winding round their surface
 read back: 1 body, closed, 5 faces (1 cone, 2 cylinder, 2 plane), volume 11795.633 mm3
+checks: valid (tolerance 5.7e-4 mm)
+  the vertex farthest from a surface that meets at it: #31 at (19.9572, 1.3081, 10.0000), 2.217e-7 mm off face #104
 ```
+
+A closed body may still be no solid, so the model read back is then checked (`step::check`) for what a solid
+modeller refuses a file for or has to mend, by the file's own tolerance and as the file is written. `checks:` gives
+the verdict, valid or how many defects of how many kinds, then a line a kind with its count and its largest: the
+record's number, its surface, a point and a size in millimetres. The kinds (`step::DefectKind`):
+
+| Kind | What it is |
+|---|---|
+| `edge-use` | an edge not used once each way in its shell |
+| `edge-doubled` | two edge records on one curve between the same vertices, whose faces do not pair off round it |
+| `loop-direction` | a loop running against its face (the face on its right), on any surface |
+| `loop-open` | a loop winding round its surface with no partner winding back |
+| `loop-on-pole` | a loop passing a cone's apex or a sphere's pole within the tolerance, not through it, and turning there |
+| `corner-off`, `corner-open` | a vertex off a surface that meets at it; surfaces at a vertex with no common point |
+| `edge-off` | an edge off the surface of a face it bounds |
+| `gap-past-edge` | a gap at an edge's end or along it too large for the edge's length |
+| `vertices-coincide` | two vertices within the tolerance of each other |
+| `cone-apex` | a cone's face on both sides of its apex, or on the side its placement does not name |
+| `edge-turns-back` | an edge whose curve turns back on itself |
+| `faces-cross` | two faces that share no edge pass through each other by more than the tolerance |
+
+Noted, and no reason to call the file invalid: `faces-touch` (such faces meeting within the tolerance), `unseamed`
+(a face winding round its surface without a seam), `loop-thin` (a loop narrower than the tolerance) and
+`tangent-edge` (an edge along which its two faces stay tangent). Two lines more where they apply: the bodies and
+voids read back against those built, where they differ, and at how many of the places where faces pass through each
+other the mesh passes through itself. `step::check_at` judges by another tolerance (1e-7 mm: what a modeller that
+holds the file to its own exactness finds before it mends anything).
 
 The volume and areas come without tessellating: each face's share of the volume is a third of ∬ p·n dA, taken
 with its area round its loops by its surface's own formula (the vector area ½∮ p × dp for any surface; distance

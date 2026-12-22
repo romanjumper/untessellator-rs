@@ -142,6 +142,14 @@ pub fn measure(m: &Model) -> Measure {
     let curves: Vec<Curve> = m.edges.iter().map(|e| anchored(m, e)).collect();
     let runs: Vec<Result<Vec<(f64, f64)>, String>> = m.edges.iter().zip(&curves).map(|(e, c)| run(m, e, c)).collect();
     let samples: Vec<Vec<V3>> = curves.iter().zip(&runs).map(|(c, r)| r.as_ref().map(|r| sample(c, r)).unwrap_or_default()).collect();
+    let (tolerance, _) = tolerance(m);
+    let cx = Cx { m, g: Gauss::new(), curves, runs, samples, tol: tolerance };
+    Measure { tolerance, bodies: m.bodies.iter().map(|b| cx.body(b)).collect() }
+}
+
+/// The distance the model's gaps are judged by (the file's uncertainty, else 1e-6 of the model's size), and that
+/// size: the diagonal of the box round its vertices.
+fn tolerance(m: &Model) -> (f64, f64) {
     let mut b = Bbox::default();
     for &p in &m.vertices {
         b.add(p);
@@ -151,8 +159,7 @@ pub fn measure(m: &Model) -> Measure {
         Some(u) if u > 0.0 && u.is_finite() => u,
         _ => (1e-6 * size).max(1e-9),
     };
-    let cx = Cx { m, g: Gauss::new(), curves, runs, samples, tol: tolerance };
-    Measure { tolerance, bodies: m.bodies.iter().map(|b| cx.body(b)).collect() }
+    (tolerance, size)
 }
 
 struct Cx<'a> {
@@ -2097,6 +2104,10 @@ const GL8: ([f64; 8], [f64; 8]) = (
         0.101_228_536_290_376_3,
     ],
 );
+
+#[path = "checks.rs"]
+mod checks;
+pub use checks::{Checks, Defect, DefectKind, check, check_at};
 
 #[cfg(test)]
 #[path = "measure_tests.rs"]

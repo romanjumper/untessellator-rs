@@ -14,8 +14,8 @@ A workspace (see README, Crates); keep each to its part:
   Its hash maps and sets are `super::hashing`'s, on a fixed hasher made for its keys: std's default one (keys drawn
   per run) is barred by `crates/untessellator-core/clippy.toml`. No result may depend on a map's order.
 - `crates/untessellator-export`: the file formats, on top of the core: STL and OpenCTM in (`stl::load` reads both,
-  a CTM by its header), report JSON, GLB and STEP out, and a STEP read back and measured (`step::read`,
-  `step::measure`). It reads and writes no file but through `stl::load`; it runs no process.
+  a CTM by its header), report JSON, GLB and STEP out, and a STEP read back, measured and checked
+  (`step::read`, `step::measure`, `step::check`: the defects a modeller refuses a solid for, by kind). It reads and writes no file but through `stl::load`; it runs no process.
 - The flow is `pipeline.rs` in the core (`pipeline::untessellate`): from a mesh to its measured painting, one call
   per step, numbered as the step log numbers it (the tolerances, the tolerance game, the solid check, the regions,
   the painting, the measurement; the painter's stages go on as `4.1`.. in `painting.rs`, each game pass `4.2.<pass>`).
