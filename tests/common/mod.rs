@@ -4,6 +4,7 @@
 
 pub mod groups;
 pub mod hints;
+pub mod patched;
 pub mod shared;
 pub mod work;
 

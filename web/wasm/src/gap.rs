@@ -45,6 +45,7 @@ pub fn basis(b: &Brep, painted: &Painted) -> Basis {
     let mut faces = Vec::new();
     let mut of = Vec::with_capacity(b.facet_face.len());
     for (t, &f) in b.facet_face.iter().enumerate() {
+        // a face on a fitted surface; a patch's face (no `fit`) is passed over here until the module knows patches
         let Some((face, surface)) = b.faces.get(f).and_then(|face| face.fit.map(|s| (face, s))) else {
             of.push(u32::MAX);
             continue;

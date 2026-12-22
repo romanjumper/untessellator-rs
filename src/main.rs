@@ -475,7 +475,7 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
                 let own: std::collections::BTreeSet<usize> =
                     body.facets.iter().filter_map(|&t| b.facet_face.get(t).and_then(|&f| b.faces.get(f))).map(|f| f.body).collect();
                 let faces = || b.faces.iter().filter(|f| own.contains(&f.body));
-                let on = faces().filter(|f| f.fit.is_some()).count();
+                let on = faces().filter(|f| f.on_surface()).count();
                 let given_up =
                     b.demotions.iter().filter(|d| d.faces.first().and_then(|&f| b.faces.get(f)).is_some_and(|f| own.contains(&f.body))).count();
                 eprintln!(

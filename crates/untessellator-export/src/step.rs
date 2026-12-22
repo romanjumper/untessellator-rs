@@ -41,7 +41,8 @@ pub struct Omitted {
     /// formed (its degree, control points, knots and their multiplicities as STEP asks).
     pub curves: usize,
     /// Faces' surfaces that cannot be written: as curves; a cone's radius negative or its half angle outside
-    /// (0, pi/2), a torus's radii not positive.
+    /// (0, pi/2), a torus's radii not positive, a B-spline surface whose net is not its two counts' product or
+    /// whose knots either way are not formed as a curve's must be.
     pub surfaces: usize,
     /// Edges not written: a vertex or the curve it names missing or not written.
     pub edges: usize,
@@ -182,7 +183,26 @@ fn surface_writable(s: &FaceSurface) -> Result<(), Unwritable> {
             length(*major)?;
             length(*minor)
         }
+        FaceSurface::BSpline { degree, count, control, knots } => {
+            finite(control.iter().all(|&p| finite3(p)) && knots.iter().flatten().all(|k| k.is_finite()))?;
+            // STEP's B_SPLINE_SURFACE_WITH_KNOTS: each way as a B-spline curve's knots, and the control points a
+            // full net of count[0] rows of count[1]
+            formed(count[0].checked_mul(count[1]) == Some(control.len()))?;
+            knots_formed(degree[0], count[0], &knots[0])?;
+            knots_formed(degree[1], count[1], &knots[1])
+        }
     }
+}
+
+/// A B-spline's degree `d` and knots for `n` control points as STEP asks: a degree of at least 1, more control
+/// points than it, as many knots as they and the degree ask, the knots going up, each distinct knot's multiplicity
+/// at most the degree + 1 at the ends and the degree inside.
+fn knots_formed(d: usize, n: usize, knots: &[f64]) -> Result<(), Unwritable> {
+    formed(d >= 1 && n > d && n.checked_add(d + 1) == Some(knots.len()))?;
+    formed(knots.windows(2).all(|w| w[0] <= w[1]))?;
+    let mult = multiplicities(knots);
+    let last = mult.len().saturating_sub(1);
+    formed(mult.len() >= 2 && mult.iter().enumerate().all(|(i, &(_, m))| m <= if i == 0 || i == last { d + 1 } else { d }))
 }
 
 fn curve_writable(c: &EdgeCurve) -> Result<(), Unwritable> {
@@ -198,15 +218,8 @@ fn curve_writable(c: &EdgeCurve) -> Result<(), Unwritable> {
         }
         EdgeCurve::BSpline { degree, control, knots } => {
             finite(control.iter().all(|&p| finite3(p)) && knots.iter().all(|k| k.is_finite()))?;
-            // STEP's B_SPLINE_CURVE_WITH_KNOTS: a degree of at least 1, more control points than it, the knots going
-            // up, each distinct knot's multiplicity at most the degree + 1 at the ends and the degree inside, and
-            // as many knots as the control points and the degree ask
-            let d = *degree;
-            formed(d >= 1 && control.len() > d && control.len().checked_add(d + 1) == Some(knots.len()))?;
-            formed(knots.windows(2).all(|w| w[0] <= w[1]))?;
-            let mult = multiplicities(knots);
-            let last = mult.len().saturating_sub(1);
-            formed(mult.len() >= 2 && mult.iter().enumerate().all(|(i, &(_, m))| m <= if i == 0 || i == last { d + 1 } else { d }))
+            // STEP's B_SPLINE_CURVE_WITH_KNOTS
+            knots_formed(*degree, control.len(), knots)
         }
     }
 }
@@ -540,6 +553,21 @@ impl Step {
             FaceSurface::Torus { frame, major, minor } => {
                 let pl = self.placement(frame);
                 self.add(format_args!("TOROIDAL_SURFACE('',#{pl},{},{})", r(*major), r(*minor)))
+            }
+            FaceSurface::BSpline { degree, count, control, knots } => {
+                // the control points' rows along u, each its points along v
+                let rows: Vec<String> =
+                    control.chunks(count[1].max(1)).map(|row| format!("({})", joined(row.iter().map(|&c| Ref(self.point(c))), ","))).collect();
+                let [(mu, ku), (mv, kv)] = [&knots[0], &knots[1]].map(|k| {
+                    let m = multiplicities(k);
+                    (joined(m.iter().map(|x| x.1), ","), joined(m.iter().map(|x| r(x.0)), ","))
+                });
+                self.add(format_args!(
+                    "B_SPLINE_SURFACE_WITH_KNOTS('',{},{},({}),.UNSPECIFIED.,.F.,.F.,.F.,({mu}),({mv}),({ku}),({kv}),.UNSPECIFIED.)",
+                    degree[0],
+                    degree[1],
+                    joined(&rows, ",")
+                ))
             }
         }
     }

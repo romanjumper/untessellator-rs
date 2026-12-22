@@ -398,3 +398,45 @@ fn a_patch_is_counted() {
         }
     }
 }
+
+/// A solid with patches (a box whose top is two patches across a seam): the solid built (brep::build_watched), its
+/// faults (Brep::faults) and its borders judged against the patches (brep::conflicts_located): each one's ledger
+/// follows the heap, at its peak it gives what it gives with no quota, and below it it stops over the quota.
+#[test]
+fn a_solid_with_patches_is_counted() {
+    use common::patched::{self, Paint, SIDE, Side};
+    let _alone = alone();
+    let b = patched::waved(&patched::wave, 24);
+    let half = 0.5 * SIDE;
+    let top = vec![
+        (b.facets(Side::Top, |c| c[0] < half), Paint::Patch, patched::plane(Side::Top)),
+        (b.facets(Side::Top, |c| c[0] > half), Paint::Patch, patched::plane(Side::Top)),
+    ];
+    let (painted, _) = patched::with_top(&b, top);
+    let m = &b.mesh;
+    let solid = brep::build(m, &painted).unwrap();
+    let runs: [(&str, &dyn Fn(&Watch) -> Result<usize, Error>); 3] = [
+        ("solid built", &|w| brep::build_watched(m, &painted, w).map(|s| s.faces.len())),
+        ("solid's faults", &|w| solid.faults(w).map(|f| f.len())),
+        ("conflicts located", &|w| brep::conflicts_located(m, &painted, FaceTol::Chord, w).map(|(c, l)| c.border + l.vertices.len())),
+    ];
+    for (what, run) in runs {
+        let start = NOW.load(Relaxed);
+        PEAK.store(start, Relaxed);
+        let watch = Watch::none();
+        let found = run(&watch).unwrap();
+        let real = PEAK.load(Relaxed) - start;
+        let ledger = watch.peak();
+        let ratio = real as f64 / ledger as f64;
+        println!("patches {what}: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+        assert!((0.5..=2.0).contains(&ratio), "patches {what}: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+        assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), found, "patches {what}");
+        for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+            let quota = (ledger as f64 * share) as usize;
+            match run(&Watch::none().with_quota(quota)) {
+                Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "patches {what}: {used} held, quota {q}"),
+                other => panic!("patches {what}: quota {quota} of a peak {ledger}: {other:?}"),
+            }
+        }
+    }
+}

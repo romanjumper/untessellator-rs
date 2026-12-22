@@ -460,3 +460,23 @@ fn a_patch_stops_when_told() {
         Ok(d.worst_rel)
     });
 }
+
+/// A solid with patches (a box whose top is two patches across a seam, the corners and edges placed on them, the
+/// edges thinned), its faults (a patch's surface checked whole) and its borders judged against the patches
+/// (brep::conflicts_located): stopped at any ask they are cancelled, soon.
+#[test]
+fn a_solid_with_patches_stops_when_told() {
+    use common::patched::{self, Paint, SIDE, Side};
+    let b = patched::waved(&patched::wave, 24);
+    let half = 0.5 * SIDE;
+    let top = vec![
+        (b.facets(Side::Top, |c| c[0] < half), Paint::Patch, patched::plane(Side::Top)),
+        (b.facets(Side::Top, |c| c[0] > half), Paint::Patch, patched::plane(Side::Top)),
+    ];
+    let (painted, _) = patched::with_top(&b, top);
+    stops_at_any_ask("a solid with patches", 10, &|w| brep::build_watched(&b.mesh, &painted, w).map(|s| s.faces.len()));
+    let solid = brep::build(&b.mesh, &painted).unwrap();
+    assert_eq!(solid.faults(&Watch::none()).unwrap(), vec![]);
+    stops_at_any_ask("its faults", 2, &|w| solid.faults(w));
+    stops_at_any_ask("its borders judged", 3, &|w| brep::conflicts_located(&b.mesh, &painted, FaceTol::Chord, w));
+}

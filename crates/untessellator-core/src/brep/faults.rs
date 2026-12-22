@@ -3,6 +3,7 @@
 //! shells closed and oriented: each loop closing, each edge run once each way by the faces of one shell.
 
 use super::super::geom::{V3, add, dot, finite3, norm, scale, sub};
+use super::super::nurbs::Nurbs;
 use super::super::watch::{Error, Watch, vec_bytes};
 use super::{Brep, EdgeCurve, FaceSurface, Frame, MAX_DEGREE, NONE};
 
@@ -26,7 +27,7 @@ pub enum Fault {
     /// ends; a circle's start, and its end anywhere on the circle (a closed one: its start). A closed line too.
     Ends(usize),
     /// A face's surface that is not well formed (as a curve; a cylinder's, sphere's or torus's radii not positive, a
-    /// cone's half angle outside (0, pi/2) or its radius negative).
+    /// cone's half angle outside (0, pi/2) or its radius negative; a B-spline's numbers as [`Nurbs::formed`] refuses).
     Surface(usize),
     /// A face naming a shell the solid has not, or a body other than its shell's.
     FaceShell(usize),
@@ -62,8 +63,9 @@ fn positive(x: f64) -> bool {
     x.is_finite() && x > 0.0
 }
 
-/// Whether `s` is a well formed surface (see [`Fault::Surface`]).
-fn surface_ok(s: &FaceSurface) -> bool {
+/// Whether `s` is a well formed surface (see [`Fault::Surface`]); a B-spline's control points and knots counted to
+/// `watch`.
+fn surface_ok(s: &FaceSurface, watch: &Watch) -> bool {
     match s {
         FaceSurface::Plane { frame } => frame_ok(frame),
         FaceSurface::Cylinder { frame, radius } | FaceSurface::Sphere { frame, radius } => frame_ok(frame) && positive(*radius),
@@ -71,6 +73,7 @@ fn surface_ok(s: &FaceSurface) -> bool {
             frame_ok(frame) && radius.is_finite() && *radius >= 0.0 && *half_angle > 0.0 && *half_angle < std::f64::consts::FRAC_PI_2
         }
         FaceSurface::Torus { frame, major, minor } => frame_ok(frame) && positive(*major) && positive(*minor),
+        FaceSurface::BSpline { degree, count, control, knots } => Nurbs::formed(*degree, *count, control, knots, watch),
     }
 }
 
@@ -159,7 +162,7 @@ impl Brep {
         held.set(vec_bytes(&out) + vec_bytes(&runs) + vec_bytes(&faces_in));
         watch.check()?;
         for (fi, f) in watch.watched(self.faces.iter().enumerate()) {
-            if !surface_ok(&f.surface) {
+            if !surface_ok(&f.surface, watch) {
                 out.push(Fault::Surface(fi));
             }
             match self.shells.get(f.shell) {

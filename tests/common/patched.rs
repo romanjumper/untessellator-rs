@@ -1,0 +1,153 @@
+//! Solids with freeform faces, made here: a box over [0, SIDE] x [0, SIDE] whose top is the surface z = top(x, y)
+//! and whose sides and bottom are planes, painted by hand: the sides and bottom on their planes, the top as one patch
+//! or more (patch.rs), or partly left unpainted.
+
+use untessellator::geom::*;
+use untessellator::mesh::Mesh;
+use untessellator::painting::{self, Painted, Patched, Region};
+use untessellator::patch;
+use untessellator::surface::Surface;
+use untessellator::watch::Watch;
+
+/// The box's width and depth.
+pub const SIDE: f64 = 10.0;
+
+/// The face of the box a facet lies on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Top,
+    /// x = 0, x = SIDE, y = 0, y = SIDE.
+    X0,
+    X1,
+    Y0,
+    Y1,
+    Bottom,
+}
+
+/// The box's mesh, each facet's side, and each facet's centroid.
+pub struct Boxed {
+    pub mesh: Mesh,
+    pub side: Vec<Side>,
+    pub centroid: Vec<V3>,
+}
+
+impl Boxed {
+    /// The facets on `side` whose centroid `keep` takes.
+    pub fn facets(&self, side: Side, keep: impl Fn(V3) -> bool) -> Vec<usize> {
+        (0..self.mesh.count).filter(|&t| self.side[t] == side && keep(self.centroid[t])).collect()
+    }
+}
+
+/// The box with the top `top`, n x n cells of two facets on the top and the bottom, n quads (two facets each, from
+/// the bottom up to the top's border) along each side; every facet facing out.
+pub fn waved(top: &dyn Fn(f64, f64) -> f64, n: usize) -> Boxed {
+    let at = |i: usize| SIDE * i as f64 / n as f64;
+    let mut flat = Vec::new();
+    let mut side = Vec::new();
+    let mut tri = |p: [V3; 3], out: V3, s: Side| {
+        let p = if dot(cross(sub(p[1], p[0]), sub(p[2], p[0])), out) < 0.0 { [p[0], p[2], p[1]] } else { p };
+        for q in p {
+            flat.extend(q);
+        }
+        side.push(s);
+    };
+    for i in 0..n {
+        for j in 0..n {
+            let (x0, x1, y0, y1) = (at(i), at(i + 1), at(j), at(j + 1));
+            let t = |x: f64, y: f64| [x, y, top(x, y)];
+            tri([t(x0, y0), t(x1, y0), t(x0, y1)], [0.0, 0.0, 1.0], Side::Top);
+            tri([t(x1, y0), t(x1, y1), t(x0, y1)], [0.0, 0.0, 1.0], Side::Top);
+            let b = |x: f64, y: f64| [x, y, 0.0];
+            tri([b(x0, y0), b(x1, y0), b(x0, y1)], [0.0, 0.0, -1.0], Side::Bottom);
+            tri([b(x1, y0), b(x1, y1), b(x0, y1)], [0.0, 0.0, -1.0], Side::Bottom);
+        }
+    }
+    for j in 0..n {
+        let (a, b) = (at(j), at(j + 1));
+        // each side's strip: along it from a to b, from the bottom up to the top's border
+        let sides: [(Side, V3, [f64; 2], [f64; 2]); 4] = [
+            (Side::X0, [-1.0, 0.0, 0.0], [0.0, a], [0.0, b]),
+            (Side::X1, [1.0, 0.0, 0.0], [SIDE, a], [SIDE, b]),
+            (Side::Y0, [0.0, -1.0, 0.0], [a, 0.0], [b, 0.0]),
+            (Side::Y1, [0.0, 1.0, 0.0], [a, SIDE], [b, SIDE]),
+        ];
+        for (s, out, p, q) in sides {
+            let (lp, lq) = ([p[0], p[1], 0.0], [q[0], q[1], 0.0]);
+            let (up, uq) = ([p[0], p[1], top(p[0], p[1])], [q[0], q[1], top(q[0], q[1])]);
+            tri([lp, lq, uq], out, s);
+            tri([lp, uq, up], out, s);
+        }
+    }
+    let mesh = Mesh::new(flat).expect("a mesh");
+    let centroid = (0..mesh.count).map(|t| mesh.centroids[t]).collect();
+    Boxed { mesh, side, centroid }
+}
+
+/// How a group of facets is painted.
+pub enum Paint {
+    /// On its plane, a region's.
+    Plane,
+    /// As a patch fitted to it at the mesh's tolerance.
+    Patch,
+}
+
+/// The plane of a side of the box, its normal out of it.
+pub fn plane(side: Side) -> Surface {
+    let (origin, normal) = match side {
+        Side::Top => ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        Side::X0 => ([0.0; 3], [-1.0, 0.0, 0.0]),
+        Side::X1 => ([SIDE, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        Side::Y0 => ([0.0; 3], [0.0, -1.0, 0.0]),
+        Side::Y1 => ([0.0, SIDE, 0.0], [0.0, 1.0, 0.0]),
+        Side::Bottom => ([0.0; 3], [0.0, 0.0, -1.0]),
+    };
+    Surface::Plane { origin, normal }
+}
+
+/// The painting of `mesh` with these groups: each its facets, how it is painted and its plane (for a plane's),
+/// and the patches fitted, in the groups' order. A facet in no group is left unpainted.
+pub fn painted(mesh: &Mesh, groups: &[(Vec<usize>, Paint, Surface)]) -> (Painted, Vec<patch::Patch>) {
+    let w = Watch::none();
+    let tol = mesh.exact();
+    let mut regions = Vec::new();
+    let mut given = Vec::new();
+    let mut fitted = Vec::new();
+    for (facets, paint, surface) in groups {
+        match paint {
+            Paint::Plane => regions.push(Region { surface: *surface, support: facets.clone(), tol, kept: false, cloud: facets.clone(), weak: false }),
+            Paint::Patch => {
+                let p = patch::fit(mesh, facets, tol, &w).unwrap_or_else(|e| panic!("a patch: {}", e.why()));
+                given.push(Patched { surface: p.surface.clone(), facets: facets.clone(), tol });
+                fitted.push(p);
+            }
+        }
+    }
+    (painting::painted_with(mesh, &regions, &given, &w).expect("painted"), fitted)
+}
+
+/// The box's sides and bottom on their planes, and its top's facets in the groups `top` (each a patch or a plane,
+/// with the plane), the rest of the top unpainted.
+pub fn with_top(b: &Boxed, top: Vec<(Vec<usize>, Paint, Surface)>) -> (Painted, Vec<patch::Patch>) {
+    let mut groups: Vec<(Vec<usize>, Paint, Surface)> =
+        [Side::X0, Side::X1, Side::Y0, Side::Y1, Side::Bottom].into_iter().map(|s| (b.facets(s, |_| true), Paint::Plane, plane(s))).collect();
+    groups.extend(top);
+    painted(&b.mesh, &groups)
+}
+
+/// The waved top of the first solid: no line or circle on it, curved both ways.
+pub fn wave(x: f64, y: f64) -> f64 {
+    5.0 + 0.6 * (0.5 * x).sin() * (0.35 * y).cos() + 0.02 * x * y
+}
+
+/// A top flat for x <= SIDE / 2, rising from it for x past it, tangent to the flat half along x = SIDE / 2.
+pub fn rising(x: f64, y: f64) -> f64 {
+    let d = (x - 0.5 * SIDE).max(0.0);
+    5.0 + 0.06 * d * d * (1.0 + 0.3 * (0.5 * y).sin())
+}
+
+/// The first solid: the waved top, one patch, on a grid of `n` x `n` cells.
+pub fn waved_box(n: usize) -> (Boxed, Painted, Vec<patch::Patch>) {
+    let b = waved(&wave, n);
+    let (painted, fitted) = with_top(&b, vec![(b.facets(Side::Top, |_| true), Paint::Patch, plane(Side::Top))]);
+    (b, painted, fitted)
+}

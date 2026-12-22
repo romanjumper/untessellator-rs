@@ -9,7 +9,7 @@
 mod common;
 
 use common::testdata;
-use untessellator::{brep, geom::*, mesh::Mesh, painting, step, stl, surface::Surface, watch::Watch};
+use untessellator::{brep, geom::*, mesh::Mesh, nurbs::Nurbs, painting, step, stl, surface::Surface, watch::Watch};
 
 const EXACT: [&str; 5] = ["ball-seat", "cone-sweep", "countersunk-plate", "SampleBracket", "tangent-fillet"];
 
@@ -220,6 +220,16 @@ fn read_back(b: &brep::Brep) -> Result<(), String> {
             (FaceSurface::Sphere { frame, radius }, S::Sphere { frame: g, radius: r }) => close(frame.origin, g.origin) && near(*radius, *r),
             (FaceSurface::Torus { frame, major, minor }, S::Torus { frame: g, major: a, minor: n }) => {
                 close(frame.origin, g.origin) && close(frame.axis, g.axis) && near(*major, *a) && near(*minor, *n)
+            }
+            (FaceSurface::BSpline { degree, count, control, knots }, S::BSpline(g)) => {
+                [g.u_degree, g.v_degree] == *degree
+                    && g.weights.is_none()
+                    && g.control.len() == count[0]
+                    && g.control.iter().all(|row| row.len() == count[1])
+                    && g.control.iter().flatten().zip(control).all(|(p, q)| close(*p, *q))
+                    && g.u_knots.len() == knots[0].len()
+                    && g.v_knots.len() == knots[1].len()
+                    && g.u_knots.iter().zip(&knots[0]).chain(g.v_knots.iter().zip(&knots[1])).all(|(x, y)| near(*x, *y))
             }
             _ => false,
         };
@@ -537,6 +547,8 @@ fn valid(b: &brep::Brep) -> Result<(), String> {
     // every frame square and unit, every radius positive, a cone's half angle in (0, pi/2)
     for (i, f) in b.faces.iter().enumerate() {
         let (frame, radii, half) = match &f.surface {
+            // a patch's numbers: as Brep::faults judges them (Surface)
+            FaceSurface::BSpline { .. } => continue,
             FaceSurface::Plane { frame } => (frame, vec![], None),
             FaceSurface::Cylinder { frame, radius } | FaceSurface::Sphere { frame, radius } => (frame, vec![*radius], None),
             FaceSurface::Cone { frame, radius, half_angle } => (frame, vec![*radius], Some(*half_angle)),
@@ -668,6 +680,10 @@ fn valid(b: &brep::Brep) -> Result<(), String> {
                     bad.push(format!("face {i}: its loops run the wrong way round (area {area:.3e} on its parameters)"));
                 }
             }
+            // a patch closes nowhere: its loops' area on its parameters (its outer loop's, less its holes'), positive
+            FaceSurface::BSpline { .. } if total <= 0.0 => {
+                bad.push(format!("face {i}: its loops run the wrong way round (area {total:.3e} on the patch's parameters)"));
+            }
             _ => {}
         }
     }
@@ -747,10 +763,12 @@ fn valid(b: &brep::Brep) -> Result<(), String> {
         }
         for &f in &uses.get(e).map_or(vec![], |u| u.3.clone()) {
             let face = &b.faces[f];
-            let off = |q: V3| match (&face.fit, &face.surface) {
-                (Some(s), _) => s.distance(q).abs(),
-                (None, FaceSurface::Plane { frame }) => dot(sub(q, frame.origin), frame.axis).abs(),
-                (None, _) => f64::INFINITY,
+            let patch = patch_of(&face.surface);
+            let off = |q: V3| match (&face.fit, &face.surface, &patch) {
+                (Some(s), _, _) => s.distance(q).abs(),
+                (None, FaceSurface::Plane { frame }, _) => dot(sub(q, frame.origin), frame.axis).abs(),
+                (None, _, Some(n)) => n.distance(q).abs(),
+                (None, _, None) => f64::INFINITY,
             };
             let worst = path.iter().map(|&q| off(q)).fold(0.0, f64::max);
             if !(worst <= 2.0 * tol) {
@@ -873,6 +891,14 @@ fn uv_area(s: &brep::FaceSurface, path: &[V3]) -> (f64, f64) {
     let (frame, angle) = match s {
         Plane { frame } => (frame, false),
         Cylinder { frame, .. } | Cone { frame, .. } | Sphere { frame, .. } | Torus { frame, .. } => (frame, true),
+        // a patch: its own parameters, each point's at its foot (du x dv its normal)
+        BSpline { .. } => {
+            let Some(n) = patch_of(s) else { return (f64::NAN, 0.0) };
+            let uv: Vec<[f64; 2]> = path.iter().map(|&p| n.nearest(p, None).map_or([f64::NAN; 2], |f| f.uv)).collect();
+            let k = uv.len();
+            let area = -(0..k).map(|i| 0.5 * (uv[i][1] + uv[(i + 1) % k][1]) * (uv[(i + 1) % k][0] - uv[i][0])).sum::<f64>();
+            return (area, 0.0);
+        }
     };
     let side = cross(frame.axis, frame.ref_dir);
     let uv = |p: V3| {
@@ -883,6 +909,7 @@ fn uv_area(s: &brep::FaceSurface, path: &[V3]) -> (f64, f64) {
             Cylinder { .. } | Cone { .. } => (y.atan2(x), z),
             Sphere { .. } => (y.atan2(x), z.atan2(x.hypot(y))),
             Torus { major, .. } => (y.atan2(x), z.atan2(x.hypot(y) - major)),
+            BSpline { .. } => (f64::NAN, f64::NAN),
         }
     };
     let wrap = |d: f64| if angle { (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI } else { d };
@@ -901,6 +928,12 @@ fn uv_area(s: &brep::FaceSurface, path: &[V3]) -> (f64, f64) {
         v_at = Some(v1);
     }
     (area, turn)
+}
+
+/// The patch a face's B-spline surface is (None for any other surface, or numbers that make none).
+fn patch_of(s: &brep::FaceSurface) -> Option<Nurbs> {
+    let brep::FaceSurface::BSpline { degree, count, control, knots } = s else { return None };
+    Nurbs::new(*degree, *count, control.clone(), knots.clone(), &Watch::none())
 }
 
 /// Pairs of distinct edges of one body that lie on each other: the same ends and the middles of their drawn paths
@@ -2022,7 +2055,7 @@ fn a_plane_far_off_its_facets_is_demoted_alone() {
     faces.sort_unstable();
     faces.dedup();
     assert_eq!(faces.len(), 2);
-    assert!(faces.iter().all(|&f| b.faces[f].fit.is_none()));
+    assert!(faces.iter().all(|&f| b.faces[f].is_facet()));
     let at = d.at.expect("where the surfaces missed");
     assert_eq!(at[2], 1.0, "{at:?}");
     // each facet of the mesh knows its face: the top's two the facet faces it became, the other sides' each side's
@@ -2031,7 +2064,7 @@ fn a_plane_far_off_its_facets_is_demoted_alone() {
     for (t, &label) in soup.labels.iter().enumerate() {
         let f = b.facet_face[t];
         assert_eq!(d.faces.contains(&f), label == 1, "facet {t}");
-        assert_eq!(b.faces[f].fit.is_some(), label != 1, "facet {t}");
+        assert_eq!(b.faces[f].on_surface(), label != 1, "facet {t}");
         let same = (0..t).filter(|&u| b.facet_face[u] == f).all(|u| soup.labels[u] == label);
         assert!(same, "facet {t}: its face holds another side's facet");
     }
@@ -2973,11 +3006,12 @@ impl Rng {
     }
 }
 
-/// The frame of a face's surface.
-fn frame_mut(s: &mut brep::FaceSurface) -> &mut brep::Frame {
+/// The frame of a face's surface (a patch's has none).
+fn frame_mut(s: &mut brep::FaceSurface) -> Option<&mut brep::Frame> {
     use brep::FaceSurface::*;
     match s {
-        Plane { frame } | Cylinder { frame, .. } | Cone { frame, .. } | Sphere { frame, .. } | Torus { frame, .. } => frame,
+        Plane { frame } | Cylinder { frame, .. } | Cone { frame, .. } | Sphere { frame, .. } | Torus { frame, .. } => Some(frame),
+        BSpline { .. } => None,
     }
 }
 
@@ -3006,18 +3040,18 @@ fn mutate(b: &mut brep::Brep, kind: usize, rng: &mut Rng) -> Option<(&'static st
                 FaceSurface::Cylinder { radius, .. } | FaceSurface::Sphere { radius, .. } => *radius = x,
                 FaceSurface::Cone { radius, .. } => *radius = -1.0,
                 FaceSurface::Torus { minor, .. } => *minor = x,
-                FaceSurface::Plane { .. } => return None,
+                FaceSurface::Plane { .. } | FaceSurface::BSpline { .. } => return None,
             }
             ("radius 0 or negative", &["Surface"])
         }
         4 => {
             let f = rng.below(nf);
-            frame_mut(&mut b.faces[f].surface).axis = [0.0; 3];
+            frame_mut(&mut b.faces[f].surface)?.axis = [0.0; 3];
             ("axis of no length", &["Surface"])
         }
         5 => {
             let f = rng.below(nf);
-            let fr = frame_mut(&mut b.faces[f].surface);
+            let fr = frame_mut(&mut b.faces[f].surface)?;
             fr.ref_dir = fr.axis;
             ("reference direction along the axis", &["Surface"])
         }
@@ -3169,6 +3203,9 @@ fn clone(b: &brep::Brep) -> brep::Brep {
         FaceSurface::Cone { frame, radius, half_angle } => FaceSurface::Cone { frame: *frame, radius: *radius, half_angle: *half_angle },
         FaceSurface::Sphere { frame, radius } => FaceSurface::Sphere { frame: *frame, radius: *radius },
         FaceSurface::Torus { frame, major, minor } => FaceSurface::Torus { frame: *frame, major: *major, minor: *minor },
+        FaceSurface::BSpline { degree, count, control, knots } => {
+            FaceSurface::BSpline { degree: *degree, count: *count, control: control.clone(), knots: knots.clone() }
+        }
     };
     brep::Brep {
         tolerance: b.tolerance,
@@ -3388,7 +3425,7 @@ fn a_facet_whose_corners_lie_along_a_line_has_a_plane_through_them() {
         let b = built(&soup, &surfaces).unwrap_or_else(|e| panic!("{name}: {e}"));
         // the strip's facets on the side or the top are faces of their own on its plane, apart from it: kept
         assert_eq!((b.facet_faces(), b.demoted), (1, 0), "{name}");
-        let (i, f) = b.faces.iter().enumerate().find(|(_, f)| f.fit.is_none()).unwrap();
+        let (i, f) = b.faces.iter().enumerate().find(|(_, f)| f.is_facet()).unwrap();
         let brep::FaceSurface::Plane { frame } = f.surface else { panic!("{name}: face {i}: a facet not on a plane") };
         let corners: Vec<V3> = f.loops.iter().flatten().map(|&(e, fw)| b.vertices[if fw { b.edges[e].start } else { b.edges[e].end }]).collect();
         let along = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
@@ -3398,4 +3435,305 @@ fn a_facet_whose_corners_lie_along_a_line_has_a_plane_through_them() {
         }
         reads_back_whole(&b, &soup, name, 1e-6);
     }
+}
+
+// ── solids with patches ─────────────────────────────────────────────────────
+
+use common::patched::{self, Boxed, Paint, SIDE, Side};
+
+/// The distance of `q` from a face's surface: its fitted one, its patch, or a facet's plane.
+fn off_face(f: &brep::Face, q: V3) -> f64 {
+    match (&f.fit, &f.surface) {
+        (Some(s), _) => s.distance(q).abs(),
+        (None, brep::FaceSurface::Plane { frame }) => dot(sub(q, frame.origin), frame.axis).abs(),
+        (None, s) => patch_of(s).map_or(f64::INFINITY, |n| n.distance(q).abs()),
+    }
+}
+
+/// What a solid with patches is, as the report of these tests gives it.
+struct PatchedSolid {
+    /// Faces by kind: planes (on a surface), patches, facets.
+    faces: [usize; 3],
+    /// Edges: lines, circles, B-splines.
+    edges: [usize; 3],
+    demoted: usize,
+    /// The farthest an edge's drawn points lie from each of its two faces' surfaces, x the tolerance, by the kinds
+    /// of its two faces ("patch-plane", ...).
+    off: std::collections::BTreeMap<String, f64>,
+    check: String,
+    unjudged: usize,
+    volume: f64,
+    mesh_volume: f64,
+    bound: f64,
+}
+
+/// The solid of `painted` (the box `b` painted with `fitted` patches): built with no fault, valid and read back as
+/// written (`valid`: its STEP read back record for record, seamed and not), `step::check` clean on its STEP, and its
+/// volume read back within the bound the patches' faces allow against the mesh's: each patch face's area times
+/// (the tolerance, how far the patch may lie off a vertex, plus the mesh's sag off it: the farthest of its facets'
+/// centroids and edge midpoints from the patch), as the solid's volume differs from the mesh's only where its faces
+/// leave the facets (the planes hold their facets exactly).
+fn patched_solid(name: &str, b: &Boxed, painted: &painting::Painted, fitted: &[untessellator::patch::Patch]) -> PatchedSolid {
+    let w = Watch::none();
+    let solid = brep::build(&b.mesh, painted).unwrap_or_else(|e| panic!("{name}: {e}"));
+    for d in &solid.demotions {
+        println!("{name}: demoted at {:?}", d.at);
+    }
+    assert_eq!(solid.faults(&w).unwrap(), vec![], "{name}: the solid's faults");
+    valid(&solid).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let tol = solid.tolerance;
+    let kind = |f: &brep::Face| match (&f.surface, f.on_surface()) {
+        (brep::FaceSurface::BSpline { .. }, _) => 1,
+        (_, true) => 0,
+        (_, false) => 2,
+    };
+    let mut faces = [0; 3];
+    for f in &solid.faces {
+        faces[kind(f)] += 1;
+    }
+    // each edge's faces, and its drawn points' distances from their surfaces
+    let mut uses: Vec<Vec<usize>> = vec![vec![]; solid.edges.len()];
+    for (i, f) in solid.faces.iter().enumerate() {
+        for &(e, _) in f.loops.iter().flatten() {
+            uses[e].push(i);
+        }
+    }
+    let mut off = std::collections::BTreeMap::new();
+    for (e, edge) in solid.edges.iter().enumerate() {
+        let path = edge.curve.drawn(solid.vertices[edge.end], &w);
+        let mut names: Vec<&str> = uses[e].iter().map(|&f| ["plane", "patch", "facet"][kind(&solid.faces[f])]).collect();
+        names.sort_unstable();
+        let key = names.join("-");
+        for &f in &uses[e] {
+            let worst = path.iter().map(|&q| off_face(&solid.faces[f], q)).fold(0.0, f64::max) / tol;
+            let x = off.entry(key.clone()).or_insert(0.0f64);
+            *x = x.max(worst);
+        }
+    }
+    // the STEP read back: checked, measured
+    let text = step::write(&solid, name);
+    let m = step::read(&text).unwrap();
+    let checks = step::check(&m);
+    assert!(checks.valid(), "{name}: {}", checks.summary());
+    let measured = step::measure(&m);
+    assert_eq!(measured.bodies.len(), 1, "{name}: {}", measured.summary());
+    let body = &measured.bodies[0];
+    assert!(body.closed, "{name}: {}", measured.summary());
+    // the faces read back by kind: the planes and facets planes, each patch a B-spline surface, none rational
+    let mut kinds = std::collections::BTreeMap::new();
+    for (k, n) in [("plane", faces[0] + faces[2]), ("B-spline surface", faces[1])] {
+        if n > 0 {
+            kinds.insert(k.to_string(), n);
+        }
+    }
+    assert_eq!(body.faces, kinds, "{name}: the faces read back by kind");
+    let volume = *body.volume.as_ref().unwrap_or_else(|e| panic!("{name}: no volume: {e}"));
+    // the bound: each patch face's facets' area x (tolerance + the facets' sag off the patch)
+    let mut bound = 0.0;
+    for (g, n) in painted.groups.iter().filter_map(|g| g.patch.as_ref().map(|n| (g, n))) {
+        let area: f64 = g.tris.iter().map(|&t| b.mesh.areas[t]).sum();
+        let sag = g
+            .tris
+            .iter()
+            .flat_map(|&t| {
+                let c = [b.mesh.corner(t, 0), b.mesh.corner(t, 1), b.mesh.corner(t, 2)];
+                [b.mesh.centroids[t], scale(add(c[0], c[1]), 0.5), scale(add(c[1], c[2]), 0.5), scale(add(c[2], c[0]), 0.5)]
+            })
+            .map(|q| n.distance(q).abs())
+            .fold(0.0, f64::max);
+        bound += area * (tol + sag);
+    }
+    let got = PatchedSolid {
+        faces,
+        edges: solid.curve_counts(),
+        demoted: solid.demoted,
+        off,
+        check: checks.summary().lines().next().unwrap_or("").to_string(),
+        unjudged: checks.unjudged.len(),
+        volume,
+        mesh_volume: solid.mesh_volume,
+        bound,
+    };
+    println!(
+        "{name}: faces {:?} (planes, patches, facets), edges {:?} (lines, circles, B-splines), demoted {}; edges off their \
+         surfaces (x tol {tol:.3e}) {:?}; check: {} ({} faces unjudged); volume {:.6} against the mesh's {:.6}: {:.3e} off, \
+         bound {:.3e}; patches' nets {:?}",
+        got.faces,
+        got.edges,
+        got.demoted,
+        got.off,
+        got.check,
+        got.unjudged,
+        got.volume,
+        got.mesh_volume,
+        (got.volume - got.mesh_volume).abs(),
+        got.bound,
+        fitted.iter().map(|p| p.surface.count()).collect::<Vec<_>>()
+    );
+    assert!(
+        (got.volume - got.mesh_volume).abs() <= got.bound,
+        "{name}: volume {} against the mesh's {}, bound {}",
+        got.volume,
+        got.mesh_volume,
+        got.bound
+    );
+    assert!(got.off.values().all(|&x| x <= 1.0), "{name}: an edge off its surfaces: {:?}", got.off);
+    got
+}
+
+/// A box with a waved top, the top one patch: no face demoted, the top's edges B-splines on both surfaces, the
+/// corners where the top meets two sides closed (each corner vertex on the patch and both planes).
+#[test]
+fn a_box_with_a_waved_top_patch_is_a_solid() {
+    let (b, painted, fitted) = patched::waved_box(24);
+    let got = patched_solid("waved top", &b, &painted, &fitted);
+    assert_eq!((got.faces, got.demoted), ([5, 1, 0], 0));
+    // the bottom's four lines and the uprights' four; the top's edges: along x = 0 the top is level (a line), the
+    // other three B-splines
+    assert_eq!(got.edges, [9, 0, 3]);
+    let solid = brep::build(&b.mesh, &painted).unwrap();
+    let tol = solid.tolerance;
+    let n = patch_of(solid.faces.iter().find(|f| matches!(f.surface, brep::FaceSurface::BSpline { .. })).map(|f| &f.surface).unwrap()).unwrap();
+    for (x, y) in [(0.0, 0.0), (SIDE, 0.0), (0.0, SIDE), (SIDE, SIDE)] {
+        let want = [x, y, patched::wave(x, y)];
+        let v = solid.vertices.iter().copied().min_by(|p, q| norm(sub(*p, want)).total_cmp(&norm(sub(*q, want)))).unwrap();
+        assert!(norm(sub(v, want)) <= 10.0 * tol, "corner {want:?}: the nearest vertex {v:?}");
+        let sides = [if x == 0.0 { Side::X0 } else { Side::X1 }, if y == 0.0 { Side::Y0 } else { Side::Y1 }];
+        let d = [n.distance(v).abs(), patched::plane(sides[0]).distance(v).abs(), patched::plane(sides[1]).distance(v).abs()];
+        assert!(d.iter().all(|&d| d <= tol), "corner {want:?}: {d:?} off the patch and the two sides, tol {tol}");
+    }
+}
+
+/// The same top as two patches across a seam where the surface is smooth (x = SIDE / 2): two patch faces, the seam an
+/// edge between them.
+#[test]
+fn a_waved_top_of_two_patches_is_a_solid() {
+    let b = patched::waved(&patched::wave, 24);
+    let half = 0.5 * SIDE;
+    let top = vec![
+        (b.facets(Side::Top, |c| c[0] < half), Paint::Patch, patched::plane(Side::Top)),
+        (b.facets(Side::Top, |c| c[0] > half), Paint::Patch, patched::plane(Side::Top)),
+    ];
+    let (painted, fitted) = patched::with_top(&b, top);
+    let got = patched_solid("two patches", &b, &painted, &fitted);
+    assert_eq!((got.faces, got.demoted), ([5, 2, 0], 0));
+    assert!(got.off.contains_key("patch-patch"), "{:?}", got.off);
+}
+
+/// A top flat on one half and rising from it on the other, tangent to it along the seam: the flat half a plane,
+/// the other a patch. The edge between them is where a plane and a patch tangent to it meet.
+#[test]
+fn a_patch_tangent_to_a_plane_is_a_solid() {
+    let b = patched::waved(&patched::rising, 24);
+    let half = 0.5 * SIDE;
+    let flat = untessellator::surface::Surface::Plane { origin: [0.0, 0.0, 5.0], normal: [0.0, 0.0, 1.0] };
+    let top = vec![(b.facets(Side::Top, |c| c[0] < half), Paint::Plane, flat), (b.facets(Side::Top, |c| c[0] > half), Paint::Patch, flat)];
+    let (painted, fitted) = patched::with_top(&b, top);
+    let got = patched_solid("tangent", &b, &painted, &fitted);
+    assert_eq!((got.faces, got.demoted), ([6, 1, 0], 0));
+    // the seam: its edge between the flat half and the patch
+    let solid = brep::build(&b.mesh, &painted).unwrap();
+    let w = Watch::none();
+    for (e, edge) in solid.edges.iter().enumerate() {
+        let faces: Vec<&brep::Face> = solid.faces.iter().filter(|f| f.loops.iter().flatten().any(|x| x.0 == e)).collect();
+        let top = |f: &&brep::Face| {
+            matches!(f.surface, brep::FaceSurface::BSpline { .. }) || matches!(f.fit, Some(Surface::Plane { normal, .. }) if normal[2] > 0.5)
+        };
+        if faces.len() == 2 && faces.iter().all(top) {
+            let path = edge.curve.drawn(solid.vertices[edge.end], &w);
+            let worst = |f: &brep::Face| path.iter().map(|&q| off_face(f, q)).fold(0.0, f64::max) / solid.tolerance;
+            let xs = path.iter().map(|q| (q[0] - half).abs()).fold(0.0, f64::max);
+            let kind = match &edge.curve {
+                brep::EdgeCurve::Line { .. } => "a line".to_string(),
+                brep::EdgeCurve::Circle { .. } => "a circle".to_string(),
+                brep::EdgeCurve::BSpline { degree, control, .. } => format!("a B-spline of degree {degree}, {} control points", control.len()),
+            };
+            println!(
+                "the seam (edge {e}): {kind} from {:?} to {:?}, {:.3} tol off the plane and {:.3} tol off the patch, at most {xs:.3e} from x = {half}",
+                solid.vertices[edge.start],
+                solid.vertices[edge.end],
+                worst(faces[0]),
+                worst(faces[1])
+            );
+        }
+    }
+}
+
+/// A patch beside unpainted facets. Where the top is flat beside the patch (the patch rising from it, tangent), the
+/// facets' planes meet the patch along the mesh's edge: the facets stay facets beside the patch's face. Where it is
+/// waved, a facet's plane holds the mesh edge's chord, which the patch passes the sag of the mesh off at its middle:
+/// the two meet, if at all, away from the mesh, and the patch's face is given up as any face whose neighbours do not
+/// meet it near the mesh (its facets facets).
+#[test]
+fn a_patch_beside_unpainted_facets_is_a_solid() {
+    let half = 0.5 * SIDE;
+    let b = patched::waved(&patched::rising, 24);
+    let top = vec![(b.facets(Side::Top, |c| c[0] > half), Paint::Patch, patched::plane(Side::Top))];
+    let (painted, fitted) = patched::with_top(&b, top);
+    let left = b.facets(Side::Top, |c| c[0] < half).len();
+    let got = patched_solid("beside flat facets", &b, &painted, &fitted);
+    assert_eq!((got.faces, got.demoted), ([5, 1, left], 0));
+
+    let b = patched::waved(&patched::wave, 24);
+    let top = vec![(b.facets(Side::Top, |c| c[0] < 7.0), Paint::Patch, patched::plane(Side::Top))];
+    let (painted, fitted) = patched::with_top(&b, top);
+    let all = b.facets(Side::Top, |_| true).len();
+    let got = patched_solid("beside waved facets", &b, &painted, &fitted);
+    assert_eq!((got.faces, got.demoted), ([5, 0, all], 1));
+}
+
+/// Not a test: the waved box of `a_box_with_a_waved_top_patch_is_a_solid`, its mesh written as an ASCII STL and its
+/// solid as a STEP into the directory `PATCH_DEMO_DIR` names (`target/patch-demo/` by default), to open elsewhere.
+/// `cargo test --release --test brep patch_demo -- --ignored --nocapture`
+#[test]
+#[ignore = "writes files: run by hand"]
+fn patch_demo() {
+    use std::fmt::Write as _;
+    let dir = std::env::var_os("PATCH_DEMO_DIR")
+        .map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("patch-demo"), std::path::PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (b, painted, _) = patched::waved_box(24);
+    let m = &b.mesh;
+    let mut stl = String::from("solid waved-box\n");
+    for t in 0..m.count {
+        let c = [m.corner(t, 0), m.corner(t, 1), m.corner(t, 2)];
+        let n = normalize(cross(sub(c[1], c[0]), sub(c[2], c[0])));
+        writeln!(stl, "  facet normal {:e} {:e} {:e}\n    outer loop", n[0], n[1], n[2]).unwrap();
+        for p in c {
+            writeln!(stl, "      vertex {:e} {:e} {:e}", p[0], p[1], p[2]).unwrap();
+        }
+        stl.push_str("    endloop\n  endfacet\n");
+    }
+    stl.push_str("endsolid waved-box\n");
+    let solid = brep::build(m, &painted).unwrap();
+    let paths = [dir.join("waved-box.stl"), dir.join("waved-box.step")];
+    std::fs::write(&paths[0], stl).unwrap();
+    std::fs::write(&paths[1], step::write(&solid, "waved-box")).unwrap();
+    for p in &paths {
+        println!("wrote {}", p.display());
+    }
+}
+
+/// A patch's surface with knots that go down: Brep::faults names its face, and the STEP writer leaves it out
+/// (Omitted: one surface, its face, its shell and so its body), saying so.
+#[test]
+fn a_malformed_patch_surface_is_left_out_and_named() {
+    let (b, painted, _) = patched::waved_box(24);
+    let mut solid = brep::build(&b.mesh, &painted).unwrap();
+    let fi = solid.faces.iter().position(|f| matches!(f.surface, brep::FaceSurface::BSpline { .. })).unwrap();
+    if let brep::FaceSurface::BSpline { knots, .. } = &mut solid.faces[fi].surface {
+        knots[0].reverse();
+    }
+    assert!(solid.faults(&Watch::none()).unwrap().contains(&brep::Fault::Surface(fi)));
+    let (text, _, omitted) = step::write_reported(&solid, "malformed");
+    assert_eq!((omitted.surfaces, omitted.faces, omitted.not_finite), (1, 1, 0), "{omitted}");
+    assert!(omitted.to_string().contains("1 surface"), "{omitted}");
+    assert!(!text.contains("B_SPLINE_SURFACE_WITH_KNOTS"));
+    // a number not finite: the same, counted as one
+    let mut solid = brep::build(&b.mesh, &painted).unwrap();
+    if let brep::FaceSurface::BSpline { control, .. } = &mut solid.faces[fi].surface {
+        control[3][2] = f64::NAN;
+    }
+    let (_, _, omitted) = step::write_reported(&solid, "not finite");
+    assert_eq!((omitted.surfaces, omitted.not_finite), (1, 1), "{omitted}");
 }

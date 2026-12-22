@@ -1386,7 +1386,7 @@ fn solid_drawn(b: &brep::Brep, watch: &Watch) -> Solid {
         put_f32(&mut s.demotions, &d.at.unwrap_or([f64::NAN; 3]));
         put_u32(&mut s.demotions, d.faces.len());
     }
-    for (f, face) in b.faces.iter().enumerate().filter(|(_, face)| face.fit.is_none()) {
+    for (f, face) in b.faces.iter().enumerate().filter(|(_, face)| face.is_facet()) {
         let Some(lp) = face.loops.first() else { continue };
         let corner = |&(e, fw): &(usize, bool)| b.edges.get(e).and_then(|e| b.vertices.get(if fw { e.start } else { e.end }).copied());
         let ring: Vec<[f64; 3]> = lp.iter().filter_map(corner).collect();

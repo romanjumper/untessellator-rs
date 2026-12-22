@@ -207,7 +207,8 @@ enum Way {
 impl Round {
     fn of(s: &FaceSurface) -> Option<Round> {
         let (f, kind): (&Frame, Kind) = match s {
-            FaceSurface::Plane { .. } => return None,
+            // a plane, and a patch's B-spline (clamped, open both ways), close nowhere
+            FaceSurface::Plane { .. } | FaceSurface::BSpline { .. } => return None,
             FaceSurface::Cylinder { frame, .. } => (frame, Kind::Cylinder),
             FaceSurface::Cone { frame, radius, half_angle } => {
                 let t = half_angle.tan();

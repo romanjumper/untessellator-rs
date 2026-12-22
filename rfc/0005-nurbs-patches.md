@@ -160,13 +160,25 @@ Modules reach each other with `super::`. The new stage arrays go into `tests/wat
 The builder asks a surface for its distance and its normal at a point, and for nothing else where two surfaces
 have no line or circle in common. So:
 
-- A private `On<'a> { Fitted(Surface), Patch(&'a Nurbs) }`, `Copy`, with `distance` and `normal`. `snap`,
-  `refine`, `curve_through`, `bspline`, the layout's arrays and `conflicts_located`'s judging take it where they
-  took `Surface`. `Curve::meeting`, `coincide`, `canonical` and `facing` stay analytic: a patch has no known curve
-  with anything, and coincides with nothing but itself.
-- A group with a patch is a candidate face like one on a surface: its verdict from its deviation, demoted like any
-  face where its neighbours' surfaces do not meet it near the mesh.
-- Its edges are the B-splines through points on both surfaces, as a cylinder against a cylinder gives today.
+- A private `On<'a> { Fitted(Surface), Patch(&'a Nurbs) }`, `Copy`, with `distance`, `normal` and `foot` (both
+  from one `nearest` on a patch: `snap` asks it once per step). `snap`, `refine`, `curve_through`, `bspline`, the
+  layout's arrays and `conflicts_located`'s judging take it where they took `Surface` (the judging asks a patch's
+  borders only for their distances, `holds_all_faces` staying analytic). `Curve::meeting`, `coincide`, `canonical`
+  and `facing` stay analytic: a patch has no known curve with anything, and coincides with nothing but itself.
+- A group with a patch is a candidate face like one on a surface: its verdict from its deviation against its own
+  tolerance (or the mesh's, the larger), demoted like any face where its neighbours' surfaces do not meet it near
+  the mesh.
+- Its edges are the B-splines through points on both surfaces, as a cylinder against a cylinder gives today, with
+  two differences where a patch is one of the two, the analytic path unchanged:
+  - `snap`: a patch all but tangent to the other surface (two patches across a smooth seam, a patch rising from a
+    plane) makes their meeting ill-conditioned; a step more than ten times longer than the point is off is not
+    taken. On both within the tolerance the point stays; else it moves by the mean of each surface's own step.
+  - `bspline` keeps the sparsest cubic through every 2^k-th point that holds both surfaces at each point's
+    parameter and the quarters between (`thinned`): the points `refine` places are far denser than a cubic needs,
+    and a reader integrates a face over every span of its edges (the measurer's 65536 panels a face).
+- A facet's plane holds a mesh edge's chord, which a curved patch passes the mesh's sag off at its middle: where the
+  sag exceeds the tolerance the two do not meet near the mesh and the patch's face is given up, as a fitted
+  surface's would be without a known curve.
 - `FaceSurface::BSpline { degree, count, control, knots }` (the patch's own numbers). `Face::fit` stays the
   analytic surface and is `None` for a patch's face: **every reading of `fit` as "this face is a facet" is found
   and corrected** (`Brep::surface_faces`, `facet_faces`, the module's `solid()` buffers and `gap.rs`, the tests'
@@ -175,12 +187,15 @@ have no line or circle in common. So:
 
 ### 6.2 The export
 
-- `step.rs`: `surface_writable` for the new variant (formed, finite), and
+- `step.rs`: `surface_writable` for the new variant (finite, the net its counts' product, each knot vector formed as
+  a B-spline curve's must be: `knots_formed`, shared with the curves), and
   `B_SPLINE_SURFACE_WITH_KNOTS('',ud,vd,((..),(..)),.UNSPECIFIED.,.F.,.F.,.F.,(u mult),(v mult),(u knots),(v knots),.UNSPECIFIED.)`,
   the control points' rows along u. A patch's face is never the whole of its surface.
 - `step/seams.rs`: a B-spline surface closes nowhere, so its faces need no seam.
 - `step/read.rs`, `measure.rs` and `checks.rs` read, measure and check B-spline surfaces already; the tests of
-  section 10 prove it on our own files.
+  section 10 prove it on our own files. `checks.rs` judges a B-spline face's loops by no chart: they are counted
+  `unjudged`, noted, not a fault.
+- `Brep::faults` checks a patch's surface with `Nurbs::formed` (`Fault::Surface`).
 - `report.rs`: a patch's group has `"type":"patch"` and
   `"surface":{"type":"patch","degree":[..],"control":[nu,nv],"knots":[[..],[..]]}`, its `rms` and `deviation` as
   measured; `"types"` (the whole's and each body's) gains `"patch":N` only when there are some; a colour of its
@@ -249,10 +264,11 @@ All on meshes made in the tests; `testdata/` and the collections are not touched
   holds); a region with a hole; an L-shaped region; a three-sided one. The same input twice gives the same
   surface. Refusals: no facets, two pieces, closed all round, a cap too small, stopped.
 - `tests/brep.rs`: a box with a waved top, the top a patch and the sides planes: no face demoted, the edges round
-  the top B-splines within the tolerance of both surfaces. The top as two patches across a seam. A patch beside
-  unpainted facets.
-- The export's `tests/step.rs`: those solids written, read back, `step::check` clean, the volume read back the
-  mesh's within what the tolerance allows; a malformed patch is left out and named (`Omitted`).
+  the top B-splines within the tolerance of both surfaces. The top as two patches across a seam. A patch tangent
+  to a plane. A patch beside unpainted facets. Each solid written, read back, `step::check` clean, its faces by
+  kind, the volume read back the mesh's within each patch face's area times the tolerance and the facets' sag off
+  the patch; a malformed patch is left out and named (`Omitted`). (In `tests/brep.rs`, not the export's
+  `tests/step.rs`: the meshes and paintings are made by the root's test helpers, `tests/common/patched.rs`.)
 - `tests/watch.rs`, `tests/memory.rs`: the new stages stop and are counted.
 - The module (`edit.rs`): the space, the patch and its undo, exactly; applied, the painting has the patch's group
   and its solid builds; to a patch and back; a patch on one body of two.

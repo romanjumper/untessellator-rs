@@ -1,5 +1,5 @@
-//! A boundary representation of the painted part: every group on an analytic surface becomes one face on that
-//! surface, its corners where its surfaces meet and its edges along their intersections (a line or a circle where
+//! A boundary representation of the painted part: every group on an analytic surface or a patch becomes one face
+//! on that surface, its corners where its surfaces meet and its edges along their intersections (a line or a circle where
 //! the edge is one, else a cubic B-spline through points on both surfaces: the boundary's vertices moved onto them,
 //! and more between where a chord strays from either). Facets with no trusted surface (freeform, unpainted, likely
 //! wrong) stay one planar face each, and so does a face whose corners or edges its neighbours' surfaces do not meet
@@ -9,9 +9,9 @@ use super::geom::*;
 use super::hashing::{Fixed, HashMap};
 use super::measurements::Verdict;
 use super::mesh::Mesh;
-use super::nurbs::{MAX_DEGREE, basis, eval};
+use super::nurbs::{MAX_DEGREE, Nurbs, basis, eval};
 use super::painting::Painted;
-use super::surface::Surface;
+use super::surface::{Kind, Surface};
 use super::watch::{Charge, Error, Stage, Watch, map_bytes, vec_bytes};
 
 mod faults;
@@ -75,8 +75,21 @@ pub struct Face {
     pub loops: Vec<Vec<(usize, bool)>>,
     pub body: usize,
     pub shell: usize,
-    /// The fitted surface it lies on; None: a planar facet of the mesh.
+    /// The fitted (analytic) surface it lies on; None: a patch's face (`surface` a B-spline) or a planar facet of
+    /// the mesh ([`Face::is_facet`] tells which).
     pub fit: Option<Surface>,
+}
+
+impl Face {
+    /// Whether it lies on a surface of the painting: a fitted one or a patch.
+    pub fn on_surface(&self) -> bool {
+        self.fit.is_some() || matches!(self.surface, FaceSurface::BSpline { .. })
+    }
+
+    /// Whether it is a planar facet of the mesh: on no surface of the painting.
+    pub fn is_facet(&self) -> bool {
+        !self.on_surface()
+    }
 }
 
 /// A closed shell of faces: of which body, and whether it is a void (it bounds a cavity in the body, its faces
@@ -111,6 +124,14 @@ pub enum FaceSurface {
         major: f64,
         minor: f64,
     },
+    /// A patch's surface (nurbs.rs): clamped, non-rational, `count[0]` x `count[1]` control points, u outer
+    /// (`control[i * count[1] + j]`), each way's knots in full. A face on it is never the whole of it.
+    BSpline {
+        degree: [usize; 2],
+        count: [usize; 2],
+        control: Vec<V3>,
+        knots: [Vec<f64>; 2],
+    },
 }
 
 /// A right-handed placement: its origin, unit axis, and unit reference direction square to the axis.
@@ -132,9 +153,9 @@ impl Frame {
 }
 
 impl Brep {
-    /// Faces on an analytic surface.
+    /// Faces on a surface: an analytic one or a patch ([`Face::on_surface`]).
     pub fn surface_faces(&self) -> usize {
-        self.faces.iter().filter(|f| f.fit.is_some()).count()
+        self.faces.iter().filter(|f| f.on_surface()).count()
     }
     /// Faces left as planar facets of the mesh.
     pub fn facet_faces(&self) -> usize {
@@ -156,19 +177,88 @@ impl Brep {
 
 const NONE: usize = usize::MAX;
 
+/// A face's surface as the layout asks it: a fitted (analytic) one, or a patch, which is asked through its nearest
+/// point (nurbs.rs). A patch meets nothing in a known curve, and is the same as nothing but itself.
+#[derive(Clone, Copy, Debug)]
+enum On<'a> {
+    Fitted(Surface),
+    Patch(&'a Nurbs),
+}
+
+impl On<'_> {
+    /// The signed distance from it.
+    fn distance(&self, x: V3) -> f64 {
+        match self {
+            On::Fitted(s) => s.distance(x),
+            On::Patch(n) => n.distance(x),
+        }
+    }
+
+    /// Its unit normal at the point nearest `x`.
+    fn normal(&self, x: V3) -> V3 {
+        match self {
+            On::Fitted(s) => s.normal(x),
+            On::Patch(n) => n.normal(x),
+        }
+    }
+
+    /// Its signed distance and normal at `x` together: a fitted surface's as [`On::distance`] and [`On::normal`] give
+    /// them, a patch's from the one nearest point (one search where two would be two).
+    fn foot(&self, x: V3) -> (f64, V3) {
+        match self {
+            On::Fitted(s) => (s.distance(x), s.normal(x)),
+            On::Patch(n) => n.nearest(x, None).map_or((f64::NAN, [0.0, 0.0, 1.0]), |f| (f.distance, f.normal)),
+        }
+    }
+
+    /// Its kind; None for a patch.
+    fn kind(&self) -> Option<Kind> {
+        match self {
+            On::Fitted(s) => Some(s.kind()),
+            On::Patch(_) => None,
+        }
+    }
+
+    /// The fitted surface; None for a patch.
+    fn fitted(&self) -> Option<Surface> {
+        match self {
+            On::Fitted(s) => Some(*s),
+            On::Patch(_) => None,
+        }
+    }
+}
+
+/// Whether two faces' surfaces are one ([`coincide`]): two fitted ones alike, or one patch (the same patch in two
+/// groups).
+fn same_on(a: &On, b: &On) -> bool {
+    match (a, b) {
+        (On::Fitted(a), On::Fitted(b)) => coincide(a, b),
+        (On::Patch(a), On::Patch(b)) => std::ptr::eq(*a, *b) || a == b,
+        _ => false,
+    }
+}
+
+/// The curve two faces' surfaces are known to meet in ([`Curve::meeting`]): fitted ones only.
+fn meeting_curve(a: &On, b: &On, p: &[V3], tol: f64, watch: &Watch) -> Option<Curve> {
+    match (a, b) {
+        (On::Fitted(a), On::Fitted(b)) => Curve::meeting(a, b, p, tol, watch),
+        _ => None,
+    }
+}
+
 /// A face on a surface it may keep: its surface, whether its fit is only doubtful, and its facets.
-struct Candidate {
-    surface: Surface,
+struct Candidate<'a> {
+    surface: On<'a>,
     doubtful: bool,
     tris: Vec<usize>,
 }
 
 /// The topology and geometry of one choice of faces.
-struct Layout {
+struct Layout<'a> {
     /// Each face's surface (None: a facet).
-    surfaces: Vec<Option<Surface>>,
+    surfaces: Vec<Option<On<'a>>>,
     /// Each face's surface for its edges: its own, or a facet's plane ([`facet_normal`]).
-    geo: Vec<Option<Surface>>,
+    geo: Vec<Option<On<'a>>>,
     tri_face: Vec<usize>,
     pos: Vec<V3>,
     /// Each edge's points, start to end, on both its faces' surfaces.
@@ -176,7 +266,7 @@ struct Layout {
     /// Each edge's curve where its surfaces' intersection is a known line or circle.
     known: Vec<Option<Curve>>,
     /// Each edge's two surfaces, where both faces have one.
-    on: Vec<Option<[Surface; 2]>>,
+    on: Vec<Option<[On<'a>; 2]>>,
     /// Each edge between two faces on one surface: the polyline through its points.
     same: Vec<bool>,
     /// Each edge's end vertices in the mesh.
@@ -341,11 +431,19 @@ fn build_stepped(mesh: &Mesh, painted: &Painted, watch: &Watch, step: &dyn Fn(us
     let mut taken = vec![false; mesh.count];
     held.set(vec_bytes(&at) + src.len() * size_of::<usize>() + vec_bytes(&taken));
     for g in watch.watched(&painted.groups) {
-        // its surface canonical (a cone's half angle in (0, pi/2)); one with none is no candidate
-        let Some(surface) = g.surface.and_then(canonical) else {
-            continue;
+        // its surface canonical (a cone's half angle in (0, pi/2)), or its patch; one with neither is no candidate
+        let (surface, verdict) = match (g.surface, &g.patch) {
+            (Some(s), _) => {
+                let Some(s) = canonical(s) else { continue };
+                (On::Fitted(s), Verdict::of(g.max_deviation / mesh.diagonal, mesh.on_rel))
+            }
+            // a patch judged by its own tolerance, as it was fitted to (never below the mesh's)
+            (None, Some(n)) => {
+                let own = g.tol.map_or(mesh.on_rel, |t| (t / mesh.diagonal).max(mesh.on_rel));
+                (On::Patch(n), Verdict::of(g.max_deviation / mesh.diagonal, own))
+            }
+            (None, None) => continue,
         };
-        let verdict = Verdict::of(g.max_deviation / mesh.diagonal, mesh.on_rel);
         if verdict == Verdict::Off {
             continue;
         }
@@ -363,7 +461,12 @@ fn build_stepped(mesh: &Mesh, painted: &Painted, watch: &Watch, step: &dyn Fn(us
             }
             for tris in watch.watched(by_shell.into_values()) {
                 // a cone turned to the nappe its facets lie on
-                let surface = facing(surface, watch.watched(&tris).flat_map(|&t| tv[t].map(|i| verts.get(i as usize).copied().unwrap_or_default())));
+                let surface = match surface {
+                    On::Fitted(s) => {
+                        On::Fitted(facing(s, watch.watched(&tris).flat_map(|&t| tv[t].map(|i| verts.get(i as usize).copied().unwrap_or_default()))))
+                    }
+                    patch => patch,
+                };
                 cands.push(Candidate { surface, doubtful: verdict == Verdict::Maybe, tris });
             }
         }
@@ -455,15 +558,15 @@ fn build_stepped(mesh: &Mesh, painted: &Painted, watch: &Watch, step: &dyn Fn(us
 /// those moved here are kept in it).
 /// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // the welded mesh, its faces, the tolerance and the watch
-fn lay_out(
+fn lay_out<'a>(
     verts: &[V3],
     (tv, twin, fan, around): (&[[u32; 3]], &[usize], &[usize], &Around),
     tri_face: Vec<usize>,
-    surfaces: Vec<Option<Surface>>,
+    surfaces: Vec<Option<On<'a>>>,
     tol: f64,
     snapped: &mut [Option<V3>],
     watch: &Watch,
-) -> Result<Result<Layout, (Vec<usize>, V3)>, String> {
+) -> Result<Result<Layout<'a>, (Vec<usize>, V3)>, String> {
     let stopped = || String::from("stopped");
     let he_from = |h: usize| tv[h / 3][h % 3] as usize;
     let he_to = |h: usize| tv[h / 3][(h % 3 + 1) % 3] as usize;
@@ -552,7 +655,7 @@ fn lay_out(
             continue;
         }
         let at = faces_at(v);
-        let on: Vec<Surface> = at.iter().filter_map(|&f| surfaces[f]).collect();
+        let on: Vec<On> = at.iter().filter_map(|&f| surfaces[f]).collect();
         match snap(verts[v], &on, tol, 100.0 * tol) {
             Some(p) => {
                 pos[v] = p;
@@ -570,7 +673,7 @@ fn lay_out(
     for (t, &f) in watch.watched(tri_face.iter().enumerate()) {
         if surfaces[f].is_none() {
             let a = pos[tv[t][0] as usize];
-            geo[f] = Some(Surface::Plane { origin: a, normal: facet_normal(t, tv, twin, &pos, watch) });
+            geo[f] = Some(On::Fitted(Surface::Plane { origin: a, normal: facet_normal(t, tv, twin, &pos, watch) }));
         }
     }
 
@@ -624,9 +727,9 @@ fn lay_out(
             continue;
         };
         let p: Vec<V3> = watch.watched(c).map(|&v| pos[v]).collect();
-        let one = geo[fa].zip(geo[fb]).is_some_and(|(a, b)| coincide(&a, &b));
+        let one = geo[fa].zip(geo[fb]).is_some_and(|(a, b)| same_on(&a, &b));
         same.push(one);
-        let k = if one { None } else { geo[fa].zip(geo[fb]).and_then(|(a, b)| Curve::meeting(&a, &b, &p, tol, watch)) };
+        let k = if one { None } else { geo[fa].zip(geo[fb]).and_then(|(a, b)| meeting_curve(&a, &b, &p, tol, watch)) };
         let Some(k) = k.filter(|k| !(va == vb && matches!(k, Curve::Line { .. }))) else {
             known.push(None);
             continue;
@@ -847,7 +950,7 @@ fn assemble(
     tv: &[[u32; 3]],
     (body, shell): (&[usize], &[usize]),
     (bodies, shells, mesh_volume): (usize, Vec<Shell>, f64),
-    mut l: Layout,
+    mut l: Layout<'_>,
     demotions: Vec<Demotion>,
     watch: &Watch,
 ) -> Result<Brep, Error> {
@@ -890,7 +993,7 @@ fn assemble(
         // every face has a facet: each was made for some
         let Some(&t) = tris_of[f].first() else { return Err(String::from("a face with no facets").into()) };
         let (surface, same_sense) = match l.surfaces[f] {
-            Some(s) => {
+            Some(On::Fitted(s)) => {
                 // a cone turned to the nappe the face lies on, its sense and its placement both on that one
                 let s = facing(s, watch.watched(&tris_of[f]).flat_map(|&t| corners(t)));
                 let along: f64 = watch
@@ -902,11 +1005,23 @@ fn assemble(
                     .sum();
                 (placed(&s, || watch.watched(&tris_of[f]).flat_map(|&t| corners(t))), along >= 0.0)
             }
+            Some(On::Patch(n)) => {
+                // its sense as a fitted surface's: the patch's normal against its facets', at their centres
+                let along: f64 = watch
+                    .watched(&tris_of[f])
+                    .map(|&t| {
+                        let [a, b, c] = corners(t);
+                        dot(cross(sub(b, a), sub(c, a)), n.normal(scale(add(add(a, b), c), 1.0 / 3.0)))
+                    })
+                    .sum();
+                let surface = FaceSurface::BSpline { degree: n.degree(), count: n.count(), control: n.control().to_vec(), knots: n.knots().clone() };
+                (surface, along >= 0.0)
+            }
             None => {
                 // a facet's plane, as its edges were laid out on
                 let [a, b, c] = corners(t);
                 let normal = match l.geo.get(f) {
-                    Some(Some(Surface::Plane { normal, .. })) => *normal,
+                    Some(Some(On::Fitted(Surface::Plane { normal, .. }))) => *normal,
                     _ => normal_of([a, b, c]),
                 };
                 let frame = Frame::new(a, normal, sub(b, a));
@@ -914,7 +1029,7 @@ fn assemble(
             }
         };
         let (body, shell) = (body.get(t).copied().unwrap_or(NONE), shell.get(t).copied().unwrap_or(NONE));
-        faces.push(Face { surface, same_sense, loops: std::mem::take(&mut l.loops[f]), body, shell, fit: l.surfaces[f] });
+        faces.push(Face { surface, same_sense, loops: std::mem::take(&mut l.loops[f]), body, shell, fit: l.surfaces[f].and_then(|o| o.fitted()) });
     }
     if watch.stopped() {
         return Err(Error::Cancelled);
@@ -1910,7 +2025,8 @@ fn volume(verts: &[V3], tv: &[[u32; 3]], tris: &[usize], watch: &Watch) -> f64 {
 /// point closer; least squares past three surfaces), or None when they do not meet within `reach` of it, to `tol`.
 /// Where a step cannot be solved, the point so far is judged.
 /// Steps stop short of the surfaces only where they are tangent and the point is on both already.
-fn snap(x0: V3, on: &[Surface], tol: f64, reach: f64) -> Option<V3> {
+/// A patch is asked once per step for its distance and normal together ([`On::foot`]).
+fn snap(x0: V3, on: &[On], tol: f64, reach: f64) -> Option<V3> {
     let worst = |x: V3| on.iter().map(|f| f.distance(x).abs()).fold(0.0, f64::max);
     let mut x = x0;
     let mut now = worst(x);
@@ -1918,8 +2034,7 @@ fn snap(x0: V3, on: &[Surface], tol: f64, reach: f64) -> Option<V3> {
         if !(now > 1e-6 * tol) {
             break;
         }
-        let s: Vec<f64> = on.iter().map(|f| f.distance(x)).collect();
-        let n: Vec<V3> = on.iter().map(|f| f.normal(x)).collect();
+        let (s, n): (Vec<f64>, Vec<V3>) = on.iter().map(|f| f.foot(x)).unzip();
         let mut dx = if on.len() <= 3 {
             let g: Vec<Vec<f64>> = (0..n.len()).map(|i| (0..n.len()).map(|j| dot(n[i], n[j]) + if i == j { 1e-12 } else { 0.0 }).collect()).collect();
             let Some(y) = solve_n(&g, &s) else { break };
@@ -1939,17 +2054,30 @@ fn snap(x0: V3, on: &[Surface], tol: f64, reach: f64) -> Option<V3> {
             let Some(d) = solve3(a, r) else { break };
             d
         };
-        let mut halvings = 0;
-        while !(worst(add(x, dx)) < now) {
-            halvings += 1;
-            if halvings > 40 {
+        // the step, halved until it brings the point nearer (None: 40 halvings did not)
+        let nearer = |mut dx: V3| {
+            for _ in 0..=40 {
+                if worst(add(x, dx)) < now {
+                    return Some(dx);
+                }
+                dx = scale(dx, 0.5);
+            }
+            None
+        };
+        // a patch all but tangent to another surface (two patches either side of a smooth seam, a patch rising
+        // from a plane): their meeting is ill-conditioned, the least-norm step slides along them by the residual
+        // over the sine of their angle, and the patch's own distances are resolved only so far. A step ten times
+        // longer than the point is off is not taken: on both within the tolerance, the point stays; else it
+        // moves by the mean of each surface's own step to it, onto both within how far they lie apart there
+        if norm(dx) > 10.0 * now && on.iter().any(|f| matches!(f, On::Patch(_))) {
+            if now <= tol {
                 break;
             }
-            dx = scale(dx, 0.5);
+            let k = n.len() as f64;
+            dx = (0..n.len()).fold([0.0; 3], |d, i| sub(d, scale(n[i], s[i] / k)));
         }
-        if halvings > 40 {
-            break;
-        }
+        let step = nearer(dx);
+        let Some(dx) = step else { break };
         x = add(x, dx);
         now = worst(x);
     }
@@ -1959,9 +2087,9 @@ fn snap(x0: V3, on: &[Surface], tol: f64, reach: f64) -> Option<V3> {
 /// Points along an edge on both surfaces: between each two, while the chord's middle strays from either by more
 /// than `tol`, the middle moved onto both (at most a quarter of the chord away: a curve farther off is not this
 /// boundary). None when that fails.
-fn refine(p: &[V3], on: &[Surface; 2], tol: f64, watch: &Watch) -> Option<Vec<V3>> {
+fn refine(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> Option<Vec<V3>> {
     // each split a tick: a recursion as long as the edge is
-    fn split(a: V3, b: V3, on: &[Surface; 2], tol: f64, depth: u32, out: &mut Vec<V3>, watch: &Watch) -> Option<()> {
+    fn split(a: V3, b: V3, on: &[On; 2], tol: f64, depth: u32, out: &mut Vec<V3>, watch: &Watch) -> Option<()> {
         if watch.ticks(1) {
             return None;
         }
@@ -2021,7 +2149,7 @@ pub fn meeting(a: &Surface, b: &Surface, points: &[V3], tol: f64, reach: f64, wa
     if coincide(a, b) {
         return Err(Unmet::Same);
     }
-    let on = [*a, *b];
+    let on = [On::Fitted(*a), On::Fitted(*b)];
     let mut p: Vec<V3> = Vec::with_capacity(points.len());
     for (k, &q) in watch.watched(points.iter().enumerate()) {
         let x = snap(q, &on, tol, reach).ok_or(Unmet::Apart(k))?;
@@ -2147,7 +2275,7 @@ fn known_curve(k: &Curve, p: &[V3], watch: &Watch) -> Option<EdgeCurve> {
 
 /// The curve through `p` in order: a line or a circle when every point is within `tol` of one, else a cubic
 /// B-spline through them. None for fewer than two points.
-fn curve_through(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> Option<EdgeCurve> {
+fn curve_through(p: &[V3], on: Option<&[On; 2]>, tol: f64, watch: &Watch) -> Option<EdgeCurve> {
     let (&a, &z) = (p.first()?, p.last()?);
     let d = sub(z, a);
     let len = norm(d);
@@ -2234,9 +2362,14 @@ fn chords(p: &[V3], watch: &Watch) -> Option<(Vec<V3>, Vec<f64>)> {
 }
 
 /// The cubic (or lower) B-spline through every point, at chord-length parameters with knots by averaging (The NURBS
-/// Book 9.8).
+/// Book 9.8); on a patch, through as few of them as keep it on both surfaces ([`thinned`]).
 /// None for fewer than two points.
-fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> Option<EdgeCurve> {
+fn bspline(p: &[V3], on: Option<&[On; 2]>, tol: f64, watch: &Watch) -> Option<EdgeCurve> {
+    if let Some(on) = on.filter(|on| on.iter().any(|o| matches!(o, On::Patch(_))))
+        && let Some(c) = thinned(p, on, tol, watch)
+    {
+        return Some(c);
+    }
     let (q, t) = chords(p, watch)?;
     let p = q.as_slice();
     let n = p.len();
@@ -2269,6 +2402,63 @@ fn bspline(p: &[V3], on: Option<&[Surface; 2]>, tol: f64, watch: &Watch) -> Opti
             EdgeCurve::BSpline { degree: 1, control: p.to_vec(), knots }
         }
     })
+}
+
+/// The cubic through every second, fourth, eighth... of the points `p` along an edge on a patch (and the last), the
+/// sparsest that still holds both surfaces `on` within `tol` at every point's parameter and the quarters between,
+/// and passes each point within a quarter of the chords beside it (refine's own reach). An edge's points are placed
+/// so that the chords between them hold the surfaces, far closer than a cubic needs, and every span of an edge is a
+/// piece a reader integrates a face over. None where not even every second point will do, or for fewer than five.
+fn thinned(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> Option<EdgeCurve> {
+    let (q, t) = chords(p, watch)?;
+    let n = q.len();
+    if n < 5 {
+        return None;
+    }
+    let mut best = None;
+    let mut step = 2;
+    while (n - 1) / step >= 1 && !watch.stopped() {
+        // every step-th point, and the last
+        let mut pick: Vec<usize> = (0..n).step_by(step).collect();
+        if pick.last() != Some(&(n - 1)) {
+            pick.push(n - 1);
+        }
+        let (sp, st): (Vec<V3>, Vec<f64>) = pick.iter().map(|&k| (q[k], t[k])).unzip();
+        let deg = MAX_DEGREE.min(sp.len() - 1);
+        let mut knots = vec![0.0; deg + 1];
+        for j in 1..sp.len() - deg {
+            knots.push(st[j..j + deg].iter().sum::<f64>() / deg as f64);
+        }
+        knots.extend(std::iter::repeat_n(1.0, deg + 1));
+        let control = if deg <= 1 { Some(sp.clone()) } else { interpolate(&knots, deg, &st, &sp, watch) };
+        let Some(control) = control else { break };
+        let holds = |u: f64| {
+            let x = eval(&knots, deg, &control, u);
+            on.iter().all(|f| f.distance(x).abs() <= tol)
+        };
+        // on both at each point's parameter and at the quarters of each span between two
+        let between = |k: usize| [0.25, 0.5, 0.75].iter().all(|&a| holds(t[k] + a * (t[k + 1] - t[k])));
+        let fits = watch.watched(0..n).all(|k| {
+            let x = eval(&knots, deg, &control, t[k]);
+            // where the surfaces all but touch, their meeting is ill-defined and the points placed on both wander
+            // along them: a point dropped is passed within a quarter of the chords beside it
+            let room = [k.checked_sub(1), Some(k + 1)]
+                .iter()
+                .filter_map(|&j| j.and_then(|j| q.get(j)))
+                .map(|&p| 0.25 * norm(sub(p, q[k])))
+                .fold(0.0, f64::max);
+            norm(sub(x, q[k])) <= room && holds(t[k]) && (k + 1 == n || between(k))
+        });
+        if !fits {
+            break;
+        }
+        best = Some(EdgeCurve::BSpline { degree: deg, control, knots });
+        if pick.len() <= 2 {
+            break;
+        }
+        step *= 2;
+    }
+    best
 }
 
 /// The control points of the B-spline through `p` at parameters `t`: the collocation system is banded (a row's
@@ -2718,11 +2908,17 @@ fn judged(
 ) -> Result<Conflicts, Error> {
     use super::mesh::exact_key;
     let exact = mesh.exact();
-    // each group's surface and tolerance, by its id
-    let mut of_id: HashMap<i64, (Surface, f64)> = HashMap::default();
+    // each group's surface (or patch) and tolerance, by its id
+    let mut of_id: HashMap<i64, (On, f64)> = HashMap::default();
     for g in watch.watched(&painted.groups) {
-        if let Some(s) = g.surface {
-            of_id.insert(g.id as i64, (s, exact));
+        match (g.surface, &g.patch) {
+            (Some(s), _) => {
+                of_id.insert(g.id as i64, (On::Fitted(s), exact));
+            }
+            (None, Some(n)) => {
+                of_id.insert(g.id as i64, (On::Patch(n), exact));
+            }
+            (None, None) => {}
         }
     }
     // each vertex: its point, the groups on a surface round it, and its longest facet edge
@@ -2746,7 +2942,7 @@ fn judged(
     watch.check()?;
     let mut c = Conflicts::default();
     for (q, ids, size) in watch.watched(at.values()) {
-        let on: Vec<(Surface, f64)> = ids.iter().filter_map(|i| of_id.get(i).copied()).collect();
+        let on: Vec<(On, f64)> = ids.iter().filter_map(|i| of_id.get(i).copied()).collect();
         let (q, size) = (*q, *size);
         match on.len() {
             0 | 1 => {}
@@ -2779,7 +2975,7 @@ fn judged(
             }
             _ => {
                 c.corners += 1;
-                let surfaces: Vec<Surface> = on.iter().map(|o| o.0).collect();
+                let surfaces: Vec<On> = on.iter().map(|o| o.0).collect();
                 let tol = on.iter().map(|o| o.1).fold(f64::INFINITY, f64::min);
                 if snap(q, &surfaces, tol, size).is_none() {
                     c.corners_unclosed += 1;
@@ -2808,8 +3004,11 @@ fn judged(
     let reach = super::painting::SHORT_REACH * exact;
     let tris_of: HashMap<i64, &[usize]> = painted.groups.iter().map(|g| (g.id as i64, g.tris.as_slice())).collect();
     // whether surface `s` holds every corner of facets `tris` within the reach
-    let holds_within = |s: &Surface, tris: &[usize], r: f64| watch.watched(tris).all(|&f| (0..3).all(|k| s.distance(mesh.corner(f, k)).abs() <= r));
-    let holds_all = |s: &Surface, tris: &[usize]| holds_within(s, tris, reach);
+    let holds_within = |s: &On, tris: &[usize], r: f64| watch.watched(tris).all(|&f| (0..3).all(|k| s.distance(mesh.corner(f, k)).abs() <= r));
+    let holds_all = |s: &On, tris: &[usize]| holds_within(s, tris, reach);
+    // facing along too, which the painter's merge test asks of a fitted surface only
+    let holds_faces =
+        |s: &On, tris: &[usize]| s.fitted().is_some_and(|s| super::measurements::holds_all_faces(&s, tris, mesh, exact, face_tol, watch));
     for &(a, b) in watch.watched(&pairs) {
         let (Some(&(sa, _)), Some(&(sb, _))) = (of_id.get(&a), of_id.get(&b)) else { continue };
         let (ta, tb) = (tris_of.get(&a).copied().unwrap_or(&[]), tris_of.get(&b).copied().unwrap_or(&[]));
@@ -2824,8 +3023,7 @@ fn judged(
             if within {
                 c.mergeable_exact += 1;
             }
-            let facing = super::measurements::holds_all_faces(&sa, tb, mesh, exact, face_tol, watch)
-                || super::measurements::holds_all_faces(&sb, ta, mesh, exact, face_tol, watch);
+            let facing = holds_faces(&sa, tb) || holds_faces(&sb, ta);
             if facing {
                 c.mergeable_faces += 1;
             }
@@ -2833,7 +3031,7 @@ fn judged(
         }
     }
     for g in watch.watched(&painted.groups) {
-        if g.surface.is_none() {
+        if g.surface.is_none() && g.patch.is_none() {
             c.no_surface_groups += 1;
             c.no_surface_facets += g.tris.len();
         }
@@ -2849,6 +3047,11 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const TOL: f64 = 1e-4;
+
+    /// Fitted surfaces as the layout asks them.
+    fn fitted(s: &[Surface]) -> Vec<On<'static>> {
+        s.iter().map(|&s| On::Fitted(s)).collect()
+    }
     const Z: V3 = [0.0, 0.0, 1.0];
 
     fn plane(origin: V3, normal: V3) -> Surface {
@@ -2873,7 +3076,7 @@ mod tests {
         let roll = Surface::Cylinder { axis: [1.0, 0.0, 0.0], point: [0.0, 0.0, 1.0], radius: 1.0 };
         let x0 = [0.3, 0.0, -10.0 * TOL];
         assert!((floor.distance(x0).abs() - 10.0 * TOL).abs() < 1e-12 && (roll.distance(x0).abs() - 10.0 * TOL).abs() < 1e-12);
-        let x = snap(x0, &[floor, roll], TOL, 100.0 * TOL).expect("they meet along the tangent line");
+        let x = snap(x0, &fitted(&[floor, roll]), TOL, 100.0 * TOL).expect("they meet along the tangent line");
         assert!(floor.distance(x).abs() <= TOL && roll.distance(x).abs() <= TOL, "{x:?}");
         assert!(norm(sub(x, x0)) < 100.0 * TOL, "moved {}", norm(sub(x, x0)));
     }
@@ -2883,11 +3086,11 @@ mod tests {
     fn snap_onto_the_same_surface_twice() {
         let p = plane([0.0, 0.0, 2.0], [0.0, 1.0, 1.0]);
         let x0 = add([1.0, 1.0, 1.0], scale(normalize([0.0, 1.0, 1.0]), 5.0 * TOL - p.distance([1.0, 1.0, 1.0])));
-        let x = snap(x0, &[p, p], TOL, 100.0 * TOL).expect("one plane meets itself everywhere");
+        let x = snap(x0, &fitted(&[p, p]), TOL, 100.0 * TOL).expect("one plane meets itself everywhere");
         assert!(p.distance(x).abs() <= TOL && norm(sub(x, x0)) < 100.0 * TOL, "{x:?}");
         let s = Surface::Sphere { center: [0.0; 3], radius: 3.0 };
         let y0 = [0.0, 0.0, 3.0 + 5.0 * TOL];
-        let y = snap(y0, &[s, s], TOL, 100.0 * TOL).expect("one sphere meets itself everywhere");
+        let y = snap(y0, &fitted(&[s, s]), TOL, 100.0 * TOL).expect("one sphere meets itself everywhere");
         assert!(s.distance(y).abs() <= TOL, "{y:?}");
     }
 
@@ -2896,12 +3099,12 @@ mod tests {
     fn snap_onto_four_planes_through_one_point() {
         let on = [plane([0.0; 3], [1.0, 0.0, 0.0]), plane([0.0; 3], [0.0, 1.0, 0.0]), plane([0.0; 3], Z), plane([0.0; 3], [1.0, 1.0, 1.0])];
         let x0 = [3.0 * TOL, -2.0 * TOL, TOL];
-        let x = snap(x0, &on, TOL, 100.0 * TOL).expect("they meet at the origin");
+        let x = snap(x0, &fitted(&on), TOL, 100.0 * TOL).expect("they meet at the origin");
         assert!(norm(x) <= TOL && on.iter().all(|s| s.distance(x).abs() <= TOL), "{x:?}");
         // the fourth moved by 0.5 x tol: they meet within tol of one point still
         let mut near = on;
         near[3] = plane(scale(normalize([1.0, 1.0, 1.0]), 0.5 * TOL), [1.0, 1.0, 1.0]);
-        let x = snap(x0, &near, TOL, 100.0 * TOL).expect("within tol of one point");
+        let x = snap(x0, &fitted(&near), TOL, 100.0 * TOL).expect("within tol of one point");
         assert!(near.iter().all(|s| s.distance(x).abs() <= TOL), "{x:?}");
     }
 
@@ -2920,12 +3123,12 @@ mod tests {
         let cases: [(&str, Vec<Surface>); 4] =
             [("cone", vec![cone]), ("cylinder", vec![cyl]), ("both", vec![cone, cyl]), ("cone and a plane across", vec![cone, plane([0.0; 3], Z)])];
         for (name, on) in &cases {
-            if let Some(x) = snap([0.0; 3], on, TOL, 100.0 * TOL) {
+            if let Some(x) = snap([0.0; 3], &fitted(on), TOL, 100.0 * TOL) {
                 assert!(finite3(x) && on.iter().all(|s| s.distance(x).abs() <= TOL), "{name}: {x:?}");
             }
         }
         // the apex lies on the cone: it stays
-        assert_eq!(snap([0.0; 3], &[cone], TOL, 100.0 * TOL), Some([0.0; 3]));
+        assert_eq!(snap([0.0; 3], &fitted(&[cone]), TOL, 100.0 * TOL), Some([0.0; 3]));
     }
 
     /// Two lines crossing meet where they cross; parallel ones, apart or on each other, meet nowhere; lines at a tiny
@@ -3318,18 +3521,20 @@ mod tests {
         };
         let least = n / ASK_EVERY;
         let whole = asked(&|w| {
-            let Some(EdgeCurve::BSpline { degree: 3, .. }) = curve_through(&p, Some(&on), TOL, w) else { panic!("no cubic") };
+            let Some(EdgeCurve::BSpline { degree: 3, .. }) = curve_through(&p, Some(&on.map(On::Fitted)), TOL, w) else { panic!("no cubic") };
         });
         assert!(whole >= least, "{whole} asks for {n} points");
         let t = params(&p);
-        let Some(EdgeCurve::BSpline { knots, control, .. }) = curve_through(&p, Some(&on), TOL, &Watch::none()) else { panic!("no cubic") };
+        let Some(EdgeCurve::BSpline { knots, control, .. }) = curve_through(&p, Some(&on.map(On::Fitted)), TOL, &Watch::none()) else {
+            panic!("no cubic")
+        };
         let solving = asked(&|w| {
             interpolate(&knots, 3, &t, &p, w).unwrap();
         });
         assert!(solving >= least, "the interpolation: {solving} asks");
         // the stray check (the cubic stays on both, so it runs its whole length)
         let straying = asked(&|w| {
-            let Some(EdgeCurve::BSpline { degree: 3, .. }) = bspline(&p, Some(&on), TOL, w) else { panic!("put aside") };
+            let Some(EdgeCurve::BSpline { degree: 3, .. }) = bspline(&p, Some(&on.map(On::Fitted)), TOL, w) else { panic!("put aside") };
         }) - solving;
         assert!(straying >= least, "the stray check: {straying} asks");
         let curve = EdgeCurve::BSpline { degree: 3, control: control.clone(), knots: knots.clone() };
