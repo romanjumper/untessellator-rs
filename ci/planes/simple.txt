@@ -2,30 +2,30 @@
 # Written by tests/gallery/planes.rs (simple; what the numbers are), run by ci/check.sh. A STEP plane is found when
 # one detected plane holds 90% of its facets; a detected plane is wrong when under 90% of its facets lie on the
 # STEP's plane faces. The times are printed by the run, not kept here.
-all	4761/6322 STEP planes found (75.3%), 4749 planes detected, 75 wrong (1.6%), 10 parts
-small	307/543 STEP planes found (56.5%), 358 planes detected, 51 wrong (14.2%), 4 parts
-medium	714/1035 STEP planes found (69.0%), 697 planes detected, 6 wrong (0.9%), 4 parts
-large	3740/4744 STEP planes found (78.8%), 3694 planes detected, 18 wrong (0.5%), 2 parts
-gallery	602/729 STEP planes found (82.6%), 652 planes detected, 50 wrong (7.7%), 4 parts
-private	4159/5593 STEP planes found (74.4%), 4097 planes detected, 25 wrong (0.6%), 6 parts
+all	5586/6322 STEP planes found (88.4%), 5575 planes detected, 75 wrong (1.3%), 10 parts
+small	481/543 STEP planes found (88.6%), 532 planes detected, 51 wrong (9.6%), 4 parts
+medium	836/1035 STEP planes found (80.8%), 819 planes detected, 6 wrong (0.7%), 4 parts
+large	4269/4744 STEP planes found (90.0%), 4224 planes detected, 18 wrong (0.4%), 2 parts
+gallery	690/729 STEP planes found (94.7%), 740 planes detected, 50 wrong (6.8%), 4 parts
+private	4896/5593 STEP planes found (87.5%), 4835 planes detected, 25 wrong (0.5%), 6 parts
 
 # parts with fewer STEP planes found than the STEP has (8 of 10):
 part	group	found/STEP planes	detected	wrong
-gallery 00002311_011	small	61/87	105	44
-gallery 00003840_000	small	49/150	55	6
-private 00000503_000	large	358/559	301	8
+gallery 00002311_011	small	83/87	127	44
+gallery 00003840_000	small	115/150	121	6
+private 00000503_000	large	381/559	325	8
 private 00000506_003	medium	6/180	6	4
-private 00000537_000	small	118/176	120	0
-private 00000592_005	medium	216/363	199	2
-private 00000762_009	large	3382/4185	3393	10
-private 00001083_006	small	79/130	78	1
+private 00000537_000	small	154/176	156	0
+private 00000592_005	medium	338/363	321	2
+private 00000762_009	large	3888/4185	3899	10
+private 00001083_006	small	129/130	128	1
 
 # parts with wrongly detected planes (7 of 10):
 part	group	wrong/detected	found/STEP planes
-gallery 00002311_011	small	44/105	61/87
-gallery 00003840_000	small	6/55	49/150
-private 00000503_000	large	8/301	358/559
+gallery 00002311_011	small	44/127	83/87
+gallery 00003840_000	small	6/121	115/150
+private 00000503_000	large	8/325	381/559
 private 00000506_003	medium	4/6	6/180
-private 00000592_005	medium	2/199	216/363
-private 00000762_009	large	10/3393	3382/4185
-private 00001083_006	small	1/78	79/130
+private 00000592_005	medium	2/321	338/363
+private 00000762_009	large	10/3899	3888/4185
+private 00001083_006	small	1/128	129/130

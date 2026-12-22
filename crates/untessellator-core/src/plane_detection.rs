@@ -4,15 +4,21 @@
 //! mean normal through their area-weighted centroid, so it follows its facets and never bends. A plane of fewer than
 //! Settings::plane_min facets is none (a flat band of a curve's facets, or the two halves of a quad) unless it stands
 //! apart ([`stands_apart`]) and is a whole polygon ([`is_polygon`]: k facets a polygon of k + 2 corners, none inside,
-//! its corners' angles all alike: two facets a rectangle, three a pentagon, four a hexagon); a single facet is no
-//! plane, nor one with a facet beside it (across a side that is no wall) alike the facet it borders ([`alike_beside`]):
-//! a band of a faceted curve has, its next band. No plane, of any size, is an open strip ([`open_strip`]): each facet
-//! on its outline, beside a facet across no wall, as a row of a faceted curve is (a flat face holds facets away from
-//! its outline; a narrow one, a chamfer, meets its neighbours at creases), nor meets its neighbours gently over much
-//! of its outline ([`gentle_outline`]: a flat panel of a faceted curve, the next panels a chord's angle round), nor is
-//! a chord of a curve ([`chord_of_curve`]: with the facets beside it gently, on one cylinder or cone). A
-//! larger plane may border alike facets: an evenly meshed face meets a gentle curve's facets of its own shape here and
-//! there.
+//! its corners' angles all alike: two facets a rectangle, three a pentagon, four a hexagon) or creased all round
+//! ([`creased_round`]: every side of its outline into a facet bending from it by Settings::wall or more). A crease all
+//! round bounds a flat face of any outline, where a faceted curve's facets meet their next ones a chord's angle round,
+//! under a wall but on a coarse curve; a coarse curve's panel, creased all round as well, is none when it and the
+//! facets alike it across its walls lie on one cylinder or cone ([`chord_across_walls`]: its next panels either side).
+//! A side with no facet beside it is a wall but no crease: an open seam tells nothing of what lies across it (a mesher
+//! leaves one between a curve's panels as readily as round a face), so a small plane open on a side, or standing
+//! apart only by being unlike its neighbours, must still be a whole polygon. A single facet is no plane, nor one with
+//! a facet beside it (across a side that is no wall) alike the facet it borders ([`alike_beside`]): a band of a
+//! faceted curve has, its next band. No plane, of any size, is an open strip ([`open_strip`]): each facet on its
+//! outline, beside a facet across no wall, as a row of a faceted curve is (a flat face holds facets away from its
+//! outline; a narrow one, a chamfer, meets its neighbours at creases), nor meets its neighbours gently over much of
+//! its outline ([`gentle_outline`]: a flat panel of a faceted curve, the next panels a chord's angle round), nor is a
+//! chord of a curve ([`chord_of_curve`]: with the facets beside it gently, on one cylinder or cone). A larger plane may
+//! border alike facets: an evenly meshed face meets a gentle curve's facets of its own shape here and there.
 
 use super::geom::{V3, dot, norm, normalize, sub};
 use super::mesh::{Mesh, exact_key};
@@ -33,7 +39,7 @@ pub struct Settings {
     /// A smaller plane stands apart when no facet beside it is this alike or more (or when walled all round).
     pub apart: f64,
     /// A small plane's corners may differ from a whole polygon's by this much (degrees): k facets k + 2 corners, each
-    /// of 180 x k / (k + 2) degrees.
+    /// of 180 x k / (k + 2) degrees. A small plane creased all round needs none ([`creased_round`]).
     pub polygon_angle: f64,
     /// A facet beside a plane this alike or more to the plane's facet it borders is alike it ([`alike_beside`]).
     pub stop: f64,
@@ -170,7 +176,9 @@ pub fn planes(mesh: &Mesh, facets: &[usize], settings: &Settings, watch: &Watch)
                 && (grown.len() < 2
                     || alike_beside(mesh, &grown, &plane, id, settings)
                     || !stands_apart(mesh, &grown, &plane, id, settings)
-                    || !is_polygon(mesh, &grown, settings.polygon_angle)))
+                    || (!is_polygon(mesh, &grown, settings.polygon_angle)
+                        && !(creased_round(mesh, &grown, &plane, id, settings)
+                            && !chord_across_walls(mesh, &grown, &plane, id, settings, reach, watch)))))
             || chord_of_curve(mesh, &grown, &plane, id, settings, reach, watch);
         if rejected {
             for &t in &grown {
@@ -330,6 +338,138 @@ pub fn chord_of_curve(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize,
     holds(&all)
 }
 
+/// Whether plane `id` (its `facets`; `plane` each facet's plane) is creased all round: every side of its outline into
+/// a facet bending from it by Settings::wall or more (none open).
+pub fn creased_round(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings) -> bool {
+    facets.iter().all(|&t| {
+        let sides = &mesh.adjacency[t];
+        sides.len() >= 3 && sides.iter().all(|e| plane.get(e.neighbor) == Some(&id) || bend(mesh, t, e.neighbor) >= settings.wall)
+    })
+}
+
+/// Whether plane `id` (its `facets`; `plane` each facet's plane) and the facets alike them across walls (their score
+/// Settings::stop or more) lie on one cylinder or cone, every corner within `reach`: a coarse curve's panel and its
+/// next panels, a chord's angle round (read in closed form: on_round). False with none alike; a cone asked only of
+/// three ways at least (the plane's and two more, apart by Settings::plane_angle): two planes meet along a line, not
+/// at an apex.
+pub fn chord_across_walls(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings, reach: f64, watch: &Watch) -> bool {
+    let cos = settings.plane_angle.to_radians().cos();
+    let mut all: Vec<usize> = facets.to_vec();
+    let mut ways: Vec<V3> = facets.first().map(|&t| mesh.normals[t]).into_iter().collect();
+    for &t in watch.watched(facets) {
+        for e in &mesh.adjacency[t] {
+            let u = e.neighbor;
+            if plane.get(u) != Some(&id) && bend(mesh, t, u) >= settings.wall && score(mesh, t, u) >= settings.stop {
+                all.push(u);
+                let n = mesh.normals[u];
+                if ways.len() < 3 && ways.iter().all(|&w| dot(w, n) < cos) {
+                    ways.push(n);
+                }
+            }
+        }
+    }
+    if ways.len() < 2 {
+        return false;
+    }
+    all.sort_unstable();
+    all.dedup();
+    on_round(mesh, &all, ways.len() > 2, reach, watch)
+}
+
+/// Whether every corner of `set` lies within `reach` of one cylinder or cone, read in closed form, as a faceted one's
+/// panels show it: a cylinder's axis square to every facet's normal (the least way of their scatter), its circle
+/// through the corners seen along it; a cone's (asked when `cone`) axis at one angle to every normal (the least way of
+/// their scatter about their mean), its apex the point every facet's plane passes through, its angle the corners'
+/// mean. The fitter is not asked: a few facets whose corners lie on one exactly need no search, and it costs as much
+/// as the rest of the detection.
+fn on_round(mesh: &Mesh, set: &[usize], cone: bool, reach: f64, watch: &Watch) -> bool {
+    use super::geom::{cross, eigen3, perp, solve3};
+    let (mut nn, mut sum, mut nx) = ([0.0f64; 6], [0.0f64; 3], [0.0f64; 3]);
+    for &t in watch.watched(set) {
+        let n = mesh.normals[t];
+        let d = dot(n, mesh.centroids[t]);
+        let row = [n[0] * n[0], n[0] * n[1], n[0] * n[2], n[1] * n[1], n[1] * n[2], n[2] * n[2]];
+        for k in 0..6 {
+            nn[k] += row[k];
+        }
+        for k in 0..3 {
+            sum[k] += n[k];
+            nx[k] += n[k] * d;
+        }
+    }
+    if watch.stopped() || set.is_empty() {
+        return false;
+    }
+    let count = set.len() as f64;
+    let corners = || watch.watched(set).flat_map(|&t| (0..3).map(move |k| mesh.corner(t, k)));
+    let Some(origin) = corners().next() else { return false };
+    // a cylinder: the corners, seen along the axis, on one circle (fitted algebraically: u² + v² + D u + E v + F = 0)
+    let axis = eigen3(nn).1[0];
+    let (xh, yh) = (perp(axis), normalize(cross(axis, perp(axis))));
+    let seen = |q: V3| {
+        let d = sub(q, origin);
+        (dot(d, xh), dot(d, yh))
+    };
+    let (mut m, mut r) = ([[0.0f64; 3]; 3], [0.0f64; 3]);
+    for q in corners() {
+        let (u, v) = seen(q);
+        let (row, w) = ([u, v, 1.0], u * u + v * v);
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] += row[i] * row[j];
+            }
+            r[i] -= row[i] * w;
+        }
+    }
+    let cylinder = solve3(m, r).is_some_and(|[d, e, f]| {
+        let (cu, cv) = (-d / 2.0, -e / 2.0);
+        let radius = (cu * cu + cv * cv - f).sqrt();
+        radius.is_finite()
+            && corners().all(|q| {
+                let (u, v) = seen(q);
+                ((u - cu).hypot(v - cv) - radius).abs() <= reach
+            })
+    });
+    if cylinder || !cone {
+        return cylinder;
+    }
+    // a cone: the apex on every facet's plane, the corners at one angle to the axis from it
+    let mean = [sum[0] / count, sum[1] / count, sum[2] / count];
+    let scatter = [
+        nn[0] / count - mean[0] * mean[0],
+        nn[1] / count - mean[0] * mean[1],
+        nn[2] / count - mean[0] * mean[2],
+        nn[3] / count - mean[1] * mean[1],
+        nn[4] / count - mean[1] * mean[2],
+        nn[5] / count - mean[2] * mean[2],
+    ];
+    let axis = eigen3(scatter).1[0];
+    let a = [[nn[0], nn[1], nn[2]], [nn[1], nn[3], nn[4]], [nn[2], nn[4], nn[5]]];
+    let Some(apex) = solve3(a, nx) else { return false };
+    // the angle of each corner off the axis (the axis turned toward the corners), and how far it lies from it
+    let toward: f64 = corners().map(|q| dot(sub(q, apex), axis)).sum();
+    let axis = if toward < 0.0 { [-axis[0], -axis[1], -axis[2]] } else { axis };
+    let angle = |q: V3| {
+        let d = sub(q, apex);
+        let l = norm(d);
+        (l, if l > 0.0 { (dot(d, axis) / l).clamp(-1.0, 1.0).acos() } else { 0.0 })
+    };
+    let (mut total, mut along) = (0.0f64, 0.0f64);
+    for q in corners() {
+        let (l, th) = angle(q);
+        total += l * th;
+        along += l;
+    }
+    if !(along > 0.0) {
+        return false;
+    }
+    let half = total / along;
+    corners().all(|q| {
+        let (l, th) = angle(q);
+        (l * (th - half).sin()).abs() <= reach
+    })
+}
+
 /// The band round plane `id` (its `facets`; `plane` each facet's plane) within `all` (its facets and those beside it
 /// gently): its facets with a side on its outline (a neighbour of another plane or none, or a side with none), and
 /// the facets of `all` beside it. Sorted.
@@ -477,6 +617,94 @@ mod tests {
         let found = planes(&m, &PATCH_1354_PAIR, &s, &Watch::none()).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].facets.len(), 2);
+    }
+
+    // a closed solid of `faces` (each a loop of corners, anticlockwise seen from outside), each a fan from its first
+    // corner
+    fn solid(faces: &[Vec<[f64; 3]>]) -> Mesh {
+        let mut p = Vec::new();
+        for f in faces {
+            for i in 1..f.len() - 1 {
+                for c in [f[0], f[i], f[i + 1]] {
+                    p.extend_from_slice(&c);
+                }
+            }
+        }
+        Mesh::new(p).unwrap()
+    }
+
+    // a prism, 1 tall, over `base` (anticlockwise seen from above, z = 0): its ends and its sides
+    fn prism(base: &[[f64; 2]]) -> Vec<Vec<[f64; 3]>> {
+        let at = |i: usize, z: f64| [base[i % base.len()][0], base[i % base.len()][1], z];
+        let n = base.len();
+        let mut faces = vec![(0..n).rev().map(|i| at(i, 0.0)).collect::<Vec<_>>(), (0..n).map(|i| at(i, 1.0)).collect()];
+        for i in 0..n {
+            faces.push(vec![at(i, 0.0), at(i + 1, 0.0), at(i + 1, 1.0), at(i, 1.0)]);
+        }
+        faces
+    }
+
+    // a prism over a trapezoid (corners of 45 and 135 degrees): its ends no whole polygon, two facets each
+    const TRAPEZOID: [[f64; 2]; 4] = [[0.0, 0.0], [4.0, 0.0], [3.0, 1.0], [1.0, 1.0]];
+
+    #[test]
+    fn a_small_plane_creased_all_round_is_one_whatever_its_outline() {
+        let m = solid(&prism(&TRAPEZOID));
+        let all: Vec<usize> = (0..m.count).collect();
+        // the ends, trapezoids of two facets, no whole polygon
+        assert!(!is_polygon(&m, &[0, 1], 5.0) && !is_polygon(&m, &[2, 3], 5.0));
+        // every side of their outline a crease (45 to 90 degrees) into a side, of no one cylinder or cone with them:
+        // planes, as the four rectangular sides
+        let found = planes(&m, &all, &Settings::default(), &Watch::none()).unwrap();
+        assert_eq!(found.len(), 6);
+        assert!(found.iter().all(|p| p.facets.len() == 2));
+    }
+
+    #[test]
+    fn a_small_plane_open_on_a_side_needs_a_whole_polygon() {
+        // the trapezoid prism without its long side: the ends' long sides have no facet beside them, which tells
+        // nothing of what lies there (a seam the mesher left open runs between a curve's panels as well as round a
+        // face), so the ends, no whole polygons, are none; the rectangles still are
+        let mut faces = prism(&TRAPEZOID);
+        faces.remove(2);
+        let m = solid(&faces);
+        let all: Vec<usize> = (0..m.count).collect();
+        let found = planes(&m, &all, &Settings::default(), &Watch::none()).unwrap();
+        assert_eq!(found.len(), 3);
+        assert!(found.iter().all(|p| is_polygon(&m, &p.facets, 5.0)));
+    }
+
+    #[test]
+    fn a_coarse_cylinders_panel_is_no_plane() {
+        // a cylinder of eight panels (radius 2), cut square at z = 0 and aslant at z = 20 + x / 2: each panel a long
+        // trapezoid of two facets (no whole polygon where its top falls steeply), its neighbours turned 45 degrees
+        // (walls) and alike it (long needles all), all on the cylinder: a chord of a curve, though creased all round. Its ends are
+        // planes: the square one a whole octagon, the slanting one creased all round
+        let at = |i: usize, top: bool| {
+            let a = std::f64::consts::TAU * (i % 8) as f64 / 8.0;
+            let (x, y) = (2.0 * a.cos(), 2.0 * a.sin());
+            [x, y, if top { 20.0 + x / 2.0 } else { 0.0 }]
+        };
+        let mut faces = vec![(0..8).rev().map(|i| at(i, false)).collect::<Vec<_>>(), (0..8).map(|i| at(i, true)).collect()];
+        for i in 0..8 {
+            faces.push(vec![at(i, false), at(i + 1, false), at(i + 1, true), at(i, true)]);
+        }
+        let m = solid(&faces);
+        let all: Vec<usize> = (0..m.count).collect();
+        // a panel (the second, 45 to 90 degrees round: facets 14 and 15 after the ends' six each): no whole polygon,
+        // creased all round, a chord
+        let panel = [14, 15];
+        assert!(!is_polygon(&m, &panel, 5.0));
+        let mut plane = vec![usize::MAX; m.count];
+        for &t in &panel {
+            plane[t] = 0;
+        }
+        let s = Settings::default();
+        assert!(creased_round(&m, &panel, &plane, 0, &s));
+        assert!(chord_across_walls(&m, &panel, &plane, 0, &s, s.reach(&m), &Watch::none()));
+        let found = planes(&m, &all, &s, &Watch::none()).unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|p| p.facets.len() == 6));
     }
 
     #[test]
