@@ -274,8 +274,9 @@ fn a_meeting_stops_when_told() {
 }
 
 /// The borders located against the surfaces (brep::conflicts_located), the defects of a mesh that is no solid
-/// located (brep::defects_located) and the faults of a solid (Brep::faults): stopped at any ask they are cancelled,
-/// soon; unstopped, the counts are conflicts'.
+/// located (brep::defects_located), the faults of a solid (Brep::faults) and the mesh's bodies told
+/// (brep::bodies_watched, of the solid and of the open mesh): stopped at any ask they are cancelled, soon; unstopped,
+/// the counts are conflicts'.
 #[test]
 fn the_located_faults_stop_when_told() {
     for name in PARTS {
@@ -294,6 +295,12 @@ fn the_located_faults_stop_when_told() {
         let open = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()[9..].to_vec()).unwrap();
         assert_eq!(brep::defects_located(&open, &Watch::none()).unwrap().open.len(), 3, "{name}");
         stops_at_any_ask(name, 3, &|w| brep::defects_located(&open, w));
+        // the bodies told before painting: the solid's one, and the open mesh's one piece
+        assert_eq!(brep::bodies(&m).count, 1, "{name}");
+        stops_at_any_ask(name, 3, &|w| brep::bodies_watched(&m, w));
+        let pieces = brep::bodies(&open);
+        assert!(pieces.count == 1 && pieces.refused.is_some(), "{name}: {} pieces, {:?}", pieces.count, pieces.refused);
+        stops_at_any_ask(name, 3, &|w| brep::bodies_watched(&open, w));
     }
 }
 

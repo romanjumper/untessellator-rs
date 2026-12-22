@@ -168,8 +168,9 @@ fn the_border_finder_is_counted() {
 }
 
 /// The borders located against the surfaces (brep::conflicts_located), the defects of a mesh that is no solid
-/// located (brep::defects_located, the part with a facet left out), the faults of its solid (Brep::faults) and the
-/// solid built (brep::build_watched): each one's ledger follows the heap, and below its peak it stops over the quota.
+/// located (brep::defects_located, the part with a facet left out), the faults of its solid (Brep::faults), the
+/// solid built (brep::build_watched) and the mesh's bodies told (brep::bodies_watched: the part's, and its pieces
+/// with a facet left out): each one's ledger follows the heap, and below its peak it stops over the quota.
 #[test]
 fn the_located_faults_are_counted() {
     let _alone = alone();
@@ -178,11 +179,13 @@ fn the_located_faults_are_counted() {
         let painted = paint(false, &m, &Watch::none()).unwrap();
         let open = Mesh::new(stl::load(&testdata().join(format!("{name}.stl"))).unwrap()[9..].to_vec()).unwrap();
         let solid = brep::build(&m, &painted).unwrap();
-        let runs: [(&str, &dyn Fn(&Watch) -> Result<usize, Error>); 4] = [
+        let runs: [(&str, &dyn Fn(&Watch) -> Result<usize, Error>); 6] = [
             ("conflicts located", &|w| brep::conflicts_located(&m, &painted, FaceTol::Chord, w).map(|(c, l)| c.border + l.vertices.len())),
             ("defects located", &|w| brep::defects_located(&open, w).map(|d| d.open.len())),
             ("solid's faults", &|w| solid.faults(w).map(|f| f.len())),
             ("solid built", &|w| brep::build_watched(&m, &painted, w).map(|b| b.faces.len())),
+            ("bodies told", &|w| brep::bodies_watched(&m, w).map(|b| b.count)),
+            ("pieces told", &|w| brep::bodies_watched(&open, w).map(|b| b.count)),
         ];
         for (what, run) in runs {
             let start = NOW.load(Relaxed);

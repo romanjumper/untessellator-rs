@@ -125,6 +125,10 @@ enclose a volume. One that is not is refused, and the error counts what is wrong
 of more than two facets, edges two facets run the same way, and facets lying on another (a surface sheet stacked
 on a solid's faces, say).
 
+`brep::bodies` tells the mesh's separate bodies before any painting, each facet its own: for a solid, the bodies the
+solid is built with, numbered alike (bodies touching along an edge or face to face apart, a cavity's facets with
+their body's); for a mesh that is none, its pieces joined across edges, with the reason it is no solid.
+
 - **Faces.** Every group on an analytic surface (plane, cylinder, cone, sphere, torus), doubtful or exact, becomes
   one face on that surface per connected piece. Facets with no trusted surface (unpainted, likely wrong) stay
   planar facets.

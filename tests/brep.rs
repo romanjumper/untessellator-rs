@@ -3,7 +3,8 @@
 //! step::measure) and found closed, every face kept, its volume the mesh's, and no edge off its faces or its
 //! vertices. Meshes made here: bodies touching along an edge, the right way out or not, come apart; a
 //! sliver filling a T-junction is absorbed; a mesh with no area or no volume is refused; `brep::check` refuses a
-//! mesh that is no solid before any painting, counting its defects.
+//! mesh that is no solid before any painting, counting its defects; `brep::bodies` tells each facet's body before
+//! any painting, the solid's own.
 
 mod common;
 
@@ -1227,6 +1228,115 @@ fn a_cube_with_a_cavity_is_one_body_with_one_void() {
     assert_eq!((b.bodies, b.shells.len(), voids(&b)), (1, 2, vec![6]));
     valid(&b).unwrap();
     assert_volume(&b, 26.0, 1e-9);
+}
+
+/// Each mesh facet's body as the solid built has it: its face's shell's.
+fn built_bodies(b: &brep::Brep) -> Vec<usize> {
+    b.facet_face.iter().map(|&f| b.shells[b.faces[f].shell].body).collect()
+}
+
+/// The bodies told before any painting (brep::bodies) are the ones the solid is built with, facet for facet and
+/// numbered alike: bodies apart, touching along an edge or face to face, one inside another, and a cavity's facets
+/// with their body's.
+#[test]
+fn the_bodies_told_before_painting_are_the_solids_built() {
+    let with = |o: V3, s: f64| {
+        let mut soup = cube_soup([0.0; 3], 1.0, 0, &[]);
+        soup.extend(&cube_soup(o, s, 6, &[]));
+        by_planes(soup)
+    };
+    let cases = [
+        ("a cube", by_planes(cube_soup([0.0; 3], 1.0, 0, &[])), 1),
+        ("two apart", with([3.0, 0.0, 0.0], 2.0), 2),
+        ("two touching along an edge", with([1.0, 1.0, 0.0], 1.0), 2),
+        ("two face to face", with([1.0, 0.0, 0.0], 1.0), 2),
+        ("a cavity", hollow_cube(), 1),
+        ("many in a box with a cavity", by_planes(l_with_cubes(3)), 46),
+    ];
+    for (name, (soup, surfaces), count) in cases {
+        let told = brep::bodies(&soup.mesh());
+        assert_eq!((told.count, &told.refused), (count, &None), "{name}");
+        let b = built(&soup, &surfaces).unwrap();
+        assert_eq!(told.count, b.bodies, "{name}");
+        assert_eq!(told.of, built_bodies(&b), "{name}");
+        assert!((0..count).all(|k| told.of.contains(&k)), "{name}: a body of no facet");
+    }
+    // one inside another, both facing out: two, the inner one's facets its own
+    let mut soup = cube_soup([0.0; 3], 3.0, 0, &[]);
+    soup.extend(&cube_soup([1.0; 3], 1.0, 6, &[]));
+    let told = brep::bodies(&soup.mesh());
+    assert_eq!((told.count, &told.of[..12], &told.of[12..]), (2, &[0; 12][..], &[1; 12][..]));
+}
+
+/// A mesh that is no solid has its pieces for bodies, the facets joined across its edges, numbered by their first
+/// facet, and says why it is none; a facet of no area starts none, and with no corner of a piece's it is no body's.
+#[test]
+fn a_mesh_that_is_no_solid_has_its_pieces_for_bodies() {
+    // a cube with a facet left out, and a whole one apart
+    let mut soup = cube_soup([5.0, 0.0, 0.0], 1.0, 0, &[]);
+    soup.p.truncate(9 * 11);
+    soup.labels.truncate(11);
+    soup.extend(&cube_soup([0.0; 3], 1.0, 6, &[]));
+    let told = brep::bodies(&soup.mesh());
+    assert_eq!(told.count, 2);
+    assert!(told.refused.as_deref().is_some_and(|why| why.contains("not closed")), "{:?}", told.refused);
+    assert_eq!((&told.of[..11], &told.of[11..]), (&[0; 11][..], &[1; 12][..]));
+    // a facet with two corners at one point, apart from both: no piece of its own, and no body
+    soup.tri([[9.0; 3], [9.0; 3], [9.0, 9.0, 8.0]], 12);
+    let told = brep::bodies(&soup.mesh());
+    assert_eq!((told.count, told.of[23]), (2, brep::NO_BODY));
+    // the same beside a solid: it is one still, the facet no body's
+    let mut soup = cube_soup([0.0; 3], 1.0, 0, &[]);
+    soup.tri([[9.0; 3], [9.0; 3], [9.0, 9.0, 8.0]], 6);
+    let told = brep::bodies(&soup.mesh());
+    assert_eq!((told.count, &told.refused, told.of[12]), (1, &None, brep::NO_BODY));
+    assert_eq!(told.of[..12], [0; 12]);
+}
+
+/// The slivers filling T-junctions along an edge, which the solid absorbs, are of the body they lie in.
+#[test]
+fn slivers_the_solid_absorbs_are_of_its_body() {
+    let mut soup = sliver_chain(12);
+    let told = brep::bodies(&soup.mesh());
+    assert_eq!((told.count, &told.refused), (1, &None));
+    assert!(told.of.iter().all(|&b| b == 0), "{:?}", told.of);
+    // and beside another body, each of its own
+    let n = soup.count();
+    soup.extend(&cube_soup([4.0, 0.0, 0.0], 1.0, 100, &[]));
+    let told = brep::bodies(&soup.mesh());
+    assert_eq!(told.count, 2);
+    assert!(told.of[..n].iter().all(|&b| b == 0) && told.of[n..].iter().all(|&b| b == 1), "{:?}", told.of);
+}
+
+/// Stopped at any of its asks, the bodies' telling is cancelled: of a solid, and of a mesh that is none.
+#[test]
+fn the_bodies_telling_stops_when_told() {
+    let soup = l_with_cubes(6);
+    let mut open = soup.clone();
+    open.p.truncate(9 * (open.count() - 1));
+    for (name, mesh) in [("a solid", soup.mesh()), ("no solid", Mesh::new(open.p).unwrap())] {
+        let asks = std::sync::atomic::AtomicUsize::new(0);
+        let count = || {
+            asks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        };
+        let quiet = |_: untessellator::watch::Progress| {};
+        let told = brep::bodies_watched(&mesh, &Watch::new(&count, &quiet)).unwrap();
+        assert_eq!(told, brep::bodies(&mesh), "{name}");
+        assert_eq!(told.refused.is_some(), name == "no solid", "{name}: {:?}", told.refused);
+        let n = asks.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(n > 3, "{name}: {n} asks");
+        for k in [0, 1, n / 4, n / 2, 3 * n / 4, n - 1] {
+            let seen = std::sync::atomic::AtomicUsize::new(0);
+            let stop_at_k = || seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= k;
+            let stopped = brep::bodies_watched(&mesh, &Watch::new(&stop_at_k, &quiet));
+            assert!(
+                matches!(stopped, Err(untessellator::watch::Error::Cancelled)),
+                "{name}: stopped at ask {k} of {n}: {:?}",
+                stopped.map(|b| b.count)
+            );
+        }
+    }
 }
 
 /// A STEP text read back and measured from the text alone (step::read, step::measure): it reads with no record

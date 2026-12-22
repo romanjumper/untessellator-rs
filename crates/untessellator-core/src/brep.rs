@@ -850,6 +850,127 @@ pub fn check_watched(mesh: &Mesh, watch: &Watch) -> Result<Solidity, Error> {
     Ok(Solidity { bodies: topo.bodies })
 }
 
+/// A facet that is no body's ([`Bodies::of`]).
+pub const NO_BODY: usize = usize::MAX;
+
+/// A mesh's separate bodies, and which each facet is of ([`bodies`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bodies {
+    /// How many there are.
+    pub count: usize,
+    /// Each mesh facet's body, numbered from 0; [`NO_BODY`] for a facet of no area none of whose corners is a
+    /// corner of a facet with a body.
+    pub of: Vec<usize>,
+    /// Why the mesh is no solid, where it is none ([`check`]'s refusal): its bodies are then its pieces.
+    pub refused: Option<String>,
+}
+
+/// The mesh's bodies, each facet told its own, before any painting. For a solid ([`check`]) they are the bodies
+/// [`build`] makes of it, numbered as it numbers them: bodies touching along an edge or face to face come apart,
+/// and a cavity's facets are their body's. For a mesh that is no solid (open, or not manifold) they are its pieces:
+/// the facets joined, each to the next, across the mesh's own edges, numbered by their first facet; the refusal
+/// says why. A facet the solid has not (one of no area, or a sliver filling a T-junction) is of the body at its
+/// corners, the first of them that a facet with a body has; a facet of no area starts no piece.
+pub fn bodies(mesh: &Mesh) -> Bodies {
+    bodies_watched(mesh, &Watch::none()).unwrap_or_else(|e| Bodies { count: 0, of: vec![NO_BODY; mesh.count], refused: Some(e.to_string()) })
+}
+
+/// [`bodies`], watched: it stops when `watch` says to.
+///
+/// # Errors
+/// [`Error::Cancelled`] when the watch said to stop, [`Error::OverQuota`] past its quota; never [`Error::Refused`].
+pub fn bodies_watched(mesh: &Mesh, watch: &Watch) -> Result<Bodies, Error> {
+    let mut held = watch.charge("the mesh's bodies");
+    let mut of = vec![NO_BODY; mesh.count];
+    if held.set(vec_bytes(&of)) {
+        return watch.check().map(|()| Bodies { count: 0, of: Vec::new(), refused: None });
+    }
+    let (count, refused) = match topology(mesh, watch, &|_| watch.check()) {
+        Ok(topo) => {
+            // a mesh facet split at a T-junction has its halves in one shell, so in one body
+            for (&t, &b) in watch.watched(topo.src.iter().zip(&topo.body)) {
+                if let Some(o) = of.get_mut(t) {
+                    *o = b;
+                }
+            }
+            (topo.bodies, None)
+        }
+        Err(Error::Refused(why)) => (pieces(mesh, &mut of, watch), Some(why)),
+        Err(e) => return Err(e),
+    };
+    // the facets left, where there are any: each of the body at its first corner that has one, a corner's body
+    // that of the first facet with one there (corners as the solid welds them)
+    if watch.watched(&of).any(|&b| b == NO_BODY) && !watch.stopped() {
+        let grid = weld_grid(mesh);
+        let mut at: HashMap<[i64; 3], usize> = HashMap::default();
+        for t in watch.indices(mesh.count) {
+            held.at(t, || vec_bytes(&of) + map_bytes(&at));
+            if let Some(&b) = of.get(t).filter(|b| **b != NO_BODY) {
+                for k in 0..3 {
+                    at.entry(weld_key(mesh.corner(t, k), grid)).or_insert(b);
+                }
+            }
+        }
+        if held.set(vec_bytes(&of) + map_bytes(&at)) {
+            return watch.check().map(|()| Bodies { count: 0, of: Vec::new(), refused: None });
+        }
+        for t in watch.indices(mesh.count) {
+            if of.get(t) == Some(&NO_BODY)
+                && let Some(&b) = (0..3).find_map(|k| at.get(&weld_key(mesh.corner(t, k), grid)))
+            {
+                of[t] = b;
+            }
+        }
+    }
+    watch.check()?;
+    Ok(Bodies { count, of, refused })
+}
+
+/// The pieces of a mesh that is no solid, written to `of`: from each facet with area that has none yet, in order,
+/// the facets with area reached from it across the mesh's edges. Returns how many. Stopped by `watch`, those found
+/// so far.
+fn pieces(mesh: &Mesh, of: &mut [usize], watch: &Watch) -> usize {
+    let area = |t: usize| mesh.degenerate.get(t).is_some_and(|d| !d);
+    let mut held = watch.charge("the mesh's pieces");
+    let mut reached: Vec<usize> = Vec::new();
+    let mut count = 0;
+    for seed in watch.indices(of.len()) {
+        if of[seed] != NO_BODY || !area(seed) {
+            continue;
+        }
+        of[seed] = count;
+        reached.clear();
+        reached.push(seed);
+        let mut next = 0;
+        while next < reached.len() && !watch.ticks(1) {
+            let t = reached[next];
+            next += 1;
+            if next.is_multiple_of(1024) && held.set(vec_bytes(&reached)) {
+                break;
+            }
+            for e in mesh.adjacency.get(t).into_iter().flatten() {
+                if area(e.neighbor) && of.get(e.neighbor) == Some(&NO_BODY) {
+                    of[e.neighbor] = count;
+                    reached.push(e.neighbor);
+                }
+            }
+        }
+        held.set(vec_bytes(&reached));
+        count += 1;
+    }
+    count
+}
+
+/// The cell size vertices are welded by: 1e-6 of the diagonal.
+fn weld_grid(mesh: &Mesh) -> f64 {
+    1e-6 * mesh.diagonal.max(1e-300)
+}
+
+/// The cell a point is welded in.
+fn weld_key(p: V3, grid: f64) -> [i64; 3] {
+    p.map(|c| (c / grid + 0.5).floor() as i64)
+}
+
 /// Build's first steps ([`check`]), each reported to `step` (1: welded, 2: oriented). A refusal names the defects
 /// of the mesh behind it ([`defects`]).
 fn topology<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>, step: &dyn Fn(usize) -> Result<(), Error>) -> Result<Topology<'w, 'a>, Error> {
@@ -1025,7 +1146,7 @@ pub fn defects_located(mesh: &Mesh, watch: &Watch) -> Result<Defects, Error> {
 /// facet each came from. A sliver, a facet whose middle vertex lies on its long edge (an STL's way of filling a
 /// T-junction), is dropped and the facet across that edge split at the vertex instead: the same surface, closed.
 fn weld(mesh: &Mesh, watch: &Watch) -> (Vec<V3>, Vec<[u32; 3]>, Vec<usize>) {
-    let grid = 1e-6 * mesh.diagonal.max(1e-300);
+    let grid = weld_grid(mesh);
     let mut ids: HashMap<[i64; 3], u32> = HashMap::default();
     let mut verts = Vec::new();
     let (mut tv, mut src) = (Vec::new(), Vec::new());
@@ -1035,8 +1156,7 @@ fn weld(mesh: &Mesh, watch: &Watch) -> (Vec<V3>, Vec<[u32; 3]>, Vec<usize>) {
         held.at(t, || map_bytes(&ids) + vec_bytes(&verts) + vec_bytes(&tv) + vec_bytes(&src));
         let v = [0, 1, 2].map(|k| {
             let p = mesh.corner(t, k);
-            let key = p.map(|c| (c / grid + 0.5).floor() as i64);
-            *ids.entry(key).or_insert_with(|| {
+            *ids.entry(weld_key(p, grid)).or_insert_with(|| {
                 verts.push(p);
                 (verts.len() - 1) as u32
             })
