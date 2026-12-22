@@ -34,6 +34,7 @@ pub mod hashing;
 pub mod measurements;
 pub mod merged;
 pub mod mesh;
+pub mod nurbs;
 pub mod painting;
 pub mod pipeline;
 pub mod plane_detection;

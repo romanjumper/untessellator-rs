@@ -1,0 +1,261 @@
+# RFC 0005: Patches: a freeform face painted by hand as a NURBS surface, and written to STEP
+
+- Status: approved 2026-12-22, not implemented. Stages in section 9; each is one commit.
+- Depends on: the barriers drawn by hand (`painting::Barriers`, the page's Barriers state), the Edit state
+  (`web/wasm/src/edit.rs`, `web/edit.js`), the solid (`brep.rs`) and its STEP (`untessellator-export`).
+- Touches: new `nurbs.rs` and `patch.rs` in the core; `painting.rs` (`Group`, `painted`), `measurements.rs`,
+  `pipeline.rs` (bodies), `brep.rs`, `brep/faults.rs`; the export's `step.rs`, `step/seams.rs`, `report.rs`; the
+  module's `edit.rs`, `lib.rs`, `gap.rs`; the page's `edit.js`, `app.js`, `worker.js`, `index.html`, `style.css`;
+  `tests/brep.rs`, `tests/watch.rs`, `tests/memory.rs`, the export's `tests/step.rs`; the READMEs and `docs/agents/`.
+- Not ported from the studio: there is no JavaScript source for it.
+
+## 1. Motivation
+
+The painters read five analytic kinds. A face that is none of them (a blend of changing radius, a sculpted grip, a
+blade) is painted as slivers of cylinders and cones, or not at all, and the solid keeps it as facets. A person can
+see where such a face ends. With the seams they draw as barriers, the face is a space the barriers and the creases
+close: one click should make it one face on one surface.
+
+Manual only in this round: no pipeline and no command-line flag makes a patch.
+
+## 2. What the user does
+
+1. **Barriers**: draws the seams round the freeform face, as today.
+2. **Edit**, the new tool **Add patch**: the space under the pointer is lit (every facet reached from the facet
+   under it without crossing a seam or a crease). A click fits one surface to it and makes it a region, "Patch N":
+   one step to undo. It takes the facets other regions hold in that space, as the brush does. A fit refused changes
+   nothing and says why.
+3. **Surfaces** (which applies the edits): a patch chosen is drawn whole, with its control net and its knot lines;
+   the dashboard gives its degrees, its net's size, both knot vectors, its worst and RMS deviation.
+4. **STEP**: the patch is a face on a `B_SPLINE_SURFACE_WITH_KNOTS`.
+
+## 3. How a patch is carried: beside `Surface`, not in it
+
+`surface::Surface` is `Copy`, and every painter, fitter and walk matches on it. A variant holding control points
+would end `Copy` and add an arm to each of those matches, for code that never meets a patch.
+
+So `Surface` and `Kind` do not change. A patch is a `nurbs::Nurbs`, and:
+
+- `painting::Group` gets `patch: Option<Nurbs>`. A group with a patch has `surface: None`, so everything that
+  knows only the analytic kinds reads it as it reads a freeform group today. `Group::kind()` stays `None` for it;
+  `group_name` says "Patch N".
+- `painting::painted` keeps its signature and makes no patch. A new `painting::painted_with(mesh, regions, patches,
+  watch)` takes the patches too, each its surface, its facets and its tolerance; each connected part a group, as a
+  region's are. A facet a patch names is the patch's.
+- `painting::Region` does not change: the painters' regions never hold a patch.
+
+**The invariant:** a painting with no patch gives the same output as before this RFC, byte for byte: the report,
+the GLB, the STEP. `ci/equivalence.sh` proves it (section 10).
+
+## 4. `nurbs.rs`: the surface
+
+A tensor-product B-spline surface, clamped, non-rational (every weight 1: a least-squares fit gains nothing from
+weights), of degree 3 x 3 as fitted; the type holds any degree up to `MAX_DEGREE`.
+
+    pub struct Nurbs {
+        degree: [usize; 2],
+        count: [usize; 2],            // control points along u, along v
+        control: Vec<V3>,             // count[0] x count[1], u outer: control[i * count[1] + j]
+        knots: [Vec<f64>; 2],         // in full, each repeated as many times as it counts
+        seeds: Vec<([f64; 2], V3)>,   // where `nearest` starts from, made with the surface
+    }
+
+- Whether numbers make one (`formed`): the degrees, the counts, the knots' number, order, clamped ends and inner
+  multiplicities, finite numbers. `Nurbs::new(degree, count, control, knots, watch)` makes one only from numbers
+  `formed` accepts (None otherwise), so every `Nurbs` is well formed. Its fields are private, read through
+  `degree()`, `count()`, `control()`, `knots()`: the seeds `nearest` starts from are made with it and must stay its
+  own. (A malformed surface for the export's tests is a malformed `FaceSurface::BSpline`, which carries plain
+  numbers.) Its answers never panic; a point that is not finite has no foot.
+- Its point and first and second derivatives at (u, v); its normal there (`Su x Sv`, unit).
+- The nearest point to a point of space (`nearest`): Newton on (u, v) from a start given, or from the nearest of a
+  grid of its points (the seeds: each span divided alike, at most 31 values each way, so at most 961 points, made
+  once with the surface); halved steps, a bounded number of them. Bounded whatever the net's size, it needs no watch,
+  so the signed `distance(q)` and `normal(q)` are shaped exactly as `Surface`'s, which is all the solid's builder
+  asks of a surface.
+- Past its domain's edge the surface goes on as the end span's polynomial does, up to a twentieth of the domain's
+  width (about the margin of section 5.3); a point whose foot lies farther out is measured to the edge of that reach.
+  So a border vertex a hair outside still has a distance and a normal that change smoothly.
+- Its lines to draw: an iso-parameter line as points; the grid of points and normals over the domain; the knots'
+  distinct values each way (`breaks`, where the knot lines run). `flipped`: the same surface, its normal the other
+  way (v run backwards), for section 5.3's last step.
+- The B-spline basis (`basis`, `eval`, `span_steps`, `MAX_DEGREE`) moves here from `brep.rs`, which uses it from
+  here: one basis in the core. That move changes no output.
+
+## 5. `patch.rs`: from facets to a surface
+
+### 5.1 The space
+
+    pub fn space(mesh, seed, barriers: Option<&Barriers>, watch) -> Result<Vec<usize>, Error>
+
+The facets reached from `seed` across the mesh's edges, never across one the barriers shut (`Barriers::shut`), one
+folded by the crease angle or more, or one that does not lie between exactly two facets. The crease angle is the
+core's own (the one `borders.rs` cuts its chains at, 30 degrees): one constant, not a second copy. Sorted.
+
+### 5.2 The parameters
+
+The region's corners welded into vertices (as the mesh welds them), its border loops found. Refused: no facet, not
+in one piece, no border (closed all round), an edge of the region with more than two of its facets.
+
+Floater's mean-value parameterisation (M. S. Floater, "Mean value coordinates", 2003): each inner vertex the
+weighted mean of its neighbours, the weight of neighbour j of vertex i
+`(tan(a/2) + tan(b/2)) / |vi - vj|`, a and b the angles at i either side of the edge. The weights are positive, so
+with the border on a convex polygon the map folds nowhere, however the region bends in space.
+
+- The outer border is the longest loop; the others are holes, and their vertices are unknowns like the inner ones.
+- The outer border's corners: its vertices where it turns by the crease angle or more within the surface (pi less
+  the sum of the region's facets' angles at the vertex), convex ones only. With three or more, the border goes onto
+  the convex polygon inscribed in the unit circle whose vertices are those corners, each placed by the border's
+  length up to it, and the vertices between two corners along the side by chord length. With fewer, onto the circle
+  itself by length.
+- Solved by an iteration that asks the watch; not converged in its bounded steps: refused.
+- The polygon is turned so its longest side lies along u.
+
+### 5.3 The fit
+
+- The domain: the parameters' box, a margin wider on each side (a twentieth of the box), so the face lies inside
+  its surface and no border vertex sits on the surface's edge.
+- Least squares on the region's vertices (each once), with a thin-plate fairing term just large enough to decide
+  what the data leaves free: the margin, a hole, a span with too few vertices. The system is symmetric and positive
+  definite; a pivot that says otherwise: refused.
+- It starts as one span each way (4 x 4 control points). While some vertex lies farther than the tolerance, the
+  spans holding such vertices are halved (along u, along v) and it is fitted again. The first net that holds every
+  vertex is the answer: the coarsest. Past the cap (no more unknowns than half the vertices, at least 16, and a
+  bounded number of halvings): refused, with the worst distance and where.
+- After each fit, up to three rounds of parameter correction: each vertex's parameters moved to its foot on the
+  surface, and the surface fitted again, while the worst distance falls.
+- Its normal is turned the way the region's facets face.
+
+      pub fn fit(mesh, facets, tol, watch) -> Result<Patch, Refused>
+      pub struct Patch { pub surface: Nurbs, pub worst: f64, pub rms: f64, pub vertices: usize, .. }
+      pub enum Refused { Empty, Apart, Closed, Tangled, Unsolved, Loose { worst, at, net }, Stopped }
+
+  `Refused::why()` gives the sentence the page says. A hand's patch holds its vertices within the mesh's tolerance
+  (`Mesh::exact`), as a hand's region of any kind does.
+
+No constant is tuned to a part; each has its reason on its line.
+
+### 5.4 The rules that always apply
+
+`AGENTS.md`'s: no panic outside tests, floats compared with `geom::cmp_f64` / `total_cmp`, every loop past 1000
+turns asks the watch, every array sized by the input is counted (`hold`, `charge`), a stopped result is discarded.
+Modules reach each other with `super::`. The new stage arrays go into `tests/watch.rs` and `tests/memory.rs`.
+
+## 6. The solid and its STEP
+
+### 6.1 `brep.rs`
+
+The builder asks a surface for its distance and its normal at a point, and for nothing else where two surfaces
+have no line or circle in common. So:
+
+- A private `On<'a> { Fitted(Surface), Patch(&'a Nurbs) }`, `Copy`, with `distance` and `normal`. `snap`,
+  `refine`, `curve_through`, `bspline`, the layout's arrays and `conflicts_located`'s judging take it where they
+  took `Surface`. `Curve::meeting`, `coincide`, `canonical` and `facing` stay analytic: a patch has no known curve
+  with anything, and coincides with nothing but itself.
+- A group with a patch is a candidate face like one on a surface: its verdict from its deviation, demoted like any
+  face where its neighbours' surfaces do not meet it near the mesh.
+- Its edges are the B-splines through points on both surfaces, as a cylinder against a cylinder gives today.
+- `FaceSurface::BSpline { degree, count, control, knots }` (the patch's own numbers). `Face::fit` stays the
+  analytic surface and is `None` for a patch's face: **every reading of `fit` as "this face is a facet" is found
+  and corrected** (`Brep::surface_faces`, `facet_faces`, the module's `solid()` buffers and `gap.rs`, the tests'
+  helpers); a helper on `Face` says which it is.
+- `brep::meeting` keeps its signature.
+
+### 6.2 The export
+
+- `step.rs`: `surface_writable` for the new variant (formed, finite), and
+  `B_SPLINE_SURFACE_WITH_KNOTS('',ud,vd,((..),(..)),.UNSPECIFIED.,.F.,.F.,.F.,(u mult),(v mult),(u knots),(v knots),.UNSPECIFIED.)`,
+  the control points' rows along u. A patch's face is never the whole of its surface.
+- `step/seams.rs`: a B-spline surface closes nowhere, so its faces need no seam.
+- `step/read.rs`, `measure.rs` and `checks.rs` read, measure and check B-spline surfaces already; the tests of
+  section 10 prove it on our own files.
+- `report.rs`: a patch's group has `"type":"patch"` and
+  `"surface":{"type":"patch","degree":[..],"control":[nu,nv],"knots":[[..],[..]]}`, its `rms` and `deviation` as
+  measured; a colour of its own for Type. Nothing new is written for a painting with no patch.
+
+### 6.3 `measurements.rs`
+
+A patch's group is measured against its surface, each corner's distance to its foot, and judged by its tolerance
+as any group. `measure` asks the watch as it does.
+
+## 7. The module (`web/wasm`)
+
+- The editor's region holds a surface or a patch. Patch is the sixth kind in the calls (`edit_retype`,
+  `edit_stroke_end`): a region changed to a patch and back; a patch that gained or lost facets by the brush or the
+  eraser is fitted again as a patch (refused: its surface kept, and said).
+- `edit_patch_space(facet)`: the space of section 5.1 round the facet, with the seams the page gave (`seams`).
+  It changes nothing; the answer is the facets (`edit_ptr`/`edit_len`).
+- `edit_patch(facet)`: that space fitted (section 5), a new region holding its facets, those other regions held
+  taken (each region that lost facets fitted again, one left with none gone): one step to undo. Refused: why,
+  nothing changed.
+- The regions' info: `kind` "patch", and what the page needs to colour a patch's facets by Deviation and Face
+  distance, which it works out itself from the surface's numbers for the other kinds: the distances come from the
+  module for a patch.
+- `edit_apply()` gives the painting its patches (`painted_with`), also body by body.
+- `patch(group)`, of the painting kept: the info (degrees, the net's size, both knot vectors, the domain, the
+  vertices, worst and RMS) and buffers: `patch_control_*` the control points, `patch_grid_*` the surface's points
+  and normals over its domain, `patch_lines_*` its knot lines as segments, each with its direction.
+- `faults()` and `gaps()` take a patch as a surface.
+
+## 8. The page
+
+- `edit.js`: the tool **Add patch**, its hint; the pointer lights the space (one request at a time, asked again
+  only once the pointer leaves the space lit); a click makes the patch; the region's menu and Change type know
+  Patch; Type has its colour.
+- `app.js`, Surfaces: a patch chosen is drawn from the module's grid, half transparent like the others, with
+  **Control net** and **Knot lines** (two boxes, on at first); a dashboard block with the numbers of section 2.
+  A pair with a patch in it draws no meeting curve, and says so.
+- `web/README.md`, `README.md` (the modules), `docs/agents/core.md`.
+
+## 9. Stages
+
+| # | Commit | Holds |
+|---|---|---|
+| 1 | Core: `nurbs.rs`; the basis moved out of `brep.rs` | 4 |
+| 2 | Core: `patch.rs` | 5 |
+| 3 | Core and export: a painting carries patches; measured; reported | 3, 6.2 (report), 6.3 |
+| 4 | Core and export: the solid and its STEP | 6.1, 6.2 |
+| 5 | Web: the module | 7 |
+| 6 | Page and docs | 8 |
+
+Before each commit `ci/check.sh --group small,medium`; before the delivery `ci/check.sh --group all` on a clean
+tree. No baseline, hint, work record or work budget moves: one that would is a fault to find, not to record.
+
+## 10. Tests
+
+All on meshes made in the tests; `testdata/` and the collections are not touched.
+
+- `nurbs.rs`: the basis sums to one; a bilinear and a bicubic surface with known points and derivatives; the
+  nearest point from near and far, at a corner, past the edge; a malformed surface answers nothing; a long one asks
+  the watch.
+- `patch.rs`: the space stops at barriers and creases, and round a barrier's end it does not. Fits within the
+  tolerance, each vertex checked: a saddle over a square; a face that turns through 180 degrees (which no plane
+  holds); a region with a hole; an L-shaped region; a three-sided one. The same input twice gives the same
+  surface. Refusals: no facets, two pieces, closed all round, a cap too small, stopped.
+- `tests/brep.rs`: a box with a waved top, the top a patch and the sides planes: no face demoted, the edges round
+  the top B-splines within the tolerance of both surfaces. The top as two patches across a seam. A patch beside
+  unpainted facets.
+- The export's `tests/step.rs`: those solids written, read back, `step::check` clean, the volume read back the
+  mesh's within what the tolerance allows; a malformed patch is left out and named (`Omitted`).
+- `tests/watch.rs`, `tests/memory.rs`: the new stages stop and are counted.
+- The module (`edit.rs`): the space, the patch and its undo, exactly; applied, the painting has the patch's group
+  and its solid builds; to a patch and back; a patch on one body of two.
+- `ci/equivalence.sh ecaa9ee` with `EQUIV_FLAGS="--ng --solid"` and without: no file differs (stages 1, 3, 4).
+  `ci/region-check.sh` after the change to `painting.rs`: nothing moves.
+
+## 11. Not in this round
+
+- No pipeline and no command-line flag makes a patch.
+- Two patches across a seam meet within the tolerance, not tangent to each other by construction.
+- No closed or periodic patch: a face all round a tube is refused, to be cut with a seam.
+- Surfaces draws no meeting curve for a pair with a patch; B-rep shows the solid's edges.
+- The fairing weight is small and fixed. Raising it to the most that still holds the tolerance (the smoothest
+  surface within it) is a later step.
+
+## 12. Risks
+
+- **Smooth seams.** Where a patch runs tangent into its neighbour the two lie within the tolerance of each other
+  over a band, and the edge is only as well placed as `snap` places it there. The test of two patches across a
+  seam, and of a patch tangent to a plane, are the check.
+- **SolidCraft's copy of the core** (`mesh-fit`): `Group`'s new field and `FaceSurface`'s new variant break its
+  exhaustive matches at the next copy.
+- **Other readers of STEP.** Our checker passes the file; a real import is tried only where a modeller is at hand.

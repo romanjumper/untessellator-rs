@@ -9,6 +9,7 @@ use super::geom::*;
 use super::hashing::{Fixed, HashMap};
 use super::measurements::Verdict;
 use super::mesh::Mesh;
+use super::nurbs::{MAX_DEGREE, basis, eval};
 use super::painting::Painted;
 use super::surface::Surface;
 use super::watch::{Charge, Error, Stage, Watch, map_bytes, vec_bytes};
@@ -2313,44 +2314,6 @@ fn interpolate(knots: &[f64], deg: usize, t: &[f64], p: &[V3], watch: &Watch) ->
     (!watch.stopped() && watch.watched(&x).all(|&q| finite3(q))).then_some(x)
 }
 
-/// The B-spline's point at u.
-fn eval(knots: &[f64], deg: usize, ctrl: &[V3], u: f64) -> V3 {
-    let (first, nb) = basis(knots, deg, ctrl.len(), u);
-    nb.iter().take(deg + 1).enumerate().fold([0.0; 3], |s, (j, &w)| add(s, scale(ctrl.get(first + j).copied().unwrap_or_default(), w)))
-}
-
-/// The highest degree of an edge's B-spline: a cubic.
-const MAX_DEGREE: usize = 3;
-
-/// The deg + 1 basis functions not zero at u (the rest of the array zero), and the first one's control point
-/// (Cox-de Boor; u = 1 is the last span's end). `deg` is at most MAX_DEGREE.
-fn basis(knots: &[f64], deg: usize, n: usize, u: f64) -> (usize, [f64; MAX_DEGREE + 1]) {
-    let deg = deg.min(MAX_DEGREE);
-    let span = deg + span_steps(knots, deg, n, u);
-    let mut nb = [0.0; MAX_DEGREE + 1];
-    nb[0] = 1.0;
-    let (mut left, mut right) = ([0.0; MAX_DEGREE + 1], [0.0; MAX_DEGREE + 1]);
-    for j in 1..=deg {
-        left[j] = u - knots.get(span + 1 - j).copied().unwrap_or(u);
-        right[j] = knots.get(span + j).copied().unwrap_or(u) - u;
-        let mut saved = 0.0;
-        for k in 0..j {
-            let den = right[k + 1] + left[j - k];
-            let tmp = if den != 0.0 { nb[k] / den } else { 0.0 };
-            nb[k] = saved + right[k + 1] * tmp;
-            saved = left[j - k] * tmp;
-        }
-        nb[j] = saved;
-    }
-    (span - deg, nb)
-}
-
-/// How far u's knot span is past the first, `deg`: the inner knots from deg + 1 to n - 1 at or below u, the knots being
-/// non-decreasing (so those are the first of them), found by bisection.
-fn span_steps(knots: &[f64], deg: usize, n: usize, u: f64) -> usize {
-    knots.get(deg + 1..n.max(deg + 1)).map_or(0, |inner| inner.partition_point(|&k| k <= u))
-}
-
 /// The circle through three points: its centre, unit normal (turning a to b to c) and radius.
 fn circle(a: V3, b: V3, c: V3) -> Option<(V3, V3, f64)> {
     let (u, v) = (sub(b, a), sub(c, a));
@@ -3243,23 +3206,6 @@ mod tests {
         assert!((norm(n) - 1.0).abs() < 1e-12 && n[0].abs() < 1e-12, "{n:?}");
     }
 
-    /// The basis functions of the knots bspline makes sum to 1 at both ends, at every knot and between.
-    #[test]
-    fn the_basis_functions_sum_to_one() {
-        for n in [2usize, 3, 4, 5, 9, 30] {
-            let p: Vec<V3> = (0..n).map(|k| [k as f64, (k * k % 7) as f64, (k % 3) as f64]).collect();
-            let Some(EdgeCurve::BSpline { degree, control, knots }) = bspline(&p, None, TOL, &Watch::none()) else { panic!("{n}") };
-            let mut at: Vec<f64> = vec![0.0, 1.0];
-            at.extend(&knots);
-            at.extend(knots.windows(2).flat_map(|w| [0.25, 0.5, 0.75].map(|f| w[0] + f * (w[1] - w[0]))));
-            for u in at {
-                let (first, nb) = basis(&knots, degree, control.len(), u);
-                let sum: f64 = nb.iter().take(degree + 1).sum();
-                assert!((sum - 1.0).abs() < 1e-12 && first + degree < control.len(), "n {n}, degree {degree}, u {u}: sum {sum}, first {first}");
-            }
-        }
-    }
-
     /// An arc of the unit circle made from its points runs from the first point to the last the way they go, round
     /// either sign of the known axis: a quarter from two points either way, and a half turn from three or many.
     #[test]
@@ -3337,36 +3283,6 @@ mod tests {
         let mid = boundary - 0.5 * grid;
         let (verts, tv, _) = weld(&mesh_of(mid - 0.5 * gap, mid + 0.5 * gap), &Watch::none());
         assert_eq!((verts.len(), tv.len()), (5, 2), "within one cell: one vertex");
-    }
-
-    /// The knot span by bisection is the span the linear search from `deg` finds, for every u: below 0, at 0, at and
-    /// between every knot (repeated ones too), at 1 and past it, and NaN.
-    #[test]
-    fn the_span_by_bisection_is_the_linear_one() {
-        let linear = |knots: &[f64], deg: usize, n: usize, u: f64| {
-            let mut span = deg;
-            while span < n - 1 && knots[span + 1] <= u {
-                span += 1;
-            }
-            span - deg
-        };
-        let sets: Vec<(usize, Vec<f64>)> = vec![
-            (1, vec![0.0, 0.0, 1.0, 1.0]),
-            (2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
-            (3, vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0]),
-            (3, vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.3, 0.3, 1.0, 1.0, 1.0, 1.0]),
-            (1, vec![0.0, 0.0, 0.1, 0.1, 0.2, 0.9, 1.0, 1.0]),
-        ];
-        for (deg, knots) in &sets {
-            let n = knots.len() - deg - 1;
-            let mut us: Vec<f64> = vec![-1.0, -1e-300, 0.0, 1.0, 1.0 + 1e-12, 2.0, f64::NAN];
-            for w in knots.windows(2) {
-                us.extend([w[0], 0.5 * (w[0] + w[1]), w[1] - 1e-15]);
-            }
-            for &u in &us {
-                assert_eq!(span_steps(knots, *deg, n, u), linear(knots, *deg, n, u), "deg {deg}, knots {knots:?}, u {u}");
-            }
-        }
     }
 
     /// A watch that counts its asks.
