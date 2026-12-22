@@ -2419,17 +2419,24 @@ fn thinned(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> Option<EdgeCurve>
     let mut step = 2;
     while (n - 1) / step >= 1 && !watch.stopped() {
         // every step-th point, and the last
-        let mut pick: Vec<usize> = (0..n).step_by(step).collect();
+        let mut pick: Vec<usize> = watch.watched((0..n).step_by(step)).collect();
         if pick.last() != Some(&(n - 1)) {
             pick.push(n - 1);
         }
-        let (sp, st): (Vec<V3>, Vec<f64>) = pick.iter().map(|&k| (q[k], t[k])).unzip();
+        let (sp, st): (Vec<V3>, Vec<f64>) = watch.watched(&pick).map(|&k| (q[k], t[k])).unzip();
+        if watch.stopped() {
+            return None;
+        }
         let deg = MAX_DEGREE.min(sp.len() - 1);
         let mut knots = vec![0.0; deg + 1];
-        for j in 1..sp.len() - deg {
+        for j in watch.watched(1..sp.len() - deg) {
             knots.push(st[j..j + deg].iter().sum::<f64>() / deg as f64);
         }
         knots.extend(std::iter::repeat_n(1.0, deg + 1));
+        // stopped: the knots may be short
+        if watch.stopped() {
+            return None;
+        }
         let control = if deg <= 1 { Some(sp.clone()) } else { interpolate(&knots, deg, &st, &sp, watch) };
         let Some(control) = control else { break };
         let holds = |u: f64| {
