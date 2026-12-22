@@ -48,7 +48,7 @@ fn span_steps(knots: &[f64], deg: usize, n: usize, u: f64) -> usize {
 /// the degree is zero), and the first one's control point (The NURBS Book A2.3). Below the first knot and past the
 /// last, those of the end span's polynomials, as [`basis`] gives. `deg` is at most MAX_DEGREE.
 #[allow(clippy::needless_range_loop)] // the triangle of knot differences and the basis rows, indexed together
-fn ders(knots: &[f64], deg: usize, n: usize, u: f64) -> (usize, [[f64; MAX_DEGREE + 1]; 3]) {
+pub(crate) fn ders(knots: &[f64], deg: usize, n: usize, u: f64) -> (usize, [[f64; MAX_DEGREE + 1]; 3]) {
     let deg = deg.min(MAX_DEGREE);
     let span = deg + span_steps(knots, deg, n, u);
     let knot = |i: usize| knots.get(i).copied().unwrap_or(u);

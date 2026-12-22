@@ -36,6 +36,7 @@ pub mod merged;
 pub mod mesh;
 pub mod nurbs;
 pub mod painting;
+pub mod patch;
 pub mod pipeline;
 pub mod plane_detection;
 #[cfg(test)]

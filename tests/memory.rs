@@ -344,3 +344,57 @@ fn the_merged_regions_are_counted() {
         }
     }
 }
+
+/// A saddle over a square of `n` x `n` cells, two facets each: a freeform face as a patch's input.
+fn saddle(n: usize) -> Mesh {
+    let at = |i: usize, j: usize| {
+        let (a, b) = (-5.0 + 10.0 * i as f64 / n as f64, -5.0 + 10.0 * j as f64 / n as f64);
+        [a, b, (a * a - b * b) / 10.0]
+    };
+    let mut flat = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            for tri in [[at(i, j), at(i + 1, j), at(i, j + 1)], [at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]] {
+                flat.extend(tri.iter().flatten());
+            }
+        }
+    }
+    Mesh::new(flat).unwrap()
+}
+
+/// A patch's space (patch::space) and its fit (patch::fit) on a saddle of 7200 facets: each one's ledger follows the
+/// heap (the mesh, made before, aside), at its peak it gives what it gives with no quota, and below it it stops over the
+/// quota.
+#[test]
+fn a_patch_is_counted() {
+    use untessellator::patch;
+    let _alone = alone();
+    let m = saddle(60);
+    let all: Vec<usize> = (0..m.count).collect();
+    type Run<'a> = Box<dyn Fn(&Watch) -> Result<usize, Error> + 'a>;
+    let fitted = |w: &Watch| match patch::fit(&m, &all, m.exact(), w) {
+        Ok(p) => Ok(p.surface.control().len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => panic!("refused: {}", e.why()),
+    };
+    let runs: [(&str, Run); 2] = [("space", Box::new(|w: &Watch| patch::space(&m, 0, None, w).map(|s| s.len()))), ("fit", Box::new(fitted))];
+    for (name, run) in &runs {
+        let start = NOW.load(Relaxed);
+        PEAK.store(start, Relaxed);
+        let watch = Watch::none();
+        let plain = run(&watch).unwrap();
+        let real = PEAK.load(Relaxed) - start;
+        let ledger = watch.peak();
+        let ratio = real as f64 / ledger as f64;
+        println!("a patch's {name}: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+        assert!((0.5..=2.0).contains(&ratio), "a patch's {name}: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+        assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), plain, "{name}");
+        for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+            let quota = (ledger as f64 * share) as usize;
+            match run(&Watch::none().with_quota(quota)) {
+                Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{name}: {used} held, quota {q}"),
+                other => panic!("a patch's {name}: quota {quota} of a peak {ledger}: {other:?}"),
+            }
+        }
+    }
+}

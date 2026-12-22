@@ -423,3 +423,31 @@ fn the_merged_regions_stop_when_told() {
         }
     }
 }
+
+/// A patch's space (patch::space) and its fit (patch::fit: the region, the parameterisation's iteration, the fits'
+/// solves and the parameter correction) on a saddle of 7200 facets: stopped at any ask they are cancelled, soon.
+#[test]
+fn a_patch_stops_when_told() {
+    use untessellator::patch;
+    let n = 60;
+    let at = |i: usize, j: usize| {
+        let (a, b) = (-5.0 + 10.0 * i as f64 / n as f64, -5.0 + 10.0 * j as f64 / n as f64);
+        [a, b, (a * a - b * b) / 10.0]
+    };
+    let mut flat = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            for tri in [[at(i, j), at(i + 1, j), at(i, j + 1)], [at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]] {
+                flat.extend(tri.iter().flatten());
+            }
+        }
+    }
+    let m = Mesh::new(flat).unwrap();
+    let all: Vec<usize> = (0..m.count).collect();
+    stops_at_any_ask("a patch's space", 3, &|w| patch::space(&m, 0, None, w).map(|s| s.len()));
+    stops_at_any_ask("a patch's fit", 10, &|w| match patch::fit(&m, &all, m.exact(), w) {
+        Ok(p) => Ok(p.surface.control().len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => Err(Error::from(e.why())),
+    });
+}

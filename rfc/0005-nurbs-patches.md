@@ -93,8 +93,12 @@ core's own (the one `borders.rs` cuts its chains at, 30 degrees): one constant, 
 
 ### 5.2 The parameters
 
-The region's corners welded into vertices (as the mesh welds them), its border loops found. Refused: no facet, not
-in one piece, no border (closed all round), an edge of the region with more than two of its facets.
+The region's corners welded into vertices (by the mesh's rule, 1e-6 of the diagonal, over the region's facets
+alone), its border loops found. Refused: no facet (`Empty`), not in one piece (`Apart`), no border (`Closed`), an edge
+of the region with more than two of its facets, two facets turned against each other, a border touching itself at a
+vertex, or a handle (V - E + F is not 2 less the loops) (`Tangled`), and a region that goes all round as a tube does
+(`Round`): a hole whose loop turns by less than half a turn within the surface (pi less the angle sum, summed over
+its vertices: -2 pi round a hole in a plane, 0 round a tube's end).
 
 Floater's mean-value parameterisation (M. S. Floater, "Mean value coordinates", 2003): each inner vertex the
 weighted mean of its neighbours, the weight of neighbour j of vertex i
@@ -107,7 +111,8 @@ with the border on a convex polygon the map folds nowhere, however the region be
   the convex polygon inscribed in the unit circle whose vertices are those corners, each placed by the border's
   length up to it, and the vertices between two corners along the side by chord length. With fewer, onto the circle
   itself by length.
-- Solved by an iteration that asks the watch; not converged in its bounded steps: refused.
+- Solved by BiCGSTAB (the system is not symmetric), asking the watch; not converged in its bounded steps
+  (20 000): refused (`Unsolved`).
 - The polygon is turned so its longest side lies along u.
 
 ### 5.3 The fit
@@ -118,16 +123,20 @@ with the border on a convex polygon the map folds nowhere, however the region be
   what the data leaves free: the margin, a hole, a span with too few vertices. The system is symmetric and positive
   definite; a pivot that says otherwise: refused.
 - It starts as one span each way (4 x 4 control points). While some vertex lies farther than the tolerance, the
-  spans holding such vertices are halved (along u, along v) and it is fitted again. The first net that holds every
+  spans holding such vertices are halved and it is fitted again: along the way the surface bends most at the vertex
+  (its second derivative that way times the span's width squared), along both where the two are within a factor of
+  two. (Changed in stage 2 from halving both ways always: a surface bending one way only, a cylinder's, got four times
+  the net it needs.) The first net that holds every
   vertex is the answer: the coarsest. Past the cap (no more unknowns than half the vertices, at least 16, and a
   bounded number of halvings): refused, with the worst distance and where.
 - After each fit, up to three rounds of parameter correction: each vertex's parameters moved to its foot on the
-  surface, and the surface fitted again, while the worst distance falls.
+  surface, and the surface fitted again, while the worst distance falls and is past the tolerance.
 - Its normal is turned the way the region's facets face.
 
       pub fn fit(mesh, facets, tol, watch) -> Result<Patch, Refused>
-      pub struct Patch { pub surface: Nurbs, pub worst: f64, pub rms: f64, pub vertices: usize, .. }
-      pub enum Refused { Empty, Apart, Closed, Tangled, Unsolved, Loose { worst, at, net }, Stopped }
+      pub struct Patch { pub surface: Nurbs, pub worst: f64, pub at: V3, pub rms: f64, pub vertices: usize }
+      pub enum Refused { Empty, Apart, Closed, Round, Tangled, Unsolved, Loose { worst, at, net }, NoTolerance,
+                         Stopped(watch::Error) }
 
   `Refused::why()` gives the sentence the page says. A hand's patch holds its vertices within the mesh's tolerance
   (`Mesh::exact`), as a hand's region of any kind does.
