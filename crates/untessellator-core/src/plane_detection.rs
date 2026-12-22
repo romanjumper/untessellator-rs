@@ -16,9 +16,19 @@
 //! faceted curve has, its next band. No plane, of any size, is an open strip ([`open_strip`]): each facet on its
 //! outline, beside a facet across no wall, as a row of a faceted curve is (a flat face holds facets away from its
 //! outline; a narrow one, a chamfer, meets its neighbours at creases), nor meets its neighbours gently over much of
-//! its outline ([`gentle_outline`]: a flat panel of a faceted curve, the next panels a chord's angle round), nor is a
-//! chord of a curve ([`chord_of_curve`]: with the facets beside it gently, on one cylinder or cone). A larger plane may
-//! border alike facets: an evenly meshed face meets a gentle curve's facets of its own shape here and there.
+//! its outline ([`gentle_outline`]: a flat panel of a faceted curve, the next panels a chord's angle round) unless it
+//! is flat inside against them ([`flat_inside`]: its facets bend among themselves FLAT_APART times less than across
+//! its gentle sides) and its corners lie on more than two lines ([`on_two_lines`]). A flat face meeting a fillet or a
+//! curve tangent all round is coplanar to the rounding inside and bends at the curve's first row, by half its chord's
+//! angle or more; a patch grown over a faceted curve bends between its own facets as at its outline. A row between two
+//! rulings of a cylinder or a cone is flat whatever it lies on (two lines that meet or are parallel lie in one plane),
+//! so its flatness tells nothing: a coarse fillet's first row beside its face is one, its next row across a wall, its
+//! gentle side into the face (no cylinder holds the row and the face's facets, so [`chord_of_curve`] cannot tell it).
+//! Nor is any other plane a chord of a curve ([`chord_of_curve`]: with the facets beside it gently, on one cylinder or
+//! cone); one taken as flat inside with its corners on more than two lines is none: a faceted cylinder's or cone's
+//! facets each lie between two of its rulings, so coplanar ones between the same two, their corners on two lines. A
+//! larger plane may border alike facets: an evenly meshed face meets a gentle curve's facets of its own shape here and
+//! there.
 
 use super::geom::{V3, dot, norm, normalize, sub};
 use super::mesh::{Mesh, exact_key};
@@ -170,16 +180,22 @@ pub fn planes(mesh: &Mesh, facets: &[usize], settings: &Settings, watch: &Watch)
             return Ok(Vec::new());
         }
         let small = grown.len() < settings.plane_min;
-        let rejected = open_strip(mesh, &grown, &plane, id, settings)
-            || gentle_outline(mesh, &grown, &plane, id, settings)
-            || (small
-                && (grown.len() < 2
-                    || alike_beside(mesh, &grown, &plane, id, settings)
-                    || !stands_apart(mesh, &grown, &plane, id, settings)
-                    || (!is_polygon(mesh, &grown, settings.polygon_angle)
-                        && !(creased_round(mesh, &grown, &plane, id, settings)
-                            && !chord_across_walls(mesh, &grown, &plane, id, settings, reach, watch)))))
-            || chord_of_curve(mesh, &grown, &plane, id, settings, reach, watch);
+        let rejected = open_strip(mesh, &grown, &plane, id, settings) || {
+            // meeting its neighbours gently over much of its outline, a plane is a face's with a fillet or a curve
+            // running on from it (true) when flat inside against them with its corners on more than two lines, and
+            // then no chord of a curve either; else none (false)
+            let tangent = gentle_outline(mesh, &grown, &plane, id, settings)
+                .then(|| flat_inside(mesh, &grown, &plane, id, settings, watch) && !on_two_lines(mesh, &grown, sums.normal(), reach, watch));
+            tangent == Some(false)
+                || (small
+                    && (grown.len() < 2
+                        || alike_beside(mesh, &grown, &plane, id, settings)
+                        || !stands_apart(mesh, &grown, &plane, id, settings)
+                        || (!is_polygon(mesh, &grown, settings.polygon_angle)
+                            && !(creased_round(mesh, &grown, &plane, id, settings)
+                                && !chord_across_walls(mesh, &grown, &plane, id, settings, reach, watch)))))
+                || (tangent.is_none() && chord_of_curve(mesh, &grown, &plane, id, settings, reach, watch))
+        };
         if rejected {
             for &t in &grown {
                 plane[t] = REJECTED;
@@ -273,7 +289,9 @@ pub const GENTLE_MOST: f64 = 0.4;
 /// Whether plane `id` (its `facets`; `plane` each facet's plane) meets its neighbours gently: GENTLE_MOST of its
 /// outline's sides or more across no wall (a bend below Settings::wall; a side with no neighbour is a wall). A flat face
 /// meets the faces round it at creases, gently only where a fillet or a curve runs on from it tangent; a flat panel of
-/// a faceted curve meets the next panels a chord's angle round, gently nearly all round.
+/// a faceted curve meets the next panels a chord's angle round, gently nearly all round. [`planes`] still takes a plane
+/// that is flat inside against its gentle sides ([`flat_inside`]) with its corners on more than two lines
+/// ([`on_two_lines`]): a face with a tangent fillet or curve round much of it.
 pub fn gentle_outline(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings) -> bool {
     let (mut gentle, mut outline) = (0usize, 0usize);
     for &t in facets {
@@ -291,6 +309,84 @@ pub fn gentle_outline(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize,
     outline > 0 && gentle as f64 >= GENTLE_MOST * outline as f64
 }
 
+/// How many times the least bend across a gentle side of a plane's outline must exceed the largest bend between two of
+/// its facets side by side for the plane to be flat inside ([`flat_inside`]): an order of magnitude. On a faceted curve
+/// the facets bend by its chord's angle inside a patch and across its outline alike (by a few times more or less where
+/// it is faceted unevenly, as its facets' widths differ); a flat face's facets bend among themselves only by the
+/// rounding of their corners, orders of magnitude below the chord's angle of any curve running on from it.
+pub const FLAT_APART: f64 = 10.0;
+
+/// Whether plane `id` (its `facets`; `plane` each facet's plane) is flat inside against its gentle sides: the least
+/// bend across a side of its outline into a facet across no wall (a bend below Settings::wall) more than FLAT_APART
+/// times the largest between two of its facets side by side. A flat face's facets are coplanar to the rounding of
+/// their corners, and the surface first bends at the first row of the fillet or curve running on from it, by half that
+/// curve's chord angle or more; a plane grown within the reach over a faceted curve bends between its own facets as
+/// much as at its outline. False with no gentle side, or one into a coplanar facet.
+pub fn flat_inside(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings, watch: &Watch) -> bool {
+    let (mut inside, mut outline) = (0.0f64, f64::INFINITY);
+    for &t in watch.watched(facets) {
+        for e in &mesh.adjacency[t] {
+            let b = bend(mesh, t, e.neighbor);
+            if plane.get(e.neighbor) == Some(&id) {
+                inside = inside.max(b);
+            } else if b < settings.wall {
+                outline = outline.min(b);
+            }
+        }
+    }
+    outline.is_finite() && FLAT_APART * inside < outline
+}
+
+/// Whether every corner of `facets` (of one plane, its unit normal `n`) lies within `reach` of one of two lines in it.
+/// Two lines that meet or are parallel lie in one plane: a row of a cylinder's or a cone's facets between two of its
+/// rulings is flat whatever it lies on, so its flatness tells nothing of the surface. Read for each of the corners'
+/// two ways of scatter: the corners split by the side of the line along it through their centroid they lie on, each
+/// side's on the line through its own (its centroid, along its long way).
+pub fn on_two_lines(mesh: &Mesh, facets: &[usize], n: V3, reach: f64, watch: &Watch) -> bool {
+    use super::geom::{cross, perp};
+    // a line in the plane: a point and a unit direction
+    type Line = ((f64, f64), (f64, f64));
+    let Some(&first) = facets.first() else { return false };
+    let (xh, yh) = (perp(n), normalize(cross(n, perp(n))));
+    let o = mesh.corner(first, 0);
+    let at = |q: V3| {
+        let d = sub(q, o);
+        (dot(d, xh), dot(d, yh))
+    };
+    let corners = || watch.watched(facets).filter(|&&t| t < mesh.count).flat_map(|&t| (0..3).map(move |k| at(mesh.corner(t, k))));
+    // points' sums of 1, u, v, uu, uv, vv; their centroid and their long way (the short way a quarter turn on)
+    let add = |s: &mut [f64; 6], (u, v): (f64, f64)| {
+        for (k, x) in [1.0, u, v, u * u, u * v, v * v].into_iter().enumerate() {
+            s[k] += x;
+        }
+    };
+    let long = |s: &[f64; 6]| -> Option<Line> {
+        if !(s[0] > 0.0) {
+            return None;
+        }
+        let (mu, mv) = (s[1] / s[0], s[2] / s[0]);
+        let (cuu, cuv, cvv) = (s[3] / s[0] - mu * mu, s[4] / s[0] - mu * mv, s[5] / s[0] - mv * mv);
+        let a = 0.5 * (2.0 * cuv).atan2(cuu - cvv);
+        Some(((mu, mv), (a.cos(), a.sin())))
+    };
+    // how far a point lies off a line, signed by its side
+    let off = |((mu, mv), (du, dv)): Line, (u, v): (f64, f64)| (v - mv) * du - (u - mu) * dv;
+    let mut all = [0.0f64; 6];
+    for q in corners() {
+        add(&mut all, q);
+    }
+    let Some((c, (du, dv))) = long(&all) else { return false };
+    [(c, (du, dv)), (c, (-dv, du))].into_iter().any(|mid| {
+        let (mut a, mut b) = ([0.0f64; 6], [0.0f64; 6]);
+        for q in corners() {
+            add(if off(mid, q) < 0.0 { &mut a } else { &mut b }, q);
+        }
+        let (la, lb) = (long(&a), long(&b));
+        let on = |l: Option<Line>, q| l.is_some_and(|l| off(l, q).abs() <= reach);
+        !watch.stopped() && corners().all(|q| on(la, q) || on(lb, q))
+    }) && !watch.stopped()
+}
+
 /// Whether plane `id` (its `facets`; `plane` each facet's plane) is an open strip: each of its facets on its outline
 /// with a side of it into a facet across no wall (a bend below Settings::wall), so none inside it and none walled all
 /// round. A row of a faceted curve is one, between its next rows turned a chord's angle either side, whatever walls
@@ -302,7 +398,10 @@ pub fn open_strip(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, set
 /// Whether plane `id` (its `facets`; `plane` each facet's plane) is a chord of a curve: with the facets beside it across
 /// no wall (a bend below Settings::wall), every corner within `reach` of one cylinder or cone. A faceted cylinder's or
 /// cone's flat panel and the panels either side have their corners on it, a chord's angle round; a flat face's corners
-/// spread over it, off any cylinder that holds a tangent fillet's first row beside it.
+/// spread over it, off any cylinder that holds a tangent fillet's first row beside it. [`planes`] does not ask it of a
+/// plane flat inside against its gentle sides ([`flat_inside`]) with its corners on more than two lines
+/// ([`on_two_lines`]): a faceted cylinder's or cone's facets each lie between two of its rulings, so coplanar ones
+/// between the same two, their corners on two lines.
 pub fn chord_of_curve(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings, reach: f64, watch: &Watch) -> bool {
     use super::fit::fit_region_as;
     use super::measurements::corner_dist;
@@ -742,5 +841,175 @@ mod tests {
         // of all ten
         let found = planes(&m, &all, &Settings { wall: 1.0, ..s }, &Watch::none()).unwrap();
         assert!(found.iter().any(|p| p.facets.len() == PATCH_STRIP_FACETS.len() && PATCH_STRIP_FACETS.iter().all(|t| p.facets.contains(t))));
+    }
+
+    // each facet of `planes` marked as its plane, the rest as none
+    fn marks(m: &Mesh, planes: &[&[usize]]) -> Vec<usize> {
+        let mut plane = vec![usize::MAX; m.count];
+        for (id, facets) in planes.iter().enumerate() {
+            for &t in facets.iter() {
+                plane[t] = id;
+            }
+        }
+        plane
+    }
+
+    // a cube of half size `a` with every edge rounded by `r` (its corners spheres), faceted on a grid over a larger
+    // cube's faces: each face's flat part in `k` x `k` cells, each band from it to the cube's edge (45 degrees of the
+    // rounding) in `m`; each grid point put on the box as the inner cube's nearest point and r on toward it
+    fn rounded_box(a: f64, r: f64, k: usize, m: usize) -> Mesh {
+        let s = a + r;
+        let mut ticks: Vec<f64> = (0..m).map(|i| -s + r * i as f64 / m as f64).collect();
+        ticks.extend((0..k).map(|i| -a + 2.0 * a * i as f64 / k as f64));
+        ticks.extend((0..=m).map(|i| a + r * i as f64 / m as f64));
+        let on_box = |p: [f64; 3]| -> [f64; 3] {
+            let inner = [p[0].clamp(-a, a), p[1].clamp(-a, a), p[2].clamp(-a, a)];
+            let d = normalize(sub(p, inner));
+            [inner[0] + r * d[0], inner[1] + r * d[1], inner[2] + r * d[2]]
+        };
+        let mut pos = Vec::new();
+        for i in 0..3 {
+            let (j, l) = ((i + 1) % 3, (i + 2) % 3);
+            for sign in [-1.0, 1.0] {
+                let at = |u: usize, v: usize| {
+                    let mut p = [0.0; 3];
+                    (p[i], p[j], p[l]) = (sign * s, ticks[u], ticks[v]);
+                    on_box(p)
+                };
+                for u in 0..ticks.len() - 1 {
+                    for v in 0..ticks.len() - 1 {
+                        // anticlockwise seen from outside: (j, l, i) turn right-handed
+                        let mut quad = [at(u, v), at(u + 1, v), at(u + 1, v + 1), at(u, v + 1)];
+                        if sign < 0.0 {
+                            quad.reverse();
+                        }
+                        for c in [quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]] {
+                            pos.extend_from_slice(&c);
+                        }
+                    }
+                }
+            }
+        }
+        Mesh::new(pos).unwrap()
+    }
+
+    #[test]
+    fn a_flat_face_filleted_all_round_is_one() {
+        // a cube's faces, 3 x 3 cells of two facets each, every edge rounded in four rows to 45 degrees: each face
+        // meets the rounding gently all round (its first row bends 7 degrees from it), but is flat inside against it
+        let m = rounded_box(1.0, 0.5, 3, 4);
+        let all: Vec<usize> = (0..m.count).collect();
+        let s = Settings::default();
+        let found = planes(&m, &all, &s, &Watch::none()).unwrap();
+        assert_eq!(found.len(), 6);
+        for p in &found {
+            assert_eq!(p.facets.len(), 18);
+            let plane = marks(&m, &[&p.facets]);
+            assert!(gentle_outline(&m, &p.facets, &plane, 0, &s));
+            assert!(flat_inside(&m, &p.facets, &plane, 0, &s, &Watch::none()));
+            assert!(!on_two_lines(&m, &p.facets, p.normal, s.reach(&m), &Watch::none()));
+        }
+    }
+
+    #[test]
+    fn a_patch_of_a_faceted_sphere_is_no_plane() {
+        // a cap of a sphere of radius 100, a grid of 40 x 40 cells half a unit wide seen from its centre (a third of
+        // a degree a cell), the reach a hundredth; the region its middle 20 x 20 cells. Patches grow over several
+        // cells, gentle all round, bending inside as at their outline (no cylinder or cone holds a sphere's patch)
+        let (n, half) = (40usize, 10.0);
+        let at = |i: usize, j: usize| {
+            let q = normalize([-half + 2.0 * half * i as f64 / n as f64, -half + 2.0 * half * j as f64 / n as f64, 100.0]);
+            [100.0 * q[0], 100.0 * q[1], 100.0 * q[2]]
+        };
+        let mut pos = Vec::new();
+        let mut middle = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                if (n / 4..3 * n / 4).contains(&i) && (n / 4..3 * n / 4).contains(&j) {
+                    middle.extend([pos.len() / 9, pos.len() / 9 + 1]);
+                }
+                for c in [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i, j + 1)] {
+                    pos.extend_from_slice(&c);
+                }
+            }
+        }
+        let m = Mesh::new(pos).unwrap();
+        let s = Settings { reach: Some(0.01), ..Settings::default() };
+        assert!(planes(&m, &middle, &s, &Watch::none()).unwrap().is_empty());
+        // walled round (every bend a wall) they are planes, none flat inside against the bends round it
+        let found = planes(&m, &middle, &Settings { wall: 0.01, ..s }, &Watch::none()).unwrap();
+        assert!(found.iter().filter(|p| p.facets.len() >= s.plane_min).count() >= 4);
+        for p in found.iter().filter(|p| p.facets.len() >= s.plane_min) {
+            let plane = marks(&m, &[&p.facets]);
+            assert!(gentle_outline(&m, &p.facets, &plane, 0, &s) && !flat_inside(&m, &p.facets, &plane, 0, &s, &Watch::none()));
+        }
+    }
+
+    #[test]
+    fn a_row_of_a_coarse_fillet_beside_its_face_is_no_plane() {
+        // a sheet bent round a corner, from z = 0 to 6: a face (y = 1, x from 0 to -4), a fillet of radius 1 about the
+        // z axis in two rows of 45 degrees, a face (x = 1, y from 0 to -4). Each face in 24 facets: from its edge on
+        // the fillet to a zigzag 1 and 2 away, on to 4 away. Each row (12 facets, in six quads) meets its face at
+        // 22.5 degrees, gently, and the other row at 45, a wall: flat inside against its gentle side, but its corners
+        // lie on two lines (the fillet's rulings), flat on any curve; with its face's facets beside it, it lies on no
+        // one cylinder
+        let r45 = std::f64::consts::FRAC_1_SQRT_2;
+        let mut pos = Vec::new();
+        let mut put = |tri: [[f64; 3]; 3]| {
+            // turned to face away from the z axis
+            let n = super::super::geom::cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+            let c = [(tri[0][0] + tri[1][0] + tri[2][0]) / 3.0, (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0, 0.0];
+            let tri = if dot(n, c) < 0.0 { [tri[0], tri[2], tri[1]] } else { tri };
+            for c in tri {
+                pos.extend_from_slice(&c);
+            }
+        };
+        // a face from its edge `e` on the fillet, `away` from it
+        let face = |e: [f64; 2], away: [f64; 2], put: &mut dyn FnMut([[f64; 3]; 3])| {
+            let at = |d: f64, z: usize| [e[0] + d * away[0], e[1] + d * away[1], z as f64];
+            let zig = |z: usize| if z.is_multiple_of(2) { 1.0 } else { 2.0 };
+            for z in 0..6 {
+                put([at(0.0, z), at(zig(z + 1), z + 1), at(0.0, z + 1)]);
+                put([at(0.0, z), at(zig(z), z), at(zig(z + 1), z + 1)]);
+                put([at(4.0, z), at(4.0, z + 1), at(zig(z + 1), z + 1)]);
+                put([at(4.0, z), at(zig(z + 1), z + 1), at(zig(z), z)]);
+            }
+        };
+        let row = |p: [f64; 2], q: [f64; 2], put: &mut dyn FnMut([[f64; 3]; 3])| {
+            for z in 0..6 {
+                let (z0, z1) = (z as f64, z as f64 + 1.0);
+                put([[p[0], p[1], z0], [q[0], q[1], z0], [q[0], q[1], z1]]);
+                put([[p[0], p[1], z0], [q[0], q[1], z1], [p[0], p[1], z1]]);
+            }
+        };
+        face([0.0, 1.0], [-1.0, 0.0], &mut put);
+        row([0.0, 1.0], [r45, r45], &mut put);
+        row([r45, r45], [1.0, 0.0], &mut put);
+        face([1.0, 0.0], [0.0, -1.0], &mut put);
+        let m = Mesh::new(pos).unwrap();
+        let all: Vec<usize> = (0..m.count).collect();
+        let s = Settings::default();
+        let (face_a, row_a, row_b, face_b): (Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>) =
+            ((0..24).collect(), (24..36).collect(), (36..48).collect(), (48..72).collect());
+        assert!((m.normals[0][1] - 1.0).abs() < 1e-9 && (m.normals[48][0] - 1.0).abs() < 1e-9);
+        let mut found: Vec<Vec<usize>> = planes(&m, &all, &s, &Watch::none())
+            .unwrap()
+            .into_iter()
+            .map(|p| {
+                let mut f = p.facets;
+                f.sort_unstable();
+                f
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, vec![face_a.clone(), face_b]);
+        for row in [&row_a, &row_b] {
+            let plane = marks(&m, &[row]);
+            assert!(gentle_outline(&m, row, &plane, 0, &s) && flat_inside(&m, row, &plane, 0, &s, &Watch::none()));
+            assert!(!open_strip(&m, row, &plane, 0, &s));
+            assert!(!chord_of_curve(&m, row, &plane, 0, &s, s.reach(&m), &Watch::none()));
+            assert!(on_two_lines(&m, row, m.normals[row[0]], s.reach(&m), &Watch::none()));
+        }
+        assert!(!on_two_lines(&m, &face_a, m.normals[0], s.reach(&m), &Watch::none()));
     }
 }
