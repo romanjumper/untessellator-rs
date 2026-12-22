@@ -54,7 +54,7 @@
 //! for the other kinds: 28 bytes a facet, little-endian: its number (u32), then the signed distances from the patch
 //! (mm, positive on the side its normal points, toward the facets' outside) of its corners 0, 1, 2 and of the middles
 //! of its sides 0-1, 1-2, 2-0 (six f32; NaN where no nearest point was found); empty when the info lists no patch
-//! region.
+//! region, and for a brush's call (it changes no surface: the stroke's end fits them, and says them).
 
 use super::manual::{Opened, num, numbers, opened, surface_json};
 use super::{Basis, Kept, State, esc, painting_output, state};
@@ -494,7 +494,7 @@ fn distances_of(mesh: &Mesh, ed: &Editor, regions: &[usize]) -> Vec<u8> {
 
 /// The page's answer to an operation `done` on `ed`: the facets changed (each with its region now; `done.listed`'s
 /// instead where it has some), the info, and the distances of the facets of each patch region the info lists
-/// ([`distances_of`]).
+/// ([`distances_of`]; none for a brush's call).
 fn answer(mesh: &Mesh, ed: &Editor, done: &Done, all: bool) -> (Vec<u8>, String, Vec<u8>) {
     let mut out = Vec::new();
     let put = |out: &mut Vec<u8>, t: usize, r: usize| {
@@ -543,7 +543,9 @@ fn answer(mesh: &Mesh, ed: &Editor, done: &Done, all: bool) -> (Vec<u8>, String,
         if done.changed { ed.changed().to_string() } else { "null".into() },
         done.extra
     );
-    let dist = distances_of(mesh, ed, &alive);
+    // a brush's call changes no surface (the stroke's end fits them): no distances, which would be measured again
+    // for every facet of a patch the brush crosses, each call
+    let dist = if done.changed { distances_of(mesh, ed, &alive) } else { Vec::new() };
     (out, info, dist)
 }
 
@@ -2046,8 +2048,11 @@ mod tests {
         let near = |t: usize| (mesh.centroids[t][0] - 5.0).hypot(mesh.centroids[t][1] - 5.0);
         let other = *top.iter().filter(|&&t| first(t) != first(top[0])).min_by(|&&a, &&b| near(a).total_cmp(&near(b))).expect("the other half");
         let c = mesh.centroids[other];
-        brush(&mesh, &mut ed, other as f64, c[0], c[1], c[2], 2.0, p as f64).expect("brushed");
+        let brushed = brush(&mesh, &mut ed, other as f64, c[0], c[1], c[2], 2.0, p as f64).expect("brushed");
+        // the brush's call measures nothing; the stroke's end gives the patch's facets their distances
+        assert!(answer(&mesh, &ed, &brushed, false).2.is_empty());
         let done = stroke_end(&mesh, &mut ed, 0).expect("ended");
+        assert_eq!(answer(&mesh, &ed, &done, false).2.len(), 28 * ed.counts[p]);
         assert!(done.said.contains(&format!("Patch {} fitted again", p + 1)), "{}", done.said);
         assert!(patch_of(&ed, p).is_some_and(|n| *n != small) && ed.owner[other] == p);
     }

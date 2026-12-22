@@ -1,6 +1,8 @@
 # RFC 0005: Patches: a freeform face painted by hand as a NURBS surface, and written to STEP
 
-- Status: approved 2026-12-22, not implemented. Stages in section 9; each is one commit.
+- Status: approved 2026-12-22; implemented 2026-12-22 in the six stages of section 9. Section 11 says what it
+  leaves: no flow or flag makes a patch, no closed or periodic patch, no meeting curve for a patch in Surfaces, a
+  fixed fairing weight, and a parametric fit where a geometric one would need smaller nets.
 - Depends on: the barriers drawn by hand (`painting::Barriers`, the page's Barriers state), the Edit state
   (`web/wasm/src/edit.rs`, `web/edit.js`), the solid (`brep.rs`) and its STEP (`untessellator-export`).
 - Touches: new `nurbs.rs` and `patch.rs` in the core; `painting.rs` (`Group`, `painted`), `measurements.rs`,
@@ -237,13 +239,30 @@ as any group (its corners' levels too). `measure` asks the watch as it does. `pa
 
 ## 8. The page
 
-- `edit.js`: the tool **Add patch**, its hint; the pointer lights the space (one request at a time, asked again
-  only once the pointer leaves the space lit); a click makes the patch; the region's menu and Change type know
-  Patch; Type has its colour.
+- `worker.js`: `editPatchSpace` and `editPatch` (the seams drawn sent as the bucket's are), every edit answer with
+  its `dist` (`edit_dist_*`); `patch` (`patch(group)`: its info and its three buffers). On the page's own thread
+  likewise (`untessellatorPatch`, `untessellatorEditing`).
+- `edit.js`: the tool **Add patch**, its hint. The pointer lights the space under it (`editPatchSpace`, asked again
+  only once the pointer is on a facet outside the space lit, one request at a time, the latest facet reached asked
+  once the one under way answers; nothing lit off the part or while a click's patch is fitted), drawn as a light
+  wash over the facets' own colours. A click makes the patch (`editPatch`); a refusal is said as one (`refused`).
+  Patch is in the New region chooser (kind 6) and the menu's Change type; regions are named "Patch N". A patch's
+  facets are coloured by Deviation and Face distance from `dist` (its corners; the twelve Face distance points from
+  the six distances), by Type in the report's `PATCH_RGB`, by Group as any region; a facet that changes region loses
+  its distances until an answer gives them. Undo and redo are the module's, the facets and distances redrawn.
+- `app.js`, the painting's view: Type's colour and key for a patch (the key only when there is one); the group
+  picked says its degrees, its net and its distinct knots. The summaries count patches as the report's `types` do.
 - `app.js`, Surfaces: a patch chosen is drawn from the module's grid, half transparent like the others, with
-  **Control net** and **Knot lines** (two boxes, on at first); a dashboard block with the numbers of section 2.
-  A pair with a patch in it draws no meeting curve, and says so.
-- `web/README.md`, `README.md` (the modules), `docs/agents/core.md`.
+  **Control net** and **Knot lines** (two boxes, on at first; the knot lines red along v, blue along u, over the
+  part); a dashboard block with the numbers of section 2 (knots as distinct values with multiplicities, folded past
+  eight). Asked once per patch per painting of the instance that keeps the painting, dropped with the painting. A
+  pair with a patch in it draws no meeting curve, and says so.
+- `brep.js`: the solid's summary counts the faces on patches and names a patch given up; the demoted faces' items
+  name their group ("Patch 3 became 576 facets: a neighbour's facets are curved, ..."), and their button chooses it
+  in Surfaces. (Its clusters of facets with no surface are now "pieces", not "patches".)
+- The module: a brush's call gives no distances (it changes no surface; the stroke's end does), so a stroke across a
+  large patch does not measure it again at every call.
+- `web/README.md`, `README.md` (the modules), `docs/agents/core.md`, `docs/agents/testing.md`.
 
 ## 9. Stages
 

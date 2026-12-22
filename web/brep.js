@@ -94,7 +94,9 @@ export function brepState(d) {
     const demotions = [];
     for (let i = 0; i < ms.n; i++) {
       const at = v3(ms.dv, 16 * i);
-      demotions.push({ at: Number.isNaN(at[0]) ? null : at, faces: u32(ms.dv, 16 * i + 12), tris: [] });
+      // which group's face it was, and its kind (the info's `demotions`, in the records' order)
+      const said = out.info?.demotions?.[i] ?? {};
+      demotions.push({ at: Number.isNaN(at[0]) ? null : at, faces: u32(ms.dv, 16 * i + 12), tris: [], group: said.group ?? null, kind: said.kind ?? null });
     }
     const loose = [];
     for (let i = 0; i < fs.n; i++) {
@@ -104,8 +106,15 @@ export function brepState(d) {
     }
     return { info: out.info, edges: [...edges.entries()].map(([id, e]) => ({ id, ...e })), vertices, demotions, loose };
   }
-  // the facets with no surface in patches, the facets of each sharing a corner, the largest first
-  function patches(tris) {
+  // the patches the solid gave up (faces on a B-spline patch demoted to facets), named for the summary
+  function demotedPatches(Z) {
+    const given = Z.demotions.filter((m) => m.kind === 'patch');
+    if (!given.length) return '';
+    const named = given.map((m) => (m.group == null ? 'a patch' : name(m.group)));
+    return `, ${named.length <= 2 ? named.join(' and ') : `${named.slice(0, -1).join(', ')} and ${named.at(-1)}`} among them (${given.length === 1 ? 'a patch' : 'patches'} given up)`;
+  }
+  // the facets with no surface in pieces, the facets of each sharing a corner, the largest first
+  function pieces(tris) {
     const parent = tris.map((_, i) => i), root = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
     const first = new Map();
     tris.forEach((t, i) => { for (const p of t) { const k = p.join(); if (first.has(k)) parent[root(i)] = root(first.get(k)); else first.set(k, i); } });
@@ -352,13 +361,16 @@ export function brepState(d) {
         { title: 'The solid\'s vertices, where its edges end (hidden behind the part)', shape: 'dot' });
       const dem = Z.demotions.map((m) => ({ ...m, n: m.tris.length })).sort((a, b) => b.n - a.n);
       row('solid', 'demoted', 'faces demoted to facets', C.demoted,
-        dem.map((m) => ({ at: m.at ?? mid(m.tris.flat()), pts: m.tris.flat(), text: `A face on a surface left as ${m.n} facets: the surfaces of the faces round it do not meet near the mesh${m.at ? ' here' : ''}` })),
+        dem.map((m) => ({ at: m.at ?? mid(m.tris.flat()), pts: m.tris.flat(), groups: m.group == null ? [] : [m.group],
+          text: m.kind === 'patch'
+            ? `${m.group == null ? 'A patch' : name(m.group)} became ${m.n} facets: a neighbour's facets are curved, or its neighbours' surfaces do not meet it near the mesh${m.at ? ' here' : ''}`
+            : `${m.group == null ? 'A face on a surface' : `${name(m.group)}, a face on a surface,`} left as ${m.n} facets: the surfaces of the faces round it do not meet near the mesh${m.at ? ' here' : ''}` })),
         (items) => (dem.length ? [...fill(dem.flatMap((m) => m.tris), C.demoted, 0.5), ...dots(items.map((x) => x.at), C.demoted)] : []),
         { title: 'Faces on a surface in the painting that the solid leaves as facets, because the surfaces round them do not meet near the mesh: a fault. The dot is where they missed; the largest first', shape: 'fill' });
-      const loose = patches(Z.loose);
+      const loose = pieces(Z.loose);
       row('solid', 'none', 'facets with no surface', C.none,
         loose.map((p) => ({ at: mid(p.flat()), pts: p.flat(), text: `${p.length} facets with no trusted surface, each a planar face of the solid` })),
-        () => (Z.loose.length ? fill(Z.loose, C.none, 0.55) : []), { title: 'Facets on no trusted surface (freeform, unpainted or likely wrong), each a planar face of the solid: stepped through by patch, the largest first', count: Z.loose.length, shape: 'fill' });
+        () => (Z.loose.length ? fill(Z.loose, C.none, 0.55) : []), { title: 'Facets on no trusted surface (freeform, unpainted or likely wrong), each a planar face of the solid: stepped through by piece (facets sharing a corner), the largest first', count: Z.loose.length, shape: 'fill' });
     }
     const G = B.volume && B.gaps && !B.gaps.error && Z && !Z.error ? B.gaps : null;
     if (G) {
@@ -454,7 +466,7 @@ export function brepState(d) {
       }
       if (s === 'solid') {
         const n = (r) => B.rows.find((x) => x.id === r)?.items.length ?? 0;
-        html += `<div>${Z.info.bodies} ${Z.info.bodies === 1 ? 'body' : 'bodies'}, ${Z.info.surfaceFaces} faces on surfaces and ${Z.info.facetFaces} facets, ${Z.info.edges} edges.${Z.info.demoted ? ` ${Z.info.demoted} ${Z.info.demoted === 1 ? 'face' : 'faces'} demoted to ${Z.info.demotedFacets} facets.` : ''}${n('none') ? ` The facets with no surface in ${n('none')} ${n('none') === 1 ? 'patch' : 'patches'}.` : ''}</div>`;
+        html += `<div>${Z.info.bodies} ${Z.info.bodies === 1 ? 'body' : 'bodies'}, ${Z.info.surfaceFaces} faces on surfaces${Z.info.patchFaces ? ` (${Z.info.patchFaces} on ${Z.info.patchFaces === 1 ? 'a patch' : 'patches'})` : ''} and ${Z.info.facetFaces} facets, ${Z.info.edges} edges.${Z.info.demoted ? ` ${Z.info.demoted} ${Z.info.demoted === 1 ? 'face' : 'faces'} demoted to ${Z.info.demotedFacets} facets${demotedPatches(Z)}.` : ''}${n('none') ? ` The facets with no surface in ${n('none')} ${n('none') === 1 ? 'piece' : 'pieces'}.` : ''}</div>`;
         html += volumes(Z.info);
       }
       }

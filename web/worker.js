@@ -5,8 +5,9 @@
 // worker idle, while its painting is shown: asked (`kind: 'solid'`), it builds the painting's solid as STEP; asked
 // (`kind: 'faults'`), it says where the painting's borders lie off its surfaces; asked (`kind: 'gaps'`), where the
 // solid built differs from the mesh; asked (`kind: 'body'`), it paints one body of the painting anew, the others kept
-// (a solid of several bodies is painted body by body); asked (`kind: 'edit…'`), it edits the
-// painting by hand (the Edit state), or opens the file to be painted by hand and keeps the painting made.
+// (a solid of several bodies is painted body by body); asked (`kind: 'patch'`), it gives a patch of the painting to
+// draw (the Surfaces state); asked (`kind: 'edit…'`), it edits the painting by hand (the Edit state), or opens the
+// file to be painted by hand and keeps the painting made.
 let compiled = null;
 
 // the seams drawn on the page (barriers.js), given to instance `w`: `pairs`, each seam edge as the two facets it lies
@@ -132,6 +133,21 @@ function solidWith(name) {
     secs,
   };
 }
+// a patch of the painting kept (`painted`), group `group`'s (web/wasm/src/patches.rs): { control (12 bytes a control
+// point), grid (24 bytes a point: the point and its normal), lines (28 bytes a knot line's segment: its ends, its
+// direction), info (degrees, net, knots, breaks, domain, grid, vertices, worst, rms, tol) } or { error }
+function patchWith(group) {
+  const w = painted;
+  if (!w) return { error: 'no painting kept: paint again' };
+  let failed;
+  try { failed = w.patch(group); } catch (err) { painted = null; return { error: String(err?.message ?? err), broken: true }; }
+  const take = (ptr, len) => new Uint8Array(w.memory.buffer, ptr, len).slice();
+  const info = JSON.parse(new TextDecoder().decode(take(w.info_ptr(), w.info_len())));
+  if (failed) return { error: info.error ?? 'no patch on that group' };
+  return { control: take(w.patch_control_ptr(), w.patch_control_len()).buffer, grid: take(w.patch_grid_ptr(), w.patch_grid_len()).buffer, lines: take(w.patch_lines_ptr(), w.patch_lines_len()).buffer, info };
+}
+const patchMoved = (out) => [out.control, out.grid, out.lines].filter(Boolean);
+
 // the buffers of an answer of solidWith, faultsWith or gapsWith, to hand over
 const solidMoved = (out) => [out.step, out.edges, out.vertices, out.facets, out.demotions, out.defects, out.corners, out.pairs, out.points, out.vectors].filter(Boolean);
 
@@ -318,10 +334,14 @@ async function manualWith(module, bytes, a) {
 
 // the Edit state (web/wasm/src/edit.rs): `editStart` opens the painting kept (`painted`) for editing; `editOpen` the
 // file's bytes on a new instance of `module`, nothing painted, which keeps the painting once applied (`painted`); then
-// each operation on it by its kind (`editBucket`, its walk stopped at the seams drawn (`seams`, as a painting's), `editBrush` with `samples` (four numbers each: the facet and the
-// point hit), `editStrokeEnd`, `editRemove`, `editRetype`, `editUndo`, `editRedo`, `editClear`, `editDiscard`,
-// `editRemoveDemoted`: the faces the solid built last demoted to facets unpainted):
-// { info, changes (two u32 a facet changed: its number and its region now; u32::MAX unpainted), secs } or { error };
+// each operation on it by its kind (`editBucket`, its walk stopped at the seams drawn (`seams`, as a painting's),
+// `editBrush` with `samples` (four numbers each: the facet and the point hit), `editStrokeEnd`, `editRemove`,
+// `editRetype`, `editUndo`, `editRedo`, `editClear`, `editDiscard`, `editRemoveDemoted`: the faces the solid built
+// last demoted to facets unpainted; `editPatchSpace`, the space a patch would take round `facet`, nothing changed;
+// `editPatch`, that space made a patch; both bounded by the seams drawn as the bucket is):
+// { info, changes (two u32 a facet changed, or for editPatchSpace one of the space: its number and its region now;
+// u32::MAX unpainted), dist (28 bytes a facet of each patch region the info lists: its number, u32, and six f32, the
+// signed distances of its corners and its sides' middles from the patch), secs } or { error };
 // a brush's samples in one answer, the regions their calls said all in `info.regions`. `editApply` answers as a
 // painting does (paintingOf); `editClose` lets the editing go
 async function editWith(a) {
@@ -369,13 +389,15 @@ async function editWith(a) {
       editClear: () => w.edit_clear(),
       editDiscard: () => w.edit_discard(),
       editRemoveDemoted: () => w.edit_remove_demoted(),
+      editPatchSpace: () => { seamsTo(w, a.seams); return w.edit_patch_space(a.facet); },
+      editPatch: () => { seamsTo(w, a.seams); return w.edit_patch(a.facet); },
     }[a.kind];
     if (!call) return { error: `no such edit: ${a.kind}` };
     const failed = call();
     const info = infoOf();
     if (failed && a.kind === 'editOpen') painted = null;
     if (failed) return { error: info.error ?? 'the edit failed' };
-    return { info, changes: take(w.edit_ptr(), w.edit_len()).buffer, secs: (performance.now() - t0) / 1000 };
+    return { info, changes: take(w.edit_ptr(), w.edit_len()).buffer, dist: take(w.edit_dist_ptr(), w.edit_dist_len()).buffer, secs: (performance.now() - t0) / 1000 };
   } catch (err) {
     // a trap (the module stopped): the instance is of no more use
     painted = null;
@@ -383,7 +405,7 @@ async function editWith(a) {
   }
 }
 // the buffers of an answer of editWith, to hand over
-const editMoved = (out) => [out.changes, out.glb, out.clouds, out.overlaps, out.sharing, out.bodies].filter(Boolean);
+const editMoved = (out) => [out.changes, out.dist, out.glb, out.clouds, out.overlaps, out.sharing, out.bodies].filter(Boolean);
 
 // where pairs of fitted surfaces meet (the Surface view; web/wasm/src/meet.rs), on one instance kept: `a.jobs`, each its
 // request as the module reads it (`data`, a Float64Array) and `reach`: { id, met: [the module's info, or { error }] }
@@ -418,6 +440,11 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
     const { bytes, tol, face, flow, module, kind, seams } = e.data;
     try {
       // the solid of the painting this worker made (kept idle for it since)
+      if (kind === 'patch') {
+        const out = patchWith(e.data.group);
+        self.postMessage(out, patchMoved(out));
+        return;
+      }
       if (kind === 'solid' || kind === 'faults' || kind === 'gaps') {
         const out = kind === 'solid' ? solidWith(e.data.name) : kind === 'gaps' ? gapsWith() : faultsWith();
         self.postMessage(out, solidMoved(out));
@@ -454,6 +481,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   self.untessellatorFaults = faultsWith;
   self.untessellatorGaps = gapsWith;
   self.untessellatorBody = bodyWith;
+  self.untessellatorPatch = patchWith;
   // (not untessellatorEdit: that is the Edit state's own, edit.js)
   self.untessellatorEditing = async (a) => editWith({ ...a, module: a.kind === 'editOpen' ? await moduleOf(a.module) : null });
   // a new file: the painting kept on the page's thread let go

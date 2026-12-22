@@ -122,6 +122,8 @@
     <div class="dash-row"><label title="Every group chosen, some, or none. Click: all of them, or none when any is chosen"><input type="checkbox" id="meetAll"> Select all</label><span></span><button id="meetClear" title="Choose no group">Clear</button></div>
     <div id="meetChosen"></div>
     <div class="dash-row"><label title="Draw the fitted surfaces of the groups chosen. Off: only the curves they meet in, over the part"><input type="checkbox" id="meetSurfaces" checked> Draw the surfaces (off: the curves only)</label></div>
+    <div class="dash-row"><label title="A patch chosen (a B-spline surface fitted by hand): its control points, joined along both ways"><input type="checkbox" id="meetNet" checked> Control net</label><label title="A patch chosen: its knot lines over the surface, where one polynomial piece meets the next; red those of one u (running along v), blue those of one v"><input type="checkbox" id="meetKnots" checked> Knot lines</label></div>
+    <div id="meetPatches"></div>
     <div class="dash-head"><b>Intersections</b><label title="How many of each shared border's vertices the curve is made through, spread about evenly; all when it has no more. Empty: all">points per border <input type="number" id="meetPoints" min="2" step="1" placeholder="all"></label></div>
     <div id="meetPairs"></div>
   </div>

@@ -7,18 +7,25 @@
 // STEP take it. Taken from app.js as brep.js is: `editState(deps)` gives the state, app.js calls it where the page
 // changes. Its dashboard's Remove demoted faces unpaints the faces the painting's solid demoted to facets (B-rep's row
 // "faces demoted to facets"), the solid built first when it is not (app.js's solidBuild, the one STEP and B-rep use).
+// Its tool Add patch lights the space under the pointer a patch would take (bounded by creases and the seams drawn),
+// and a click fits a patch, a B-spline surface, to it (web/wasm/src/patch.rs through edit.rs): a region like any
+// other, but the page cannot measure from a patch's numbers, so the module gives its facets' distances (`dist`).
 import * as THREE from 'three';
 
 const NONE = 0xffffffff;
-// the kinds by their numbers in the module's calls (0: Auto)
-const KINDS = ['auto', 'plane', 'cylinder', 'cone', 'sphere', 'torus'];
+// the kinds by their numbers in the module's calls (0: Auto; 6 a patch, which Auto never chooses)
+const KINDS = ['auto', 'plane', 'cylinder', 'cone', 'sphere', 'torus', 'patch'];
 const TOOLS = {
   select: 'Nothing is painted here: drag to orbit, click a region to read what it is. Right-click a region for its menu.',
   bucket: 'Click an unpainted facet: one walk over the unpainted facets makes it a region. Right-click a region for its menu.',
   brush: 'Drag on the part to paint: pressed on a region it grows, on unpainted facets (or with Shift) a new region. [ and ] size the brush; Alt-drag or middle-drag orbits.',
   eraser: 'Drag on the part to unpaint. [ and ] size the eraser; Alt-drag or middle-drag orbits.',
   wipe: 'Click a region to remove it whole; drag on, and each region the pointer crosses goes. Alt-drag or middle-drag orbits.',
+  patch: 'Point at the part: the space a patch would take is lit, up to the creases and the seams drawn in Barriers. Click to fit a patch (a B-spline surface) to it: a new region, taking the facets other regions hold there. Right-click a region for its menu.',
 };
+// a patch's facets: the place of each of the page's twelve Face distance points (a, ab, ca, ab, b, bc, ca, bc, c, ab,
+// bc, ca) among the module's six distances a facet (corners 0, 1, 2, then the middles of sides 0-1, 1-2, 2-0)
+const PATCH_AT = [0, 3, 5, 3, 1, 4, 5, 4, 2, 3, 4, 5];
 // the brush's radius, by the slider (0 to 1000), x the part's diagonal: logarithmic, 1e-3.5 to 1e-0.5
 const SLIDE = { from: -3.5, to: -0.5, steps: 1000 };
 
@@ -41,10 +48,13 @@ export function surfDist(s, x, y, z) {
 }
 // a surface as surfDist measures from it: the module's numbers (`p`) of a kind
 export const surfOf = (kind, p) => (kind ? { kind, p, cos: Math.cos(p[6]), sin: Math.sin(p[6]) } : null);
+// a patch as colourFacet reads it: no numbers to measure from, but each facet's six distances from it as the module
+// measured them (`dist`, six a facet by its number: corners 0, 1, 2, then its sides' middles; NaN where not known)
+export const patchOf = (dist) => ({ kind: 'patch', dist });
 
 // facet `f`'s colours in `c.colors` as the colouring `c.view` asks (Plain, Group, Type, Deviation, Face distance): its
 // three corners, or under Face distance its twelve (the facet split in four through its edges' midpoints, as
-// splitGeometry makes it). `s` its region's surface (surfOf; null: none yet), `held` whether a region holds it, `col`
+// splitGeometry makes it). `s` its region's surface (surfOf, or patchOf; null: none yet), `held` whether a region holds it, `col`
 // its region's own colour (Group). The facets no region holds in the preview's grey. For manual painting and Edit
 // alike; `c`: { view, pos (the facets' corners, three a facet), colors, diag (the part's diagonal), tmp (a Color),
 // PREVIEW, NO_SURFACE, typeColor, heatAt, HEAT }
@@ -57,11 +67,24 @@ export function colourFacet(c, f, s, held, col) {
   if (!s) { flat(held ? c.NO_SURFACE : c.PREVIEW); return; }
   const corner = (k) => [pos.getX(3 * f + k), pos.getY(3 * f + k), pos.getZ(3 * f + k)];
   const tmp = c.tmp;
+  // a patch's distances as the module measured them (NaN: not known, coloured as no surface)
+  const patch = s.kind === 'patch' ? (q) => s.dist?.[6 * f + q] ?? NaN : null;
+  const known = (d, k) => { if (Number.isFinite(d)) return true; colors.setXYZ(k, c.NO_SURFACE.r, c.NO_SURFACE.g, c.NO_SURFACE.b); return false; };
   if (view === 'deviation') {
     for (let k = 0; k < 3; k++) {
-      const d = Math.abs(surfDist(s, ...corner(k)));
+      const d = Math.abs(patch ? patch(k) : surfDist(s, ...corner(k)));
+      if (!known(d, 3 * f + k)) continue;
       c.heatAt(d > 0 ? Math.max(-12, Math.log10(d / c.diag)) : -12, c.HEAT.deviation, tmp);
       colors.setXYZ(3 * f + k, tmp.r, tmp.g, tmp.b);
+    }
+    return;
+  }
+  if (patch) {
+    for (let q = 0; q < 12; q++) {
+      const d = patch(PATCH_AT[q]);
+      if (!known(d, 12 * f + q)) continue;
+      c.heatAt(Math.log10(Math.max(Math.abs(d), 1e-30)), c.HEAT.face, tmp);
+      colors.setXYZ(12 * f + q, tmp.r, tmp.g, tmp.b);
     }
     return;
   }
@@ -98,9 +121,11 @@ export function editState(d) {
   // input: `from`); `owner`: each facet's region (NONE unpainted); `regions`: each region's record by its number;
   // `tool`, `kind` (a new region's, 0 Auto), `slide` (the brush's size); `said`: the last thing said; `stroke`: the
   // brush's stroke under way; `busy`: an operation waiting for its answer; `building`: the solid being built for Remove
-  // demoted faces (busy meanwhile)
+  // demoted faces (busy meanwhile); `dist`: each facet's six distances from its patch (patchOf), as last given;
+  // `space`: the space Add patch lights ({ facets (a Set), mesh }), `hover` its requests (`at` the facet under the
+  // pointer, `want` the one to ask for next, `asking` a request under way)
   const E = { on: false, k: null, from: null, n: 0, owner: null, regions: new Map(), tool: 'bucket', kind: 0, slide: Math.round(SLIDE.steps * (-1.7 - SLIDE.from) / (SLIDE.to - SLIDE.from)),
-    said: '', error: false, building: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [] };
+    said: '', error: false, building: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [], dist: null, space: null, hover: { at: null, want: null, asking: false } };
   // the state, for the page's walk-throughs
   window.untessellatorEdit = E;
   const panel = $('editPanel'), menu = $('editMenu');
@@ -119,20 +144,30 @@ export function editState(d) {
   function take(out, quiet = false) {
     if (out.error) { say(out.error, true); return false; }
     const i = out.info, ch = new Uint32Array(out.changes ?? new ArrayBuffer(0)), touched = new Set();
-    for (let j = 0; j + 1 < ch.length; j += 2) { E.owner[ch[j]] = ch[j + 1]; touched.add(ch[j]); }
+    // a facet that changed region: its distances from a patch no more known, until the answer gives them
+    for (let j = 0; j + 1 < ch.length; j += 2) { if (E.owner[ch[j]] !== ch[j + 1]) E.dist.fill(NaN, 6 * ch[j], 6 * ch[j] + 6); E.owner[ch[j]] = ch[j + 1]; touched.add(ch[j]); }
+    // the facets of each patch region the answer said: their distances from it (28 bytes a facet: its number, six f32)
+    const dist = new DataView(out.dist ?? new ArrayBuffer(0));
+    for (let o = 0; o + 28 <= dist.byteLength; o += 28) {
+      const f = dist.getUint32(o, true);
+      if (f >= E.n) continue;
+      for (let q = 0; q < 6; q++) E.dist[6 * f + q] = dist.getFloat32(o + 4 + 4 * q, true);
+      touched.add(f);
+    }
     // the regions whose surface changed: all their facets coloured again (their kind, their distances)
     const resurfaced = new Set();
     for (const r of i.regions ?? []) {
       const old = E.regions.get(r.region);
       if (!old || old.kind !== r.kind || String(old.p) !== String(r.p)) resurfaced.add(r.region);
-      E.regions.set(r.region, { ...r, s: surfOf(r.kind, r.p), col: old?.col ?? (r.group != null ? groupColorOf(r.group) : planeColor(r.region)) });
+      E.regions.set(r.region, { ...r, s: r.kind === 'patch' ? patchOf(E.dist) : surfOf(r.kind, r.p), col: old?.col ?? (r.group != null ? groupColorOf(r.group) : planeColor(r.region)) });
     }
     for (const r of i.gone ?? []) E.regions.delete(r);
     if (resurfaced.size && S.mode !== 'mesh' && S.mode !== 'group') for (let f = 0; f < E.n; f++) if (resurfaced.has(E.owner[f])) touched.add(f);
     for (const k of ['count', 'unpainted', 'undo', 'redo']) if (i[k] != null) E[k] = i[k];
     if (i.changed != null) E.changed = i.changed;
     recolour(touched);
-    if (!quiet && i.said) say(i.said, false);
+    // a patch refused: said as a refusal, nothing changed
+    if (!quiet && i.said) say(i.said, i.refused != null);
     else render();
     return true;
   }
@@ -162,12 +197,13 @@ export function editState(d) {
     E.ring.visible = false; E.ring.raycast = () => {}; halo.raycast = () => {};
     group.add(E.mesh, E.edges, E.ring);
     E.owner = new Uint32Array(n).fill(NONE);
+    E.dist = new Float32Array(6 * n).fill(NaN);
   }
   function unbuild() {
     group.traverse((o) => { o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
     group.clear();
     E.faceGeo?.dispose();
-    Object.assign(E, { geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, owner: null, whole: null });
+    Object.assign(E, { geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, owner: null, whole: null, dist: null, space: null, hover: { at: null, want: null, asking: false } });
     E.regions = new Map();
   }
   // the facets `which` coloured again (all: null), as the bar's colouring says
@@ -209,9 +245,9 @@ export function editState(d) {
     const r = radius();
     const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : E.building ? 'Building the solid, to find the faces it demotes…' : '';
     panel.innerHTML = `<div class="dash-title"><b>Edit</b><span class="count">${E.opening ? '' : `${E.count} regions, ${E.unpainted} unpainted`}</span><button class="close" data-close title="Leave Edit: the edits applied, the painting edited shown">×</button></div>
-      <div class="dash-row edit-tools" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click on a region says what it is')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}</div>
+      <div class="dash-row edit-tools" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click on a region says what it is')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${tool('patch', 'Add patch', 'Add patch: the space under the pointer, up to the creases and the seams drawn, is lit; a click fits a patch (a B-spline surface) to it')}</div>
       <div class="edit-hint">${TOOLS[E.tool]}</div>
-      <div class="dash-row"><label title="A new region's kind: Auto reads it from the facets (the NG walk on them alone)">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
+      <div class="dash-row"><label title="A brushed new region's kind: Auto reads it from the facets (the NG walk on them alone); Patch fits a B-spline surface to them">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
       <div class="dash-row"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>
       <div class="dash-row"><button data-undo title="Undo (Ctrl+Z)"${E.undo ? '' : ' disabled'}>Undo</button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>Redo</button><span class="grow"></span><button data-clear title="Unpaint every facet (undoable)"${E.count ? '' : ' disabled'}>Clear all</button><button data-discard title="Back to the painting as it was on entering Edit (undoable)"${E.changed ? '' : ' disabled'}>Discard edits</button></div>
       <div class="dash-row"><span class="grow"></span><button data-demoted>Remove demoted faces</button></div>
@@ -241,7 +277,7 @@ export function editState(d) {
     if (!b || b.disabled) return;
     const v = b.dataset;
     if (v.close !== undefined) { leave(); return; }
-    if (v.tool) { E.tool = v.tool; wiping = false; E.ring && (E.ring.visible = false); render(); return; }
+    if (v.tool) { E.tool = v.tool; wiping = false; E.ring && (E.ring.visible = false); if (E.tool !== 'patch') unlight(); render(); return; }
     if (v.undo !== undefined) op({ kind: 'editUndo' });
     else if (v.redo !== undefined) op({ kind: 'editRedo' });
     else if (v.clear !== undefined) op({ kind: 'editClear' });
@@ -308,6 +344,59 @@ export function editState(d) {
     E.ring.material.color.set(E.tool === 'eraser' || E.tool === 'wipe' ? 0xff6b6b : 0xffffff);
   }
 
+  // ── Add patch ────────────────────────────────────────────────────────────
+  // the pointer over the part (`hit`; null: off it): the space under it lit. Asked of the module (editPatchSpace, with
+  // the seams drawn) only once the pointer is on a facet outside the space lit, one request at a time: the latest
+  // facet the pointer reached asked once the one under way answers. Nothing lit off the part or while an operation
+  // (a click's patch) runs
+  function hoverAt(hit) {
+    const h = E.hover;
+    h.at = hit ? hit.facet : null;
+    if (!hit || E.busy || E.opening || E.leaving) { unlight(); h.want = null; return; }
+    if (E.space?.facets.has(hit.facet)) { h.want = null; return; }
+    h.want = hit.facet;
+    askSpace();
+  }
+  async function askSpace() {
+    const h = E.hover;
+    if (h.asking || h.want === null || !E.k) return;
+    const facet = h.want, gen = E.gen;
+    h.want = null; h.asking = true;
+    const out = await keptRun(E.k, { kind: 'editPatchSpace', facet, seams: seamPairs() }).catch((err) => ({ error: String(err?.message ?? err) }));
+    if (E.gen !== gen) return;
+    h.asking = false;
+    if (!E.on || E.tool !== 'patch') return;
+    if (out.error) { unlight(); return; }
+    const ch = new Uint32Array(out.changes ?? new ArrayBuffer(0)), facets = new Set();
+    for (let j = 0; j < ch.length; j += 2) facets.add(ch[j]);
+    // lit only while the pointer is still on the part, no operation under way, and on that space
+    if (h.at !== null && !E.busy && facets.has(h.at)) light(facets);
+    else if (h.at === null || E.busy) unlight();
+    // the pointer went on outside it meanwhile: asked again
+    if (h.at !== null && !facets.has(h.at) && h.want === null) h.want = h.at;
+    askSpace();
+  }
+  // the space `facets` lit over the facets' own colours
+  function light(facets) {
+    unlight();
+    const from = E.geo.getAttribute('position'), pos = new Float32Array(9 * facets.size);
+    let w = 0;
+    for (const f of facets) for (let q = 0; q < 9; q++) pos[w++] = from.array[9 * f + q];
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+    mesh.raycast = () => {};
+    mesh.renderOrder = 3;
+    group.add(mesh);
+    E.space = { facets, mesh };
+  }
+  function unlight() {
+    if (!E.space) return;
+    group.remove(E.space.mesh);
+    E.space.mesh.geometry.dispose(); E.space.mesh.material.dispose();
+    E.space = null;
+  }
+
   // ── the brush ────────────────────────────────────────────────────────────
   // a left press with the brush or the eraser on the part (no Alt): a stroke begins, the press taken from the orbit
   // (app.js asks here first); false: not ours
@@ -351,6 +440,7 @@ export function editState(d) {
   // leaves no gaps: a sample every third of the ring's width on the screen)
   function move(e) {
     if (!E.on) return;
+    if (E.tool === 'patch' && !E.stroke) { if (!(e.buttons & 7)) hoverAt(hitAt(e.clientX, e.clientY)); else unlight(); return; }
     if (E.tool !== 'brush' && E.tool !== 'eraser' && E.tool !== 'wipe' && !E.stroke) return;
     const t0 = performance.now();
     const hit = hitAt(e.clientX, e.clientY);
@@ -431,6 +521,16 @@ export function editState(d) {
       say(v ? `${name(r)}: ${v.facets} facets, worst deviation ${fmt(v.worst)} mm.` : `Facet ${hit.facet} is unpainted.`, false);
       return;
     }
+    if (e.button === 0 && E.tool === 'patch' && !e.altKey) {
+      const hit = hitAt(e.clientX, e.clientY);
+      // the space under the pointer made a patch, bounded by the seams drawn as the bucket's walk is; nothing lit meanwhile
+      if (hit && !(E.opening || E.leaving || E.stroke || E.busy)) {
+        unlight();
+        say('Fitting a patch…', false);
+        op({ kind: 'editPatch', facet: hit.facet, seams: seamPairs() });
+      }
+      return;
+    }
     if (e.button === 0 && E.tool === 'bucket' && !e.altKey) {
       const hit = hitAt(e.clientX, e.clientY);
       // the seams drawn (the Barriers state): the bucket's walk crosses none
@@ -467,7 +567,7 @@ export function editState(d) {
   canvas.addEventListener('pointermove', move);
   canvas.addEventListener('pointerup', pointerUp);
   canvas.addEventListener('pointercancel', (e) => { release(e, true); down = null; wiping = false; });
-  canvas.addEventListener('pointerleave', () => { if (E.ring && !E.stroke) E.ring.visible = false; });
+  canvas.addEventListener('pointerleave', () => { if (E.ring && !E.stroke) E.ring.visible = false; E.hover.at = null; E.hover.want = null; unlight(); });
   // the browser's own menu: none over the part while editing (a right click opens the region's)
   canvas.addEventListener('contextmenu', (e) => { if (E.on) e.preventDefault(); });
   addEventListener('keydown', (e) => {

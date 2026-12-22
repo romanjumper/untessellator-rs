@@ -217,7 +217,8 @@ function clearRoot() {
 
 // ── colours ─────────────────────────────────────────────────────────────────
 // a type's colour (export::report::type_rgb)
-const TYPE_RGB = { plane: [0.25, 0.50, 0.93], cylinder: [0.11, 0.67, 0.58], cone: [0.62, 0.35, 0.85], sphere: [0.98, 0.76, 0.20], torus: [0.95, 0.35, 0.48], freeform: [0.55, 0.38, 0.27], unpainted: [0.6, 0.6, 0.62] };
+// (a patch's, a B-spline surface fitted by hand: the report's PATCH_RGB)
+const TYPE_RGB = { plane: [0.25, 0.50, 0.93], cylinder: [0.11, 0.67, 0.58], cone: [0.62, 0.35, 0.85], sphere: [0.98, 0.76, 0.20], torus: [0.95, 0.35, 0.48], patch: [0.55, 0.80, 0.25], freeform: [0.55, 0.38, 0.27], unpainted: [0.6, 0.6, 0.62] };
 const typeColor = (t) => new THREE.Color().setRGB(...(TYPE_RGB[t ?? 'freeform'] ?? TYPE_RGB.freeform), THREE.SRGBColorSpace);
 // a group's verdict in words (the report's deviation.verdict), said in its details
 const VERDICTS = { on: 'On its surface', maybe: 'Doubtful', off: 'Likely wrong', none: 'No surface' };
@@ -641,7 +642,7 @@ function solidRow() {
     ? `${i.demoted > 0 || i.readBack == null || !i.closed ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml(i.solid)}; read back: ${escHtml(i.readBack ?? `failed (${i.readBackError})`)}`
     : k?.refused ? `none: ${escHtml(k.refused)}` : '';
 }
-// a request (`msg`: `kind` 'solid' with its `name`, 'faults', 'gaps' or an edit's) to the worker kept (or here, on the page's thread),
+// a request (`msg`: `kind` 'solid' with its `name`, 'faults', 'gaps', 'patch' with its `group`, or an edit's) to the worker kept (or here, on the page's thread),
 // one after the other: { step, info, secs, ... } or { error, broken }. A body painted anew (`kind: 'body'`) tells what it is
 // doing meanwhile, as a painting does: the worker's events go to `told` (on the page's thread the module tells them
 // as that painting's were told)
@@ -652,6 +653,7 @@ function keptRun(k, msg, told = () => {}) {
         : msg.kind === 'body' ? self.untessellatorBody && (() => self.untessellatorBody(msg))
         : msg.kind.startsWith('edit') ? self.untessellatorEditing && (() => self.untessellatorEditing(msg))
         : msg.kind === 'gaps' ? self.untessellatorGaps
+        : msg.kind === 'patch' ? self.untessellatorPatch && (() => self.untessellatorPatch(msg.group))
         : self.untessellatorFaults;
       if (!call) return Promise.resolve({ error: 'no painting kept on the page\'s thread' });
       // a moment for the status to show before the page is still
@@ -1018,7 +1020,10 @@ function surfaceGeometryOf(g) {
 // of them the curve their surfaces meet in, as the core's brep module makes a solid's edge (brep::meeting): along the
 // points of the border the two share (all its vertices, or as many as asked, spread evenly), or along points picked on
 // the part. Its selection is its own, apart from the group picked, and kept when the state is left
-const meet = { on: false, chosen: [], picked: new Map(), picking: null, worker: null, id: 0, shared: null, borders: new Map(), curves: new Map() };
+// A patch chosen (a B-spline surface fitted by hand) is drawn from the module's `patch(group)` (its grid, its control
+// net, its knot lines), asked of the instance that keeps the painting once per patch per painting (`patches`, of the
+// painting kept `patchesOf`); it meets no other surface here
+const meet = { on: false, chosen: [], picked: new Map(), picking: null, worker: null, id: 0, shared: null, borders: new Map(), curves: new Map(), patches: new Map(), patchesOf: null };
 const MEET_KINDS = ['plane', 'cylinder', 'cone', 'sphere', 'torus'];
 const MEET_CURVE = new THREE.Color(0xe6007a);
 // a group, or a region sharing facets with another (S.sharing), by its id
@@ -1027,8 +1032,8 @@ const groupColorOf = (id) => S.meshes.find((m) => m.userData.group === id)?.user
 const pairKey = (a, b) => (a < b ? `${a}:${b}` : `${b}:${a}`);
 // a new painting: nothing chosen, no point picked, no border known
 function meetReset() {
-  Object.assign(meet, { chosen: [], picking: null, shared: null, id: meet.id + 1 });
-  for (const m of [meet.picked, meet.borders, meet.curves]) m.clear();
+  Object.assign(meet, { chosen: [], picking: null, shared: null, id: meet.id + 1, patchesOf: null });
+  for (const m of [meet.picked, meet.borders, meet.curves, meet.patches]) m.clear();
 }
 // a surface as the module reads it: its kind and eight numbers (web/wasm/src/meet.rs); null with none
 function surfaceNumbers(g) {
@@ -1103,15 +1108,96 @@ function spread(chain, n) {
 }
 // of more groups chosen than this, only the pairs side by side (or with points picked) are met: the others are too many
 const MEET_APART = 12;
-// the pairs of the groups chosen that have surfaces: { a, b, key, lines (each a list of points), side (they share a border), picked }
+const isPatch = (id) => groupOf(id)?.type === 'patch';
+// a patch of the painting kept, group `id`'s, as the module gives it (decoded: { info, grid, control, lines }), or
+// { pending } while asked, or { error }; asked once per patch per painting, Surfaces drawn again on its answer
+function patchData(id) {
+  if (meet.patchesOf !== S.solid) { meet.patches.clear(); meet.patchesOf = S.solid; }
+  if (meet.patches.has(id)) return meet.patches.get(id);
+  if (!S.solid) { const out = { error: 'the painting is no longer kept: paint again to draw its patch' }; meet.patches.set(id, out); return out; }
+  const asked = { pending: true }, k = S.solid;
+  meet.patches.set(id, asked);
+  keptRun(k, { kind: 'patch', group: id }).then((out) => {
+    if (meet.patchesOf !== k || meet.patches.get(id) !== asked) return;
+    meet.patches.set(id, out.error ? { error: out.error } : {
+      info: out.info, grid: new Float32Array(out.grid), control: new Float32Array(out.control), lines: new DataView(out.lines),
+    });
+    if (meet.on) showSurface();
+  });
+  return asked;
+}
+// knot lines' colours: those of one u (running along v), those of one v
+const KNOT_COLOURS = [new THREE.Color(0xd62728), new THREE.Color(0x1f77b4)];
+// patch `p` (patchData's) drawn into Surfaces: its grid as a surface (`mat`), its control net and its knot lines as
+// the boxes say, over the part
+function drawPatch(p, mat) {
+  const [gu, gv] = p.info.grid, [nu, nv] = p.info.net, pos = new Float32Array(3 * gu * gv), nor = new Float32Array(3 * gu * gv);
+  for (let i = 0; i < gu * gv; i++) for (let k = 0; k < 3; k++) { pos[3 * i + k] = p.grid[6 * i + k]; nor[3 * i + k] = p.grid[6 * i + 3 + k]; }
+  if ($('meetSurfaces').checked) {
+    const index = [];
+    for (let i = 0; i + 1 < gu; i++) for (let j = 0; j + 1 < gv; j++) {
+      const a = i * gv + j, b = a + gv;
+      index.push(a, b, b + 1, a, b + 1, a + 1);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.setIndex(index);
+    surfaceShow.add(Object.assign(new THREE.Mesh(geo, mat), { renderOrder: 5, raycast: () => {} }));
+  }
+  const over = (l) => { l.material.depthTest = false; l.material.transparent = true; surfaceShow.add(l); };
+  if ($('meetNet').checked) {
+    const c = p.control, at = (i, j) => [c[3 * (i * nv + j)], c[3 * (i * nv + j) + 1], c[3 * (i * nv + j) + 2]], seg = [];
+    for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
+      if (i + 1 < nu) seg.push(...at(i, j), ...at(i + 1, j));
+      if (j + 1 < nv) seg.push(...at(i, j), ...at(i, j + 1));
+    }
+    if (seg.length) over(wideSegments(seg, new THREE.Color(0x303030), 1.5, 9));
+    const pts = cloudPoints(), col = new Float32Array(c.length).fill(0.95);
+    pts.set(Float32Array.from(c), col);
+    for (const o of pts.objects) { o.visible = true; o.userData.clouds = false; o.material.depthTest = false; o.material.transparent = true; o.renderOrder = 12 + (o === pts.objects[1]); surfaceShow.add(o); }
+  }
+  if ($('meetKnots').checked) {
+    const L = p.lines, n = Math.floor(L.byteLength / 28), seg = new Array(6 * n), col = new Array(6 * n);
+    for (let s = 0; s < n; s++) {
+      const kc = KNOT_COLOURS[L.getUint32(28 * s + 24, true) ? 1 : 0];
+      for (let q = 0; q < 6; q++) { seg[6 * s + q] = L.getFloat32(28 * s + 4 * q, true); col[6 * s + q] = [kc.r, kc.g, kc.b][q % 3]; }
+    }
+    if (n) over(wideSegments(seg, col, 2, 8));
+  }
+}
+// a patch's numbers for the dashboard: its degrees, its net, each way's knots (the distinct values with their
+// multiplicities, folded away when long), its domain, its vertices, and their worst and RMS distance from it beside
+// its tolerance
+function patchBlock(id) {
+  const p = patchData(id), name = groupOf(id)?.name ?? `group ${id}`;
+  const head = `<div class="dash-row"><span class="sw" style="background:#${groupColorOf(id).getHexString(THREE.SRGBColorSpace)}"></span><b>${escHtml(name)}</b></div>`;
+  if (p.pending) return `<div class="meet-pair">${head}…</div>`;
+  if (p.error) return `<div class="meet-pair">${head}<span class="error">${escHtml(p.error)}</span></div>`;
+  const i = p.info;
+  const knots = (k, way) => {
+    const m = new Map();
+    for (const x of k) m.set(x, (m.get(x) ?? 0) + 1);
+    const list = [...m].map(([x, c]) => `${fmt(x)}${c > 1 ? ` ×${c}` : ''}`).join(', ');
+    const what = `${way}: ${m.size} distinct of ${k.length}`;
+    return m.size > 8 ? `<details><summary>${what}</summary>${list}</details>` : `<div>${what}: ${list}</div>`;
+  };
+  return `<div class="meet-pair">${head}
+    <div>B-spline, degree ${i.degree.join(' × ')}, a net of ${i.net.join(' × ')} control points</div>
+    <div class="small">Knots</div>${knots(i.knots[0], 'u')}${knots(i.knots[1], 'v')}
+    <div>Domain: u ${fmt(i.domain[0][0])} to ${fmt(i.domain[0][1])}, v ${fmt(i.domain[1][0])} to ${fmt(i.domain[1][1])}</div>
+    <div>${i.facets} facets, ${i.vertices} vertices: worst ${fmt(i.worst)} mm, RMS ${fmt(i.rms)} mm from it; tolerance ${i.tol == null ? `${fmt(S.info?.tol)} mm (the mesh's)` : `${fmt(i.tol)} mm`}</div></div>`;
+}
+// the pairs of the groups chosen that have surfaces (a patch's among them, which meets none here: `patch`):
+// { a, b, key, lines (each a list of points), side (they share a border), picked, patch }
 function meetPairs() {
-  const n = Math.round(Number($('meetPoints').value)), ids = meet.chosen.filter((id) => surfaceNumbers(groupOf(id)));
+  const n = Math.round(Number($('meetPoints').value)), ids = meet.chosen.filter((id) => surfaceNumbers(groupOf(id)) || isPatch(id));
   const pairs = [];
   for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
     const [a, b] = [ids[i], ids[j]], key = pairKey(a, b), picked = meet.picked.get(key);
     if (ids.length > MEET_APART && !picked?.length && meet.picking !== key && !sharedEdges().pairs.has(key)) continue;
     const border = borderOf(a, b), lines = picked?.length ? [picked] : border.map((c) => (n >= 2 ? spread(c, n) : c));
-    pairs.push({ a, b, key, lines, side: border.length > 0, picked: picked?.length ?? 0 });
+    pairs.push({ a, b, key, lines, side: border.length > 0, picked: picked?.length ?? 0, patch: isPatch(a) || isPatch(b) });
   }
   // those side by side first
   return pairs.sort((p, q) => q.side - p.side);
@@ -1145,18 +1231,24 @@ function showSurface() {
   $('meet').hidden = !on;
   if (!on) return;
   // the surfaces, unless switched off: then the curves alone over the part
-  if ($('meetSurfaces').checked) for (const g of meet.chosen) {
-    const geo = surfaceGeometryOf(groupOf(g));
-    if (!geo) continue;
+  // a patch whole from its grid, with its net and its knot lines as the boxes say (once the module has answered)
+  for (const g of meet.chosen) {
     const mat = SURFACE_MAT.clone();
     if (meet.chosen.length > 1) mat.color.copy(groupColorOf(g));
+    if (isPatch(g)) {
+      const p = patchData(g);
+      if (p.info) drawPatch(p, mat); else mat.dispose();
+      continue;
+    }
+    const geo = $('meetSurfaces').checked ? surfaceGeometryOf(groupOf(g)) : null;
+    if (!geo) { mat.dispose(); continue; }
     surfaceShow.add(Object.assign(new THREE.Mesh(geo, mat), { renderOrder: 5, raycast: () => {} }));
   }
   const pairs = meetPairs();
   meet.curves.clear();
   meetPanel(pairs);
   const jobs = [], of = [];
-  for (const p of pairs) for (const line of p.lines) {
+  for (const p of pairs) for (const line of p.patch ? [] : p.lines) {
     jobs.push({ data: Float64Array.from([...surfaceNumbers(groupOf(p.a)), ...surfaceNumbers(groupOf(p.b)), ...line.flat()]),
       // a border's vertex as far as a solid's edge may move it; a point picked lies as near the curve as a click does
       reach: p.picked ? 0.1 * S.report.diagonal : 100 * S.info.tol });
@@ -1202,10 +1294,14 @@ function meetPanel(pairs) {
     : `${m.curve === 'circle' ? `circle, radius ${fmt(m.radius)}` : m.curve === 'line' ? `line, ${fmt(m.length)} long` : `B-spline, ${m.control} control points`} · ${m.points.length / 3} points`);
   $('meetPairs').innerHTML = pairs.map((p) => {
     const met = meet.curves.get(p.key) ?? [], on = meet.picking === p.key;
+    if (p.patch) return `<div class="meet-pair"><div class="dash-row">${sw(p.a)}<span>${name(p.a)} × ${name(p.b)}</span>${sw(p.b)}</div>a patch: no meeting curve drawn (only between the fitted kinds; the solid's edge along a patch is made where they meet)</div>`;
     const what = p.lines.length ? (met.length ? met.map(said).join('<br>') : '…') : 'no shared border: pick points';
     return `<div class="meet-pair"><div class="dash-row">${sw(p.a)}<span>${name(p.a)} × ${name(p.b)}</span>${sw(p.b)}</div>${what}
       <div class="dash-row"><button data-pick="${p.key}" aria-pressed="${on}" title="Click points on the part near where the two meet, in order along it: the curve is made along them instead of the border's. One is enough for a circle">${on ? 'Picking…' : 'Pick points'}</button>${p.picked ? `<span></span><span>${p.picked} picked</span><button data-undo="${p.key}" title="Take the last point back">Undo</button><button data-unpick="${p.key}" title="Back to the border's points">Reset</button>` : ''}</div></div>`;
   }).join('') || (meet.chosen.length > MEET_APART ? 'None of them side by side.' : 'Choose two surfaces or more.');
+  // each patch chosen: its numbers
+  const patches = meet.chosen.filter(isPatch);
+  $('meetPatches').innerHTML = patches.length ? `<div class="dash-head"><b>Patches</b></div>${patches.map(patchBlock).join('')}` : '';
 }
 $('meet').addEventListener('click', (e) => {
   const d = e.target.closest('button')?.dataset;
@@ -1220,6 +1316,7 @@ $('meet').addEventListener('click', (e) => {
 // every group chosen, or, with any chosen already, none
 $('meetAll').addEventListener('change', () => { meet.chosen = meet.chosen.length ? [] : S.report.groups.map((g) => g.id); meetChanged(); });
 $('meetSurfaces').addEventListener('change', () => { if (meet.on) showSurface(); });
+for (const id of ['meetNet', 'meetKnots']) $(id).addEventListener('change', () => { if (meet.on) showSurface(); });
 $('meetPoints').addEventListener('input', () => { if (meet.on) showSurface(); });
 // the choice changed: points are picked only for a pair still chosen
 function meetChanged() {
@@ -1258,7 +1355,8 @@ function legend() {
   if (S.mode === 'group') el.innerHTML = `<div class="small">${r.groups.length} groups, each in a colour of its own. Click one for its details.</div>`;
   else if (S.mode === 'type') {
     const n = { ...r.types, unpainted: r.unpainted };
-    el.innerHTML = `<div class="key">${Object.keys(TYPE_RGB).map((t) => `${sw('#' + typeColor(t).getHexString(THREE.SRGBColorSpace))}<span>${t}</span><span>${n[t] ?? 0}</span>`).join('')}</div>`;
+    // a patch's key only when the painting has one
+    el.innerHTML = `<div class="key">${Object.keys(TYPE_RGB).filter((t) => t !== 'patch' || n.patch).map((t) => `${sw('#' + typeColor(t).getHexString(THREE.SRGBColorSpace))}<span>${t}</span><span>${n[t] ?? 0}</span>`).join('')}</div>`;
   } else if (S.mode === 'deviation') el.innerHTML = ramp(HEAT.deviation, '', `Each corner's distance from its group's surface, by ${S.report?.bodies?.length ? "its own body's" : "the part's"} diagonal`);
   else if (S.mode === 'face') el.innerHTML = ramp(HEAT.face, ' mm', "Distance from its group's surface at each facet's corners and edge midpoints (the facet split in four), in mm");
 }
@@ -1505,12 +1603,17 @@ function showSharing() {
     sharingShown.push(m); root.add(m);
   }
 }
+// a patch's numbers as the report gives them (its `surface`: degree, control, knots), in a line
+function patchLine(p) {
+  const distinct = (k) => new Set(k ?? []).size;
+  return `B-spline patch: degree ${p.degree?.join(' × ')}, a net of ${p.control?.join(' × ')} control points, ${distinct(p.knots?.[0])} × ${distinct(p.knots?.[1])} distinct knots (Surfaces shows it whole)`;
+}
 // the group or region picked; `here`: the regions at the point clicked, in the order clicks pick them
 function showPicked(here = []) {
   const el = $('picked');
   const g = S.picked === null ? null : groupOf(S.picked), at = here.indexOf(S.picked);
   if (!g) { el.innerHTML = ''; return; }
-  const surf = g.surface ? Object.entries(g.surface).filter(([k]) => k !== 'type').map(([k, v]) => `${k} ${Array.isArray(v) ? `(${v.map(fmt).join(', ')})` : fmt(v)}`).join('<br>') : 'none';
+  const surf = g.type === 'patch' && g.surface ? patchLine(g.surface) : g.surface ? Object.entries(g.surface).filter(([k]) => k !== 'type').map(([k, v]) => `${k} ${Array.isArray(v) ? `(${v.map(fmt).join(', ')})` : fmt(v)}`).join('<br>') : 'none';
   const d = g.deviation ?? {};
   el.innerHTML = `<b>${g.name}</b> · ${g.type ?? 'no surface'} · ${g.triangles} triangles, area ${fmt(g.area)}<br>
     ${surf}<br>${g.deviation ? `deviation: ${VERDICTS[d.verdict] ?? '–'}, worst ${fmt(d.max)}, RMS ${fmt(d.rms)}${d.tol ? `, its tolerance ${fmt(d.tol)}` : ''}` : `its tolerance ${fmt(g.tol)}`}${

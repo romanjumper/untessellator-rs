@@ -180,6 +180,19 @@ side: the ledger against the heap and every ask, painting, one body anew and the
 test and `bodies_cross`, and the web crate's (the page's calls, an edit applied). After a change to that path, compare
 the gallery's multi-body solids before and after by hand: nothing else does.
 
+Patches (B-spline faces made by hand, RFC 0005) are no part of the baselines either: no flow makes one, so every set
+paints none and its outputs are those from before them. They are held by tests on meshes made in the tests:
+`nurbs.rs`'s and `patch/tests.rs`'s own (the basis, known surfaces, `nearest`; the space at barriers and creases,
+fits within the tolerance, refusals), the painting's and the export's report test (a patch's group reported and
+measured), `tests/brep.rs` on a box with a waved top (`tests/common/patched.rs`: the top one patch, two patches across
+a seam, a patch tangent to a plane, a patch beside unpainted facets, a malformed patch left out; each solid's STEP
+written, read back, checked and measured), `tests/watch.rs` and `tests/memory.rs` (`a_patch_…`,
+`a_solid_with_patches_…`), and the web crate's (`edit.rs`: the space, a patch made and undone exactly, taking other
+regions' facets, refused, applied and built, opened again, to a patch and back, brushed larger, one body of two, a
+patch given up named in the solid's info; `patches.rs`'s buffers; `gaps()` on a patch's face). `patch_demo` in
+`tests/brep.rs` is no test but an ignored writer: `cargo test --release --test brep patch_demo -- --ignored` writes
+the waved box's mesh and solid to `target/patch-demo/` (`PATCH_DEMO_DIR`) to open in the page or a modeller.
+
 Steps 1-5 run once, however many groups; `GALLERY_ONLY` skips them (a build instead) and every set but the gallery
 and the private set.
 

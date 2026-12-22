@@ -86,14 +86,14 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     the facets it changed (`edit_ptr`/`edit_len`: two u32 a facet, its number and its region now) and the info (the
     regions changed: kind, surface numbers, tolerance, facets, worst deviation; the counts; what it did). A patch
     region's `kind` is "patch", its `p` empty and its `surface` its `degree`, `net` and `domain`: the page cannot
-    measure from it, so `edit_dist_*` gives, for every facet of each patch region the info lists, 28 bytes: its number
-    (u32) and the signed distances from the patch (mm) of its corners 0, 1, 2 and the middles of its sides 0-1, 1-2, 2-0
-    (six f32, NaN where not found): Deviation colours by the corners', Face distance by all six (its twelve points: a,
-    ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca). `edit_apply()` makes the regions a painting (`painting::painted_with`,
-    each patch region's facets a group on its patch; measured and judged as a painting is; its info's `edited` says how
-    many regions changed and how many facets are unpainted), which replaces the painting kept, as `paint` leaves its
-    outputs; `edit_close()` applies nothing. A manual region holds its facets within the mesh's tolerance, a patch too;
-    one taken from the painting keeps its own.
+    measure from it, so `edit_dist_*` gives, for every facet of each patch region the info lists (none for a brush's
+    call: it changes no surface), 28 bytes: its number (u32) and the signed distances from the patch (mm) of its corners
+    0, 1, 2 and the middles of its sides 0-1, 1-2, 2-0 (six f32, NaN where not found): Deviation colours by the
+    corners', Face distance by all six (its twelve points: a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca). `edit_apply()`
+    makes the regions a painting (`painting::painted_with`, each patch region's facets a group on its patch; measured
+    and judged as a painting is; its info's `edited` says how many regions changed and how many facets are unpainted),
+    which replaces the painting kept, as `paint` leaves its outputs; `edit_close()` applies nothing. A manual region
+    holds its facets within the mesh's tolerance, a patch too; one taken from the painting keeps its own.
   - `patch(group)` (`patches.rs`): a patch of the painting kept (`group` its id; refused: no such group, or no patch on
     it), its info (`degree`, `net`, `knots` in full and `breaks` their distinct values, `domain`, `grid`, `lines`,
     `facets`, `vertices`, `worst` and `rms` in mm, `tol`) and, little-endian: `patch_control_*` its control points
@@ -143,69 +143,85 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     the view ends a turn under way. The button beside it frames the part as a file opened. Drawn with CSS 3D over the
     canvas; hidden with no file open, in the debugger's view, and on a preview too narrow for it beside the others.
   - **Surfaces** (the bar, the painting's view only): a selection state of its own with a dashboard on the right of the
-    preview. While it is on, a click adds a group to those chosen or takes it out (the group picked for its details
-    is apart); each one's whole fitted surface is drawn half transparent over any colouring, and for each two the curve
-    their surfaces meet in, as the core makes a solid's edge (`brep::meeting`): along the border the two share, or
-    along points picked on the part. The module's `meet(tol, reach)` (`meet.rs`), in a worker of its own. Leaving it
-    hides them and keeps the choice; a new painting or Clear empties it.
+    preview. While it is on, a click adds a group to those chosen or takes it out (the group picked for its details is
+    apart); each one's whole fitted surface is drawn half transparent over any colouring, and for each two the curve
+    their surfaces meet in, as the core makes a solid's edge (`brep::meeting`): along the border the two share, or along
+    points picked on the part. The module's `meet(tol, reach)` (`meet.rs`), in a worker of its own. A patch chosen (a
+    B-spline surface made with Edit's Add patch) is drawn whole from its grid over its domain (the module's
+    `patch(group)`, asked of the instance that keeps the painting once a patch a painting), half transparent like the
+    others, with two boxes, both on at first: **Control net** (its control points, joined along both ways) and **Knot
+    lines** (where one polynomial piece meets the next: red those of one u, blue those of one v). For each patch chosen
+    a block under them: its degrees, its net, each way's knots (the distinct values with their multiplicities, folded
+    away past eight), its domain, its facets and vertices, their worst and RMS distance from it beside its tolerance. A
+    pair with a patch in it draws no meeting curve, and its row says so. Leaving it hides them and keeps the choice; a
+    new painting or Clear empties it.
   - **B-rep** (the bar, beside Surfaces; `brep.js`): what the solid is made of and where its making goes wrong, drawn
     over the part with a dashboard of its own under Surfaces' (both may be on). Enabled when the STEP button's painting
     is there; it stays on across paintings and fills itself again for each. Entering asks the worker that painted for
     the borders against the surfaces (`faults()`), then for the solid through the same build the STEP button uses (one
     build for both: a STEP click after it downloads at once, and the other way round). The dashboard: the read-back
-    summary or why there is no solid, the volumes (the mesh's, the solid's, the solid's less the mesh's),
-    then a row a class (a checkbox, its colour, its count, and ‹ k of n › to frame
-    the camera on each, the worst first where measured): the border vertices off the intersection (a line to where the
-    surfaces meet), those where the surfaces do not meet, the corners not closing, one face painted as two (the pair's
-    border thick), the near-tangent vertices not judged; the solid's edges as lines, circles and B-splines (bright in
-    front of the part, faint behind), its vertices, the faces demoted to facets and the facets with no surface; for a
-    mesh that is no solid, its open edges, edges of more than two facets, edges two facets run the same way and facets
-    lying on another. The faults' markers show through the part. A click on one says what it is, with a button that
-    chooses its groups in Surfaces. Hidden in the experiments' views and the debugger.
-    Under the volumes, **Where the volume differs** (a checkbox, off at first): asked, `gaps()` measures the gap
-    between each facet and the face of the solid it lies in, and the part is drawn by its facets alone (the painting
-    is not drawn under it), a curved face's each in sixteen, every point moved toward its face's surface by its gap
-    times a factor (a slider, ×1 on the solid's faces themselves; at first the factor that draws the gaps a fiftieth
-    of the part's size) and coloured by the gap: orange where the face lies outside the facet (the solid adds volume
-    there), blue where inside (it takes), by the gap's square root, pale where on it or where the solid keeps the facet. The dashboard says
+    summary or why there is no solid, the volumes (the mesh's, the solid's, the solid's less the mesh's), then a row a
+    class (a checkbox, its colour, its count, and ‹ k of n › to frame the camera on each, the worst first where
+    measured): the border vertices off the intersection (a line to where the surfaces meet), those where the surfaces do
+    not meet, the corners not closing, one face painted as two (the pair's border thick), the near-tangent vertices not
+    judged; the solid's edges as lines, circles and B-splines (bright in front of the part, faint behind), its vertices,
+    the faces demoted to facets (each named by its group, from the solid's `demotions`: a patch given up says so, "Patch
+    3 became 576 facets"; the solid's summary counts the faces on patches and names a patch given up) and the facets
+    with no surface; for a mesh that is no solid, its open edges, edges of more than two facets, edges two facets run
+    the same way and facets lying on another. The faults' markers show through the part. A click on one says what it is,
+    with a button that chooses its groups in Surfaces. Hidden in the experiments' views and the debugger. Under the
+    volumes, **Where the volume differs** (a checkbox, off at first): asked, `gaps()` measures the gap between each
+    facet and the face of the solid it lies in, and the part is drawn by its facets alone (the painting is not drawn
+    under it), a curved face's each in sixteen, every point moved toward its face's surface by its gap times a factor (a
+    slider, ×1 on the solid's faces themselves; at first the factor that draws the gaps a fiftieth of the part's size)
+    and coloured by the gap: orange where the face lies outside the facet (the solid adds volume there), blue where
+    inside (it takes), by the gap's square root, pale where on it or where the solid keeps the facet. The dashboard says
     the volume between the facets and the faces (what lies outside the facets, what inside) and what is left of the
-    delta (along the faces' borders), the colours' scale
-    (all but the largest fiftieth of the gaps), the largest gap, and two rows to step through: the faces adding
-    volume and those taking it, the most first, each framed with a ring at its largest gap. A click on the part says
-    the face under the pointer (not while Surfaces is on: the click chooses a group there).
+    delta (along the faces' borders), the colours' scale (all but the largest fiftieth of the gaps), the largest gap,
+    and two rows to step through: the faces adding volume and those taking it, the most first, each framed with a ring
+    at its largest gap. A click on the part says the face under the pointer (not while Surfaces is on: the click chooses
+    a group there).
   - **Edit** (the bar, beside B-rep; `edit.js`): painting by hand, with a dashboard of its own under the others. Enabled
     once a file is open (not while a painting runs, in debug mode or in an experiment's view). With a painting shown it
-    starts from it (each group on a surface a region, the facets of the groups with none unpainted), in the instance
-    that keeps the painting; with only a file open it starts from nothing: the file opened in a new instance as Manual
-    opens it (the Point and Face fields, else found as the flow finds them), which keeps the painting once applied.
-    Entering leaves Surfaces and B-rep. The page draws one mesh of the input, each facet coloured as the bar's
-    colouring asks (Plain, Group, Type, Deviation, Face distance, by each region's surface), the facets an operation
-    changed coloured again. Tools: **Select** (the mouse paints nothing: a drag orbits, a click on a region says what
-    it is; the right-click menu as with any tool), **Bucket** (a click on an unpainted facet: one NG walk over the unpainted facets, its
-    facets a new region; on a painted facet it says whose), **Brush** (a left drag on the part paints the facets under
-    a ring drawn on the part: those whose centroids lie within its radius of the point hit, reached from it across
-    shared edges, so never the far side of a thin wall; pressed on a region it grows it, on unpainted facets or with
-    Shift it starts a new one, of the kind chosen in the dashboard, or Auto: the kind the NG walk reads on the
-    stroke's facets alone; it takes the facets other regions hold), **Eraser** (a left drag unpaints them),
-    **Region eraser** (the eraser's red ring, but the region under its centre goes whole, as the menu's Remove region:
-    on a click, and for each region the pointer crosses while dragged, one step to undo each; the ring's size does not
-    count). Once a
-    stroke ends, each region that gained or lost facets is fitted again as its kind from its surface (refused: its
-    surface kept, and said); a region left with none goes; a new region whose kind is refused undoes the stroke. A
-    right click (no drag) on a region opens its menu: its name, facets and worst deviation; Change type (Plane to
-    Torus, or Auto; refused: why, nothing changed) and Remove region. The ring's size: a logarithmic slider, `[` and
-    `]`. **Remove demoted faces** (under Clear all; with the painting's solid known, its count in brackets) unpaints
-    the faces the solid demoted to facets, B-rep's row "faces demoted to facets", to be painted again with Bucket or
-    Brush: each region that loses facets is fitted again, one left with none goes; a face whose region was changed
-    since entering Edit is left, and said. Not built yet, the click builds the solid first (the one build STEP and
-    B-rep share; the Edit state busy meanwhile); disabled, the reason in its tooltip, when painting from nothing, when
-    the mesh is no solid, or when the solid demoted no face. Undo and redo (Ctrl+Z, Ctrl+Shift+Z, the buttons): a
-    stroke, a fill, a removal, a retype, Clear all, Discard edits and Remove demoted faces are a step each. Navigation while editing: the right button pans and the wheel zooms as ever; a left
-    drag orbits, but pressed on the part with the Brush or the Eraser it paints (orbit then from empty space, with Alt,
-    or with the middle button). Leaving (its ×, ← Back, Surfaces, B-rep or STEP) applies the edits: the painting edited
-    becomes the painting shown and kept, as a painting does (its summary says how many regions changed and how many
-    facets are unpainted), and Surfaces, B-rep and STEP take it, the solid built before dropped; left with no change,
-    nothing is replaced. Paint on a painting edited by hand asks first.
+    starts from it (each group on a surface or a patch a region, the facets of the groups with none unpainted), in the
+    instance that keeps the painting; with only a file open it starts from nothing: the file opened in a new instance as
+    Manual opens it (the Point and Face fields, else found as the flow finds them), which keeps the painting once
+    applied. Entering leaves Surfaces and B-rep. The page draws one mesh of the input, each facet coloured as the bar's
+    colouring asks (Plain, Group, Type, Deviation, Face distance, by each region's surface; a patch's by the distances
+    the module gives, `edit_dist_*`, and in Type the report's colour for a patch), the facets an operation changed
+    coloured again. Tools: **Select** (the mouse paints nothing: a drag orbits, a click on a region says what it is; the
+    right-click menu as with any tool), **Bucket** (a click on an unpainted facet: one NG walk over the unpainted
+    facets, its facets a new region; on a painted facet it says whose), **Brush** (a left drag on the part paints the
+    facets under a ring drawn on the part: those whose centroids lie within its radius of the point hit, reached from it
+    across shared edges, so never the far side of a thin wall; pressed on a region it grows it, on unpainted facets or
+    with Shift it starts a new one, of the kind chosen in the dashboard, or Auto: the kind the NG walk reads on the
+    stroke's facets alone; it takes the facets other regions hold), **Eraser** (a left drag unpaints them), **Region
+    eraser** (the eraser's red ring, but the region under its centre goes whole, as the menu's Remove region: on a
+    click, and for each region the pointer crosses while dragged, one step to undo each; the ring's size does not
+    count), **Add patch** (the pointer lights the space a patch would take: every facet reached from the one under it
+    without crossing a crease or a seam drawn in Barriers, asked of the module (`edit_patch_space`) only once the
+    pointer is on a facet outside the space lit, one request at a time; nothing lit off the part or while a click's
+    patch is fitted. A click fits one B-spline surface to that space within the mesh's tolerance (`edit_patch`): a new
+    region, "Patch N", taking the facets other regions hold there, each of those fitted again, one left with none gone;
+    one step to undo. Refused (a space all round a tube, past the net's cap, ...): why, nothing changed). Patch is a
+    kind like the others: in the New region chooser (a brushed region fitted as a patch) and the menu's Change type; a
+    patch that gains or loses facets is fitted again as a patch. Once a stroke ends, each region that gained or lost
+    facets is fitted again as its kind from its surface (refused: its surface kept, and said); a region left with none
+    goes; a new region whose kind is refused undoes the stroke. A right click (no drag) on a region opens its menu: its
+    name, facets and worst deviation; Change type (Plane to Torus, Patch, or Auto; refused: why, nothing changed) and
+    Remove region. The ring's size: a logarithmic slider, `[` and `]`. **Remove demoted faces** (under Clear all; with
+    the painting's solid known, its count in brackets) unpaints the faces the solid demoted to facets, B-rep's row
+    "faces demoted to facets", to be painted again with Bucket or Brush: each region that loses facets is fitted again,
+    one left with none goes; a face whose region was changed since entering Edit is left, and said. Not built yet, the
+    click builds the solid first (the one build STEP and B-rep share; the Edit state busy meanwhile); disabled, the
+    reason in its tooltip, when painting from nothing, when the mesh is no solid, or when the solid demoted no face.
+    Undo and redo (Ctrl+Z, Ctrl+Shift+Z, the buttons): a stroke, a fill, a patch, a removal, a retype, Clear all,
+    Discard edits and Remove demoted faces are a step each. Navigation while editing: the right button pans and the
+    wheel zooms as ever; a left drag orbits, but pressed on the part with the Brush or the Eraser it paints (orbit then
+    from empty space, with Alt, or with the middle button). Leaving (its ×, ← Back, Surfaces, B-rep or STEP) applies the
+    edits: the painting edited becomes the painting shown and kept, as a painting does (its summary says how many
+    regions changed and how many facets are unpainted), and Surfaces, B-rep and STEP take it, the solid built before
+    dropped; left with no change, nothing is replaced. Paint on a painting edited by hand asks first.
   - **Barriers** (the bar, beside Edit; `barriers.js`): border lines drawn by hand, with a dashboard of its own.
     Enabled once a file is open and its part shown (before the painting too); entering leaves Surfaces, B-rep and Edit.
     Entering reads the mesh once a file (the status strip says so, then its edges, its creases and the time): its

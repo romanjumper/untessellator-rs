@@ -43,7 +43,8 @@ A workspace (see README, Crates); keep each to its part:
 - The painter is `painting.rs` in the core, the only one: it reads surfaces straight from the facets (a patch
   round each facet no region holds yet, each kind fitted and grown, each region with a tolerance of its own up to 2.5x the
   mesh's, then the passes: filled, neighbours merged, facets claimed), and `painting::painted`
-  makes them a painting (`Painted`): each region's connected parts a group (`Group`). No freeform surface is fitted.
+  makes them a painting (`Painted`): each region's connected parts a group (`Group`). The painter fits no freeform
+  surface: a patch (below) is made by hand only.
   Besides the painting's checks, `ci/region-check.sh` (not in the gate) scores the regions themselves against every
   gallery part's STEP faces (`tests/gallery/regions.rs`: faces recalled, area partitioned right, noise, parameter
   errors) against `ci/region/gallery-baseline.tsv`; that baseline follows the same rules as the others. Run it after
@@ -56,6 +57,40 @@ only the report's `seconds` may differ. `ci/equivalence.sh <commit>` does it (th
 every test, extended and gallery part, and the CPU each build took), and so checks a speed-up meant to change
 nothing. For a change to the NG pipeline give it `EQUIV_FLAGS=--ng` (without it only the classic flow runs: it gives `--classic`), for one
 to the solid `EQUIV_FLAGS=--solid` as well.
+
+## Patches: B-spline faces made by hand
+
+A face that is none of the five kinds can be painted by hand as a patch (RFC 0005; the page's Edit, Add patch). No
+pipeline and no command-line flag makes one.
+- `nurbs.rs`: `Nurbs`, a clamped, non-rational tensor-product B-spline surface (degree 3 x 3 as fitted), made only
+  from numbers `formed` accepts (`Nurbs::new`), its fields private. Its point, derivatives, normal; `nearest` (Newton
+  from a start given or from its seeds, a grid made with it; bounded, so it needs no watch), hence `distance` and
+  `normal` shaped as `Surface`'s; past its domain it goes on as its end spans do, a twentieth of the domain's width.
+  Its iso-lines, grid and knot lines (`breaks`) to draw. The B-spline basis (`basis`, `eval`) lives here; `brep.rs`
+  uses it.
+- `patch.rs`: `space` (the facets reached from one without crossing a barrier, a crease of the core's crease angle or
+  an edge of other than two facets) and `fit` (the region's vertices given parameters by Floater's mean-value map
+  onto a convex polygon, then least squares with a small fairing term, spans halved where a vertex lies past the
+  tolerance until every vertex is held: the coarsest net; three rounds of parameter correction; its normal turned
+  the way the facets face). Refused with a reason (`Refused::why`): empty, apart, closed, round as a tube, tangled,
+  unsolved, past the net's cap.
+- A painting carries a patch beside `Surface`, not in it: `Group::patch` (its `surface` None, so what knows only the
+  analytic kinds reads it as a freeform group; `kind()` None, `group_name` "Patch N"). `painting::painted` makes
+  none; `painting::painted_with(mesh, regions, patches: &[Patched], watch)` takes them (a facet a patch names is the
+  patch's), each connected part a group after the regions' and before those with no surface. `type_counts` counts no
+  patch, `patch_count` does. `measurements` measures a patch's group from its corners' feet on it
+  (`patch_face_angle`, `patch_face_distances`). A painting with no patch is byte for byte what it was.
+- The solid takes a patch's group as a candidate face like any (`brep.rs`'s private `On`: a fitted surface or a
+  patch, with `distance`, `normal` and `foot`); its face is `FaceSurface::BSpline` with the patch's own numbers, and
+  `Face::fit` is None for it: ask `Face::on_surface()` / `is_facet()`, never `fit`, whether a face is a facet. Its
+  edges are B-splines through points on both surfaces, with two behaviours where a patch is one of the two, the
+  analytic path unchanged: `snap` takes no step ten times longer than the point is off (a patch all but tangent to
+  its neighbour, as across a smooth seam, makes their meeting ill-conditioned): on both within the tolerance the
+  point stays, else it moves by the mean of each surface's own step; and the edge's curve is `thinned`, the sparsest
+  cubic through every 2^k-th of `refine`'s points that holds both surfaces, as a reader integrates a face over every
+  span of its edges. `Curve::meeting`, `coincide`, `canonical` and `facing` stay analytic. A patch's face is demoted
+  as any face where its neighbours' surfaces do not meet it near the mesh (a facet's plane beside it misses a curved
+  patch by the chord's sag). The STEP writes it as `B_SPLINE_SURFACE_WITH_KNOTS`; the report as `"type":"patch"`.
 
 ## No panics in the core
 
