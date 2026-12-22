@@ -21,8 +21,9 @@
 //! judged as it is written: a modeller that mends what it reads may take a file these checks refuse. Nothing here
 //! knows how the file was made.
 //!
-//! What is not found: two faces that pass through each other with no edge of either through the other (a closed
-//! curve of intersection inside both); an edge through a face between two of its sampled points and back; anything
+//! What is not found: faces of two bodies passing through each other (two solids, each sound, may overlap); two
+//! faces that pass through each other with no edge of either through the other (a closed curve of intersection
+//! inside both); an edge through a face between two of its sampled points and back; anything
 //! on a surface with no chart here (a B-spline or swept surface: its faces' loops are counted as not judged, its
 //! edges' and vertices' distances from it not measured).
 //!
@@ -36,6 +37,7 @@ use super::{Bbox, SAMPLES, anchored, at, breaks, directions, param, run, toleran
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::{PI, TAU};
 use untessellator_core::geom::{V3, add, cross, dot, norm, normalize, perp, scale, solve3, sub};
+use untessellator_core::mesh::Mesh;
 
 /// A gap, with half as much again for what it was measured with, may be a quarter of the length of an edge it lies
 /// at: the gaps of an edge's two ends, each a ball of that radius, then cover at most half of it. Past that the ends
@@ -2023,6 +2025,35 @@ impl Tree {
             }
         }
     }
+}
+
+/// Whether a mesh passes through itself within `r` of `p` (asked where the faces of the solid made from it pass
+/// through each other, to tell whether the mesh does so there itself): two of its facets with a corner in that reach that
+/// share no corner, an edge of one through the inside of the other. An edge that meets the other's outline is not
+/// counted, through it or not: facets that only touch meet each other's outlines too.
+pub fn mesh_crosses(mesh: &Mesh, p: V3, r: f64) -> bool {
+    let near: Vec<[[f64; 3]; 3]> = (0..mesh.count)
+        .map(|t| [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)])
+        .filter(|c| {
+            (0..3).all(|k| {
+                p[k] >= c.iter().map(|q| q[k]).fold(f64::INFINITY, f64::min) - r
+                    && p[k] <= c.iter().map(|q| q[k]).fold(f64::NEG_INFINITY, f64::max) + r
+            })
+        })
+        .collect();
+    let pierces = |a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]| {
+        let n = cross(sub(b[1], b[0]), sub(b[2], b[0]));
+        (0..3).any(|k| {
+            let (s, e) = (a[k], a[(k + 1) % 3]);
+            let (ds, de) = (dot(sub(s, b[0]), n), dot(sub(e, b[0]), n));
+            if !(ds * de < 0.0) {
+                return false;
+            }
+            let q = add(s, scale(sub(e, s), ds / (ds - de)));
+            norm(sub(q, p)) <= r && (0..3).all(|j| dot(cross(sub(b[(j + 1) % 3], b[j]), sub(q, b[j])), n) > 0.0)
+        })
+    };
+    near.iter().enumerate().any(|(i, a)| near[i + 1..].iter().any(|b| !a.iter().any(|q| b.contains(q)) && (pierces(a, b) || pierces(b, a))))
 }
 
 #[cfg(test)]

@@ -201,8 +201,8 @@ Noted, and no reason to call the file invalid: `faces-touch` (such faces meeting
 (a face winding round its surface without a seam), `loop-thin` (a loop narrower than the tolerance) and
 `tangent-edge` (an edge along which its two faces stay tangent). Two lines more where they apply: the bodies and
 voids read back against those built, where they differ, and at how many of the places where faces pass through each
-other the mesh passes through itself. `step::check_at` judges by another tolerance (1e-7 mm: what a modeller that
-holds the file to its own exactness finds before it mends anything).
+other the mesh passes through itself (`step::mesh_crosses`). `step::check_at` judges by another tolerance (1e-7 mm:
+what a modeller that holds the file to its own exactness finds before it mends anything).
 
 The volume and areas come without tessellating: each face's share of the volume is a third of ∬ p·n dA, taken
 with its area round its loops by its surface's own formula (the vector area ½∮ p × dp for any surface; distance

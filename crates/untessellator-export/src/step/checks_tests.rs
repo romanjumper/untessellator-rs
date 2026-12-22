@@ -495,6 +495,35 @@ fn loop_thin_and_tangent_edge() {
     told(DefectKind::TangentEdge, &checked(&halved(), 1e-3), Some(2), &sound);
 }
 
+/// A box's twelve facets, outward.
+fn facets(lo: V3, hi: V3) -> Vec<f64> {
+    let v = |i: usize| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }];
+    let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [1, 3, 7, 5], [3, 2, 6, 7], [2, 0, 4, 6]];
+    quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).flatten().flat_map(v).collect()
+}
+
+/// The mesh passes through itself where a facet's edge runs through the inside of a facet it shares no corner
+/// with, and is told so only within the reach asked of; facets that only meet along an edge do not.
+#[test]
+fn a_mesh_passing_through_itself_is_told_where() {
+    let mut through = facets([0.0; 3], [10.0; 3]);
+    through.extend(facets([5.0, 3.0, 5.0], [15.0, 13.0, 15.0]));
+    let mesh = untessellator_core::mesh::Mesh::new(through).unwrap();
+    // the second box's upright edge at (5, 3) leaves the first through its top, at (5, 3, 10)
+    assert!(super::mesh_crosses(&mesh, [5.0, 3.0, 10.0], 0.1));
+    assert!(super::mesh_crosses(&mesh, [5.2, 3.0, 10.0], 0.5));
+    // nowhere near the first box's far corner, nor in the middle of a face of it that nothing meets
+    assert!(!super::mesh_crosses(&mesh, [0.0; 3], 0.1));
+    assert!(!super::mesh_crosses(&mesh, [5.0, 5.0, 0.0], 3.0));
+    // two boxes apart, and two standing against each other (facets in one plane, edges on facets, none through)
+    let mut apart = facets([0.0; 3], [10.0; 3]);
+    apart.extend(facets([20.0; 3], [30.0; 3]));
+    assert!(!super::mesh_crosses(&untessellator_core::mesh::Mesh::new(apart).unwrap(), [10.0, 10.0, 10.0], 30.0));
+    let mut on = facets([0.0; 3], [10.0; 3]);
+    on.extend(facets([10.0, 2.0, 2.0], [20.0, 8.0, 8.0]));
+    assert!(!super::mesh_crosses(&untessellator_core::mesh::Mesh::new(on).unwrap(), [10.0, 5.0, 5.0], 30.0));
+}
+
 /// Text that is no solid at all, and a model whose records point nowhere: an answer, never a panic.
 #[test]
 fn broken_models_are_checked_without_panic() {

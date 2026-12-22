@@ -2107,7 +2107,7 @@ const GL8: ([f64; 8], [f64; 8]) = (
 
 #[path = "checks.rs"]
 mod checks;
-pub use checks::{Checks, Defect, DefectKind, check, check_at};
+pub use checks::{Checks, Defect, DefectKind, check, check_at, mesh_crosses};
 
 #[cfg(test)]
 #[path = "measure_tests.rs"]
