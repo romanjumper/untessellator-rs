@@ -135,11 +135,32 @@ fn the_bodies_painted_apart_are_counted() {
         assert_eq!(plain.bodies.len(), 2, "{flow:?}");
         let real = PEAK.load(Relaxed) - start;
         let ledger = watch.peak();
+        let watch_peak_of_painting = ledger;
         let ratio = real as f64 / ledger as f64;
         println!("two bodies ({flow:?}): heap {real} bytes, ledger {ledger}: {ratio:.2}");
         assert!((0.5..=2.0).contains(&ratio), "{flow:?}: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
         let at = pipeline::untessellate(Mesh::new(two()).unwrap(), &options, &Watch::none().with_quota(ledger)).unwrap();
         assert_eq!(at.painted.owner, plain.painted.owner, "{flow:?}");
+        // the solid of the bodies, each built on its own (pipeline::solid): its ledger follows the heap too
+        let build = |w: &Watch| pipeline::solid(&plain.mesh, &plain.painted, &plain.bodies, w).map(|(b, whole)| (b.bodies, b.faces.len(), whole));
+        let start = NOW.load(Relaxed);
+        PEAK.store(start, Relaxed);
+        let watch = Watch::none();
+        let built = build(&watch).unwrap();
+        assert_eq!((built.0, &built.2), (2, &None), "{flow:?}");
+        let (real, ledger) = (PEAK.load(Relaxed) - start, watch.peak());
+        let ratio = real as f64 / ledger as f64;
+        println!("two bodies' solid ({flow:?}): heap {real} bytes, ledger {ledger}: {ratio:.2}");
+        assert!((0.5..=2.0).contains(&ratio), "{flow:?}: the solid's heap peak {real} is {ratio:.2} x the ledger's {ledger}");
+        assert_eq!(build(&Watch::none().with_quota(ledger)).unwrap(), built, "{flow:?}");
+        for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+            let quota = (ledger as f64 * share) as usize;
+            match build(&Watch::none().with_quota(quota)) {
+                Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{flow:?}: the solid: {used} held, quota {q}"),
+                other => panic!("{flow:?}: the solid: quota {quota} of a peak {ledger}: {other:?}"),
+            }
+        }
+        let ledger = watch_peak_of_painting;
         for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
             let quota = (ledger as f64 * share) as usize;
             match pipeline::untessellate(Mesh::new(two()).unwrap(), &options, &Watch::none().with_quota(quota)) {

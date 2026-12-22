@@ -1268,6 +1268,107 @@ fn the_bodies_told_before_painting_are_the_solids_built() {
     assert_eq!((told.count, &told.of[..12], &told.of[12..]), (2, &[0; 12][..], &[1; 12][..]));
 }
 
+/// A hand-painted soup's bodies (brep::bodies), each as a mesh of its own with its facets in the soup and its groups
+/// (each group one body's, the bodies' groups one after another).
+fn bodies_apart(soup: &Soup, painted: &painting::Painted) -> Vec<(Mesh, Vec<usize>, std::ops::Range<usize>)> {
+    let mesh = soup.mesh();
+    let told = brep::bodies(&mesh);
+    assert_eq!(told.refused, None);
+    (0..told.count)
+        .map(|b| {
+            let facets: Vec<usize> = (0..mesh.count).filter(|&t| told.of[t] == b).collect();
+            let own = Mesh::new(facets.iter().flat_map(|&t| mesh.positions[t * 9..t * 9 + 9].to_vec()).collect()).unwrap();
+            let ids: Vec<usize> = painted.groups.iter().filter(|g| told.of[g.tris[0]] == b).map(|g| g.id).collect();
+            assert!(ids.windows(2).all(|w| w[1] == w[0] + 1), "body {b}: its groups are not one after another");
+            (own, facets, ids[0]..ids[ids.len() - 1] + 1)
+        })
+        .collect()
+}
+
+fn built_apart(soup: &Soup, surfaces: &[Option<Surface>]) -> Result<brep::Brep, String> {
+    let painted = hand(&soup.labels, surfaces);
+    let bodies = bodies_apart(soup, &painted);
+    let apart: Vec<brep::Apart> = bodies.iter().map(|(mesh, facets, groups)| brep::Apart { mesh, facets, groups: groups.clone() }).collect();
+    brep::build_apart(&painted, &apart, &Watch::none()).map_err(|e| e.to_string())
+}
+
+/// A solid's bodies built each on its own and put together (brep::build_apart) are the solid built whole: bodies
+/// apart, of very different sizes, touching along an edge or face to face, and one with a cavity beside another;
+/// as many bodies, shells, voids, faces, edges and vertices, each facet in its own body's face, the volume the sum,
+/// valid, and read back from STEP as written. Its tolerance is the widest of the bodies' own.
+#[test]
+fn bodies_built_apart_are_put_together_as_one_solid() {
+    let with = |o: V3, s: f64| {
+        let mut soup = cube_soup([0.0; 3], 1.0, 0, &[]);
+        soup.extend(&cube_soup(o, s, 6, &[]));
+        let mut surfaces = cube_planes([0.0; 3], 1.0);
+        surfaces.extend(cube_planes(o, s));
+        (soup, surfaces)
+    };
+    let (mut cavity, mut cavity_surfaces) = hollow_cube();
+    cavity.extend(&cube_soup([5.0, 0.0, 0.0], 1.0, 12, &[]));
+    cavity_surfaces.extend(cube_planes([5.0, 0.0, 0.0], 1.0));
+    let cases = [
+        ("two apart", with([3.0, 0.0, 0.0], 2.0), 9.0),
+        ("a small one beside a large", with([3.0, 0.0, 0.0], 1000.0), 1.0 + 1e9),
+        ("two touching along an edge", with([1.0, 1.0, 0.0], 1.0), 2.0),
+        ("two face to face", with([1.0, 0.0, 0.0], 1.0), 2.0),
+        ("a cavity and another body", (cavity, cavity_surfaces), 27.0),
+    ];
+    for (name, (soup, surfaces), volume) in cases {
+        let whole = built(&soup, &surfaces).unwrap();
+        let b = built_apart(&soup, &surfaces).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let counts = |b: &brep::Brep| (b.bodies, b.shells.len(), voids(b), b.faces.len(), b.edges.len(), b.vertices.len(), b.demoted);
+        assert_eq!(counts(&b), counts(&whole), "{name}");
+        assert_eq!(built_bodies(&b), built_bodies(&whole), "{name}");
+        assert_eq!(b.faults(&Watch::none()).unwrap(), vec![], "{name}");
+        valid(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
+        read_back(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_volume(&b, volume, 1e-9 * volume);
+        // each body's faces, shells, edges and vertices are its own: one after another, none shared
+        for (f, face) in b.faces.iter().enumerate() {
+            assert_eq!(b.shells[face.shell].body, face.body, "{name}: face {f}");
+            for &(e, _) in face.loops.iter().flatten() {
+                for v in [b.edges[e].start, b.edges[e].end] {
+                    let users = b.faces.iter().filter(|g| g.loops.iter().flatten().any(|&(x, _)| b.edges[x].start == v || b.edges[x].end == v));
+                    assert!(users.clone().all(|g| g.body == face.body), "{name}: vertex {v} is of two bodies");
+                }
+            }
+        }
+        let painted = hand(&soup.labels, &surfaces);
+        let widest = bodies_apart(&soup, &painted).iter().map(|(m, ..)| m.exact().max(1e-9 * m.diagonal)).fold(0.0, f64::max);
+        assert_eq!(b.tolerance, widest, "{name}");
+        if name == "a small one beside a large" {
+            // the small body is built within its own tolerance, where the whole's is the large one's
+            assert!(whole.tolerance > 100.0 * bodies_apart(&soup, &painted)[0].0.exact(), "{name}");
+        }
+    }
+}
+
+/// A body whose facets alone are no solid is refused by its number, and nothing is built.
+#[test]
+fn a_body_that_alone_is_no_solid_is_refused_by_its_number() {
+    let mut soup = cube_soup([0.0; 3], 1.0, 0, &[]);
+    soup.extend(&cube_soup([3.0, 0.0, 0.0], 1.0, 6, &[]));
+    let mut surfaces = cube_planes([0.0; 3], 1.0);
+    surfaces.extend(cube_planes([3.0, 0.0, 0.0], 1.0));
+    let painted = hand(&soup.labels, &surfaces);
+    let mut bodies = bodies_apart(&soup, &painted);
+    // the second body's mesh with its last facet left out
+    let open = Mesh::new(bodies[1].0.positions[..9 * 11].to_vec()).unwrap();
+    bodies[1].0 = open;
+    bodies[1].1.truncate(11);
+    let apart: Vec<brep::Apart> = bodies.iter().map(|(mesh, facets, groups)| brep::Apart { mesh, facets, groups: groups.clone() }).collect();
+    let refused = brep::build_apart(&painted, &apart, &Watch::none()).err();
+    assert!(
+        matches!(&refused, Some(untessellator::watch::Error::Refused(why)) if why.starts_with("body 2: ") && why.contains("open edges")),
+        "{refused:?}"
+    );
+    // no bodies: a solid of none
+    let none = brep::build_apart(&painted, &[], &Watch::none()).unwrap();
+    assert_eq!((none.bodies, none.faces.len(), none.facet_face.len()), (0, 0, 24));
+}
+
 /// A mesh in one piece is told so by a walk over its facets alone (brep::in_one_piece): a cube, and one with a
 /// facet missing; two apart, two touching along an edge and a cube with a cavity are in more.
 #[test]

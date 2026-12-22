@@ -205,8 +205,119 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         watch.progress(Stage::Building, k, BUILDING_STEPS);
         Ok(())
     };
+    build_stepped(mesh, painted, watch, &step)
+}
+
+/// One body of a mesh painted body by body, to be built on its own ([`build_apart`]).
+pub struct Apart<'a> {
+    /// The body's facets alone, a mesh of their own at the body's own tolerance.
+    pub mesh: &'a Mesh,
+    /// Those facets in the whole mesh, in the order the body's mesh has them.
+    pub facets: &'a [usize],
+    /// Its groups in the whole mesh's painting (`Painted::groups`).
+    pub groups: std::ops::Range<usize>,
+}
+
+/// The solid of a mesh painted body by body (`painted`: the whole mesh's painting): each body built on its own, of
+/// its own mesh ([`build_watched`]: its vertices paired by its own size, its faces and edges meeting within its own
+/// tolerance, its groups judged by it), and the bodies' solids put together into one, the bodies in the order
+/// given. Its tolerance is the widest of the bodies'; `Brep::facet_face` is by the whole mesh's facets.
+///
+/// # Errors
+/// [`Error::Cancelled`] when the watch said to stop; [`Error::Refused`] ("body <n>: ..") for what build refuses of
+/// a body alone (its facets are not a solid by their own size's measure): the caller may build the mesh whole.
+pub fn build_apart(painted: &Painted, bodies: &[Apart], watch: &Watch) -> Result<Brep, Error> {
+    let count = painted.owner.len();
+    let mut held = watch.charge("the solid's bodies");
+    // each facet of the mesh in its body's mesh
+    let mut local = vec![NONE; count];
+    if held.set(vec_bytes(&local)) {
+        watch.check()?;
+    }
+    for b in watch.watched(bodies) {
+        for (l, &t) in watch.watched(b.facets.iter().enumerate()) {
+            if let Some(at) = local.get_mut(t) {
+                *at = l;
+            }
+        }
+    }
+    watch.check()?;
+    let mut all = Brep {
+        tolerance: 0.0,
+        bodies: 0,
+        shells: Vec::new(),
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        faces: Vec::new(),
+        demoted: 0,
+        demotions: Vec::new(),
+        mesh_volume: 0.0,
+        facet_face: vec![NONE; count],
+    };
+    for (k, b) in watch.watched(bodies.iter().enumerate()) {
+        // its painting: its groups, their facets its mesh's
+        let mut own = Painted { owner: vec![-1; b.mesh.count], ..Painted::default() };
+        for g in watch.watched(painted.groups.get(b.groups.clone()).unwrap_or(&[])) {
+            let id = own.groups.len();
+            let tris: Vec<usize> = watch.watched(&g.tris).filter_map(|&t| local.get(t).copied()).filter(|&l| l < b.mesh.count).collect();
+            for &l in watch.watched(&tris) {
+                own.owner[l] = id as i64;
+            }
+            own.groups.push(super::painting::Group { id, tris, surface: g.surface, max_deviation: g.max_deviation, tol: g.tol });
+        }
+        own.unpainted = watch.watched(&own.owner).filter(|&&o| o < 0).count();
+        let painting: usize = own.groups.iter().map(|g| size_of_val(g) + g.tris.len() * size_of::<usize>()).sum();
+        let so_far = |all: &Brep| {
+            let loops: usize =
+                all.faces.iter().map(|f| f.loops.iter().map(|l| size_of_val(l) + l.len() * size_of::<(usize, bool)>()).sum::<usize>()).sum();
+            vec_bytes(&all.shells) + vec_bytes(&all.vertices) + vec_bytes(&all.edges) + vec_bytes(&all.faces) + vec_bytes(&all.facet_face) + loops
+        };
+        if held.set(vec_bytes(&local) + painting + vec_bytes(&own.owner) + so_far(&all)) {
+            watch.check()?;
+        }
+        watch.check()?;
+        let step = |s: usize| -> Result<(), Error> {
+            watch.check()?;
+            watch.progress(Stage::Building, k * BUILDING_STEPS + s, bodies.len() * BUILDING_STEPS);
+            Ok(())
+        };
+        let one = match build_stepped(b.mesh, &own, watch, &step) {
+            Ok(one) => one,
+            Err(Error::Refused(why)) => return Err(Error::Refused(format!("body {}: {why}", k + 1))),
+            Err(e) => return Err(e),
+        };
+        // its vertices, edges, faces, shells and bodies after the ones before it
+        let (v0, e0, f0, s0, b0) = (all.vertices.len(), all.edges.len(), all.faces.len(), all.shells.len(), all.bodies);
+        all.tolerance = all.tolerance.max(one.tolerance);
+        all.bodies += one.bodies;
+        all.demoted += one.demoted;
+        all.mesh_volume += one.mesh_volume;
+        all.vertices.extend(one.vertices);
+        all.shells.extend(one.shells.into_iter().map(|s| Shell { body: b0 + s.body, void: s.void }));
+        for e in watch.watched(one.edges) {
+            all.edges.push(Edge { start: v0 + e.start, end: v0 + e.end, curve: e.curve });
+        }
+        for f in watch.watched(one.faces) {
+            let loops = f.loops.into_iter().map(|l| l.into_iter().map(|(e, forward)| (e0 + e, forward)).collect()).collect();
+            all.faces.push(Face { loops, body: b0 + f.body, shell: s0 + f.shell, ..f });
+        }
+        for d in watch.watched(one.demotions) {
+            all.demotions.push(Demotion { faces: d.faces.into_iter().map(|f| f0 + f).collect(), at: d.at });
+        }
+        for (&t, &f) in watch.watched(b.facets.iter().zip(&one.facet_face)) {
+            if let (Some(at), true) = (all.facet_face.get_mut(t), f != NONE) {
+                *at = f0 + f;
+            }
+        }
+        watch.check()?;
+    }
+    Ok(all)
+}
+
+/// [`build_watched`], each step done told to `step` (1: welded, 2: oriented, 3: laid out, 4: assembled).
+fn build_stepped(mesh: &Mesh, painted: &Painted, watch: &Watch, step: &dyn Fn(usize) -> Result<(), Error>) -> Result<Brep, Error> {
     // the welded facets (held by `_facets` while the solid is built), each in its body, outward
-    let Topology { verts, tv, src, body, twin, bodies, shell, shells, volume: mesh_volume, tol, held: _facets } = topology(mesh, watch, &step)?;
+    let Topology { verts, tv, src, body, twin, bodies, shell, shells, volume: mesh_volume, tol, held: _facets } = topology(mesh, watch, step)?;
     // each mesh facet's facets here (a facet a sliver was split into is two)
     let mut at: Vec<Vec<usize>> = vec![Vec::new(); mesh.count];
     for (t, &m) in watch.watched(src.iter().enumerate()) {

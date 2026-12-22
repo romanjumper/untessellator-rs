@@ -23,6 +23,7 @@
 //! [`Progress::Step`]: super::watch::Progress::Step
 
 use super::bends::{self, Bends};
+use super::brep::{Apart, Brep};
 use super::measurements::{self, Deviation};
 use super::mesh::Mesh;
 use super::painting::{self, Region, Settings};
@@ -81,6 +82,8 @@ pub struct Untessellated {
 /// One body of a solid of several, painted on its own: where it lies in the whole painting, and what it was painted
 /// with.
 pub struct BodyPainted {
+    /// Its facets alone, the mesh it was painted as, at its own tolerance: facet `i` the whole mesh's `facets[i]`.
+    pub mesh: Mesh,
     /// Its facets in the mesh, ascending.
     pub facets: Vec<usize>,
     /// Its own box's diagonal, which its tolerance is a fraction of.
@@ -268,6 +271,7 @@ fn apart(mut mesh: Mesh, told: &super::brep::Bodies, options: &Options, watch: &
             diagonal: done.mesh.diagonal,
             tol: done.mesh.exact(),
             on_rel: done.mesh.on_rel,
+            mesh: done.mesh,
             settings: done.settings,
             bends: done.bends,
             no_chords: done.no_chords,
@@ -279,7 +283,7 @@ fn apart(mut mesh: Mesh, told: &super::brep::Bodies, options: &Options, watch: &
         };
         step.done(|| format!("{} facets, {} groups: {}", body.facets.len(), body.groups.len(), body.tolerances()));
         bodies.push(body);
-        let lists: usize = bodies.iter().map(|b| size_of_val(b) + b.facets.len() * size_of::<usize>()).sum();
+        let lists: usize = bodies.iter().map(|b| size_of_val(b) + b.facets.len() * size_of::<usize>() + b.mesh.bytes()).sum();
         if kept.set(mesh.bytes() + lists + measured + painting_bytes(&painted, &regions)) {
             watch.check()?;
         }
@@ -299,9 +303,9 @@ fn apart(mut mesh: Mesh, told: &super::brep::Bodies, options: &Options, watch: &
     deviation.rms_rel = if sq_area > 0.0 { (sq / sq_area).sqrt() } else { f64::NAN };
     mesh.set_tolerance(widest)?;
     let settings = Settings { face_floor: floor.filter(|_| options.settings.face_tol.is_none()), ..options.settings };
-    // the whole mesh and its painting are what is held from here
+    // the whole mesh, the bodies' own and the painting are what is held from here
     drop(kept);
-    watch.hold(Holder::Mesh, mesh.bytes())?;
+    watch.hold(Holder::Mesh, mesh.bytes() + bodies.iter().map(|b| b.mesh.bytes()).sum::<usize>())?;
     watch.hold(Holder::Regions, 0)?;
     watch.hold(Holder::Painting, painting_bytes(&painted, &[]))?;
     watch.check()?;
@@ -319,6 +323,27 @@ fn apart(mut mesh: Mesh, told: &super::brep::Bodies, options: &Options, watch: &
     });
     let no_chords = bodies.iter().all(|b| b.no_chords);
     Ok(Untessellated { mesh, settings, bends: None, no_chords, regions, painted, deviation, bodies })
+}
+
+/// The solid of a painting [`untessellate`] made (brep.rs). Of bodies painted apart (`bodies`, not empty), each
+/// body's solid is built on its own, of its own mesh at its own tolerance, and the solids put together
+/// (brep::build_apart), so a body is built as it was painted: as the part it is. Where a body alone is refused (its
+/// facets no solid by its own size's measure), the mesh is built whole, as one painted whole is, and the refusal is
+/// given with the solid.
+///
+/// # Errors
+/// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota; Error::Refused for what the
+/// builder refuses of the whole mesh.
+pub fn solid(mesh: &Mesh, painted: &Painted, bodies: &[BodyPainted], watch: &Watch) -> Result<(Brep, Option<String>), Error> {
+    if bodies.is_empty() {
+        return super::brep::build_watched(mesh, painted, watch).map(|b| (b, None));
+    }
+    let apart: Vec<Apart> = bodies.iter().map(|b| Apart { mesh: &b.mesh, facets: &b.facets, groups: b.groups.clone() }).collect();
+    match super::brep::build_apart(painted, &apart, watch) {
+        Ok(b) => Ok((b, None)),
+        Err(Error::Refused(why)) => super::brep::build_watched(mesh, painted, watch).map(|b| (b, Some(why))),
+        Err(e) => Err(e),
+    }
 }
 
 /// Steps 1 to 6 on one mesh ([`untessellate`]). `solid`: the mesh is known to be one (told with its bodies), so
@@ -515,8 +540,24 @@ mod tests {
             let want: Vec<&str> =
                 ["+0", "-0", "+0.1"].into_iter().chain(body).chain(["-0.1", "+0.2"]).chain(body).chain(["-0.2", "+7", "-7"]).collect();
             assert_eq!(top, want, "{flow:?}");
-            let solid = super::super::brep::build(&done.mesh, &done.painted).unwrap();
-            assert_eq!((solid.bodies, solid.surface_faces(), solid.facet_faces()), (2, 12, 0), "{flow:?}");
+            // the solid: each body built on its own, at its own tolerance, the two put together
+            let (solid, whole) = super::solid(&done.mesh, &done.painted, &done.bodies, &Watch::none()).unwrap();
+            assert_eq!((solid.bodies, solid.surface_faces(), solid.facet_faces(), whole), (2, 12, 0, None), "{flow:?}");
+            assert_eq!((solid.vertices.len(), solid.edges.len(), solid.shells.len()), (16, 24, 2), "{flow:?}");
+            assert_eq!(solid.tolerance, big.tol.max(1e-9 * big.diagonal), "{flow:?}");
+            assert!((solid.mesh_volume - 1_000_001.0).abs() < 1e-6, "{flow:?}: {}", solid.mesh_volume);
+            for (f, face) in solid.faces.iter().enumerate() {
+                let body = usize::from(f >= 6);
+                assert_eq!((face.body, face.shell), (body, body), "{flow:?}: face {f}");
+                let ends = face.loops.iter().flatten().flat_map(|&(e, _)| [solid.edges[e].start, solid.edges[e].end]);
+                assert!(ends.clone().count() == 8 && ends.into_iter().all(|v| (v >= 8) == (body == 1)), "{flow:?}: face {f}");
+            }
+            // each facet's face is its own body's, and holds it
+            for (t, &f) in solid.facet_face.iter().enumerate() {
+                assert_eq!(solid.faces[f].body, usize::from(t >= 12), "{flow:?}: facet {t}");
+            }
+            let one = super::super::brep::build(&done.mesh, &done.painted).unwrap();
+            assert_eq!((one.bodies, one.faces.len(), one.edges.len(), one.vertices.len()), (2, 12, 24, 16), "{flow:?}");
         }
     }
 
@@ -549,6 +590,31 @@ mod tests {
         open.extend(cube_at([5.0, 0.0, 0.0], 1.0, false));
         let refused = untessellate(Mesh::new(open).unwrap(), &solid, &Watch::none()).err();
         assert!(matches!(&refused, Some(Error::Refused(why)) if why.starts_with("no solid: ")), "{refused:?}");
+    }
+
+    /// A small body whose facets alone are no solid by its own size's measure (a corner of one facet off the others'
+    /// by less than the whole mesh pairs vertices within, more than the body's own mesh does): the solid is built of
+    /// the whole mesh, as a mesh painted whole is, and the body's refusal is given with it.
+    #[test]
+    fn a_body_refused_alone_is_built_with_the_whole_mesh() {
+        let big = cube_at([0.0; 3], 1000.0, false);
+        // the whole mesh pairs vertices within about 2.4e-3, the small cube's own within 1.7e-6
+        let cracked = [5e-4, -5e-4].into_iter().find_map(|d| {
+            let mut p = big.clone();
+            let mut small = cube_at([2000.0, 0.0, 0.0], 1.0, false);
+            small[0] += d;
+            p.extend(small);
+            let told = super::super::brep::bodies(&Mesh::new(p.clone()).unwrap());
+            (told.refused.is_none() && told.count == 2).then_some(p)
+        });
+        let p = cracked.expect("the corner moved either way is paired with the others in the whole mesh");
+        let done = untessellate(Mesh::new(p).unwrap(), &Options { bodies: true, ..Options::default() }, &Watch::none()).unwrap();
+        assert_eq!(done.bodies.len(), 2);
+        let (solid, whole) = super::solid(&done.mesh, &done.painted, &done.bodies, &Watch::none()).unwrap();
+        assert!(whole.as_deref().is_some_and(|why| why.starts_with("body 2: ")), "{whole:?}");
+        // the whole mesh's solid, at the whole mesh's tolerance (the facet apart in its body's mesh may be a face more)
+        assert_eq!((solid.bodies, solid.tolerance), (2, done.mesh.exact().max(1e-9 * done.mesh.diagonal)));
+        assert!(solid.faces.len() >= 12 && solid.facet_face.len() == 24, "{} faces", solid.faces.len());
     }
 
     /// A tolerance given holds for every body; a body too small to take it is painted at the most it can.

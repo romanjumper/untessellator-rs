@@ -57,8 +57,13 @@ mesh of their own, so with tolerances read from its own size and bends, where th
 fraction of the whole part's diagonal, for a small body beside a large one too. The paintings are joined into one of
 the whole mesh, the groups numbered body after body; every deviation is the body's own, × its own body's diagonal
 and judged by its own body's tolerance (the report's and the summary's too: the part's worst is the worst of its
-bodies'), and a line a body says what it was painted at and how it came out. A `--tol` given holds for every body, up to the most a
-small one can take. A mesh in one piece, of one body (a cavity is its body's), or no solid is painted whole.
+bodies'), and a line a body says what it was painted at and how it came out. A `--tol` given holds for every body,
+up to the most a small one can take. With `--solid` each body's solid is built on its own as well
+(`pipeline::solid`, `brep::build_apart`): of its own mesh, its vertices paired by its own size and its faces and
+edges meeting within its own tolerance, as that body loaded alone is built; the solids are put together into the one
+the file holds, whose stated tolerance is the widest of the bodies'. Where a body alone is refused (its facets no
+solid by its own size's measure), the solid is built of the whole mesh as before, and a line says why. A mesh in one
+piece, of one body (a cavity is its body's), or no solid is painted whole.
 
 `--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
 the part's diagonal, at most 1e-2 ×; a smaller value is taken as the default (below it the fitters' own precision

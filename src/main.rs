@@ -44,7 +44,9 @@ Options:
   --bodies          a solid of several bodies is painted body by body: each body's facets with tolerances of its
                     own, read from its own size and bends (by default the mesh is painted whole, at one
                     tolerance); the paintings are joined into one, and a line a body says what it was painted at.
-                    A mesh in one piece, of one body, or no solid is painted whole
+                    With --solid each body's solid is built on its own too, at its own tolerance, and the file
+                    holds them all, its tolerance the widest of theirs. A mesh in one piece, of one body, or no
+                    solid is painted whole
   --classic         the classic pipeline: the tolerance game, plane detection, then the regions passes (the one the
                     CI gate and the tests run). --passes, --tol-rounds and --no-planes are its alone
   --passes <n>      with --classic: at most n regions passes: the first fill, then passes reclaiming neighbours while one makes
@@ -356,9 +358,10 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
     let mut built = None;
     let mut failed = None;
     if solid {
-        match untessellator::brep::build_watched(&mesh, &painted, &watch) {
+        // bodies painted apart are built apart, each at its own tolerance, unless one alone is refused
+        match pipeline::solid(&mesh, &painted, &bodies, &watch) {
             Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Ok(b) => {
+            Ok((b, whole)) => {
                 let (text, seams, omitted) = untessellator::step::write_reported(&b, stem);
                 written.push(write("step", text.as_bytes())?);
                 // the solid as the file holds it, read back from the text written
@@ -370,7 +373,7 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
                     let voids: usize = m.bodies.iter().map(|b| b.shells.iter().filter(|s| s.void).count()).sum();
                     (untessellator::step::check(m), m.bodies.len(), voids)
                 });
-                built = Some((b, seams, omitted, measured, checked));
+                built = Some((b, seams, omitted, measured, checked, whole));
             }
             Err(e) => failed = Some(format!("no solid: {e}")),
         }
@@ -436,7 +439,10 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
         for i in untessellator::validate::validate(&mesh, &painted, &dev, &watch).iter().filter(|i| i.check == "single-facet") {
             eprintln!("warning: {}", i.message);
         }
-        if let Some((b, seams, omitted, measured, checked)) = built {
+        if let Some((b, seams, omitted, measured, checked, whole)) = built {
+            if let Some(why) = whole {
+                eprintln!("solid: built of the whole mesh, not body by body ({why})");
+            }
             let curves = b.curve_counts();
             eprintln!(
                 "solid: {}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines){}",

@@ -317,6 +317,11 @@ fn painting_body_by_body_stops_when_told() {
         let run = |w: &Watch| pipeline::untessellate(Mesh::new(two.clone()).unwrap(), &options, w).map(|u| u.bodies.len());
         assert_eq!(run(&Watch::none()).unwrap(), 2, "{flow:?}");
         stops_at_any_ask(&format!("two bodies ({flow:?})"), 12, &run);
+        // and their solid, each body built on its own
+        let done = pipeline::untessellate(Mesh::new(two.clone()).unwrap(), &options, &Watch::none()).unwrap();
+        let build = |w: &Watch| pipeline::solid(&done.mesh, &done.painted, &done.bodies, w).map(|(b, _)| b.bodies);
+        assert_eq!(build(&Watch::none()).unwrap(), 2, "{flow:?}");
+        stops_at_any_ask(&format!("two bodies' solid ({flow:?})"), 12, &build);
     }
 }
 

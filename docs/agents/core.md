@@ -33,7 +33,10 @@ A workspace (see README, Crates); keep each to its part:
   their own through steps 1 to 6 (step 0 and its `0.1`.. round them), then the paintings joined into one of the
   whole mesh (step 7): its tolerance the widest of the bodies', its `Deviation` the bodies' own put together (× each
   body's own diagonal), not measured again. `Untessellated::bodies` says where each body lies in it and what it was
-  painted at. The baselines' tests paint whole (`tests/common/hints.rs`).
+  painted at. The baselines' tests paint whole (`tests/common/hints.rs`). The solid of bodies painted apart is
+  `pipeline::solid`: each body built on its own (`brep::build_apart`, of the body's own mesh kept in
+  `BodyPainted::mesh`), the solids put together; a body refused alone, the whole mesh is built
+  (`brep::build_watched`) and the refusal returned with it.
 - The painter is `painting.rs` in the core, the only one: it reads surfaces straight from the facets (a patch
   round each facet no region holds yet, each kind fitted and grown, each region with a tolerance of its own up to 2.5x the
   mesh's, then the passes: filled, neighbours merged, facets claimed), and `painting::painted`
