@@ -96,6 +96,14 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   file, a start card (Open, or the sample bracket, `pkg/SampleBracket.stl`: copied from `testdata/` by `build.sh`,
   inside the one-file page). A repaint keeps the camera and the group picked (picked again along the ray it was clicked
   on). A light and a dark theme (the system's, until one is chosen).
+  - **Bodies** (the side panel, for a solid of several bodies, each painted on its own): a list, all the bodies or one
+    of them. The body chosen is framed, the others dimmed, or hidden (Hide the other bodies), clicks pick its groups
+    alone, and its own numbers are shown: its triangles, its size (its box's diagonal), its groups, its area on its
+    surfaces, its deviation as lengths, its point tolerance. Paint this body paints it alone again at the point
+    tolerance typed beside it (empty: read from the body; the face tolerance and the pipeline as on the top bar), the
+    other bodies kept as they are (`paint_body`, on the instance that keeps the painting); Cancel meanwhile lets the
+    painting kept go. The summary under it is of all the bodies, each number of a body's own diagonal; the STEP and
+    the B-rep state are always of all of them. Escape or Home frames the body chosen.
   - **Colour by** (the bar): Plain, Group, Type, Deviation, Face distance: one choice, kept across repaints and shared by
     the painting, Manual and the debugger; greyed in the experiments that have colours of their own.
   - **View** (the bar): Edges, the mesh's edges over the part, a button of three states, one press to the next: off,

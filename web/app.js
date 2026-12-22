@@ -92,7 +92,9 @@ function frame(obj) {
 }
 // the whole part framed again, looking from where the camera is now (Escape or Home)
 function frameAgain() {
-  const box = new THREE.Box3().setFromObject(root);
+  // (the body chosen alone, of bodies painted apart)
+  const box = new THREE.Box3(), own = S.body === null ? [] : S.meshes.filter((m) => bodyOfMesh(m) === S.body);
+  if (own.length) for (const m of own) box.expandByObject(m); else box.setFromObject(root);
   if (box.isEmpty()) return;
   nav?.stop();
   const c = box.getCenter(new THREE.Vector3()), r = Math.max(box.getSize(new THREE.Vector3()).length(), 1e-9) / 2;
@@ -236,7 +238,7 @@ const PREVIEW = new THREE.Color(0xc9c3d1);
 // painting, Manual and the debugger, and across paintings; `shown`: the inputs of the painting shown (its file, tol,
 // face, flow), to tell when the fields differ; `framed`: the file the camera was framed on; `pickRay`: the ray the
 // group picked was clicked along (and its place among the regions there), to pick it again after a repaint
-const S = { file: null, bytes: null, report: null, info: null, secs: 0, mode: 'group', meshes: [], preview: null, worker: null, picked: null, running: false, shown: null, framed: null, pickRay: null, solid: null };
+const S = { file: null, bytes: null, report: null, info: null, secs: 0, mode: 'group', meshes: [], preview: null, worker: null, picked: null, running: false, shown: null, framed: null, pickRay: null, solid: null, body: null, hideOthers: false };
 // the B-rep state (brep.js), made once the page's script has run through (at its end)
 let brep = null;
 // the Edit state (edit.js), made alike
@@ -273,7 +275,7 @@ async function open(file) {
   edit?.drop();
   barriers?.drop();
   S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; S.overlaps = null; S.sharing = []; S.whole = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null;
-  S.shown = null; S.pickRay = null; S.previewError = null; meetReset(); meetLeave();
+  S.shown = null; S.pickRay = null; S.previewError = null; S.body = null; meetReset(); meetLeave();
   $('fileName').textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
   $('fileName').title = file.name;
   // the start card gone, the bar over the preview and the side panel shown
@@ -495,7 +497,8 @@ async function finish(out, asked) {
   if (S.solid) { S.solid.shown = true; brep?.sync(); }
   // each tolerance field left empty shows what was found for it
   const short = (x) => String(+Number(x).toPrecision(3));
-  if (!asked.tol) $('tol').placeholder = `auto: ${short(info.tol)}`;
+  // (of bodies painted apart there is one for each body: the side panel says them)
+  if (!asked.tol) $('tol').placeholder = report.bodies?.length ? 'auto: per body' : `auto: ${short(info.tol)}`;
   if (!asked.face) $('face').placeholder = info.faceTol ? `auto: ${short(info.faceTol)}` : 'auto';
   paintButton();
   // the borders judged unhealthy (the report's borders.faults, brep::Conflicts::faults): a warning sign before the status
@@ -608,6 +611,7 @@ function stepButton() {
     : `STEP: ${why}`;
   // the B-rep state: for the same painting, built or not, refused or not; in the painting's view only
   brep?.button(S.running || !k || lab.view === 'debug' ? why : lab.view ? 'in the painting only (← Back to it)' : null);
+  bodyButton();
   edit?.button();
   barriers?.button();
 }
@@ -638,11 +642,14 @@ function solidRow() {
     : k?.refused ? `none: ${escHtml(k.refused)}` : '';
 }
 // a request (`msg`: `kind` 'solid' with its `name`, 'faults', 'gaps' or an edit's) to the worker kept (or here, on the page's thread),
-// one after the other: { step, info, secs, ... } or { error, broken }
-function keptRun(k, msg) {
+// one after the other: { step, info, secs, ... } or { error, broken }. A body painted anew (`kind: 'body'`) tells what it is
+// doing meanwhile, as a painting does: the worker's events go to `told` (on the page's thread the module tells them
+// as that painting's were told)
+function keptRun(k, msg, told = () => {}) {
   const run = () => {
     if (k.here) {
       const call = msg.kind === 'solid' ? self.untessellatorSolid && (() => self.untessellatorSolid(msg.name))
+        : msg.kind === 'body' ? self.untessellatorBody && (() => self.untessellatorBody(msg))
         : msg.kind.startsWith('edit') ? self.untessellatorEditing && (() => self.untessellatorEditing(msg))
         : msg.kind === 'gaps' ? self.untessellatorGaps
         : self.untessellatorFaults;
@@ -652,7 +659,7 @@ function keptRun(k, msg) {
     }
     if (!k.worker) return Promise.resolve({ error: 'the worker that kept the painting failed: paint again' });
     return new Promise((done) => {
-      k.worker.onmessage = (e) => done(e.data);
+      k.worker.onmessage = (e) => { if (e.data.event) told(e.data.event); else done(e.data); };
       k.worker.onerror = (e) => { e.preventDefault?.(); done({ error: e.message ?? 'the worker failed', broken: true }); };
       k.worker.postMessage(msg);
     });
@@ -707,6 +714,8 @@ async function showPainting(glb) {
   clearRoot();
   // a new painting: the surfaces selection emptied (its groups' ids are the last painting's)
   S.preview = null; S.meshes = []; S.picked = null; sharingShown = []; meetReset();
+  // the body chosen stays chosen while the painting has it (one body painted anew, the same file painted again)
+  if (!(S.body < (S.report.bodies?.length ?? 0))) S.body = null;
   gltf.scene.updateMatrixWorld(true);
   gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
@@ -735,7 +744,7 @@ async function showPainting(glb) {
   // the group picked before the repaint picked again: the groups are numbered anew, so along the ray it was clicked on
   if (S.pickRay) {
     ray.set(S.pickRay.origin, S.pickRay.direction);
-    const here = regionsAt(ray.intersectObjects(S.meshes, false)[0]);
+    const here = regionsAt(ray.intersectObjects(pickable(), false)[0]);
     S.picked = here[Math.min(S.pickRay.at, here.length - 1)] ?? null;
     if (S.picked === null) S.pickRay = null;
   }
@@ -778,7 +787,7 @@ let edgeMode = 'off';
 // a set of edge lines (`userData.edges`) shown as the mode says
 function edgeLook(lines) {
   const look = EDGE_LOOKS[edgeMode];
-  lines.visible = !!look;
+  lines.visible = !!look && !lines.userData.off;
   if (look) { lines.material.color.setHex(look.color); lines.material.opacity = look.opacity; }
   return lines;
 }
@@ -798,6 +807,7 @@ function addEdges() {
     if (!m.isMesh) continue;
     const lines = new THREE.LineSegments(new THREE.WireframeGeometry(m.userData.base ?? m.geometry), mat);
     lines.raycast = () => {}; lines.userData.edges = true;
+    m.userData.lines = lines;
     root.add(edgeLook(lines));
   }
   for (const m of root.children) if (m.isMesh) { m.material.polygonOffset = true; m.material.polygonOffsetFactor = 1; m.material.polygonOffsetUnits = 1; }
@@ -920,6 +930,11 @@ function setMode(mode) {
       : mode === 'mesh' ? PREVIEW.clone()
       : u.groupColor.clone();
     m.material.emissive = new THREE.Color(hi ? 0x333333 : 0x000000);
+    // a body chosen: the others dimmed, or hidden, their edges not drawn
+    const other = S.body !== null && bodyOfMesh(m) !== S.body;
+    m.visible = !(other && S.hideOthers);
+    m.material.transparent = other; m.material.opacity = other ? 0.12 : 1; m.material.depthWrite = !other;
+    if (u.lines) { u.lines.userData.off = other; edgeLook(u.lines); }
     m.material.needsUpdate = true;
   }
   showSharing();
@@ -1275,6 +1290,7 @@ function summarize() {
     <tr><td>Outline</td><td>${fmt(r.outline.turns)} turns, perimeter ${fmt(r.outline.perimeter)}</td></tr>${bordersRows(r.borders)}
     <tr id="solidRow" hidden><td>Solid</td><td></td></tr></table>${stepsList(i.steps ?? [])}`;
   solidRow();
+  bodiesPanel();
   $('details').hidden = false;
   // a warning on the borders shown on the collapsed Details too
   $('details').querySelector('summary').innerHTML = `Details${r.borders?.faults?.length ? ' <span class="warn-sign">⚠</span>' : ''}`;
@@ -1303,6 +1319,103 @@ function stepsList(steps) {
   return `<details class="steps"><summary>Steps (${steps.length}), as the core ran them</summary><table>${rows.join('')}</table></details>`;
 }
 
+// ── the bodies ──────────────────────────────────────────────────────────────
+// A solid of several bodies is painted body by body (report.bodies; none of a mesh painted whole), each at its own
+// tolerances. The side panel lists them: all shown alike, or one chosen (S.body: its number in report.bodies; null:
+// all). The body chosen is framed, the others dimmed, or hidden (S.hideOthers), clicks pick its groups alone, its own
+// numbers are shown, and it can be painted anew alone, at a point tolerance of its own, the others kept as they are
+// (the worker's `kind: 'body'`). The STEP is always of all the bodies.
+// a painted mesh's body (a group's: report.groups, by its id; null: of no body, or the mesh painted whole)
+const bodyOfMesh = (m) => (m.userData.group === null ? null : S.report?.groups[m.userData.group]?.body ?? null);
+// the meshes a click may pick in: the body chosen alone, else all
+const pickable = () => (S.body === null ? S.meshes : S.meshes.filter((m) => bodyOfMesh(m) === S.body));
+function bodiesPanel() {
+  const el = $('bodies'), bodies = S.report?.bodies ?? [];
+  el.hidden = !bodies.length;
+  if (!bodies.length) { el.innerHTML = ''; return; }
+  const b = S.body === null ? null : bodies[S.body];
+  const opts = [`<option value="">All ${bodies.length} bodies</option>`,
+    ...bodies.map((v) => `<option value="${v.id}"${v.id === S.body ? ' selected' : ''}>${escHtml(v.name)} · ${v.triangles} triangles</option>`)].join('');
+  let own = '';
+  if (b) {
+    const types = Object.entries(b.types).filter(([, n]) => n).map(([t, n]) => `${n} ${t}`).join(', '), d = b.deviation;
+    // its deviations are fractions of its own diagonal: said as lengths
+    const mm = (rel) => (rel == null ? '–' : `${fmt(rel * b.diagonal)} mm`);
+    own = `<table>
+      <tr><td>Triangles</td><td>${b.triangles}</td></tr>
+      <tr><td>Size</td><td>${fmt(b.diagonal)} mm (its box's diagonal)</td></tr>
+      <tr><td>Groups</td><td>${b.groups.count}${types ? ` (${types})` : ''}</td></tr>
+      <tr><td>On surface</td><td>${pct(d.on)} of its area, doubtful ${pct(d.maybe)}, likely wrong ${pct(d.off)}, none ${pct(d.none)}</td></tr>
+      <tr><td>Deviation</td><td>worst ${mm(d.worstRel)}, RMS ${mm(d.rmsRel)}</td></tr>
+      <tr><td>Tolerance</td><td>point ${fmt(b.tolerance)} mm (${fmt(b.onBar)} of its diagonal)</td></tr></table>
+      <div class="body-paint"><label title="How far a vertex of this body may lie from its surface (mm). Empty: read from the body's own bends. The other bodies keep theirs"><span>Point</span> <input type="number" id="bodyTol" min="0" step="any" placeholder="auto: ${+Number(b.tolerance).toPrecision(3)}"></label>
+      <button id="bodyPaint" title="Paint this body alone again, at this point tolerance (the face tolerance and the pipeline as on the top bar); the other bodies stay as they are">Paint this body</button></div>`;
+  }
+  el.innerHTML = `<div class="body-row"><b>Bodies</b><select id="body" title="A solid of several bodies is painted body by body, each at its own tolerance. Choose one to see it alone and to paint it again; the STEP is always of all of them">${opts}</select></div>
+    <label class="body-hide" title="Hide the bodies not chosen (off: they are shown dimmed)"><input type="checkbox" id="bodyHide"${S.hideOthers ? ' checked' : ''}${b ? '' : ' disabled'}> Hide the other bodies</label>${own}`;
+  bodyButton();
+}
+// the body's Paint button: not while anything runs or is edited, nor without the painting kept
+function bodyButton() {
+  const b = $('bodyPaint');
+  if (!b) return;
+  const why = S.running ? 'not while a painting runs' : edit?.on ? 'not while editing' : !S.solid ? 'paint again first (the painting shown is no longer kept)'
+    : S.solid.building ? 'not while the solid is built' : null;
+  b.disabled = why !== null;
+  if (why) b.title = `Paint this body: ${why}`;
+}
+$('bodies').addEventListener('change', (e) => {
+  if (e.target.id === 'body') {
+    S.body = e.target.value === '' ? null : +e.target.value;
+    // a group of another body is no longer picked
+    if (S.body !== null && S.picked !== null && S.report.groups[S.picked]?.body !== S.body) { S.picked = null; S.pickRay = null; showPicked(); }
+    bodiesPanel();
+    setMode(S.mode);
+    frameAgain();
+  } else if (e.target.id === 'bodyHide') {
+    S.hideOthers = e.target.checked;
+    setMode(S.mode);
+  }
+});
+$('bodies').addEventListener('click', (e) => { if (e.target.id === 'bodyPaint') paintBody(); });
+$('bodies').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'bodyTol') { e.preventDefault(); paintBody(); } });
+// the body chosen painted anew, alone, on the instance that keeps the painting: the others kept as they are. Refused
+// (a tolerance it cannot take), the painting stays as it was
+async function paintBody() {
+  const k = S.solid, body = S.body, b = S.report?.bodies?.[body];
+  if (!b || !k || S.running || k.building || edit?.on || lab.view) return;
+  // a painting edited by hand: this body's edits are given up only when the user says so (the other bodies keep theirs)
+  const edited = S.edited;
+  if (edited && !confirm(`The painting shown was edited by hand. Paint ${b.name} again and lose the edits on it?`)) return;
+  const pairs = seamPairs(), tol = fieldNum('bodyTol'), face = fieldNum('face'), flow = flowAsked();
+  const what = `${b.name} of ${S.file.name}`;
+  S.running = true;
+  paintButton(); bodyButton();
+  status(`Painting ${what}…`, 'busy');
+  liveStart(what);
+  const tick = setInterval(liveNow, 1000);
+  const out = await keptRun(k, { kind: 'body', body, tol, face, flow, seams: pairs }, told);
+  clearInterval(tick);
+  // let go meanwhile (cancelled, another file): nothing to show
+  if (S.solid !== k) return;
+  S.running = false;
+  if (out.error) {
+    liveEnd(false);
+    // refused, the painting is as it was; else it is gone with the instance
+    if (out.kept) status(`${b.name} not painted: ${out.error}. The painting is as it was.`, 'error');
+    else { solidDrop(); status(`${b.name} not painted: ${out.error}. The painting is no longer kept: paint again.`, 'error'); }
+    paintButton(); bodyButton();
+    return;
+  }
+  // the painting kept is the new one, in the same instance: its solid built before is stale
+  solidAgain(k);
+  await finish(out, { tol: S.shown?.tol ?? 0, face, flow, seams: pairs.length / 2 });
+  // the other bodies may still be as edited: Paint goes on asking before they are lost
+  S.edited = edited;
+  const now = S.report.bodies?.[body];
+  status(`${b.name} painted in ${out.secs.toFixed(1)} s${now ? `, at point ${fmt(now.tolerance)} mm${tol ? '' : ' (auto)'}: ${now.groups.count} groups` : ''}; the other bodies as they were.`);
+}
+
 // ── picking a group ─────────────────────────────────────────────────────────
 const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
 let down = null;
@@ -1322,7 +1435,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   const r = renderer.domElement.getBoundingClientRect();
   ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ptr, camera);
-  const hit = ray.intersectObjects(S.meshes, false)[0];
+  const hit = ray.intersectObjects(pickable(), false)[0];
   const here = regionsAt(hit);
   if (meet.on) {
     // the Surfaces state: a point for the pair picking them, else the group in or out of those chosen (beside the

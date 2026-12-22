@@ -123,7 +123,17 @@ body.empty .modebar, body.empty .side { display: none; }
 .side[hidden] { display: none; }
 .side-head { font-size: 14px; margin-bottom: 4px; }
 #legend:empty, #picked:empty, #summary:empty { display: none; }
-#picked, #summary, .details { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+#picked, #summary, #bodies, .details { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+#bodies[hidden] { display: none; }
+#bodies b { color: var(--text); }
+#bodies .body-row { display: flex; align-items: center; gap: 8px; }
+#bodies select { flex: 1; min-width: 0; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
+#bodies .body-hide { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+#bodies table { margin-top: 6px; }
+#bodies td:first-child { white-space: nowrap; padding-right: 8px; vertical-align: top; }
+#bodies .body-paint { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+#bodies .body-paint input { width: 120px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
+#bodies .body-paint button { margin-left: auto; }
 .details[hidden] { display: none; }
 .details > summary { cursor: pointer; color: var(--soft); }
 #used { margin: 6px 0; }
