@@ -240,7 +240,8 @@ function work(M) {
 //                        the last one from the end of the piece before it, with that piece's tangent there
 //   { t, side, turn, k } three vertices on no line, nothing known before them (`open`): the last edge's direction, the
 //                        unit vector across it the line turned to, by `turn` radians, and sin(turn) / the last edge
-function fitEnd(M, line) {
+// Exported for ci/seam-check.mjs (which fit a failing end had).
+export function fitEnd(M, line) {
   const m = line.length;
   if (m < 2) return null;
   const vx = M.vx, end = line[m - 1];

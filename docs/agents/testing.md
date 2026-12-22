@@ -272,6 +272,27 @@ The gallery and the private set end with the parts to review (not face for face,
 - Don't modify `gallery/`. Moving the submodule to a newer gallery commit is a change of its own: bump it, run
   `ci/check.sh --group all --update`, and commit both together, saying which parts were added or removed.
 
+## The page's seam tracker against the truth: `ci/seam-check.sh` (on request)
+
+Not part of the gate. It measures how well `web/seam.js` tracks the smooth borders between CAD faces, from one base
+edge, on the gallery, the private set and the testdata parts with a truth file.
+- `ci/seam-check.sh --name <name>` dumps the truth once (`tests/gallery/seams.rs`, an ignored test: each part's
+  facets as the page hands them to `readMesh`, float32 in the file's order, and each facet's face from `label`; to
+  `target/seam-truth/<set>/`, kept between runs, `SEAM_FRESH=1` dumps again), then runs `ci/seam-check.mjs` over it.
+  The private set is read in place, from `stls_collection_private/annotated/` or the folder `SEAM_PRIVATE` names;
+  its dump never leaves `target/`.
+- A border is a chain of non-crease mesh edges between the same two faces, four edges or more; borders touching a
+  facet of no face (freeform) and staircases (labels stepping across slivers) are left out and counted. Each is
+  tracked from its two end edges and its middle edge, and each side of the base edge is classed: exact, ran on (along
+  another border, or into a face), early (with the stop reason) or wrong; by the border's curve (line, circle, other)
+  and surface pair, with the fit and the candidates `choose` weighed where it failed. The head of `ci/seam-check.mjs`
+  defines it all.
+- Output: `target/seam-check/<name>.tsv`, one row a side in a fixed order, nothing timed, and a printed summary.
+  `--fixes` also measures a stop at the border's end for sides that ran on and one more base edge for the others
+  (minutes more). `--options '<json>'` hands an options object to `solve`, `--tracker <file>` measures another
+  `seam.js`, and `--compare a.tsv b.tsv` prints the class transitions between two runs and every side that changed:
+  run it before and after a tracker change.
+
 ## Test data
 
 - Don't modify files in `testdata/`, `stls_collection/` or `stls_collection_private/`.

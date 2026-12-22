@@ -24,6 +24,7 @@ mod groups;
 mod hints;
 mod planes;
 mod regions;
+mod seams;
 #[path = "../common/shared.rs"]
 mod shared;
 mod solids;
