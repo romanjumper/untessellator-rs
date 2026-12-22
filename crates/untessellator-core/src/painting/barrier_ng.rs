@@ -52,6 +52,35 @@ impl Barriers {
         Ok(Barriers { shut, edges })
     }
 
+    /// These barriers on a part of their mesh: `part` the mesh of `facets` alone (`whole`'s facets, the part's facet
+    /// `i` its `facets[i]`). An edge shut in the whole is shut in the part where its two facets are neighbours
+    /// there too; one to a facet outside the part is none of the part's.
+    ///
+    /// # Errors
+    /// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota.
+    pub fn within(&self, whole: &Mesh, part: &Mesh, facets: &[usize], watch: &Watch) -> Result<Barriers, Error> {
+        let mut held = watch.charge("the barriers");
+        if held.set(part.count) {
+            watch.check()?;
+        }
+        let mut shut = vec![0u8; part.count];
+        let mut sides = 0;
+        for i in watch.indices(part.count.min(facets.len())) {
+            let (g, Some(near)) = (facets[i], part.adjacency.get(i)) else { continue };
+            for (k, e) in near.iter().enumerate().take(u8::BITS as usize) {
+                let Some(&other) = facets.get(e.neighbor) else { continue };
+                let across = whole.adjacency.get(g).and_then(|n| n.iter().position(|w| w.neighbor == other));
+                if across.is_some_and(|j| self.shut(g, j)) {
+                    shut[i] |= 1 << k;
+                    sides += 1;
+                }
+            }
+        }
+        watch.check()?;
+        // an edge is shut from both its facets
+        Ok(Barriers { shut, edges: sides / 2 })
+    }
+
     /// How many edges are shut.
     pub fn edges(&self) -> usize {
         self.edges
@@ -107,6 +136,29 @@ mod tests {
         assert_eq!(none.edges(), 0);
         assert!((0..m.count).all(|g| (0..3).all(|k| !none.shut(g, k))));
         assert!(!Barriers::default().shut(0, 0));
+    }
+
+    /// A strip's squares 2 and 3 as a mesh of their own: an edge shut between two of its facets is shut in it,
+    /// between the same two; one to a facet outside it, and one between facets outside it, are none of its.
+    #[test]
+    fn barriers_within_a_part_are_those_between_its_facets() {
+        let m = strip(4);
+        let b = Barriers::new(&m, &[(4, 5), (3, 4), (0, 1)], &Watch::none()).unwrap();
+        assert_eq!(b.edges(), 3);
+        // the part's facets, given out of the mesh's order: the part's 0, 1, 2, 3 are the mesh's 6, 7, 4, 5
+        let facets = [6, 7, 4, 5];
+        let positions: Vec<f64> = facets.iter().flat_map(|&t| m.positions[t * 9..t * 9 + 9].to_vec()).collect();
+        let part = Mesh::new(positions).unwrap();
+        let within = b.within(&m, &part, &facets, &Watch::none()).unwrap();
+        assert_eq!(within.edges(), 1);
+        for (g, near) in part.adjacency.iter().enumerate() {
+            for (k, e) in near.iter().enumerate() {
+                let between = (g, e.neighbor) == (2, 3) || (g, e.neighbor) == (3, 2);
+                assert_eq!(within.shut(g, k), between, "the part's facet {g} to {}", e.neighbor);
+            }
+        }
+        let stop = || true;
+        assert!(matches!(b.within(&m, &part, &facets, &Watch::new(&stop, &|_| {})), Err(Error::Cancelled)));
     }
 
     #[test]

@@ -41,6 +41,10 @@ Options:
                     and report the solid as the file holds it: bodies, closed, faces by kind, volume, and any gap
                     past the file's tolerance. A mesh that is no solid (open, not manifold, a body enclosing no
                     volume) is refused first, before painting, its defects counted, and nothing is written
+  --bodies          a solid of several bodies is painted body by body: each body's facets with tolerances of its
+                    own, read from its own size and bends (by default the mesh is painted whole, at one
+                    tolerance); the paintings are joined into one, and a line a body says what it was painted at.
+                    A mesh in one piece, of one body, or no solid is painted whole
   --classic         the classic pipeline: the tolerance game, plane detection, then the regions passes (the one the
                     CI gate and the tests run). --passes, --tol-rounds and --no-planes are its alone
   --passes <n>      with --classic: at most n regions passes: the first fill, then passes reclaiming neighbours while one makes
@@ -75,6 +79,7 @@ fn main() -> ExitCode {
         })
         .collect();
     let (mut input, mut out_dir, mut quiet, mut solid) = (None::<PathBuf>, None::<PathBuf>, false, false);
+    let mut bodies = false;
     let mut tol: Option<f64> = None;
     let mut memory: Option<usize> = None;
     let mut settings = painting::Settings::default();
@@ -122,6 +127,7 @@ fn main() -> ExitCode {
                 }
             }
             "--solid" => solid = true,
+            "--bodies" => bodies = true,
             "--no-planes" => settings.planes = false,
             "--ng" => flow = pipeline::Flow::Ng,
             "--classic" => flow = pipeline::Flow::Classic,
@@ -200,7 +206,7 @@ fn main() -> ExitCode {
             std::process::exit(i32::from(CANCELLED));
         }
     });
-    let options = pipeline::Options { tol, settings, solid, flow, barriers: None };
+    let options = pipeline::Options { tol, settings, solid, flow, barriers: None, bodies };
     let result = run(&input, out_dir.as_deref(), memory, &options, quiet);
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -293,7 +299,7 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
         Error::Refused(why) if why.starts_with("no solid: ") => Error::Refused(format!("{}: {why}", input.display())),
         e => e,
     })?;
-    let pipeline::Untessellated { mesh, settings, bends, no_chords, regions, painted, deviation: dev } = done;
+    let pipeline::Untessellated { mesh, settings, bends, no_chords, regions, painted, deviation: dev, bodies } = done;
     let settings = &settings;
     if !quiet {
         if let Some(b) = &bends {
@@ -303,6 +309,19 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
             }
         }
         eprintln!("{}: {} triangles, tolerances {}", input.display(), mesh.count, pipeline::tolerances(&mesh, settings));
+        // the bodies painted apart: what each was painted at, and how it came out measured alone
+        for (k, b) in bodies.iter().enumerate() {
+            eprintln!(
+                "  body {}: {} triangles, {} groups, tolerances {}; deviation (x its diagonal) worst {:.1e}, RMS {:.1e}; area on its surface {:.1}%",
+                k + 1,
+                b.facets.len(),
+                b.groups.len(),
+                b.tolerances(),
+                b.worst_rel,
+                b.rms_rel,
+                100.0 * b.share[0]
+            );
+        }
     }
     let secs = started.elapsed().as_secs_f64();
     if !quiet && tty {

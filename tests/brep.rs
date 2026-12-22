@@ -1268,6 +1268,25 @@ fn the_bodies_told_before_painting_are_the_solids_built() {
     assert_eq!((told.count, &told.of[..12], &told.of[12..]), (2, &[0; 12][..], &[1; 12][..]));
 }
 
+/// A mesh in one piece is told so by a walk over its facets alone (brep::in_one_piece): a cube, and one with a
+/// facet missing; two apart, two touching along an edge and a cube with a cavity are in more.
+#[test]
+fn a_mesh_in_one_piece_is_told_by_its_edges() {
+    let one = cube_soup([0.0; 3], 1.0, 0, &[]);
+    assert!(brep::in_one_piece(&one.mesh(), &Watch::none()));
+    let mut open = one.clone();
+    open.p.truncate(9 * 11);
+    assert!(brep::in_one_piece(&Mesh::new(open.p).unwrap(), &Watch::none()));
+    for (name, o, s) in [("apart", [3.0, 0.0, 0.0], 1.0), ("touching along an edge", [1.0, 1.0, 0.0], 1.0)] {
+        let mut two = one.clone();
+        two.extend(&cube_soup(o, s, 6, &[]));
+        assert!(!brep::in_one_piece(&two.mesh(), &Watch::none()), "{name}");
+    }
+    assert!(!brep::in_one_piece(&hollow_cube().0.mesh(), &Watch::none()));
+    // slivers the solid absorbs, of no area, are no pieces of their own
+    assert!(brep::in_one_piece(&sliver_chain(12).mesh(), &Watch::none()));
+}
+
 /// A mesh that is no solid has its pieces for bodies, the facets joined across its edges, numbered by their first
 /// facet, and says why it is none; a facet of no area starts none, and with no corner of a piece's it is no body's.
 #[test]

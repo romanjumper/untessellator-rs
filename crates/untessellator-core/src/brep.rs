@@ -961,6 +961,35 @@ fn pieces(mesh: &Mesh, of: &mut [usize], watch: &Watch) -> usize {
     count
 }
 
+/// Whether the mesh is in one piece: every facet with area reached from the first across the mesh's edges (a mesh
+/// of none is). One piece is one body; of several, [`bodies`] says which are bodies apart and which a body's
+/// cavities. It costs a walk over the facets, where bodies costs the solid's first steps. Stopped by `watch`, false.
+pub fn in_one_piece(mesh: &Mesh, watch: &Watch) -> bool {
+    let area = |t: usize| mesh.degenerate.get(t).is_some_and(|d| !d);
+    let Some(seed) = watch.indices(mesh.count).find(|&t| area(t)) else { return !watch.stopped() };
+    // each facet seen once and reached once at most
+    let mut held = watch.charge("the mesh's pieces");
+    if held.set(mesh.count.saturating_mul(size_of::<bool>() + size_of::<usize>())) {
+        return false;
+    }
+    let mut seen = vec![false; mesh.count];
+    let mut reached = Vec::with_capacity(mesh.count);
+    reached.push(seed);
+    seen[seed] = true;
+    let mut next = 0;
+    while next < reached.len() && !watch.ticks(1) {
+        let t = reached[next];
+        next += 1;
+        for e in mesh.adjacency.get(t).into_iter().flatten() {
+            if area(e.neighbor) && seen.get(e.neighbor) == Some(&false) {
+                seen[e.neighbor] = true;
+                reached.push(e.neighbor);
+            }
+        }
+    }
+    !watch.stopped() && reached.len() == watch.indices(mesh.count).filter(|&t| area(t)).count() && !watch.stopped()
+}
+
 /// The cell size vertices are welded by: 1e-6 of the diagonal.
 fn weld_grid(mesh: &Mesh) -> f64 {
     1e-6 * mesh.diagonal.max(1e-300)

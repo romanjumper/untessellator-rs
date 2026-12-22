@@ -47,9 +47,18 @@ This writes two files to `out/` (the web page, `web/`, shows a part painted):
 | `SampleBracket.glb` | The part as glTF binary, one coloured node per face group, named by type and number from 1 (`Cylinder 3`). Its `extras` hold the group id (from 0, as in the JSON) and type, and each corner carries `_LEVEL`, its deviation level. Any glTF viewer opens it. |
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`) and memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle). |
 
-Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`,
+Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`, `--bodies`,
 `--classic`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
 first Ctrl-C stops the painting, a second ends the program).
+
+`--bodies` paints a solid of several bodies body by body (`pipeline::Options::bodies`; by default the mesh is
+painted whole). The mesh's bodies are the ones the solid has (`brep::bodies`); each body's facets are painted as a
+mesh of their own, so with tolerances read from its own size and bends, where the whole mesh has one tolerance, a
+fraction of the whole part's diagonal, for a small body beside a large one too. The paintings are joined into one of
+the whole mesh, the groups numbered body after body; every deviation is the body's own, × its own body's diagonal
+and judged by its own body's tolerance (the report's and the summary's too: the part's worst is the worst of its
+bodies'), and a line a body says what it was painted at and how it came out. A `--tol` given holds for every body, up to the most a
+small one can take. A mesh in one piece, of one body (a cavity is its body's), or no solid is painted whole.
 
 `--tol` is how far a vertex may be from its surface for its group to be exact, *on its surface*: by default 1e-5 ×
 the part's diagonal, at most 1e-2 ×; a smaller value is taken as the default (below it the fitters' own precision

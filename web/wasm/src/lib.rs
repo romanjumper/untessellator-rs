@@ -287,7 +287,7 @@ fn barriers_of(mesh: &Mesh, pairs: &[(usize, usize)], watch: &Watch) -> Result<O
 /// do not fence the walks after them (painting::ExplorerNg::weak_fences off).
 fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options<'static> {
     let settings = painting::Settings { face_tol: face, overlap: flow & 3 == 2, weak_fences: flow & 4 == 0, ..painting::Settings::default() };
-    Options { tol, settings, solid: false, flow: if matches!(flow & 3, 1 | 2) { Flow::Ng } else { Flow::Classic }, barriers: None }
+    Options { tol, settings, solid: false, flow: if matches!(flow & 3, 1 | 2) { Flow::Ng } else { Flow::Classic }, barriers: None, bodies: false }
 }
 
 /// Paints the input: `tol` the point tolerance (mm; 0 or less: read from the mesh's bends, then the tolerance game),

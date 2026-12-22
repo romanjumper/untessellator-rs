@@ -9,7 +9,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use untessellator::measurements::FaceTol;
 use untessellator::watch::{Error, Watch, default_quota};
-use untessellator::{borders, brep, merged, mesh::Mesh, painting, painting::Painted, stl};
+use untessellator::{borders, brep, merged, mesh::Mesh, painting, painting::Painted, pipeline, stl};
 
 /// The heap now and at its peak (since last reset), as allocated through this binary.
 struct Counting;
@@ -110,6 +110,43 @@ fn the_ledger_follows_the_heap() {
         let ratio = real as f64 / ledger as f64;
         println!("{name} (ng {ng}): heap {real} bytes, ledger {ledger}: {ratio:.2}");
         assert!((0.5..=2.0).contains(&ratio), "{name} (ng {ng}): the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+    }
+}
+
+/// Two test parts side by side, a solid of two bodies, painted body by body (pipeline::untessellate with
+/// Options::bodies), by each flow: the ledger follows the heap (the whole mesh held while each body's own is
+/// painted), at its peak it paints as with no quota, and below it it stops over the quota.
+#[test]
+fn the_bodies_painted_apart_are_counted() {
+    let _alone = alone();
+    let two = || {
+        let mut p = stl::load(&testdata().join("ball-seat.stl")).unwrap();
+        let beside = stl::load(&testdata().join("countersunk-plate.stl")).unwrap();
+        p.extend(beside.chunks(3).flat_map(|c| [c[0] + 1000.0, c[1], c[2]]));
+        p
+    };
+    for flow in [pipeline::Flow::Classic, pipeline::Flow::Ng] {
+        let options = pipeline::Options { bodies: true, flow, ..Default::default() };
+        let start = NOW.load(Relaxed);
+        let m = Mesh::new(two()).unwrap();
+        PEAK.store(NOW.load(Relaxed), Relaxed);
+        let watch = Watch::none();
+        let plain = pipeline::untessellate(m, &options, &watch).unwrap();
+        assert_eq!(plain.bodies.len(), 2, "{flow:?}");
+        let real = PEAK.load(Relaxed) - start;
+        let ledger = watch.peak();
+        let ratio = real as f64 / ledger as f64;
+        println!("two bodies ({flow:?}): heap {real} bytes, ledger {ledger}: {ratio:.2}");
+        assert!((0.5..=2.0).contains(&ratio), "{flow:?}: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+        let at = pipeline::untessellate(Mesh::new(two()).unwrap(), &options, &Watch::none().with_quota(ledger)).unwrap();
+        assert_eq!(at.painted.owner, plain.painted.owner, "{flow:?}");
+        for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+            let quota = (ledger as f64 * share) as usize;
+            match pipeline::untessellate(Mesh::new(two()).unwrap(), &options, &Watch::none().with_quota(quota)) {
+                Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{flow:?}: {used} held, quota {q}"),
+                other => panic!("{flow:?}: quota {quota} of a peak {ledger}: {:?}", other.map(|u| u.painted.groups.len())),
+            }
+        }
     }
 }
 

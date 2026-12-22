@@ -304,6 +304,22 @@ fn the_located_faults_stop_when_told() {
     }
 }
 
+/// Two test parts side by side, a solid of two bodies, painted body by body (pipeline::untessellate with
+/// Options::bodies) by each flow: stopped at any ask it is cancelled, soon.
+#[test]
+fn painting_body_by_body_stops_when_told() {
+    use untessellator::pipeline::{self, Flow, Options};
+    let mut two = stl::load(&testdata().join("ball-seat.stl")).unwrap();
+    let beside = stl::load(&testdata().join("countersunk-plate.stl")).unwrap();
+    two.extend(beside.chunks(3).flat_map(|c| [c[0] + 1000.0, c[1], c[2]]));
+    for flow in [Flow::Classic, Flow::Ng] {
+        let options = Options { bodies: true, flow, ..Options::default() };
+        let run = |w: &Watch| pipeline::untessellate(Mesh::new(two.clone()).unwrap(), &options, w).map(|u| u.bodies.len());
+        assert_eq!(run(&Watch::none()).unwrap(), 2, "{flow:?}");
+        stops_at_any_ask(&format!("two bodies ({flow:?})"), 12, &run);
+    }
+}
+
 /// The longest stretches between two asks of the watch, painting and building each part in `WATCH_PROBE` on one
 /// thread, with the stage they followed.
 #[test]
