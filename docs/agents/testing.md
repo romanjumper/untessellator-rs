@@ -152,6 +152,8 @@ and in total. Its reports go to `target/perf`.
    and with `--features steps` (the debug module), and its tests with it (every test of the other build, and the
    debug module's own); and its scripts parsed by Node, `worker.js` as a classic
    script, `app.js` and `debugger.js` as ES modules (`node --input-type=module --check < file`).
+   The tests that make the page's own calls (`paint`, `paint_body`, `solid`, `manual_open`, `steps`) share the
+   module's state, so each takes `alone()` first.
 7. Then, for each group run (small, medium, large, in that order), every set's parts of that group:
    - `tests/truth.rs`: every labelled face is found whole with the right type.
    - `tests/regression.rs`: every test part's numbers against `ci/baseline.tsv` and its work against its reference,
@@ -169,6 +171,14 @@ and in total. Its reports go to `target/perf`.
    planes found than their STEP has, and those with wrong planes (the time spent is printed, not kept). Commit it with a
    change that moves it. It fails only when a part cannot be read. As the gallery test, it takes a part with freeform
    STEP faces only with `--freeform`, and lists apart, uncounted, a part not annotated or whose mesh is not of its STEP.
+
+A solid of several bodies painted body by body (`pipeline::Options::bodies`, the CLI's `--bodies`, the page always) is
+no part of the baselines, which paint whole: it is held by tests alone. `pipeline.rs`'s own (two and three cubes: the
+joined painting, a tolerance given, one body painted anew or given a painting, stopping), `tests/brep.rs` (bodies
+built apart and put together, a body refused alone), `tests/memory.rs` and `tests/watch.rs` (two test parts side by
+side: the ledger against the heap and every ask, painting, one body anew and the solid), the export crate's report
+test and `bodies_cross`, and the web crate's (the page's calls, an edit applied). After a change to that path, compare
+the gallery's multi-body solids before and after by hand: nothing else does.
 
 Steps 1-5 run once, however many groups; `GALLERY_ONLY` skips them (a build instead) and every set but the gallery
 and the private set.

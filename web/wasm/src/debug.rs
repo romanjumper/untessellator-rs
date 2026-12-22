@@ -534,6 +534,7 @@ mod tests {
 
     #[test]
     fn records_the_sample_brackets_decisions() {
+        let _alone = super::super::alone();
         let data = std::fs::read("../../testdata/SampleBracket.stl").expect("the sample");
         state().input = data;
         assert_eq!(steps(0.0, 0.0, 0, 0.0, f64::INFINITY, 256.0, 1e9), 0);

@@ -267,6 +267,7 @@ mod tests {
 
     #[test]
     fn explores_the_sample_bracket_facet_by_facet() {
+        let _alone = super::super::alone();
         state().input = std::fs::read("../../testdata/SampleBracket.stl").expect("the sample");
         assert_eq!(manual_open(0.0, 0.0), 0, "{}", String::from_utf8_lossy(&state().info));
         assert_eq!(manual_explore(0.0, 0, 0), 0, "{}", String::from_utf8_lossy(&state().info));

@@ -1554,6 +1554,14 @@ pub(crate) fn cut_of(mesh: &Mesh, tris: &[usize]) -> (Vec<(usize, usize)>, impl 
     (pairs, first)
 }
 
+/// One test at a time, of those that make the page's own calls: they share the module's state (its buffers and the
+/// painting kept), as the page's one thread does.
+#[cfg(test)]
+pub(crate) fn alone() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A binary STL of cubes, each of side `s` at `o`: twelve facets a cube, one cube's after the other.
 #[cfg(test)]
 pub(crate) fn cubes_stl(cubes: &[([f64; 3], f64)]) -> Vec<u8> {
@@ -1636,6 +1644,53 @@ mod tests {
         assert!(why.contains("of the whole mesh") && kept.bodies().is_empty(), "{why}");
         let solid = super::solid_of(Some(&kept), b"SampleBracket", None).expect("a solid").info;
         assert!(solid.contains("\"apart\":false,\"whole\":null,"), "{solid}");
+    }
+
+    /// The page's own calls on three cubes in one file: `paint_body` with no painting kept is refused; `paint` keeps
+    /// the painting of the three bodies and gives each facet's body; a body the painting has not is refused, and
+    /// the painting kept and every output stay as they were; a body painted anew at a tolerance given takes it, the
+    /// report changes and the facets' bodies do not; `solid` builds each body's solid on its own; and a body painted
+    /// anew after it lets the STEP built of the painting before go.
+    #[test]
+    fn the_pages_calls_paint_one_body_anew_and_keep_the_painting_through_a_refusal() {
+        let _alone = super::alone();
+        let info = || String::from_utf8_lossy(&super::state().info).to_string();
+        super::state().forget();
+        assert_eq!(super::paint_body(0, 0.0, 0.0, 1), 1);
+        assert!(info().contains("no painting kept"), "{}", info());
+
+        super::state().input = super::cubes_stl(&[([0.0; 3], 100.0), ([200.0, 0.0, 0.0], 1.0), ([300.0, 0.0, 0.0], 10.0)]);
+        assert_eq!(super::paint(0.0, 0.0, 1), 0, "{}", info());
+        assert!(info().contains("\"triangles\":36,\"bodies\":3,"), "{}", info());
+        let (glb, report, bodies, tol) = {
+            let st = super::state();
+            (st.glb.clone(), st.report.clone(), st.bodies.clone(), st.kept.as_ref().expect("kept").bodies()[1].tol)
+        };
+        assert_eq!((bodies.len(), super::bodies_len()), (4 * 36, 4 * 36));
+
+        assert_eq!(super::paint_body(7, 0.0, 0.0, 1), 1);
+        assert!(info().contains("no body 8 to paint: the painting is of 3"), "{}", info());
+        {
+            let st = super::state();
+            assert!(st.kept.as_ref().is_some_and(|k| k.bodies().len() == 3) && st.glb == glb && st.report == report && st.bodies == bodies);
+        }
+
+        assert_eq!(super::paint_body(1, 3.0 * tol, 0.0, 1), 0, "{}", info());
+        assert!(info().contains("\"bodies\":3,") && info().contains("{\"n\":\"0.2\",\"name\":\"body\","), "{}", info());
+        {
+            let st = super::state();
+            let now: Vec<f64> = st.kept.as_ref().expect("kept").bodies().iter().map(|b| b.tol).collect();
+            assert!((now[1] / (3.0 * tol) - 1.0).abs() < 1e-9 && (now[0] / tol - 100.0).abs() < 1e-6, "{now:?} of {tol}");
+            assert!(st.report != report && st.bodies == bodies && !st.glb.is_empty());
+        }
+
+        super::state().input = b"cubes".to_vec();
+        assert_eq!(super::solid(), 0, "{}", info());
+        assert!(info().contains("\"bodies\":3,\"surfaceFaces\":18,") && info().contains("\"apart\":true,\"whole\":null,"), "{}", info());
+        assert!(super::state().step.starts_with(b"ISO-10303-21;"));
+        assert_eq!(super::paint_body(2, 0.0, 0.0, 1), 0, "{}", info());
+        assert!(super::state().step.is_empty() && super::state().kept.is_some());
+        super::state().forget();
     }
 
     /// Seams are barriers to the NG flow's walks: the bracket's largest face, cut across by a seam, is painted as groups
