@@ -87,10 +87,17 @@ impl W {
     }
 
     /// The faces as one solid's one shell, and the whole file.
-    fn solid(mut self, faces: &[u64]) -> String {
-        let ids: Vec<String> = faces.iter().map(|f| format!("#{f}")).collect();
-        let sh = self.rec(format!("CLOSED_SHELL('',({}))", ids.join(",")));
-        self.rec(format!("MANIFOLD_SOLID_BREP('',#{sh})"));
+    fn solid(self, faces: &[u64]) -> String {
+        self.solids(&[faces.to_vec()])
+    }
+
+    /// Each list of faces as a solid of its own, of one shell, and the whole file.
+    fn solids(mut self, bodies: &[Vec<u64>]) -> String {
+        for faces in bodies {
+            let ids: Vec<String> = faces.iter().map(|f| format!("#{f}")).collect();
+            let sh = self.rec(format!("CLOSED_SHELL('',({}))", ids.join(",")));
+            self.rec(format!("MANIFOLD_SOLID_BREP('',#{sh})"));
+        }
         format!("ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n", self.s)
     }
 }
@@ -462,6 +469,54 @@ fn faces_cross_and_touch() {
 /// A torus whose tube reaches its axis has two sheets, the outer one and the inner one closed round the axis: the
 /// side told of a point changes through each sheet and nowhere else, so that a line through neither is not read
 /// as passing through the surface (the nearer sheet alone changes side midway between the two).
+/// The cube and the box from `lo` to `hi`, each a solid of its own in one file.
+fn two_bodies(lo: V3, hi: V3) -> String {
+    let mut w = W::default();
+    let cube = flat(&mut w, &corners([0.0; 3], [10.0; 3]), &BOX, &Odd::default());
+    let other = flat(&mut w, &corners(lo, hi), &BOX, &Odd::default());
+    w.solids(&[cube, other])
+}
+
+/// Two bodies in one file, each a sound solid: where faces of one pass through faces of the other it is noted
+/// (bodies-cross), with the faces, the place and how far, and the file stays valid; bodies apart, bodies that touch
+/// (one standing on the other's face, or sunk into it by less than the tolerance) and one wholly inside the other
+/// are not.
+#[test]
+fn bodies_cross() {
+    let apart = checked(&two_bodies([20.0; 3], [30.0; 3]), 1e-3);
+    assert!(apart.valid() && apart.defects.is_empty(), "{}", apart.summary());
+    // a box through the cube's corner: each of three faces of one through three of the other
+    let through = checked(&two_bodies([5.0; 3], [15.0; 3]), 1e-3);
+    told(DefectKind::BodiesCross, &through, None, &apart);
+    assert!(through.valid() && count(&through, DefectKind::FacesCross) == 0, "{}", through.summary());
+    assert!(through.summary().contains("of two bodies pass through each other"), "{}", through.summary());
+    let d = through.defects.iter().find(|d| d.kind == DefectKind::BodiesCross).unwrap();
+    assert!((d.size - 5.0).abs() < 1e-6 && d.other.is_some_and(|o| o.0 == "face") && d.surface == "plane, plane", "{d:?}");
+    assert!(d.note.contains("of the other body") && d.at.iter().all(|c| (5.0..=10.0).contains(c)), "{d:?}");
+    // each pair of faces once: an edge of either through a face of the other
+    let pairs: Vec<(u64, Option<(&str, u64)>)> =
+        through.defects.iter().filter(|d| d.kind == DefectKind::BodiesCross).map(|d| (d.record, d.other)).collect();
+    assert!(pairs.iter().enumerate().all(|(i, p)| !pairs[..i].contains(p)), "{pairs:?}");
+    // a box standing on the cube's face: they touch, nothing passes through; sunk in by less than the tolerance too
+    for lo in [10.0, 9.9995] {
+        let on = checked(&two_bodies([lo, 2.0, 2.0], [20.0, 8.0, 8.0]), 1e-3);
+        assert!(on.valid() && count(&on, DefectKind::BodiesCross) == 0, "{lo}: {}", on.summary());
+    }
+    // sunk in by more it passes through
+    let sunk = checked(&two_bodies([9.9, 2.0, 2.0], [20.0, 8.0, 8.0]), 1e-3);
+    assert!(sunk.valid() && count(&sunk, DefectKind::BodiesCross) > 0, "{}", sunk.summary());
+    // one wholly inside the other: no face through another, not found
+    let inside = checked(&two_bodies([2.0; 3], [8.0; 3]), 1e-3);
+    assert!(inside.valid() && count(&inside, DefectKind::BodiesCross) == 0, "{}", inside.summary());
+    // a bar through a plate's cutout that it fills (the plate a frame round it, of four bodies' worth of faces as
+    // one solid with a hole would be: here the bar beside a block it runs along): its edges run through the other's
+    // outline, along its side, not through its material
+    let along = checked(&two_bodies([10.0, 0.0, -5.0], [12.0, 10.0, 15.0]), 1e-3);
+    assert!(along.valid() && count(&along, DefectKind::BodiesCross) == 0, "{}", along.summary());
+    // the same two boxes as one body are that body's own faces passing through each other
+    assert!(count(&checked(&two([5.0; 3], [15.0; 3]), 1e-3), DefectKind::BodiesCross) == 0);
+}
+
 #[test]
 fn a_torus_reaching_its_axis_has_two_sheets() {
     use super::super::super::read::Surface;

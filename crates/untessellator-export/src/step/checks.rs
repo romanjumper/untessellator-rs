@@ -21,9 +21,11 @@
 //! judged as it is written: a modeller that mends what it reads may take a file these checks refuse. Nothing here
 //! knows how the file was made.
 //!
-//! What is not found: faces of two bodies passing through each other (two solids, each sound, may overlap); two
-//! faces that pass through each other with no edge of either through the other (a closed curve of intersection
-//! inside both); an edge through a face between two of its sampled points and back; anything
+//! Faces of two bodies passing through each other are noted (`bodies-cross`): two solids, each sound, that hold some
+//! of the same space; one wholly inside another, no face of either through the other, is not found.
+//!
+//! What is not found: two faces that pass through each other with no edge of either through the other (a closed
+//! curve of intersection inside both); an edge through a face between two of its sampled points and back; anything
 //! on a surface with no chart here (a B-spline or swept surface: its faces' loops are counted as not judged, its
 //! edges' and vertices' distances from it not measured).
 //!
@@ -95,10 +97,13 @@ pub enum DefectKind {
     LoopThin,
     /// Noted: an edge along which its two faces stay tangent within the tolerance.
     TangentEdge,
+    /// Noted: faces of two bodies pass through each other by more than the tolerance: the bodies, each a solid of
+    /// its own, hold some of the same space.
+    BodiesCross,
 }
 
 impl DefectKind {
-    pub const ALL: [DefectKind; 17] = [
+    pub const ALL: [DefectKind; 18] = [
         DefectKind::EdgeUse,
         DefectKind::EdgeDoubled,
         DefectKind::LoopDirection,
@@ -116,11 +121,12 @@ impl DefectKind {
         DefectKind::Unseamed,
         DefectKind::LoopThin,
         DefectKind::TangentEdge,
+        DefectKind::BodiesCross,
     ];
 
     /// Whether one of these makes the file no valid solid; the others are noted.
     pub fn fails(self) -> bool {
-        !matches!(self, DefectKind::FacesTouch | DefectKind::Unseamed | DefectKind::LoopThin | DefectKind::TangentEdge)
+        !matches!(self, DefectKind::FacesTouch | DefectKind::Unseamed | DefectKind::LoopThin | DefectKind::TangentEdge | DefectKind::BodiesCross)
     }
 
     /// A short name for tables.
@@ -143,6 +149,7 @@ impl DefectKind {
             DefectKind::Unseamed => "unseamed",
             DefectKind::LoopThin => "loop-thin",
             DefectKind::TangentEdge => "tangent-edge",
+            DefectKind::BodiesCross => "bodies-cross",
         }
     }
 
@@ -168,6 +175,9 @@ impl DefectKind {
             DefectKind::FacesTouch => ("pair of faces that share no edge touches", "pairs of faces that share no edge touch"),
             DefectKind::Unseamed => ("face winds round its surface without a seam", "faces wind round their surface without a seam"),
             DefectKind::TangentEdge => ("edge between faces tangent along it", "edges between faces tangent along them"),
+            DefectKind::BodiesCross => {
+                ("pair of faces of two bodies passes through each other", "pairs of faces of two bodies pass through each other")
+            }
         };
         format!("{n} {}", if n == 1 { one } else { many })
     }
@@ -304,6 +314,7 @@ pub fn check_at(m: &Model, tol: Option<f64>) -> Checks {
     for b in 0..m.bodies.len() {
         ck.body(b);
     }
+    ck.between();
     Checks { tolerance: tol, defects: ck.out, unjudged: ck.unjudged, corner: ck.corner, pairs: ck.pairs }
 }
 
@@ -347,6 +358,16 @@ struct Ck<'a> {
     unjudged: Vec<(u64, String)>,
     corner: Option<(u64, V3, f64, u64)>,
     pairs: usize,
+    /// In a file of several bodies, each solid body judged: its record, its faces, its edges and its faces' charts
+    /// (what `between` sets the bodies against each other by).
+    judged: Vec<Judged>,
+}
+
+struct Judged {
+    id: u64,
+    faces: Vec<usize>,
+    edges: Vec<usize>,
+    charts: HashMap<usize, Chart>,
 }
 
 /// A vertex's record.
@@ -572,6 +593,7 @@ impl<'a> Ck<'a> {
             unjudged: Vec::new(),
             corner: None,
             pairs: 0,
+            judged: Vec::new(),
         }
     }
 
@@ -642,6 +664,9 @@ impl<'a> Ck<'a> {
         self.coincide(id, &verts);
         self.edges(id, &edges, &gaps);
         self.meetings(id, &faces, &edges, &charts, &gaps);
+        if m.bodies.len() > 1 {
+            self.judged.push(Judged { id, faces, edges, charts });
+        }
     }
 
     // ---- loops ----
@@ -1193,34 +1218,7 @@ impl<'a> Ck<'a> {
             if off(&f.surface, [0.0; 3]).is_none() {
                 continue;
             }
-            // the face's box: its edges' (a face on a plane, cylinder or cone lies within its boundary's box), a
-            // sphere's or torus's whole
-            let mut bb = Bbox::default();
-            let mut own: Vec<usize> = Vec::new();
-            for lp in &self.loops[fi] {
-                for &(e, _) in &lp.uses {
-                    own.push(e);
-                    for q in &self.pts[e] {
-                        bb.add(q.p);
-                    }
-                }
-            }
-            own.sort_unstable();
-            own.dedup();
-            match &f.surface {
-                Surface::Sphere { frame, radius } => {
-                    bb.add(add(frame.origin, [radius.abs(); 3]));
-                    bb.add(sub(frame.origin, [radius.abs(); 3]));
-                }
-                Surface::Torus { frame, major, minor } => {
-                    let r = major.abs() + minor.abs();
-                    bb.add(add(frame.origin, [r; 3]));
-                    bb.add(sub(frame.origin, [r; 3]));
-                }
-                _ => {}
-            }
-            let Some((lo, hi)) = bb.get() else { continue };
-            let (lo, hi) = (sub(lo, [self.tol; 3]), add(hi, [self.tol; 3]));
+            let Some(((lo, hi), own)) = self.reach(fi) else { continue };
             let mut corners: Vec<usize> = own.iter().flat_map(|&e| [m.edges[e].start, m.edges[e].end]).collect();
             corners.sort_unstable();
             corners.dedup();
@@ -1261,6 +1259,132 @@ impl<'a> Ck<'a> {
             let kinds = format!("{}, {}", fa.surface.type_name(), fb.surface.type_name());
             let note = format!("how far edge #{} passes through the other face's surface", m.edges[e].record);
             self.out.push(defect(kind, body, "face", fa.record, Some(("face", fb.record)), kinds, p, depth, note));
+        }
+    }
+
+    /// A face's box, wider by the tolerance, and its own edges in order: the box is its edges' (a face on a plane,
+    /// cylinder or cone lies within its boundary's box), a sphere's or torus's whole.
+    fn reach(&self, fi: usize) -> Option<((V3, V3), Vec<usize>)> {
+        let mut bb = Bbox::default();
+        let mut own: Vec<usize> = Vec::new();
+        for lp in &self.loops[fi] {
+            for &(e, _) in &lp.uses {
+                own.push(e);
+                for q in &self.pts[e] {
+                    bb.add(q.p);
+                }
+            }
+        }
+        own.sort_unstable();
+        own.dedup();
+        match &self.m.faces[fi].surface {
+            Surface::Sphere { frame, radius } => {
+                bb.add(add(frame.origin, [radius.abs(); 3]));
+                bb.add(sub(frame.origin, [radius.abs(); 3]));
+            }
+            Surface::Torus { frame, major, minor } => {
+                let r = major.abs() + minor.abs();
+                bb.add(add(frame.origin, [r; 3]));
+                bb.add(sub(frame.origin, [r; 3]));
+            }
+            _ => {}
+        }
+        let (lo, hi) = bb.get()?;
+        Some(((sub(lo, [self.tol; 3]), add(hi, [self.tol; 3])), own))
+    }
+
+    /// How far `p` is from the edges `own` (a face's outline), at least. An edge followed through sampled points is a
+    /// polygon that sags from its curve by at most 3% of a step, so `p` may be that much nearer the edge than the
+    /// polygon, but never nearer than it is to the edge's whole curve.
+    fn rim(&self, own: &[usize], p: V3) -> f64 {
+        let mut least = f64::INFINITY;
+        for &e in own {
+            let ps = &self.pts[e];
+            let sag = if ps.len() > 2 { 0.03 } else { 0.0 };
+            let polygon = ps.windows(2).map(|w| segment_distance(p, w[0].p, w[1].p) - sag * norm(sub(w[1].p, w[0].p))).fold(f64::INFINITY, f64::min);
+            let curve = param(&self.curves[e], p).and_then(|t| at(&self.curves[e], t)).map_or(0.0, |(q, _)| norm(sub(p, q)));
+            least = least.min(polygon.max(curve));
+        }
+        least
+    }
+
+    /// The bodies of a file of several set against each other: each edge of one body against each face of another
+    /// near it (as `meetings` finds what is near), where it passes through the face, inside it, by more than the
+    /// tolerance: there the two bodies hold the same space. Bodies that only touch (a face of one on a face of the
+    /// other, an edge of one along the other's face, or through its outline: a rod in the hole it fills) pass
+    /// through nothing and are not told. Noted, never a defect of
+    /// the file: each body may be a sound solid.
+    fn between(&mut self) {
+        let judged = std::mem::take(&mut self.judged);
+        if judged.len() < 2 {
+            return;
+        }
+        let m = self.m;
+        // every body's edges, each with its body (an edge two bodies name is the first's)
+        let mut body_of = vec![usize::MAX; m.edges.len()];
+        let mut edges: Vec<usize> = Vec::new();
+        for (k, j) in judged.iter().enumerate() {
+            for &e in &j.edges {
+                if body_of[e] == usize::MAX {
+                    body_of[e] = k;
+                    edges.push(e);
+                }
+            }
+        }
+        let boxes: Vec<(V3, V3)> = edges
+            .iter()
+            .map(|&e| {
+                let mut b = Bbox::default();
+                for q in &self.pts[e] {
+                    b.add(q.p);
+                }
+                b.get().unwrap_or(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]))
+            })
+            .collect();
+        let tree = Tree::new(&boxes);
+        let mut found: BTreeMap<(usize, usize), (f64, V3, usize)> = BTreeMap::new();
+        let mut near = Vec::new();
+        for (k, j) in judged.iter().enumerate() {
+            for &fi in &j.faces {
+                let f = &m.faces[fi];
+                let Some(ch) = j.charts.get(&fi) else { continue };
+                if off(&f.surface, [0.0; 3]).is_none() {
+                    continue;
+                }
+                let Some(((lo, hi), own)) = self.reach(fi) else { continue };
+                near.clear();
+                tree.query(lo, hi, &mut near);
+                for &n in &near {
+                    let (e, (elo, ehi)) = (edges[n], boxes[n]);
+                    if body_of[e] == k || (0..3).any(|c| elo[c] > hi[c] || ehi[c] < lo[c]) {
+                        continue;
+                    }
+                    let (centre, radius) = (scale(add(elo, ehi), 0.5), 0.5 * norm(sub(ehi, elo)));
+                    if off(&f.surface, centre).is_none_or(|(d, _)| d.abs() > radius + self.tol) {
+                        continue;
+                    }
+                    self.pairs += 1;
+                    let Some((depth, p)) = self.meets(e, &f.surface, ch, None, None) else { continue };
+                    // through the face's own outline (a rod through a hole it fills, a beam through its cutout) the
+                    // edge runs along the other body's side, not through its material
+                    if !(depth > self.tol) || self.rim(&own, p) <= self.tol {
+                        continue;
+                    }
+                    // the pair is the face and the edge's first face (one edge through a face is one crossing)
+                    let Some(&a) = self.edge_faces[e].first() else { continue };
+                    let key = (a.min(fi), a.max(fi));
+                    if found.get(&key).is_none_or(|x| depth > x.0) {
+                        found.insert(key, (depth, p, e));
+                    }
+                }
+            }
+        }
+        let body_of_face = |fi: usize| judged.iter().find(|j| j.faces.contains(&fi)).map_or(0, |j| j.id);
+        for ((a, b), (depth, p, e)) in found {
+            let (fa, fb) = (&m.faces[a], &m.faces[b]);
+            let kinds = format!("{}, {}", fa.surface.type_name(), fb.surface.type_name());
+            let note = format!("how far edge #{} passes through the face of the other body, #{}", m.edges[e].record, body_of_face(b));
+            self.out.push(defect(DefectKind::BodiesCross, body_of_face(a), "face", fa.record, Some(("face", fb.record)), kinds, p, depth, note));
         }
     }
 
