@@ -168,6 +168,56 @@ fn the_bodies_painted_apart_are_counted() {
                 other => panic!("{flow:?}: quota {quota} of a peak {ledger}: {:?}", other.map(|u| u.painted.groups.len())),
             }
         }
+        // one body painted anew (pipeline::repaint), the painting it is of held meanwhile: the ledger follows the heap,
+        // the painting's own heap counted with what the body's takes
+        let owner = plain.painted.owner.clone();
+        drop(plain);
+        let painted = || pipeline::untessellate(Mesh::new(two()).unwrap(), &options, &Watch::none()).unwrap();
+        let start = NOW.load(Relaxed);
+        let before = painted();
+        PEAK.store(NOW.load(Relaxed), Relaxed);
+        let watch = Watch::none();
+        let again = pipeline::repaint(before, 0, &options, &watch).unwrap();
+        let (real, ledger) = (PEAK.load(Relaxed) - start, watch.peak());
+        let ratio = real as f64 / ledger as f64;
+        println!("a body of two painted anew ({flow:?}): heap {real} bytes, ledger {ledger}: {ratio:.2}");
+        assert!((0.5..=2.0).contains(&ratio), "{flow:?}: a body anew: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+        assert_eq!(again.painted.owner, owner, "{flow:?}");
+        let at = pipeline::repaint(painted(), 0, &options, &Watch::none().with_quota(ledger)).unwrap();
+        assert_eq!(at.painted.owner, owner, "{flow:?}");
+        for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+            let quota = (ledger as f64 * share) as usize;
+            match pipeline::repaint(painted(), 0, &options, &Watch::none().with_quota(quota)) {
+                Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{flow:?}: a body anew: {used} held, quota {q}"),
+                other => panic!("{flow:?}: a body anew: quota {quota} of a peak {ledger}: {:?}", other.map(|u| u.painted.groups.len())),
+            }
+        }
+        // and a body given a painting made elsewhere (pipeline::put): the painting and the piece are what is held
+        let piece = |u: &pipeline::Untessellated| {
+            let (b, none) = (&u.bodies[1], Watch::none());
+            let regions: Vec<painting::Region> = u.regions[b.regions.clone()]
+                .iter()
+                .map(|r| painting::Region {
+                    surface: r.surface,
+                    support: b.own(&r.support, &none),
+                    tol: r.tol,
+                    kept: r.kept,
+                    cloud: b.own(&r.cloud, &none),
+                    weak: r.weak,
+                })
+                .collect();
+            let painted = painting::painted(&b.mesh, &regions, &none).unwrap();
+            let deviation = untessellator::measurements::measure(&b.mesh, &painted, &none);
+            pipeline::Piece { regions, painted, deviation }
+        };
+        let (watch, u) = (Watch::none(), painted());
+        let given = piece(&u);
+        let put = pipeline::put(u, 1, given, &watch).unwrap();
+        assert_eq!(put.painted.owner, owner, "{flow:?}");
+        assert!(watch.peak() >= put.mesh.bytes() + put.bodies.iter().map(|b| b.mesh.bytes()).sum::<usize>(), "{flow:?}: {}", watch.peak());
+        let u = painted();
+        let given = piece(&u);
+        assert!(matches!(pipeline::put(u, 1, given, &Watch::none().with_quota(watch.peak() / 2)), Err(Error::OverQuota { .. })), "{flow:?}");
     }
 }
 

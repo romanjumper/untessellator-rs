@@ -322,6 +322,31 @@ fn painting_body_by_body_stops_when_told() {
         let build = |w: &Watch| pipeline::solid(&done.mesh, &done.painted, &done.bodies, w).map(|(b, _)| b.bodies);
         assert_eq!(build(&Watch::none()).unwrap(), 2, "{flow:?}");
         stops_at_any_ask(&format!("two bodies' solid ({flow:?})"), 12, &build);
+        // one body painted anew, and one given a painting made elsewhere
+        let painted = || pipeline::untessellate(Mesh::new(two.clone()).unwrap(), &options, &Watch::none()).unwrap();
+        let again = |w: &Watch| pipeline::repaint(painted(), 1, &options, w).map(|u| u.painted.groups.len());
+        assert_eq!(again(&Watch::none()).unwrap(), done.painted.groups.len(), "{flow:?}");
+        stops_at_any_ask(&format!("a body of two painted anew ({flow:?})"), 12, &again);
+        let given = |w: &Watch| {
+            let (u, none) = (painted(), Watch::none());
+            let b = &u.bodies[0];
+            let regions: Vec<painting::Region> = u.regions[b.regions.clone()]
+                .iter()
+                .map(|r| painting::Region {
+                    surface: r.surface,
+                    support: b.own(&r.support, &none),
+                    tol: r.tol,
+                    kept: r.kept,
+                    cloud: b.own(&r.cloud, &none),
+                    weak: r.weak,
+                })
+                .collect();
+            let painted = painting::painted(&b.mesh, &regions, &none).unwrap();
+            let deviation = untessellator::measurements::measure(&b.mesh, &painted, &none);
+            pipeline::put(u, 0, pipeline::Piece { regions, painted, deviation }, w).map(|u| u.painted.groups.len())
+        };
+        assert_eq!(given(&Watch::none()).unwrap(), done.painted.groups.len(), "{flow:?}");
+        stops_at_any_ask(&format!("a body of two given a painting ({flow:?})"), 3, &given);
     }
 }
 

@@ -104,12 +104,22 @@ pub struct BodyPainted {
     pub worst_rel: f64,
     pub rms_rel: f64,
     pub share: [f64; 4],
+    /// Its facets' area, the area of its groups on surfaces (which its RMS is of), and how many regions it was
+    /// painted from (`Painted::fills`).
+    pub area: f64,
+    pub surfaced: f64,
+    pub fills: usize,
 }
 
 impl BodyPainted {
     /// Its tolerances as a reader says them.
     pub fn tolerances(&self) -> String {
         said(self.tol, self.on_rel, &self.settings)
+    }
+
+    /// Those of the mesh's facets `facets` that are its own, each as its own mesh numbers it, in their order.
+    pub fn own(&self, facets: &[usize], watch: &Watch) -> Vec<usize> {
+        watch.watched(facets).filter_map(|t| self.facets.binary_search(t).ok()).collect()
     }
 }
 
@@ -160,9 +170,186 @@ fn painting_bytes(painted: &Painted, regions: &[Region]) -> usize {
     groups + painted.owner.len() * size_of::<i64>() + held
 }
 
+/// What a painting of bodies apart holds: the mesh, the bodies' own meshes and facets, the measurement's tables by
+/// corner and by facet, the groups and the regions.
+fn apart_bytes(mesh: &Mesh, bodies: &[BodyPainted], painted: &Painted, regions: &[Region]) -> usize {
+    let lists: usize = bodies.iter().map(|b| size_of_val(b) + b.facets.len() * size_of::<usize>() + b.mesh.bytes()).sum();
+    mesh.bytes() + lists + mesh.count.saturating_mul(3 * size_of::<f32>() + size_of::<f64>()) + painting_bytes(painted, regions)
+}
+
+/// One body of a solid painted on its own: the facets `facets` of `mesh`, a mesh of their own in their order, taken
+/// through steps 1 to 6 as `options` asks, its barriers those of the whole mesh's between the body's facets, a
+/// tolerance given the most the body can take where it is too small for it.
+fn alone(mesh: &Mesh, facets: &[usize], options: &Options, watch: &Watch) -> Result<Untessellated, Error> {
+    let mut positions: Vec<f64> = Vec::with_capacity(facets.len() * 9);
+    for &t in watch.watched(facets) {
+        positions.extend_from_slice(mesh.positions.get(t * 9..t * 9 + 9).unwrap_or(&[]));
+    }
+    watch.check()?;
+    let part = Mesh::new_watched(positions, watch)?;
+    let barriers = match options.barriers {
+        Some(b) => Some(b.within(mesh, &part, facets, watch)?),
+        None => None,
+    };
+    let tol = options.tol.map(|t| t.min(measurements::MAX_TOL * part.diagonal));
+    let own = Options { tol, barriers: barriers.as_ref(), bodies: false, ..*options };
+    whole(part, &own, true, watch)
+}
+
+/// One body's painting of its own mesh (its facets numbered as the body's), to be laid into the whole's ([`put`]):
+/// its regions, its groups and their measurement, as painting::painted and measurements::measure give them of the
+/// body's mesh.
+pub struct Piece {
+    pub regions: Vec<Region>,
+    pub painted: Painted,
+    pub deviation: Deviation,
+}
+
+/// Where a body's painting was laid in the whole's (`lay`): its regions and groups there, its facets' area, and the
+/// area of its groups on surfaces.
+struct Laid {
+    regions: std::ops::Range<usize>,
+    groups: std::ops::Range<usize>,
+    area: f64,
+    surfaced: f64,
+}
+
+/// The painting `piece` of a body (its facets the mesh's `facets`) laid into the whole's, in place of the regions
+/// and groups at `place` (a body not laid before: empty, at the end): its regions' and groups' facets the mesh's,
+/// its groups numbered from the place's first and each judged by the body's tolerance `exact` where it has none of
+/// its own, its facets' owners and deviations written over. The groups after the place are numbered anew, and their
+/// facets' owners with them.
+#[allow(clippy::too_many_arguments, reason = "the whole painting's parts, borrowed apart from its bodies")]
+fn lay(
+    mesh: &Mesh,
+    regions: &mut Vec<Region>,
+    painted: &mut Painted,
+    deviation: &mut Deviation,
+    facets: &[usize],
+    place: (std::ops::Range<usize>, std::ops::Range<usize>),
+    piece: Piece,
+    exact: f64,
+    watch: &Watch,
+) -> Laid {
+    let at = |local: &[usize]| -> Vec<usize> { local.iter().filter_map(|&l| facets.get(l).copied()).collect() };
+    let area = |t: usize| mesh.areas.get(t).copied().unwrap_or(0.0);
+    // a place past the end is the end
+    let within = |r: &std::ops::Range<usize>, len: usize| {
+        let end = r.end.min(len);
+        r.start.min(end)..end
+    };
+    let (old_regions, old_groups) = (within(&place.0, regions.len()), within(&place.1, painted.groups.len()));
+    let mut new_regions = Vec::with_capacity(piece.regions.len());
+    for r in watch.watched(piece.regions) {
+        new_regions.push(Region { support: at(&r.support), cloud: at(&r.cloud), ..r });
+    }
+    let laid_regions = old_regions.start..old_regions.start + new_regions.len();
+    regions.splice(old_regions, new_regions);
+    // the area of its groups on surfaces, which its RMS is of
+    let mut surfaced = 0.0;
+    let mut new_groups = Vec::with_capacity(piece.painted.groups.len());
+    for g in watch.watched(piece.painted.groups) {
+        let (id, tris) = (old_groups.start + new_groups.len(), at(&g.tris));
+        if g.surface.is_some() {
+            surfaced += tris.iter().map(|&t| area(t)).sum::<f64>();
+        }
+        // a group judged by its mesh's tolerance is judged by its body's
+        new_groups.push(painting::Group { id, tris, tol: g.tol.or(Some(exact)), ..g });
+    }
+    let laid_groups = old_groups.start..old_groups.start + new_groups.len();
+    let moved = laid_groups.end != old_groups.end && old_groups.end < painted.groups.len();
+    let measured = within(&old_groups, deviation.groups.len());
+    painted.groups.splice(old_groups.clone(), new_groups);
+    deviation.groups.splice(measured, piece.deviation.groups);
+    if moved {
+        for (i, g) in watch.watched(painted.groups.iter_mut().enumerate().skip(laid_groups.end)) {
+            g.id = i;
+        }
+        let (from, to) = (old_groups.end as i64, laid_groups.end as i64);
+        for o in watch.watched(painted.owner.iter_mut()) {
+            if *o >= from {
+                *o += to - from;
+            }
+        }
+    }
+    // its facets: each one's group, and its measurement, every number as the body's own (x its own diagonal, judged
+    // by its own tolerance)
+    let mut own_area = 0.0;
+    for (l, &t) in watch.watched(facets.iter().enumerate()) {
+        if let (Some(&o), Some(owner)) = (piece.painted.owner.get(l), painted.owner.get_mut(t)) {
+            *owner = if o < 0 { -1 } else { laid_groups.start as i64 + o };
+        }
+        if let (Some(to), Some(from)) = (deviation.levels.get_mut(t * 3..t * 3 + 3), piece.deviation.levels.get(l * 3..l * 3 + 3)) {
+            to.copy_from_slice(from);
+        }
+        if let (Some(to), Some(&from)) = (deviation.triangle.get_mut(t), piece.deviation.triangle.get(l)) {
+            *to = from;
+        }
+        own_area += area(t);
+    }
+    Laid { regions: laid_regions, groups: laid_groups, area: own_area, surfaced }
+}
+
+/// The whole's numbers put together of the bodies' own (step 7): the mesh at the widest of the bodies' tolerances;
+/// the measurement's shares each by its body's area (a facet of no body is on no surface), the worst of the bodies'
+/// worst, the RMS of theirs by the area on surfaces; the regions the painting was made from and the facets no group
+/// holds counted; the face tolerance's floor the largest of the bodies' (where no face tolerance was given). What is
+/// held from here is the whole mesh, the bodies' own and the painting.
+fn joined(u: &mut Untessellated, watch: &Watch) -> Result<(), Error> {
+    let (mut widest, mut floor) = (0.0f64, None::<f64>);
+    // the squares of the bodies' RMS summed by the area they are of, and that area
+    let (mut sq, mut sq_area) = (0.0f64, 0.0f64);
+    let deviation = &mut u.deviation;
+    (deviation.share, deviation.worst_rel, u.painted.fills) = ([0.0; 4], 0.0, 0);
+    for b in watch.watched(&u.bodies) {
+        for (s, own) in deviation.share.iter_mut().zip(b.share) {
+            *s += own * b.area;
+        }
+        deviation.worst_rel = deviation.worst_rel.max(b.worst_rel);
+        if b.rms_rel.is_finite() {
+            sq += b.rms_rel * b.rms_rel * b.surfaced;
+            sq_area += b.surfaced;
+        }
+        widest = widest.max(b.tol);
+        if let Some(f) = b.settings.face_floor {
+            floor = Some(floor.map_or(f, |g| g.max(f)));
+        }
+        u.painted.fills += b.fills;
+    }
+    u.painted.unpainted = watch.watched(&u.painted.owner).filter(|&&o| o < 0).count();
+    let total: f64 = watch.watched(&u.mesh.areas).sum();
+    deviation.share[3] += (total - deviation.share.iter().sum::<f64>()).max(0.0);
+    if total > 0.0 {
+        for s in &mut deviation.share {
+            *s /= total;
+        }
+    }
+    deviation.rms_rel = if sq_area > 0.0 { (sq / sq_area).sqrt() } else { f64::NAN };
+    u.mesh.set_tolerance(widest)?;
+    u.settings.face_floor = floor.filter(|_| u.settings.face_tol.is_none());
+    watch.hold(Holder::Mesh, u.mesh.bytes() + u.bodies.iter().map(|b| b.mesh.bytes()).sum::<usize>())?;
+    watch.hold(Holder::Regions, 0)?;
+    watch.hold(Holder::Painting, painting_bytes(&u.painted, &[]))?;
+    watch.check()
+}
+
+/// What step 7 says of the paintings joined.
+fn joined_said(u: &Untessellated) -> String {
+    format!(
+        "{} groups of {} bodies, {} facets unpainted; deviation (x each body's diagonal) worst {:.1e}, RMS {:.1e}; area on its surface {:.1}%; {}",
+        u.painted.groups.len(),
+        u.bodies.len(),
+        u.painted.unpainted,
+        u.deviation.worst_rel,
+        u.deviation.rms_rel,
+        100.0 * u.deviation.share[0],
+        tolerances(&u.mesh, &u.settings)
+    )
+}
+
 /// A solid's bodies painted one by one and their paintings joined ([`untessellate`]). `told`: the mesh's bodies,
 /// several, of a solid.
-fn apart(mut mesh: Mesh, told: &super::brep::Bodies, options: &Options, watch: &Watch) -> Result<Untessellated, Error> {
+fn apart(mesh: Mesh, told: &super::brep::Bodies, options: &Options, watch: &Watch) -> Result<Untessellated, Error> {
     // 0. The bodies: each one's facets
     let step = watch.begin("0", "bodies");
     let mut kept = watch.charge("the bodies painted apart");
@@ -182,90 +369,38 @@ fn apart(mut mesh: Mesh, told: &super::brep::Bodies, options: &Options, watch: &
         format!("{} bodies, of {}{} facets", members.len(), sizes.join(", "), if members.len() > 8 { ", .." } else { "" })
     });
 
-    let mut regions: Vec<Region> = Vec::new();
-    let mut painted = Painted { owner: vec![-1; mesh.count], ..Painted::default() };
-    let mut bodies: Vec<BodyPainted> = Vec::with_capacity(members.len());
-    let (mut widest, mut floor) = (0.0f64, None::<f64>);
     // the whole's measurement, put together of the bodies' own: its tables by corner and by facet
     let measured = mesh.count.saturating_mul(3 * size_of::<f32>() + size_of::<f64>());
     if kept.set(mesh.bytes() + lists(&members) + measured) {
         watch.check()?;
     }
-    let mut deviation = Deviation {
-        levels: vec![measurements::NO_LEVEL as f32; mesh.count * 3],
-        triangle: vec![f64::NAN; mesh.count],
-        groups: Vec::new(),
-        share: [0.0; 4],
-        worst_rel: 0.0,
-        rms_rel: f64::NAN,
+    let mut u = Untessellated {
+        settings: options.settings,
+        bends: None,
+        no_chords: false,
+        regions: Vec::new(),
+        painted: Painted { owner: vec![-1; mesh.count], ..Painted::default() },
+        deviation: Deviation {
+            levels: vec![measurements::NO_LEVEL as f32; mesh.count * 3],
+            triangle: vec![f64::NAN; mesh.count],
+            groups: Vec::new(),
+            share: [0.0; 4],
+            worst_rel: 0.0,
+            rms_rel: f64::NAN,
+        },
+        bodies: Vec::with_capacity(members.len()),
+        mesh,
     };
-    // the squares of the bodies' RMS summed by the area they are of, and that area
-    let (mut sq, mut sq_area) = (0.0f64, 0.0f64);
-    let area = |t: usize| mesh.areas.get(t).copied().unwrap_or(0.0);
     for (k, facets) in members.into_iter().enumerate() {
         let step = watch.begin(format!("0.{}", k + 1), "body");
-        let mut positions: Vec<f64> = Vec::with_capacity(facets.len() * 9);
-        for &t in watch.watched(&facets) {
-            positions.extend_from_slice(mesh.positions.get(t * 9..t * 9 + 9).unwrap_or(&[]));
-        }
-        watch.check()?;
-        let part = Mesh::new_watched(positions, watch)?;
-        let barriers = match options.barriers {
-            Some(b) => Some(b.within(&mesh, &part, &facets, watch)?),
-            None => None,
-        };
-        // a tolerance given, where the body is too small to take it: the most it can
-        let tol = options.tol.map(|t| t.min(measurements::MAX_TOL * part.diagonal));
-        let own = Options { tol, barriers: barriers.as_ref(), bodies: false, ..*options };
-        let done = whole(part, &own, true, watch)?;
+        let done = alone(&u.mesh, &facets, options, watch)?;
 
-        // its regions and groups into the whole's, their facets the mesh's
-        let at = |local: &[usize]| -> Vec<usize> { local.iter().filter_map(|&l| facets.get(l).copied()).collect() };
-        let (first_region, first_group) = (regions.len(), painted.groups.len());
-        for r in watch.watched(done.regions) {
-            regions.push(Region { support: at(&r.support), cloud: at(&r.cloud), ..r });
-        }
-        for (l, &o) in watch.watched(done.painted.owner.iter().enumerate()) {
-            if let (Ok(o), Some(owner)) = (usize::try_from(o), facets.get(l).and_then(|&t| painted.owner.get_mut(t))) {
-                *owner = (first_group + o) as i64;
-            }
-        }
-        // the area of its groups on surfaces, which its RMS is of
-        let mut surfaced = 0.0;
-        for g in watch.watched(done.painted.groups) {
-            let (id, tris) = (painted.groups.len(), at(&g.tris));
-            if g.surface.is_some() {
-                surfaced += tris.iter().map(|&t| area(t)).sum::<f64>();
-            }
-            // a group judged by its mesh's tolerance is judged by its body's
-            painted.groups.push(painting::Group { id, tris, tol: g.tol.or(Some(done.mesh.exact())), ..g });
-        }
-        painted.fills += done.painted.fills;
-        // its measurement: every number as the body's own (x its own diagonal, judged by its own tolerance)
-        let mut own_area = 0.0;
-        for (l, &t) in watch.watched(facets.iter().enumerate()) {
-            if let (Some(to), Some(from)) = (deviation.levels.get_mut(t * 3..t * 3 + 3), done.deviation.levels.get(l * 3..l * 3 + 3)) {
-                to.copy_from_slice(from);
-            }
-            if let (Some(to), Some(&from)) = (deviation.triangle.get_mut(t), done.deviation.triangle.get(l)) {
-                *to = from;
-            }
-            own_area += area(t);
-        }
-        deviation.groups.extend(done.deviation.groups);
-        for (s, own) in deviation.share.iter_mut().zip(done.deviation.share) {
-            *s += own * own_area;
-        }
-        deviation.worst_rel = deviation.worst_rel.max(done.deviation.worst_rel);
-        if done.deviation.rms_rel.is_finite() {
-            sq += done.deviation.rms_rel * done.deviation.rms_rel * surfaced;
-            sq_area += surfaced;
-        }
+        // its regions, its groups and its measurement into the whole's, their facets the mesh's
+        let (fills, worst_rel, rms_rel, share) = (done.painted.fills, done.deviation.worst_rel, done.deviation.rms_rel, done.deviation.share);
+        let place = (u.regions.len()..u.regions.len(), u.painted.groups.len()..u.painted.groups.len());
+        let piece = Piece { regions: done.regions, painted: done.painted, deviation: done.deviation };
+        let laid = lay(&u.mesh, &mut u.regions, &mut u.painted, &mut u.deviation, &facets, place, piece, done.mesh.exact(), watch);
         watch.check()?;
-        widest = widest.max(done.mesh.exact());
-        if let Some(f) = done.settings.face_floor {
-            floor = Some(floor.map_or(f, |g| g.max(f)));
-        }
         let body = BodyPainted {
             facets,
             diagonal: done.mesh.diagonal,
@@ -275,54 +410,142 @@ fn apart(mut mesh: Mesh, told: &super::brep::Bodies, options: &Options, watch: &
             settings: done.settings,
             bends: done.bends,
             no_chords: done.no_chords,
-            regions: first_region..regions.len(),
-            groups: first_group..painted.groups.len(),
-            worst_rel: done.deviation.worst_rel,
-            rms_rel: done.deviation.rms_rel,
-            share: done.deviation.share,
+            regions: laid.regions,
+            groups: laid.groups,
+            worst_rel,
+            rms_rel,
+            share,
+            area: laid.area,
+            surfaced: laid.surfaced,
+            fills,
         };
         step.done(|| format!("{} facets, {} groups: {}", body.facets.len(), body.groups.len(), body.tolerances()));
-        bodies.push(body);
-        let lists: usize = bodies.iter().map(|b| size_of_val(b) + b.facets.len() * size_of::<usize>() + b.mesh.bytes()).sum();
-        if kept.set(mesh.bytes() + lists + measured + painting_bytes(&painted, &regions)) {
+        u.bodies.push(body);
+        if kept.set(apart_bytes(&u.mesh, &u.bodies, &u.painted, &u.regions)) {
             watch.check()?;
         }
     }
 
-    // 7. The paintings joined: one of the whole mesh, at the widest of the bodies' tolerances; its measurement the
-    // bodies' own put together, each share by its body's area (a facet of no body is on no surface)
+    // 7. The paintings joined: one of the whole mesh
     let step = watch.begin("7", "bodies joined");
-    painted.unpainted = watch.watched(&painted.owner).filter(|&&o| o < 0).count();
-    let total: f64 = watch.watched(&mesh.areas).sum();
-    deviation.share[3] += (total - deviation.share.iter().sum::<f64>()).max(0.0);
-    if total > 0.0 {
-        for s in &mut deviation.share {
-            *s /= total;
-        }
-    }
-    deviation.rms_rel = if sq_area > 0.0 { (sq / sq_area).sqrt() } else { f64::NAN };
-    mesh.set_tolerance(widest)?;
-    let settings = Settings { face_floor: floor.filter(|_| options.settings.face_tol.is_none()), ..options.settings };
-    // the whole mesh, the bodies' own and the painting are what is held from here
     drop(kept);
-    watch.hold(Holder::Mesh, mesh.bytes() + bodies.iter().map(|b| b.mesh.bytes()).sum::<usize>())?;
-    watch.hold(Holder::Regions, 0)?;
-    watch.hold(Holder::Painting, painting_bytes(&painted, &[]))?;
+    joined(&mut u, watch)?;
+    step.done(|| joined_said(&u));
+    u.no_chords = u.bodies.iter().all(|b| b.no_chords);
+    Ok(u)
+}
+
+/// One body of a painting of bodies apart ([`Untessellated::bodies`]) painted anew, as `options` asks (its
+/// tolerances: the body's, each read from the body where none is given; its barriers made for the whole mesh), the
+/// other bodies' paintings kept as they are: the body painted ([`anew`]), then its painting laid in place of the one
+/// it had ([`with`]). `body`: its place in `bodies`.
+///
+/// # Errors
+/// As [`untessellate`]; Error::Refused for a body the painting has not. On an error the painting is gone: a caller
+/// that keeps it through a refusal calls [`anew`] and [`with`] itself.
+pub fn repaint(u: Untessellated, body: usize, options: &Options, watch: &Watch) -> Result<Untessellated, Error> {
+    let painted = anew(&u, body, options, watch)?;
+    with(u, painted, watch)
+}
+
+/// A body painted anew ([`anew`]): its place in the bodies, its own mesh at the tolerance it was painted at, what it
+/// was painted with, and its painting.
+pub struct Anew {
+    body: usize,
+    mesh: Mesh,
+    settings: Settings,
+    bends: Option<Bends>,
+    no_chords: bool,
+    piece: Piece,
+}
+
+/// The body `body` of the painting `u` painted anew, as `options` asks ([`repaint`]): its facets taken through steps
+/// 1 to 6 as [`untessellate`] takes them (inside step 0.n, the body's). The painting itself is left as it is.
+///
+/// # Errors
+/// As [`untessellate`]; Error::Refused for a body the painting has not.
+pub fn anew(u: &Untessellated, body: usize, options: &Options, watch: &Watch) -> Result<Anew, Error> {
+    let Some(b) = u.bodies.get(body) else { return Err(no_body(body, u.bodies.len())) };
+    // the painting it is of is held meanwhile
+    let mut kept = watch.charge("the bodies painted apart");
+    if kept.set(apart_bytes(&u.mesh, &u.bodies, &u.painted, &u.regions)) {
+        watch.check()?;
+    }
+    let step = watch.begin(format!("0.{}", body + 1), "body");
+    let done = alone(&u.mesh, &b.facets, options, watch)?;
+    step.done(|| format!("{} facets, {} groups: {}", b.facets.len(), done.painted.groups.len(), tolerances(&done.mesh, &done.settings)));
+    let piece = Piece { regions: done.regions, painted: done.painted, deviation: done.deviation };
+    Ok(Anew { body, mesh: done.mesh, settings: done.settings, bends: done.bends, no_chords: done.no_chords, piece })
+}
+
+/// The painting `u` with one body's painting made anew ([`anew`], of this painting): laid in place of the one the
+/// body had, the body's tolerances those it was painted at now, and the whole's numbers put together again (step 7).
+///
+/// # Errors
+/// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota; Error::Refused for a body the
+/// painting has not. On an error the painting is gone.
+pub fn with(mut u: Untessellated, painted: Anew, watch: &Watch) -> Result<Untessellated, Error> {
+    let step = watch.begin("7", "bodies joined");
+    let mut kept = watch.charge("the bodies painted apart");
+    if kept.set(apart_bytes(&u.mesh, &u.bodies, &u.painted, &u.regions)) {
+        watch.check()?;
+    }
+    let Anew { body, mesh, settings, bends, no_chords, piece } = painted;
+    let Some(b) = u.bodies.get_mut(body) else { return Err(no_body(body, u.bodies.len())) };
+    (b.diagonal, b.tol, b.on_rel) = (mesh.diagonal, mesh.exact(), mesh.on_rel);
+    (b.mesh, b.settings, b.bends, b.no_chords) = (mesh, settings, bends, no_chords);
+    let mut u = replaced(u, body, piece, watch)?;
+    drop(kept);
+    joined(&mut u, watch)?;
+    u.no_chords = u.bodies.iter().all(|b| b.no_chords);
+    step.done(|| joined_said(&u));
+    Ok(u)
+}
+
+/// One body's painting of a painting of bodies apart replaced with `piece`, a painting of the body's own mesh
+/// (`bodies[body].mesh`) made elsewhere (by hand, say), the other bodies' kept as they are, and the whole's numbers
+/// put together again: the body keeps its mesh and its tolerances, by which the piece was measured.
+///
+/// # Errors
+/// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota; Error::Refused for a body the
+/// painting has not. On an error the painting is gone.
+pub fn put(u: Untessellated, body: usize, piece: Piece, watch: &Watch) -> Result<Untessellated, Error> {
+    let mut kept = watch.charge("the bodies painted apart");
+    if kept.set(apart_bytes(&u.mesh, &u.bodies, &u.painted, &u.regions) + painting_bytes(&piece.painted, &piece.regions)) {
+        watch.check()?;
+    }
+    let mut u = replaced(u, body, piece, watch)?;
+    drop(kept);
+    joined(&mut u, watch)?;
+    Ok(u)
+}
+
+fn no_body(body: usize, of: usize) -> Error {
+    Error::Refused(format!("no body {} to paint: the painting is of {of}", body + 1))
+}
+
+/// [`put`], before the whole's numbers are put together: the piece laid in the body's place, the body's and the
+/// later bodies' places told.
+fn replaced(mut u: Untessellated, body: usize, piece: Piece, watch: &Watch) -> Result<Untessellated, Error> {
+    let Some(b) = u.bodies.get(body) else { return Err(no_body(body, u.bodies.len())) };
+    let (fills, worst_rel, rms_rel, share) = (piece.painted.fills, piece.deviation.worst_rel, piece.deviation.rms_rel, piece.deviation.share);
+    let (old_regions, old_groups) = (b.regions.clone(), b.groups.clone());
+    let laid =
+        lay(&u.mesh, &mut u.regions, &mut u.painted, &mut u.deviation, &b.facets, (old_regions.clone(), old_groups.clone()), piece, b.tol, watch);
     watch.check()?;
-    step.done(|| {
-        format!(
-            "{} groups of {} bodies, {} facets unpainted; deviation (x each body's diagonal) worst {:.1e}, RMS {:.1e}; area on its surface {:.1}%; {}",
-            painted.groups.len(),
-            bodies.len(),
-            painted.unpainted,
-            deviation.worst_rel,
-            deviation.rms_rel,
-            100.0 * deviation.share[0],
-            tolerances(&mesh, &settings)
-        )
-    });
-    let no_chords = bodies.iter().all(|b| b.no_chords);
-    Ok(Untessellated { mesh, settings, bends: None, no_chords, regions, painted, deviation, bodies })
+    // the bodies after it lie as much farther on, or nearer
+    let moved = |r: &std::ops::Range<usize>, old: &std::ops::Range<usize>, new: &std::ops::Range<usize>| {
+        (r.start + new.end).saturating_sub(old.end)..(r.end + new.end).saturating_sub(old.end)
+    };
+    for later in watch.watched(u.bodies.iter_mut().skip(body + 1)) {
+        (later.regions, later.groups) = (moved(&later.regions, &old_regions, &laid.regions), moved(&later.groups, &old_groups, &laid.groups));
+    }
+    if let Some(b) = u.bodies.get_mut(body) {
+        (b.regions, b.groups, b.area, b.surfaced) = (laid.regions, laid.groups, laid.area, laid.surfaced);
+        (b.fills, b.worst_rel, b.rms_rel, b.share) = (fills, worst_rel, rms_rel, share);
+    }
+    watch.check()?;
+    Ok(u)
 }
 
 /// The solid of a painting [`untessellate`] made (brep.rs). Of bodies painted apart (`bodies`, not empty), each
@@ -561,6 +784,116 @@ mod tests {
         }
     }
 
+    /// What a painting of bodies apart is, to tell two apart.
+    fn told(u: &Untessellated) -> String {
+        let groups: Vec<_> = u.painted.groups.iter().map(|g| (g.id, &g.tris, g.tol, g.kind().map(|k| k.name()), g.max_deviation)).collect();
+        let regions: Vec<_> = u.regions.iter().map(|r| (&r.support, &r.cloud, r.tol)).collect();
+        let measured: Vec<_> = u.deviation.groups.iter().map(|d| (d.max, d.rms, d.max_rel, d.verdict)).collect();
+        let bodies: Vec<_> = u
+            .bodies
+            .iter()
+            .map(|b| ((&b.regions, &b.groups, b.tol, b.on_rel, b.mesh.exact()), (b.worst_rel, b.rms_rel, b.share, b.area, b.surfaced, b.fills)))
+            .collect();
+        let d = &u.deviation;
+        let whole = (u.mesh.exact(), u.painted.fills, u.painted.unpainted, u.settings.face_floor, d.share, d.worst_rel, d.rms_rel);
+        format!("{:?}", (&u.painted.owner, groups, regions, (&d.levels, &d.triangle, measured), whole, bodies))
+    }
+
+    /// A painting of bodies apart holds together: the bodies' regions and groups one after the other, each facet in
+    /// a group of its own body or none, each group numbered as it lies and its facets told so, as many measured as
+    /// there are, and the whole's numbers the bodies' put together.
+    fn sound(u: &Untessellated) {
+        assert_eq!(u.deviation.groups.len(), u.painted.groups.len());
+        let (mut r, mut g) = (0, 0);
+        for b in &u.bodies {
+            assert_eq!((b.regions.start, b.groups.start), (r, g));
+            (r, g) = (b.regions.end, b.groups.end);
+            assert!(b.facets.iter().all(|&t| usize::try_from(u.painted.owner[t]).map_or(true, |o| b.groups.contains(&o))));
+            assert!(u.regions[b.regions.clone()].iter().all(|v| v.support.iter().chain(&v.cloud).all(|t| b.facets.contains(t))));
+            assert!(u.painted.groups[b.groups.clone()].iter().all(|v| v.tris.iter().all(|t| b.facets.contains(t))));
+            assert_eq!(b.tol, b.mesh.exact());
+        }
+        assert_eq!((r, g), (u.regions.len(), u.painted.groups.len()));
+        for (i, g) in u.painted.groups.iter().enumerate() {
+            assert!(g.id == i && g.tris.iter().all(|&t| u.painted.owner[t] == i as i64), "group {i}");
+        }
+        assert_eq!(u.painted.unpainted, u.painted.owner.iter().filter(|&&o| o < 0).count());
+        assert_eq!(u.painted.fills, u.bodies.iter().map(|b| b.fills).sum::<usize>());
+        assert!((u.deviation.share.iter().sum::<f64>() - 1.0).abs() < 1e-9, "{:?}", u.deviation.share);
+        assert_eq!(u.deviation.worst_rel, u.bodies.iter().map(|b| b.worst_rel).fold(0.0, f64::max));
+        assert!(u.mesh.exact() >= u.bodies.iter().map(|b| b.tol).fold(0.0, f64::max));
+    }
+
+    /// Three cubes, of sides 100, 1 and 10, painted body by body, then the middle one alone again: as it was
+    /// painted, the same painting; at a tolerance given, that its own and the others' theirs; given a painting of two
+    /// of its faces alone, made of its own mesh elsewhere, that in its place, the last body's groups moved up and
+    /// numbered anew with their facets; painted once more, all as at first. A body the painting has not is refused.
+    #[test]
+    fn one_body_painted_anew_takes_its_place_and_the_others_keep_theirs() {
+        let mut p = cube_at([0.0; 3], 100.0, false);
+        p.extend(cube_at([200.0, 0.0, 0.0], 1.0, false));
+        p.extend(cube_at([300.0, 0.0, 0.0], 10.0, false));
+        let none = Watch::none();
+        for flow in [Flow::Classic, Flow::Ng] {
+            let options = Options { bodies: true, flow, ..Options::default() };
+            let first = untessellate(Mesh::new(p.clone()).unwrap(), &options, &none).unwrap();
+            sound(&first);
+            assert_eq!(first.bodies.iter().map(|b| b.groups.clone()).collect::<Vec<_>>(), [0..6, 6..12, 12..18], "{flow:?}");
+            let was = told(&first);
+            let again = repaint(first, 1, &options, &none).unwrap();
+            sound(&again);
+            assert_eq!(told(&again), was, "{flow:?}");
+
+            let (tols, tol) = ([again.bodies[0].tol, again.bodies[2].tol], 3.0 * again.bodies[1].tol);
+            let wider = repaint(again, 1, &Options { tol: Some(tol), ..options }, &none).unwrap();
+            sound(&wider);
+            assert_eq!([wider.bodies[0].tol, wider.bodies[2].tol], tols, "{flow:?}");
+            assert!((wider.bodies[1].tol / tol - 1.0).abs() < 1e-9 && told(&wider) != was, "{flow:?}: {} for {tol}", wider.bodies[1].tol);
+            let last: Vec<_> = wider.painted.groups[12..].iter().map(|g| g.tol).collect();
+            assert!(last.iter().all(|t| t.is_some_and(|t| t <= 2.5 * tols[1] + 1e-12)), "{flow:?}: {last:?} of {}", tols[1]);
+
+            let b = &wider.bodies[1];
+            let regions: Vec<Region> = wider.regions[b.regions.clone()]
+                .iter()
+                .take(2)
+                .map(|r| Region {
+                    surface: r.surface,
+                    support: b.own(&r.support, &none),
+                    tol: r.tol,
+                    kept: r.kept,
+                    cloud: b.own(&r.cloud, &none),
+                    weak: r.weak,
+                })
+                .collect();
+            assert!(regions.iter().all(|r| r.support.len() == 2), "{flow:?}");
+            let painted = painting::painted(&b.mesh, &regions, &none).unwrap();
+            let deviation = measurements::measure(&b.mesh, &painted, &none);
+            let (count, last): (usize, Vec<Vec<usize>>) = (painted.groups.len(), wider.painted.groups[12..].iter().map(|g| g.tris.clone()).collect());
+            assert!(count < 6, "{flow:?}: {count} groups");
+            let fewer = put(wider, 1, Piece { regions, painted, deviation }, &none).unwrap();
+            sound(&fewer);
+            let [big, small, mid] = &fewer.bodies[..] else { panic!("{flow:?}: {} bodies", fewer.bodies.len()) };
+            assert_eq!((big.groups.clone(), small.groups.clone(), mid.groups.clone()), (0..6, 6..6 + count, 6 + count..12 + count), "{flow:?}");
+            assert_eq!((big.regions.clone(), small.regions.clone(), mid.regions.clone()), (0..6, 6..8, 8..14), "{flow:?}");
+            assert_eq!(fewer.painted.groups[mid.groups.clone()].iter().map(|g| g.tris.clone()).collect::<Vec<_>>(), last, "{flow:?}");
+            // four of its six faces on no surface now: that much of the whole's area
+            let bare = 4.0 / (6.0 * (100.0 * 100.0 + 1.0 + 10.0 * 10.0));
+            assert!(
+                (fewer.deviation.share[3] - bare).abs() < 1e-12 && (small.share[3] - 4.0 / 6.0).abs() < 1e-12,
+                "{flow:?}: {:?}",
+                fewer.deviation.share
+            );
+            assert!((small.tol / tol - 1.0).abs() < 1e-9, "{flow:?}: the body keeps its tolerance");
+
+            let back = repaint(fewer, 1, &options, &none).unwrap();
+            sound(&back);
+            assert_eq!(told(&back), was, "{flow:?}");
+            assert!(matches!(repaint(back, 3, &options, &none), Err(Error::Refused(why)) if why == "no body 4 to paint: the painting is of 3"));
+        }
+        let whole = untessellate(cube(), &Options::default(), &none).unwrap();
+        assert!(matches!(repaint(whole, 0, &Options::default(), &none), Err(Error::Refused(_))));
+    }
+
     /// What is not a solid of several bodies is painted whole, asked or not: a cube, a cube with a cavity (two
     /// pieces, one body), and two cubes one of which has a facet missing (no solid).
     #[test]
@@ -649,7 +982,14 @@ mod tests {
                 let seen = AtomicUsize::new(0);
                 let stop = || seen.fetch_add(1, Ordering::Relaxed) >= k;
                 let stopped = untessellate(Mesh::new(p.clone()).unwrap(), &options, &Watch::new(&stop, &|_| {}));
-                assert!(matches!(stopped, Err(Error::Cancelled)), "{flow:?}: stopped at ask {k} of {n}: {:?}", stopped.err());
+                // (a run asks when its thread's count passes a mark, so one may ask once less than another: then it
+                // was never told to stop)
+                let asked = seen.load(Ordering::Relaxed);
+                assert!(
+                    matches!(stopped, Err(Error::Cancelled)) || asked <= k,
+                    "{flow:?}: stopped at ask {k} of {n}, {asked} asked: {:?}",
+                    stopped.err()
+                );
             }
         }
     }
