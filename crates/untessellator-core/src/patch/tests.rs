@@ -8,12 +8,16 @@ use std::f64::consts::PI;
 struct Sheet {
     mesh: Mesh,
     between: Vec<V3>,
+    /// The chord sag: the farthest of the facets' centroids and edge midpoints from the true surface's point at the
+    /// same parameters.
+    sag: f64,
 }
 
 fn sheet(g: &dyn Fn(f64, f64) -> V3, a: [f64; 2], b: [f64; 2], n: [usize; 2], keep: &dyn Fn(f64, f64) -> bool) -> Sheet {
     let at = |i: usize, j: usize| [a[0] + (a[1] - a[0]) * i as f64 / n[0] as f64, b[0] + (b[1] - b[0]) * j as f64 / n[1] as f64];
     let mut flat = Vec::new();
     let mut between = Vec::new();
+    let mut sag: f64 = 0.0;
     for i in 0..n[0] {
         for j in 0..n[1] {
             for tri in [[at(i, j), at(i + 1, j), at(i, j + 1)], [at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]] {
@@ -25,10 +29,15 @@ fn sheet(g: &dyn Fn(f64, f64) -> V3, a: [f64; 2], b: [f64; 2], n: [usize; 2], ke
                     flat.extend(g(p[0], p[1]));
                 }
                 between.push(g(c[0], c[1]));
+                for w in [[1.0 / 3.0; 3], [0.5, 0.5, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5]] {
+                    let on = (0..3).fold([0.0; 3], |acc, k| add(acc, scale(g(tri[k][0], tri[k][1]), w[k])));
+                    let ab = (0..3).fold([0.0; 2], |acc, k| [acc[0] + w[k] * tri[k][0], acc[1] + w[k] * tri[k][1]]);
+                    sag = sag.max(norm(sub(on, g(ab[0], ab[1]))));
+                }
             }
         }
     }
-    Sheet { mesh: Mesh::new(flat).unwrap(), between }
+    Sheet { mesh: Mesh::new(flat).unwrap(), between, sag }
 }
 
 fn all(mesh: &Mesh) -> Vec<usize> {
@@ -52,36 +61,68 @@ const BETWEEN: f64 = 2.0;
 /// The saddle, the half turn, the plate with a hole, the L and the three-sided cap: each fitted within the
 /// tolerance at every vertex, within BETWEEN tolerances between them, with at most the net given, its normal the way
 /// the facets face.
+/// The five test surfaces: a saddle over a square, a half turn, a plate with a hole, an L and a three-sided cap.
+fn five() -> Vec<(&'static str, Sheet)> {
+    let curved = |a: f64, b: f64| [a, b, 0.05 * (a * a + a * b) + (b / 3.0).sin()];
+    vec![
+        ("a saddle over a square", sheet(&|a, b| [a, b, (a * a - b * b) / 10.0], [-5.0, 5.0], [-5.0, 5.0], [40, 40], &|_, _| true)),
+        ("a half turn", sheet(&|a, b| [5.0 * a.cos(), b, 5.0 * a.sin()], [0.0, PI], [0.0, 20.0], [60, 40], &|_, _| true)),
+        ("a plate with a hole", sheet(&curved, [-5.0, 5.0], [-5.0, 5.0], [40, 40], &|a, b| a.abs() > 2.0 || b.abs() > 2.0)),
+        ("an L", sheet(&|a, b| [a, b, 2.0 * (a / 4.0).sin() * (b / 5.0).cos()], [0.0, 10.0], [0.0, 10.0], [40, 40], &|a, b| a < 5.0 || b < 5.0)),
+        ("a three-sided cap", sheet(&|a, b| [a, b, (144.0 - a * a - b * b).sqrt()], [0.0, 8.0], [0.0, 8.0], [32, 32], &|a, b| a + b < 8.0)),
+    ]
+}
+
+/// Each surface fitted at `tol`: within it at every vertex, within BETWEEN of it between them, with at most the net
+/// `most` (either way round: which way is u follows the polygon's longest side), its normal the way the facets face.
+fn fits_within(name: &str, s: &Sheet, tol: f64, most: [usize; 2]) {
+    let p = fit(&s.mesh, &all(&s.mesh), tol, &Watch::none()).unwrap_or_else(|e| panic!("{name}: {}", e.why()));
+    let (on, off) = distances(s, &p);
+    let net = p.surface.count();
+    println!("{name} at {tol:.3e}: net {net:?}, worst {:.3} tol, between {:.3} tol, rms {:.3} tol", on / tol, off / tol, p.rms / tol);
+    assert!(on <= tol * (1.0 + 1e-6) && p.worst <= tol, "{name}: a vertex {on} off, tol {tol}");
+    assert!(off <= BETWEEN * tol, "{name}: {off} off between the vertices, tol {tol}");
+    let (mut n2, mut m2) = (net, most);
+    n2.sort_unstable();
+    m2.sort_unstable();
+    assert!(n2[0] <= m2[0] && n2[1] <= m2[1], "{name}: a net of {net:?}, past {most:?}");
+    let facing: f64 = (0..s.mesh.count).map(|t| dot(s.mesh.normals[t], p.surface.normal(s.mesh.centroids[t]))).sum();
+    assert!(facing > 0.0, "{name}: turned away");
+}
+
+/// The five surfaces at the mesh's tolerance (1e-5 of its diagonal), each with at most the net it reached.
 #[test]
 fn patches_fit_their_surfaces_within_the_tolerance() {
-    let curved = |a: f64, b: f64| [a, b, 0.05 * (a * a + a * b) + (b / 3.0).sin()];
-    let cases: Vec<(&str, Sheet, [usize; 2])> = vec![
-        ("a saddle over a square", sheet(&|a, b| [a, b, (a * a - b * b) / 10.0], [-5.0, 5.0], [-5.0, 5.0], [40, 40], &|_, _| true), [11, 11]),
-        ("a half turn", sheet(&|a, b| [5.0 * a.cos(), b, 5.0 * a.sin()], [0.0, PI], [0.0, 20.0], [60, 40], &|_, _| true), [4, 19]),
-        ("a plate with a hole", sheet(&curved, [-5.0, 5.0], [-5.0, 5.0], [40, 40], &|a, b| a.abs() > 2.0 || b.abs() > 2.0), [23, 24]),
-        (
-            "an L",
-            sheet(&|a, b| [a, b, 2.0 * (a / 4.0).sin() * (b / 5.0).cos()], [0.0, 10.0], [0.0, 10.0], [40, 40], &|a, b| a < 5.0 || b < 5.0),
-            [18, 19],
-        ),
-        ("a three-sided cap", sheet(&|a, b| [a, b, (144.0 - a * a - b * b).sqrt()], [0.0, 8.0], [0.0, 8.0], [32, 32], &|a, b| a + b < 8.0), [10, 15]),
-    ];
-    for (name, s, most) in &cases {
-        let tol = s.mesh.exact();
-        let p = fit(&s.mesh, &all(&s.mesh), tol, &Watch::none()).unwrap_or_else(|e| panic!("{name}: {}", e.why()));
-        let (on, off) = distances(s, &p);
-        let net = p.surface.count();
-        println!("{name}: net {net:?}, worst {:.3} tol, between {:.3} tol, rms {:.3} tol", on / tol, off / tol, p.rms / tol);
-        assert!(on <= tol * (1.0 + 1e-6) && p.worst <= tol, "{name}: a vertex {on} off, tol {tol}");
-        assert!(off <= BETWEEN * tol, "{name}: {off} off between the vertices, tol {tol}");
-        // either way round: which way is u follows the polygon's longest side
-        let (mut n2, mut m2) = (net, *most);
-        n2.sort_unstable();
-        m2.sort_unstable();
-        assert!(n2[0] <= m2[0] && n2[1] <= m2[1], "{name}: a net of {net:?}, past {most:?}");
-        // the normal the way the facets face
-        let facing: f64 = (0..s.mesh.count).map(|t| dot(s.mesh.normals[t], p.surface.normal(s.mesh.centroids[t]))).sum();
-        assert!(facing > 0.0, "{name}: turned away");
+    let most = [[11, 11], [4, 19], [23, 24], [18, 19], [10, 15]];
+    for ((name, s), most) in five().iter().zip(most) {
+        fits_within(name, s, s.mesh.exact(), most);
+    }
+}
+
+/// The five surfaces at their meshes' own chord sag (Sheet::sag): the tolerance a mesh of that fineness is good to,
+/// and so the net a person meets on a real file; each with at most the net it reached.
+#[test]
+fn patches_fit_their_surfaces_within_their_sag() {
+    let most = [[7, 7], [4, 11], [13, 13], [10, 11], [5, 7]];
+    for ((name, s), most) in five().iter().zip(most) {
+        fits_within(name, s, s.sag, most);
+    }
+}
+
+/// The most unknowns is the lesser of half the vertices (16 at least) and MAX_UNKNOWNS; a fit stopped by the latter
+/// says so.
+#[test]
+fn the_net_has_a_cap_whatever_the_vertices() {
+    assert_eq!(cap(10, MAX_UNKNOWNS), (16, false));
+    assert_eq!(cap(1000, MAX_UNKNOWNS), (500, false));
+    assert_eq!(cap(50_000, MAX_UNKNOWNS), (MAX_UNKNOWNS, true));
+    let s = sheet(&|a, b| [a, b, (a * a - b * b) / 10.0], [-5.0, 5.0], [-5.0, 5.0], [20, 20], &|_, _| true);
+    match fit_stepped(&s.mesh, &all(&s.mesh), s.mesh.exact(), SOLVER_STEPS, 25, &Watch::none()) {
+        Err(e @ Refused::Loose { whole: true, net, .. }) => {
+            assert!(net[0] * net[1] <= 25, "{e:?}");
+            assert!(e.why().contains("the most a patch may have"), "{}", e.why());
+        }
+        other => panic!("{other:?}"),
     }
 }
 
@@ -202,12 +243,13 @@ fn refusals_say_why() {
     let f = fin();
     assert_eq!(refused(&f, &all(&f), 1e-3), Some(Refused::Tangled));
     // the parameterisation not converged in its steps
-    assert_eq!(fit_stepped(&saddle.mesh, &all(&saddle.mesh), tol, 1, &w).err(), Some(Refused::Unsolved));
+    assert_eq!(fit_stepped(&saddle.mesh, &all(&saddle.mesh), tol, 1, MAX_UNKNOWNS, &w).err(), Some(Refused::Unsolved));
     // a cap too small: 3 x 3 cells of a sphere (16 vertices: 4 x 4 control points at most) held to a nanometre
     let cap = sheet(&|a, b| [a, b, (144.0 - a * a - b * b).sqrt()], [0.0, 6.0], [0.0, 6.0], [3, 3], &|_, _| true);
     match refused(&cap.mesh, &all(&cap.mesh), 1e-9) {
-        Some(e @ Refused::Loose { worst, net, .. }) => {
-            assert!(worst > 1e-9 && net == [4, 4], "{e:?}");
+        Some(e @ Refused::Loose { worst, net, whole, .. }) => {
+            assert!(worst > 1e-9 && net == [4, 4] && !whole, "{e:?}");
+            assert!(e.why().contains("the most these facets allow"), "{}", e.why());
             assert!(e.why().contains("4 x 4") && e.why().contains("seams"), "{}", e.why());
         }
         other => panic!("a cap too small: {other:?}"),

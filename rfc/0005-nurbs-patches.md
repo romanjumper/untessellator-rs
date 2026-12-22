@@ -259,6 +259,18 @@ All on meshes made in the tests; `testdata/` and the collections are not touched
 - Surfaces draws no meeting curve for a pair with a patch; B-rep shows the solid's edges.
 - The fairing weight is small and fixed. Raising it to the most that still holds the tolerance (the smoothest
   surface within it) is a later step.
+- **The fit is parametric, not geometric: the next step once the whole feature works end to end.** Least squares on
+  point distances at fixed parameters, with three rounds of parameter correction, needs nets limited by the
+  parameters rather than by the surface. At 1e-5 of the diagonal:
+  - A saddle (exactly a quadratic, one bicubic span) needs 11 x 11. Its 4 x 4 fit misses by 345 tolerances, because
+    the mean-value map of a surface that does not unroll is not affine. Thirty corrections instead of three take it
+    to 7 x 7, so the tangential convergence is slow.
+  - A half cylinder's map is affine to 1e-10, yet a cubic at arc-length parameters needs 16 spans along the half
+    turn (4 x 19), where a geometric fit would need about 3.
+
+  At the meshes' own chord sag the nets are 7 x 7, 4 x 11, 13 x 13, 10 x 11 and 5 x 7 for the five test surfaces.
+  The remedy is a geometric fit: tangent-distance (or squared-distance) minimisation in place of point distance plus
+  corrections.
 
 ## 12. Risks
 

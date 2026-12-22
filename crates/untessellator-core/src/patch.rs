@@ -10,7 +10,7 @@ use super::hashing::HashMap;
 use super::mesh::{Mesh, welded_held};
 use super::nurbs::{Nurbs, basis, ders};
 use super::painting::{BEND_MAX, Barriers};
-use super::watch::{Error, Watch, map_bytes, vec_bytes};
+use super::watch::{ASK_EVERY, Error, Watch, map_bytes, vec_bytes};
 
 /// The degree of a fitted patch each way: a cubic, continuous in its curvature across its knots.
 const DEGREE: usize = 3;
@@ -42,6 +42,12 @@ const SOLVED: f64 = 1e-11;
 /// A span is halved along a way whose bend there (see `fit`) is at least this share of the other way's: a surface
 /// bending one way only is made finer that way only, one bending alike both ways (within a factor of two) both ways.
 const BOTH: f64 = 0.5;
+
+/// The most unknowns (control points) of any patch, whatever its vertices: a 64 x 64 net, whose banded system (a band
+/// of 3 x 64 + 3) holds about 13 MB for its two matrices and is solved in about 1.6e8 operations. A region that needs
+/// more is refused rather than solved at a cost that grows with the square of the band (a page in a browser must stay
+/// answering): it is split by a seam instead.
+const MAX_UNKNOWNS: usize = 4096;
 
 /// A vertex number not given.
 const NONE: u32 = u32::MAX;
@@ -76,7 +82,8 @@ pub enum Refused {
     /// The parameterisation did not converge, or the fit's system was not positive definite.
     Unsolved,
     /// No surface within the tolerance under the cap: the worst distance at the end, its vertex, and the net reached.
-    Loose { worst: f64, at: V3, net: [usize; 2] },
+    /// `whole`: the cap was the most any patch may have (MAX_UNKNOWNS), not the most these facets allow.
+    Loose { worst: f64, at: V3, net: [usize; 2], whole: bool },
     /// The tolerance is not a positive length.
     NoTolerance,
     /// The watch stopped the work (cancelled, or over its memory quota).
@@ -98,11 +105,16 @@ impl Refused {
                  handle): draw seams so the space is one simple face.",
             ),
             Refused::Unsolved => String::from("No surface could be solved for these facets: draw seams to make the space simpler."),
-            Refused::Loose { worst, at, net } => format!(
+            Refused::Loose { worst, at, net, whole } => format!(
                 "No surface holds every vertex within the tolerance: the farthest lies {worst:.3e} from it, at ({:.4}, \
-                 {:.4}, {:.4}), with a net of {} x {} control points, the most these facets allow. Draw seams to split \
-                 the space, or raise the tolerance.",
-                at[0], at[1], at[2], net[0], net[1]
+                 {:.4}, {:.4}), with a net of {} x {} control points, {}. Draw seams to split the space, or raise the \
+                 tolerance.",
+                at[0],
+                at[1],
+                at[2],
+                net[0],
+                net[1],
+                if *whole { "the most a patch may have" } else { "the most these facets allow" }
             ),
             Refused::NoTolerance => String::from("The tolerance must be a positive length."),
             Refused::Stopped(e) => format!("Stopped: {e}."),
@@ -255,8 +267,8 @@ fn corner_angle(points: &[V3], tri: [u32; 3], k: usize) -> (f64, f64) {
 fn shape(r: &Region, watch: &Watch) -> Result<Shape, Refused> {
     let nv = r.points.len();
     let nt = r.tris.len();
-    // each edge: how many facets, and the first one's way along it (a < b)
-    let mut edges: HashMap<(u32, u32), (u32, bool, u32)> = HashMap::default();
+    // each edge: how many facets, the first one's way along it (a < b), and its first and second facets
+    let mut edges: HashMap<(u32, u32), (u32, bool, u32, u32)> = HashMap::default();
     let mut held = watch.charge("a patch's region edges");
     for (t, tri) in watch.watched(r.tris.iter().enumerate()) {
         if held.at(t, || map_bytes(&edges)) {
@@ -264,22 +276,19 @@ fn shape(r: &Region, watch: &Watch) -> Result<Shape, Refused> {
         }
         for k in 0..3 {
             let (a, b) = (tri[k], tri[(k + 1) % 3]);
-            let e = edges.entry(key(a, b)).or_insert((0, a < b, t as u32));
+            let e = edges.entry(key(a, b)).or_insert((0, a < b, t as u32, NONE));
             e.0 += 1;
             if e.0 > 2 || (e.0 == 2 && e.1 == (a < b)) {
                 return Err(Refused::Tangled);
             }
+            if e.0 == 2 {
+                e.3 = t as u32;
+            }
         }
     }
     watch.check()?;
-    // in one piece: a walk across the inner edges reaches every facet
-    let mut by_vertex: Vec<Vec<u32>> = vec![Vec::new(); nv];
-    for (t, tri) in watch.watched(r.tris.iter().enumerate()) {
-        for &v in tri {
-            by_vertex[v as usize].push(t as u32);
-        }
-    }
-    held.set(map_bytes(&edges) + nv * size_of::<Vec<u32>>() + 3 * nt * size_of::<u32>());
+    // in one piece: a walk across the inner edges, each to its other facet, reaches every facet
+    held.set(map_bytes(&edges) + nt);
     let mut seen = vec![false; nt];
     let mut stack = vec![0usize];
     seen[0] = true;
@@ -291,13 +300,11 @@ fn shape(r: &Region, watch: &Watch) -> Result<Shape, Refused> {
         reached += 1;
         let tri = r.tris[t];
         for k in 0..3 {
-            let (a, b) = (tri[k], tri[(k + 1) % 3]);
-            for &u in &by_vertex[a as usize] {
-                let u = u as usize;
-                if !seen[u] && r.tris[u].contains(&b) {
-                    seen[u] = true;
-                    stack.push(u);
-                }
+            let Some(&(_, _, f0, f1)) = edges.get(&key(tri[k], tri[(k + 1) % 3])) else { continue };
+            let u = if f0 as usize == t { f1 } else { f0 };
+            if u != NONE && !seen[u as usize] {
+                seen[u as usize] = true;
+                stack.push(u as usize);
             }
         }
     }
@@ -450,7 +457,7 @@ fn parameters(r: &Region, s: &Shape, steps: usize, watch: &Watch) -> Result<Vec<
             // the side's vertices by their share of its length
             let count = (i1 + m - i0) % m;
             let count = if count == 0 { m } else { count };
-            for j in 0..count {
+            for j in watch.indices(count) {
                 let i = (i0 + j) % m;
                 let si = if i >= i0 { along[i] } else { along[i] + total };
                 let f = if s1 > s0 { (si - s0) / (s1 - s0) } else { 0.0 };
@@ -505,7 +512,12 @@ impl Rows {
         for span in watch.spans(x.len()) {
             for i in span {
                 let mut s = x[i];
-                for k in self.start[i]..self.start[i + 1] {
+                let (from, to) = (self.start[i], self.start[i + 1]);
+                // a vertex of many neighbours (an apex) counts them
+                if to - from > ASK_EVERY && watch.ticks(to - from) {
+                    return;
+                }
+                for k in from..to {
                     s -= self.val[k] * x[self.col[k] as usize];
                 }
                 out[i] = s;
@@ -928,10 +940,17 @@ fn fit_corrected(knots: &[Vec<f64>; 2], x: &[V3], uv: &[[f64; 2]], tol: f64, wat
 /// # Errors
 /// What [`Refused`] says, with `Refused::Stopped` once the watch stopped.
 pub fn fit(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> Result<Patch, Refused> {
-    fit_stepped(mesh, facets, tol, SOLVER_STEPS, watch)
+    fit_stepped(mesh, facets, tol, SOLVER_STEPS, MAX_UNKNOWNS, watch)
 }
 
-fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, steps: usize, watch: &Watch) -> Result<Patch, Refused> {
+/// The most unknowns a fit of `vertices` may take, and whether that is `most` (rather than half the vertices, and at
+/// least one span each way).
+fn cap(vertices: usize, most: usize) -> (usize, bool) {
+    let own = (vertices / 2).max((DEGREE + 1) * (DEGREE + 1));
+    if own > most { (most, true) } else { (own, false) }
+}
+
+fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, steps: usize, most: usize, watch: &Watch) -> Result<Patch, Refused> {
     if !(tol > 0.0 && tol.is_finite()) {
         return Err(Refused::NoTolerance);
     }
@@ -939,7 +958,7 @@ fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, steps: usize, watch: &Wa
     let s = shape(&r, watch)?;
     // the region and its shape, held while it is fitted
     let mut kept = watch.charge("a patch's region");
-    let loops: usize = s.loops.iter().map(vec_bytes).sum();
+    let loops: usize = watch.watched(&s.loops).map(vec_bytes).sum();
     // with the parameters, their feet and the distances (two of each kept at once while corrected)
     let per_vertex = 2 * (2 * size_of::<[f64; 2]>() + size_of::<f64>());
     if kept.set(vec_bytes(&r.points) + vec_bytes(&r.tris) + loops + vec_bytes(&s.angles) + vec_bytes(&s.weights) + per_vertex * r.points.len()) {
@@ -948,7 +967,7 @@ fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, steps: usize, watch: &Wa
     let mut uv = parameters(&r, &s, steps, watch)?;
     let x = &r.points;
     let nv = x.len();
-    let cap = (nv / 2).max((DEGREE + 1) * (DEGREE + 1));
+    let (cap, whole) = cap(nv, most);
     // the domain: the parameters' box and a margin each way
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
@@ -1002,7 +1021,7 @@ fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, steps: usize, watch: &Wa
         }
         let mut halved = [inner[0].clone(), inner[1].clone()];
         for k in 0..2 {
-            for (s, _) in marked[k].iter().enumerate().filter(|(_, m)| **m) {
+            for (s, _) in watch.watched(marked[k].iter().enumerate()).filter(|(_, m)| **m) {
                 halved[k].push(0.5 * (breaks[k][s] + breaks[k][s + 1]));
             }
             halved[k].sort_unstable_by(|a, b| cmp_f64(*a, *b));
@@ -1010,7 +1029,7 @@ fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, steps: usize, watch: &Wa
         watch.check()?;
         let next = [halved[0].len() + DEGREE + 1, halved[1].len() + DEGREE + 1];
         if next[0].saturating_mul(next[1]) > cap || next == net {
-            return Err(Refused::Loose { worst, at: x.get(at).copied().unwrap_or_default(), net });
+            return Err(Refused::Loose { worst, at: x.get(at).copied().unwrap_or_default(), net, whole });
         }
         inner = halved;
     }
