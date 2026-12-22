@@ -149,7 +149,7 @@ if [[ -z $only ]]; then
     --workspace --lib --test fits --test explore --test validate --test brep --test memory --test gallery --
   tests "steps: the painting's decisions played back, exploring's order (the steps feature)" 120 --features steps --test steps --test explore --
 
-  step "web page: its crate (web/wasm) formatted, linted natively and for the browser, both builds; its scripts parse"
+  step "web page: its crate (web/wasm) formatted, linted natively and for the browser, both builds; its scripts parse; the seam tracker's tests"
   # web/wasm is a workspace of its own (web/build.sh), so the steps above do not reach it; the page's module and its
   # debug module (the steps feature) each linted (clippy: a check, no codegen) natively with the tests and for
   # wasm32-unknown-unknown, every warning an error; the tests run once, on the debug build (it has every test of the
@@ -168,6 +168,8 @@ if [[ -z $only ]]; then
   for f in web/app.js web/brep.js web/edit.js web/navcube.js web/barriers.js web/seam.js web/debugger.js; do
     node --input-type=module --check <"$f" || fail "$f does not parse as an ES module"
   done
+  # the seam tracker's tests (synthetic curves and meshes: its harmonics, its tracking)
+  node --test --test-reporter=dot web/seam.test.mjs || fail "web/seam.test.mjs: the seam tracker's tests"
   tests "web page: its crate (the debug build: the steps feature)" 120 --manifest-path "$web" --features steps --
 else
   step "build"
