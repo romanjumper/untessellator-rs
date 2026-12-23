@@ -346,6 +346,44 @@ fn a_solid_merging_its_facet_vertices_is_counted() {
     }
 }
 
+/// A solid checked as it is built (brep::build_checked, a judge blaming one face on a surface each round), the
+/// solid of a round kept beside the next: its ledger follows the heap, at its peak it gives what it gives with no
+/// quota, and below it it stops over the quota.
+#[test]
+fn a_checked_solid_is_counted() {
+    let _alone = alone();
+    let m = common::gridded::strips(16, 3, 0.5);
+    let painted = common::gridded::all_but_the_top(&m);
+    let judge = |b: &brep::Brep| brep::Judged {
+        blames: (0..b.faces.len())
+            .filter(|&f| b.faces[f].on_surface())
+            .take(1)
+            .map(|f| brep::Blame { kind: "loop-direction".into(), place: [0.0; 3], at: vec![f], near: Vec::new() })
+            .collect(),
+        line: String::new(),
+    };
+    let check = brep::Check::new(&judge, 0.5, "8");
+    let run = |w: &Watch| brep::build_checked(&m, &painted, &check, w).map(|(b, c)| (b.facet_faces(), b.vertices.len(), c.rounds));
+    let start = NOW.load(Relaxed);
+    PEAK.store(start, Relaxed);
+    let watch = Watch::none();
+    let found = run(&watch).unwrap();
+    assert!(found.2 > 2, "{found:?}");
+    let real = PEAK.load(Relaxed) - start;
+    let ledger = watch.peak();
+    let ratio = real as f64 / ledger as f64;
+    println!("solid checked: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+    assert!((0.5..=2.0).contains(&ratio), "solid checked: the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+    assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), found);
+    for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+        let quota = (ledger as f64 * share) as usize;
+        match run(&Watch::none().with_quota(quota)) {
+            Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "solid checked: {used} held, quota {q}"),
+            other => panic!("solid checked: quota {quota} of a peak {ledger}: {other:?}"),
+        }
+    }
+}
+
 /// The regions read by merging (merged::regions, experimental): the ledger follows the heap, and below its peak they stop
 /// over the quota.
 #[test]

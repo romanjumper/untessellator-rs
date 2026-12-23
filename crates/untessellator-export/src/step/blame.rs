@@ -9,11 +9,46 @@
 //! are `near`. Only faces on surfaces are blamed. What makes a file no solid apart from the checks' defects (not read
 //! back, a body not closed, a gap past the tolerance, a part left out) names no record, and is blamed on nothing.
 
-use super::Records;
-use super::judge::Verdict;
+use super::judge::{Verdict, judge};
 use super::measure::Defect;
+use super::{Records, Written, write_mapped};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
-use untessellator_core::brep::{Blame, Brep};
+use untessellator_core::brep::{Blame, Brep, Judged};
+
+/// The judge a builder's check takes (`brep::Check`): each solid written ([`write_mapped`], its product named as
+/// given), judged as its file reads back ([`judge`]) and blamed ([`blame`]); the last file and verdict kept, for the
+/// caller to write and report without judging it again.
+pub struct StepJudge {
+    name: String,
+    last: RefCell<Option<(Written, Verdict)>>,
+}
+
+impl StepJudge {
+    /// A judge of files whose product is named `name`.
+    pub fn new(name: &str) -> Self {
+        StepJudge { name: name.to_string(), last: RefCell::new(None) }
+    }
+
+    /// The solid judged: what it blames, and a line saying what the verdict found ("valid", or its reasons).
+    pub fn judge(&self, brep: &Brep) -> Judged {
+        let w = write_mapped(brep, &self.name);
+        let v = judge(&w.text, &w.omitted);
+        let blames = blame(&v, &w.records, brep);
+        let line = if v.valid() {
+            "valid".to_string()
+        } else {
+            format!("{}; {} {} blamed", v.blockers.join("; "), blames.len(), if blames.len() == 1 { "defect" } else { "defects" })
+        };
+        *self.last.borrow_mut() = Some((w, v));
+        Judged { blames, line }
+    }
+
+    /// The last solid's file and verdict, taken.
+    pub fn take(&self) -> Option<(Written, Verdict)> {
+        self.last.borrow_mut().take()
+    }
+}
 
 /// Each defect of the `verdict` on the file of `brep` (written with `records`) that fails it, as a blame of the
 /// solid's faces on surfaces, in the checks' order; empty where the file was not checked.

@@ -86,6 +86,96 @@ pub struct Blame {
     pub near: Vec<usize>,
 }
 
+/// What a judge of the solid ([`Check`]) found: the blames, and one line saying it, for the log.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Judged {
+    pub blames: Vec<Blame>,
+    pub line: String,
+}
+
+/// The share of the mesh's area (each body's, built apart) a check may give up by default ([`Check::budget`]).
+pub const CHECK_BUDGET: f64 = 0.05;
+
+/// A check of the solid as it is built ([`build_checked`]): the caller's judge (core writes and reads no files: the
+/// caller writes the solid, reads it back and checks it, and says what it blames), the share of the mesh's area the
+/// faces it gives up may take at most, and the flow's step the rounds are told under (round k: "<step>.<k>").
+pub struct Check<'a> {
+    judge: &'a dyn Fn(&Brep) -> Judged,
+    budget: f64,
+    step: &'a str,
+    /// The rounds told so far (bodies built apart number theirs on).
+    told: std::cell::Cell<usize>,
+}
+
+impl<'a> Check<'a> {
+    /// A check by `judge`, giving up at most `budget` of the mesh's area, its rounds told as sub-steps of `step`.
+    pub fn new(judge: &'a dyn Fn(&Brep) -> Judged, budget: f64, step: &'a str) -> Self {
+        Check { judge, budget, step, told: std::cell::Cell::new(0) }
+    }
+}
+
+/// Why the check's rounds ended ([`Checked`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ended {
+    /// No check asked for.
+    NotChecked,
+    /// The judge blamed nothing.
+    Clean,
+    /// No face it blamed had a face on a surface left to give up.
+    NothingToGiveUp,
+    /// A round's layout was refused: the solid is the round's before.
+    Refused,
+    /// The next face to give up would pass the budget.
+    Budget,
+}
+
+impl Ended {
+    /// In words.
+    pub fn says(self) -> &'static str {
+        match self {
+            Ended::NotChecked => "not checked",
+            Ended::Clean => "the checks blame nothing",
+            Ended::NothingToGiveUp => "no face blamed is left to give up",
+            Ended::Refused => "a round was refused, the one before kept",
+            Ended::Budget => "the next face would pass the area it may give up",
+        }
+    }
+}
+
+/// What a check did ([`build_checked`]): the rounds it judged, the faces it gave up and their mesh area, the mesh's
+/// area, and why it ended (over bodies built apart: the sums, and the last of the reasons in [`Ended`]'s order).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Checked {
+    pub rounds: usize,
+    pub given_up: usize,
+    pub area: f64,
+    pub mesh_area: f64,
+    pub ended: Ended,
+}
+
+impl Checked {
+    /// None of it done, for a mesh of `mesh_area`.
+    fn none(mesh_area: f64) -> Self {
+        Checked { rounds: 0, given_up: 0, area: 0.0, mesh_area, ended: Ended::NotChecked }
+    }
+
+    /// The share of the mesh's area given up (0 for a mesh of none).
+    pub fn share(&self) -> f64 {
+        if self.mesh_area > 0.0 { self.area / self.mesh_area } else { 0.0 }
+    }
+
+    /// Two bodies' checks as one.
+    fn and(self, o: Checked) -> Checked {
+        Checked {
+            rounds: self.rounds + o.rounds,
+            given_up: self.given_up + o.given_up,
+            area: self.area + o.area,
+            mesh_area: self.mesh_area + o.mesh_area,
+            ended: self.ended.max(o.ended),
+        }
+    }
+}
+
 /// An edge from one vertex to another (they are the same on a closed one) along its curve.
 pub struct Edge {
     pub start: usize,
@@ -334,7 +424,32 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
         watch.progress(Stage::Building, k, BUILDING_STEPS);
         Ok(())
     };
-    build_stepped(mesh, painted, watch, &step)
+    build_stepped(mesh, painted, None, watch, &step).map(|(b, _)| b)
+}
+
+/// [`build_watched`], checked: once built, the solid is judged by `check`'s judge, and the faces on surfaces it
+/// blames are given up (left as facets) and the solid built again, round by round, until the judge blames nothing,
+/// no face it blames is left to give up, or the next would pass the share of the mesh's area the check may give up.
+/// Each round gives up, for each blame in the judge's order, the weakest face on a surface among those it lies at
+/// (doubtful first, then the fewest facets), else among those beside it, a face once a round; the faces' other
+/// rounds' work (the facets welded and merged, the vertices moved onto the surfaces that stay) is kept. Each round
+/// is told as a sub-step of the check's step. With the solid, what the check did.
+///
+/// # Errors
+/// As [`build_watched`]; a round after the first that is refused leaves the solid as the round before built it.
+pub fn build_checked(mesh: &Mesh, painted: &Painted, check: &Check, watch: &Watch) -> Result<(Brep, Checked), Error> {
+    let step = |k: usize| -> Result<(), Error> {
+        watch.check()?;
+        watch.progress(Stage::Building, k, BUILDING_STEPS);
+        Ok(())
+    };
+    build_stepped(mesh, painted, Some(check), watch, &step)
+}
+
+/// The bytes a solid holds.
+fn brep_bytes(b: &Brep) -> usize {
+    let loops: usize = b.faces.iter().map(|f| f.loops.iter().map(|l| size_of_val(l) + l.len() * size_of::<(usize, bool)>()).sum::<usize>()).sum();
+    vec_bytes(&b.shells) + vec_bytes(&b.vertices) + vec_bytes(&b.edges) + vec_bytes(&b.faces) + vec_bytes(&b.facet_face) + loops
 }
 
 /// One body of a mesh painted body by body, to be built on its own ([`build_apart`]).
@@ -356,7 +471,22 @@ pub struct Apart<'a> {
 /// [`Error::Cancelled`] when the watch said to stop; [`Error::Refused`] ("body <n>: ..") for what build refuses of
 /// a body alone (its facets are not a solid by their own size's measure): the caller may build the mesh whole.
 pub fn build_apart(painted: &Painted, bodies: &[Apart], watch: &Watch) -> Result<Brep, Error> {
+    built_apart(painted, bodies, None, watch).map(|(b, _)| b)
+}
+
+/// [`build_apart`], each body checked on its own ([`build_checked`]: by its own mesh's area); with what the checks
+/// did, together.
+///
+/// # Errors
+/// As [`build_apart`].
+pub fn build_apart_checked(painted: &Painted, bodies: &[Apart], check: &Check, watch: &Watch) -> Result<(Brep, Checked), Error> {
+    built_apart(painted, bodies, Some(check), watch)
+}
+
+/// [`build_apart`], each body checked by `check` where there is one.
+fn built_apart(painted: &Painted, bodies: &[Apart], check: Option<&Check>, watch: &Watch) -> Result<(Brep, Checked), Error> {
     let count = painted.owner.len();
+    let mut checked = Checked::none(0.0);
     let mut held = watch.charge("the solid's bodies");
     // each facet of the mesh in its body's mesh
     let mut local = vec![NONE; count];
@@ -403,12 +533,7 @@ pub fn build_apart(painted: &Painted, bodies: &[Apart], watch: &Watch) -> Result
         }
         own.unpainted = watch.watched(&own.owner).filter(|&&o| o < 0).count();
         let painting: usize = own.groups.iter().map(|g| size_of_val(g) + g.tris.len() * size_of::<usize>()).sum();
-        let so_far = |all: &Brep| {
-            let loops: usize =
-                all.faces.iter().map(|f| f.loops.iter().map(|l| size_of_val(l) + l.len() * size_of::<(usize, bool)>()).sum::<usize>()).sum();
-            vec_bytes(&all.shells) + vec_bytes(&all.vertices) + vec_bytes(&all.edges) + vec_bytes(&all.faces) + vec_bytes(&all.facet_face) + loops
-        };
-        if held.set(vec_bytes(&local) + painting + vec_bytes(&own.owner) + so_far(&all)) {
+        if held.set(vec_bytes(&local) + painting + vec_bytes(&own.owner) + brep_bytes(&all)) {
             watch.check()?;
         }
         watch.check()?;
@@ -417,8 +542,11 @@ pub fn build_apart(painted: &Painted, bodies: &[Apart], watch: &Watch) -> Result
             watch.progress(Stage::Building, k * BUILDING_STEPS + s, bodies.len() * BUILDING_STEPS);
             Ok(())
         };
-        let one = match build_stepped(b.mesh, &own, watch, &step) {
-            Ok(one) => one,
+        let one = match build_stepped(b.mesh, &own, check, watch, &step) {
+            Ok((one, done)) => {
+                checked = checked.and(done);
+                one
+            }
             Err(Error::Refused(why)) => return Err(Error::Refused(format!("body {}: {why}", k + 1))),
             Err(e) => return Err(e),
         };
@@ -447,14 +575,20 @@ pub fn build_apart(painted: &Painted, bodies: &[Apart], watch: &Watch) -> Result
         }
         watch.check()?;
     }
-    Ok(all)
+    Ok((all, checked))
 }
 
 /// [`build_watched`], each step done told to `step` (1: welded, 2: oriented, 3: laid out, 4: assembled).
 ///
 /// Facet vertices closer than the tolerance are merged as the faces are laid out ([`merge::merge_close`]); should
 /// the facets so merged give a solid build refuses, it is built from the facets as they were welded instead.
-fn build_stepped(mesh: &Mesh, painted: &Painted, watch: &Watch, step: &dyn Fn(usize) -> Result<(), Error>) -> Result<Brep, Error> {
+fn build_stepped(
+    mesh: &Mesh,
+    painted: &Painted,
+    check: Option<&Check>,
+    watch: &Watch,
+    step: &dyn Fn(usize) -> Result<(), Error>,
+) -> Result<(Brep, Checked), Error> {
     // the welded facets (held by `_facets` while the solid is built), each in its body, outward
     let Topology { verts, tv, src, body, twin, bodies, shell, shells, volume: mesh_volume, tol, held: _facets } = topology(mesh, watch, step)?;
     // each step told once: built again from the facets as welded, the steps laid out and assembled are not told twice
@@ -470,13 +604,13 @@ fn build_stepped(mesh: &Mesh, painted: &Painted, watch: &Watch, step: &dyn Fn(us
     let facets = merge::Facets { tv, src, body, shell, twin };
     let mut original = None;
     let whole = (bodies, shells.clone(), mesh_volume);
-    match faces_of(mesh, painted, &verts, facets, whole, tol, Some(&mut original), watch, &once) {
+    match faces_of(mesh, painted, &verts, facets, whole, tol, (Some(&mut original), check), watch, &once) {
         Err(Error::Refused(_)) if original.is_some() => {
             let Some(welded) = original else { return Err(Error::Cancelled) };
             let mut held = watch.charge("the solid's facets as welded");
             held.set(welded.bytes());
             watch.check()?;
-            faces_of(mesh, painted, &verts, welded, (bodies, shells, mesh_volume), tol, None, watch, &once)
+            faces_of(mesh, painted, &verts, welded, (bodies, shells, mesh_volume), tol, (None, check), watch, &once)
         }
         built => built,
     }
@@ -484,7 +618,7 @@ fn build_stepped(mesh: &Mesh, painted: &Painted, watch: &Watch, step: &dyn Fn(us
 
 /// The solid of the welded facets `f`: the faces that keep their surfaces chosen, laid out and assembled. With
 /// `original` (Some), facet vertices closer than the tolerance are merged, and the first merge keeps the facets as
-/// they were in it.
+/// they were in it. With `check` (Some), the solid is judged and built again round by round ([`build_checked`]).
 #[allow(clippy::too_many_arguments)] // the mesh and its painting, the welded facets and the solid's whole, the watch
 fn faces_of(
     mesh: &Mesh,
@@ -493,10 +627,10 @@ fn faces_of(
     mut f: merge::Facets,
     (bodies, shells, mesh_volume): (usize, Vec<Shell>, f64),
     tol: f64,
-    mut original: Option<&mut Option<merge::Facets>>,
+    (mut original, check): (Option<&mut Option<merge::Facets>>, Option<&Check>),
     watch: &Watch,
     step: &dyn Fn(usize) -> Result<(), Error>,
-) -> Result<Brep, Error> {
+) -> Result<(Brep, Checked), Error> {
     // each mesh facet's facets here (a facet a sliver was split into is two)
     let sources = |src: &[usize]| -> Vec<Vec<usize>> {
         let mut at: Vec<Vec<usize>> = vec![Vec::new(); mesh.count];
@@ -559,9 +693,10 @@ fn faces_of(
         }
     }
     // a face its neighbours' surfaces do not meet near the mesh becomes facets, the weaker of two first; where they
-    // missed, by candidate
+    // missed, by candidate; a face a check blames, the same, the defect's kind its reason and its place where
     let mut keep = vec![true; cands.len()];
     let mut missed: Vec<Option<V3>> = vec![None; cands.len()];
+    let mut reason: Vec<Reason> = vec![Reason::Missed; cands.len()];
     // each vertex where the layout moved it onto its faces' surfaces, kept from round to round: a face given up changes
     // the surfaces only at its own facets' corners, which are moved again (None: to be moved)
     let mut snapped: Vec<Option<V3>> = vec![None; verts.len()];
@@ -579,109 +714,210 @@ fn faces_of(
     // what the merges keep from round to round
     let mut merges = merge::Merges::default();
     let mut held_merges = watch.charge("the solid's merged vertices");
-    let layout = loop {
-        watch.check()?;
-        let mut tri_face = vec![NONE; f.tv.len()];
-        let mut surfaces = Vec::new();
-        let mut cand_of = Vec::new();
-        for (c, cand) in watch.watched(cands.iter().enumerate()).filter(|(c, _)| keep[*c]) {
-            for &t in watch.watched(&cand.tris) {
-                tri_face[t] = surfaces.len();
+    // the check's rounds: the mesh's area, and each candidate's (its facets' share of their mesh facets')
+    let mesh_area: f64 = watch.watched(&mesh.areas).sum();
+    let mut checked = Checked::none(mesh_area);
+    let mut picked = vec![false; if check.is_some() { cands.len() } else { 0 }];
+    let mut held_check = watch.charge("the solid's check");
+    // the solid the round before built, kept where a round is refused
+    let mut before: Option<Brep> = None;
+    // set once a give-up would pass the budget: the round's give-ups within it are made, the solid laid out and
+    // judged once more, and the check ends
+    let mut closing = false;
+    loop {
+        let round = check.map(|c| {
+            c.told.set(c.told.get() + 1);
+            watch.begin(format!("{}.{}", c.step, c.told.get()), "round")
+        });
+        // the round: laid out (merges included) and assembled, and each face's candidate
+        let built = (|| -> Result<(Brep, Vec<usize>), Error> {
+            let (layout, cand_of) = loop {
+                watch.check()?;
+                let mut tri_face = vec![NONE; f.tv.len()];
+                let mut surfaces = Vec::new();
+                let mut cand_of = Vec::new();
+                for (c, cand) in watch.watched(cands.iter().enumerate()).filter(|(c, _)| keep[*c]) {
+                    for &t in watch.watched(&cand.tris) {
+                        tri_face[t] = surfaces.len();
+                    }
+                    surfaces.push(Some(cand.surface));
+                    cand_of.push(c);
+                }
+                for face in watch.watched(tri_face.iter_mut()).filter(|face| **face == NONE) {
+                    *face = surfaces.len();
+                    surfaces.push(None);
+                    cand_of.push(NONE);
+                }
+                // stopped, the layout may fail for want of what it did not reach: the watch says why first
+                let laid = lay_out(verts, (&f.tv, &f.twin, &fan, &around), tri_face, surfaces, tol, &mut snapped, watch);
+                watch.check()?;
+                match laid? {
+                    Ok(l) => {
+                        // facet vertices within the tolerance merged; where some were, laid out again (which may give up a
+                        // face, and that may bring more pairs: both only take away, so it ends)
+                        let Some(slot) = original.as_deref_mut() else { break (l, cand_of) };
+                        if !l.surfaces.iter().any(Option::is_none) {
+                            break (l, cand_of);
+                        }
+                        let changed = merge::merge_close(&l, &mut f, &around, (&mut cands, &at, &shells), &mut merges, slot, tol, watch)?;
+                        if changed.is_empty() {
+                            break (l, cand_of);
+                        }
+                        drop(l);
+                        if held_merges.set(merges.bytes() + slot.as_ref().map_or(0, merge::Facets::bytes)) {
+                            watch.check()?;
+                        }
+                        at = sources(&f.src);
+                        held.set(vec_bytes(&at) + f.src.len() * size_of::<usize>() + vec_bytes(&taken));
+                        fan = fans(&f.tv, &f.twin, watch);
+                        around = Around::of(&f.tv, verts.len(), watch);
+                        for &v in watch.watched(&changed) {
+                            if let Some(s) = snapped.get_mut(v) {
+                                *s = None;
+                            }
+                        }
+                        held_snapped.set(rounds(&snapped, &fan, &around));
+                        watch.check()?;
+                    }
+                    Err((faces, at)) => {
+                        let weakest = |&c: &usize| (!cands[c].doubtful, cands[c].tris.len());
+                        let mut out: Vec<usize> = watch.watched(&faces).map(|&face| cand_of[face]).filter(|&c| c != NONE).collect();
+                        out.sort_by_key(weakest);
+                        match out.first() {
+                            Some(&c) => {
+                                keep[c] = false;
+                                missed[c] = Some(at);
+                                for &t in watch.watched(&cands[c].tris) {
+                                    for i in f.tv.get(t).copied().unwrap_or_default() {
+                                        if let Some(s) = snapped.get_mut(i as usize) {
+                                            *s = None;
+                                        }
+                                    }
+                                }
+                            }
+                            None => return Err(String::from("a facet's corner is off its own plane").into()),
+                        }
+                    }
+                }
+            };
+            step(3)?;
+            // each face demoted as the facet faces its facets became
+            let mut demotions = Vec::new();
+            let mut facets = 0usize;
+            for (c, cand) in watch.watched(cands.iter().enumerate()).filter(|(c, _)| !keep[*c]) {
+                let faces: Vec<usize> = watch.watched(&cand.tris).filter_map(|&t| layout.tri_face.get(t).copied()).collect();
+                facets += faces.len();
+                demotions.push(Demotion { faces, at: missed[c], reason: reason[c].clone() });
             }
-            surfaces.push(Some(cand.surface));
-            cand_of.push(c);
-        }
-        for face in watch.watched(tri_face.iter_mut()).filter(|face| **face == NONE) {
-            *face = surfaces.len();
-            surfaces.push(None);
-            cand_of.push(NONE);
-        }
-        // stopped, the layout may fail for want of what it did not reach: the watch says why first
-        let laid = lay_out(verts, (&f.tv, &f.twin, &fan, &around), tri_face, surfaces, tol, &mut snapped, watch);
+            let mut held_demotions = watch.charge("the solid's demotions");
+            held_demotions.set(vec_bytes(&demotions) + facets * size_of::<usize>());
+            watch.check()?;
+            // each mesh facet's face: that of the first facet it became here; one all of whose facets merged away, that of the
+            // mesh facet beside it it went into (following those that went in turn)
+            let face_of = |m: usize| -> usize {
+                let mut m = m;
+                loop {
+                    if let Some(&t) = at.get(m).and_then(|ts| ts.first()) {
+                        return layout.tri_face.get(t).copied().unwrap_or(NONE);
+                    }
+                    // each mesh facet's heir was there when it went: a chain, no cycle
+                    match merges.heir.get(m) {
+                        Some(&h) if h != NONE && h != m && !watch.ticks(1) => m = h,
+                        _ => return NONE,
+                    }
+                }
+            };
+            let facet_face: Vec<usize> = watch.indices(mesh.count).map(face_of).collect();
+            let mut held_faces = watch.charge("the solid's facets' faces");
+            held_faces.set(facet_face.len() * size_of::<usize>());
+            watch.check()?;
+            let brep = assemble(tol, &f.tv, (&f.body, &f.shell), (bodies, shells.clone(), mesh_volume), layout, demotions, watch);
+            step(4)?;
+            brep.map(|b| (Brep { facet_face, ..b }, cand_of))
+        })();
+        let (brep, cand_of) = match built {
+            Ok(x) => x,
+            Err(Error::Refused(why)) => {
+                let Some(b) = before.take() else { return Err(Error::Refused(why)) };
+                if let Some(r) = round {
+                    r.done(|| format!("refused ({why}): the round before kept"));
+                }
+                checked.ended = Ended::Refused;
+                return Ok((b, checked));
+            }
+            Err(e) => return Err(e),
+        };
+        let (Some(check), Some(round)) = (check, round) else { return Ok((brep, checked)) };
+        checked.rounds += 1;
+        let judged = (check.judge)(&brep);
         watch.check()?;
-        match laid? {
-            Ok(l) => {
-                // facet vertices within the tolerance merged; where some were, laid out again (which may give up a
-                // face, and that may bring more pairs: both only take away, so it ends)
-                let Some(slot) = original.as_deref_mut() else { break l };
-                if !l.surfaces.iter().any(Option::is_none) {
-                    break l;
-                }
-                let changed = merge::merge_close(&l, &mut f, &around, (&mut cands, &at, &shells), &mut merges, slot, tol, watch)?;
-                if changed.is_empty() {
-                    break l;
-                }
-                drop(l);
-                if held_merges.set(merges.bytes() + slot.as_ref().map_or(0, merge::Facets::bytes)) {
-                    watch.check()?;
-                }
-                at = sources(&f.src);
-                held.set(vec_bytes(&at) + f.src.len() * size_of::<usize>() + vec_bytes(&taken));
-                fan = fans(&f.tv, &f.twin, watch);
-                around = Around::of(&f.tv, verts.len(), watch);
-                for &v in watch.watched(&changed) {
-                    if let Some(s) = snapped.get_mut(v) {
+        // each blame's weakest face left on a surface, where it lies, else beside it; a face once a round
+        let area_of = |c: usize| -> f64 {
+            watch.watched(&cands[c].tris).filter_map(|&t| Some(mesh.areas.get(*f.src.get(t)?)? / at.get(*f.src.get(t)?)?.len().max(1) as f64)).sum()
+        };
+        let weakest = |c: &usize| (!cands[*c].doubtful, cands[*c].tris.len(), *c);
+        let mut chosen: Vec<(usize, usize)> = Vec::new();
+        let (mut area, mut over) = (checked.area, closing);
+        for (k, blame) in watch.watched(judged.blames.iter().enumerate()).take_while(|_| !closing) {
+            let pick = |faces: &[usize]| {
+                watch
+                    .watched(faces)
+                    .filter_map(|&face| cand_of.get(face).copied())
+                    .filter(|&c| c != NONE && keep[c] && !picked[c])
+                    .min_by_key(weakest)
+            };
+            let Some(c) = pick(&blame.at).or_else(|| pick(&blame.near)) else { continue };
+            let a = area_of(c);
+            if area + a > check.budget * mesh_area {
+                over = true;
+                break;
+            }
+            area += a;
+            picked[c] = true;
+            chosen.push((c, k));
+        }
+        if held_check.set(vec_bytes(&picked) + vec_bytes(&chosen) + before.as_ref().map_or(0, brep_bytes)) {
+            watch.check()?;
+        }
+        watch.check()?;
+        let ended = match (over, chosen.is_empty()) {
+            _ if judged.blames.is_empty() => Some(Ended::Clean),
+            (true, true) => Some(Ended::Budget),
+            (true, false) => {
+                closing = true;
+                None
+            }
+            (false, true) => Some(Ended::NothingToGiveUp),
+            (false, false) => None,
+        };
+        if let Some(ended) = ended {
+            // nothing more given up: the solid as this round built it
+            round.done(|| format!("{}; {}", judged.line, ended.says()));
+            checked.ended = ended;
+            return Ok((brep, checked));
+        }
+        round.done(|| format!("{}; {} faces given up", judged.line, chosen.len()));
+        for &(c, k) in watch.watched(&chosen) {
+            let Some(blame) = judged.blames.get(k) else { continue };
+            keep[c] = false;
+            picked[c] = false;
+            missed[c] = Some(blame.place);
+            reason[c] = Reason::Check(blame.kind.clone());
+            for &t in watch.watched(&cands[c].tris) {
+                for i in f.tv.get(t).copied().unwrap_or_default() {
+                    if let Some(s) = snapped.get_mut(i as usize) {
                         *s = None;
                     }
                 }
-                held_snapped.set(rounds(&snapped, &fan, &around));
-                watch.check()?;
-            }
-            Err((faces, at)) => {
-                let weakest = |&c: &usize| (!cands[c].doubtful, cands[c].tris.len());
-                let mut out: Vec<usize> = watch.watched(&faces).map(|&face| cand_of[face]).filter(|&c| c != NONE).collect();
-                out.sort_by_key(weakest);
-                match out.first() {
-                    Some(&c) => {
-                        keep[c] = false;
-                        missed[c] = Some(at);
-                        for &t in watch.watched(&cands[c].tris) {
-                            for i in f.tv.get(t).copied().unwrap_or_default() {
-                                if let Some(s) = snapped.get_mut(i as usize) {
-                                    *s = None;
-                                }
-                            }
-                        }
-                    }
-                    None => return Err(String::from("a facet's corner is off its own plane").into()),
-                }
             }
         }
-    };
-    step(3)?;
-    // each face demoted as the facet faces its facets became
-    let mut demotions = Vec::new();
-    let mut facets = 0usize;
-    for (c, cand) in watch.watched(cands.iter().enumerate()).filter(|(c, _)| !keep[*c]) {
-        let faces: Vec<usize> = watch.watched(&cand.tris).filter_map(|&t| layout.tri_face.get(t).copied()).collect();
-        facets += faces.len();
-        demotions.push(Demotion { faces, at: missed[c], reason: Reason::Missed });
+        checked.given_up += chosen.len();
+        checked.area = area;
+        before = Some(brep);
+        if held_check.set(vec_bytes(&picked) + before.as_ref().map_or(0, brep_bytes)) {
+            watch.check()?;
+        }
     }
-    let mut held_demotions = watch.charge("the solid's demotions");
-    held_demotions.set(vec_bytes(&demotions) + facets * size_of::<usize>());
-    watch.check()?;
-    // each mesh facet's face: that of the first facet it became here; one all of whose facets merged away, that of the
-    // mesh facet beside it it went into (following those that went in turn)
-    let face_of = |m: usize| -> usize {
-        let mut m = m;
-        loop {
-            if let Some(&t) = at.get(m).and_then(|ts| ts.first()) {
-                return layout.tri_face.get(t).copied().unwrap_or(NONE);
-            }
-            // each mesh facet's heir was there when it went: a chain, no cycle
-            match merges.heir.get(m) {
-                Some(&h) if h != NONE && h != m && !watch.ticks(1) => m = h,
-                _ => return NONE,
-            }
-        }
-    };
-    let facet_face: Vec<usize> = watch.indices(mesh.count).map(face_of).collect();
-    let mut held_faces = watch.charge("the solid's facets' faces");
-    held_faces.set(facet_face.len() * size_of::<usize>());
-    watch.check()?;
-    let brep = assemble(tol, &f.tv, (&f.body, &f.shell), (bodies, shells, mesh_volume), layout, demotions, watch);
-    step(4)?;
-    brep.map(|b| Brep { facet_face, ..b })
 }
 
 /// The faces' topology and geometry; Ok(Err((faces, at))) when some corner or edge cannot lie on all its faces'
@@ -1116,6 +1352,12 @@ fn assemble(
     let mut tris_of: Vec<Vec<usize>> = vec![Vec::new(); nf];
     for (t, &f) in watch.watched(l.tri_face.iter().enumerate()) {
         tris_of[f].push(t);
+    }
+    // the solid's vertices and edges, its faces to come and their facets
+    let mut held = watch.charge("the solid's faces and edges");
+    let each = size_of::<Face>() + size_of::<Vec<usize>>() + 2 * size_of::<Vec<(usize, bool)>>();
+    if held.set(vec_bytes(&vertices) + vec_bytes(&edges) + nf * each + l.tri_face.len() * size_of::<usize>()) {
+        watch.check()?;
     }
     // stopped: a face's facets may be missing
     if watch.stopped() {

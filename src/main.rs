@@ -19,7 +19,7 @@ const OVER_QUOTA: u8 = 3;
 const INVALID_SOLID: u8 = 4;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid [--allow-invalid]] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--classic | --ng [--overlap] [--weak-open]] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid [--allow-invalid] [--no-brep-check]] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--classic | --ng [--overlap] [--weak-open]] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol, by the NG
@@ -47,9 +47,13 @@ Options:
                     back, a body not closed, a gap past its tolerance, part of the solid left out, a defect its
                     checks fail) is not written: the rest is, the reasons are said, and the exit code is 4. A mesh
                     that is no solid (open, not manifold, a body enclosing no volume) is refused first, before
-                    painting, its defects counted, and nothing is written
+                    painting, its defects counted, and nothing is written. The solid is checked as it is built
+                    (the B-rep check): its file is read back and checked, the faces on surfaces at its defects are
+                    given up (left as facets) and it is built again, round by round, while the checks blame faces
+                    and those given up take at most 5% of the mesh's area
   --allow-invalid   with --solid: write the STEP file even when it is no valid solid, the reasons said as a
-                    warning (exit code 0); with -q too, its checks are not run (nothing is told)
+                    warning (exit code 0); with -q and --no-brep-check too, its checks are not run (nothing is told)
+  --no-brep-check   with --solid: build the solid once, as painted, with no B-rep check
   --bodies          a solid of several bodies is painted body by body: each body's facets with tolerances of its
                     own, read from its own size and bends (by default the mesh is painted whole, at one
                     tolerance); the paintings are joined into one, and a line a body says what it was painted at.
@@ -91,6 +95,7 @@ fn main() -> ExitCode {
         .collect();
     let (mut input, mut out_dir, mut quiet, mut solid) = (None::<PathBuf>, None::<PathBuf>, false, false);
     let mut allow_invalid = false;
+    let mut brep_check = true;
     let mut bodies = false;
     let mut tol: Option<f64> = None;
     let mut memory: Option<usize> = None;
@@ -140,6 +145,7 @@ fn main() -> ExitCode {
             }
             "--solid" => solid = true,
             "--allow-invalid" => allow_invalid = true,
+            "--no-brep-check" => brep_check = false,
             "--bodies" => bodies = true,
             "--no-planes" => settings.planes = false,
             "--ng" => flow = pipeline::Flow::Ng,
@@ -209,6 +215,10 @@ fn main() -> ExitCode {
         eprint!("--allow-invalid needs --solid: no STEP file is written without it\n\n{USAGE}");
         return ExitCode::from(2);
     }
+    if !brep_check && !solid {
+        eprint!("--no-brep-check needs --solid: there is no solid to check without it\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
     let Some(input) = input else {
         eprint!("{USAGE}");
         return ExitCode::from(2);
@@ -224,7 +234,7 @@ fn main() -> ExitCode {
         }
     });
     let options = pipeline::Options { tol, settings, solid, flow, barriers: None, bodies };
-    let result = run(&input, out_dir.as_deref(), memory, &options, quiet, allow_invalid);
+    let result = run(&input, out_dir.as_deref(), memory, &options, quiet, (allow_invalid, brep_check));
     match result {
         Ok(Outcome::Done) => ExitCode::SUCCESS,
         Ok(Outcome::Invalid(why)) => {
@@ -276,7 +286,7 @@ fn run(
     memory: Option<usize>,
     options: &pipeline::Options,
     quiet: bool,
-    allow_invalid: bool,
+    (allow_invalid, brep_check): (bool, bool),
 ) -> Result<Outcome, Error> {
     let started = Instant::now();
     let positions = stl::load(input)?;
@@ -393,19 +403,36 @@ fn run(
     // the STEP file's reasons to be no valid solid, where it has any: not written (unless allowed)
     let mut blockers: Vec<String> = Vec::new();
     if solid {
-        // bodies painted apart are built apart, each at its own tolerance, unless one alone is refused
-        match pipeline::solid(&mesh, &painted, &bodies, &watch) {
+        // bodies painted apart are built apart, each at its own tolerance, unless one alone is refused; checked
+        // (step 8), the file the check judged last is the solid's where it was built whole
+        let judge = untessellator::step::StepJudge::new(stem);
+        let judged = |b: &untessellator::brep::Brep| judge.judge(b);
+        let solid_built = if brep_check {
+            pipeline::solid_checked(&mesh, &painted, &bodies, (&judged, untessellator::brep::CHECK_BUDGET), &watch)
+                .map(|(b, whole, done)| (b, whole, Some(done)))
+        } else {
+            pipeline::solid(&mesh, &painted, &bodies, &watch).map(|(b, whole)| (b, whole, None))
+        };
+        match solid_built {
             Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Ok((b, whole)) => {
-                let (text, seams, omitted) = untessellator::step::write_reported(&b, stem);
+            Ok((b, whole, done)) => {
+                let last = done.filter(|d| d.judged_whole).and_then(|_| judge.take());
+                let (text, seams, omitted, verdict) = match last {
+                    Some((w, v)) => (w.text, w.seams, w.omitted, Some(v)),
+                    None => {
+                        let (text, seams, omitted) = untessellator::step::write_reported(&b, stem);
+                        (text, seams, omitted, None)
+                    }
+                };
                 // the solid as the file holds it, read back from the text, measured and checked before it is
-                // written; allowed whatever it is and told nothing, it is read back and measured alone, not checked
-                let (model, measured, checks) = if allow_invalid && quiet {
+                // written (the check's verdict, where it judged this file); allowed whatever it is and told
+                // nothing, it is read back and measured alone, not checked
+                let (model, measured, checks) = if allow_invalid && quiet && verdict.is_none() {
                     let model = untessellator::step::read(&text);
                     let measured = model.as_ref().map(untessellator::step::measure).map_err(Clone::clone);
                     (model, measured, None)
                 } else {
-                    let v = untessellator::step::judge(&text, &omitted);
+                    let v = verdict.unwrap_or_else(|| untessellator::step::judge(&text, &omitted));
                     blockers = v.blockers;
                     let measured = match (&v.model, v.measure) {
                         (Err(e), _) => Err(e.clone()),
@@ -423,7 +450,7 @@ fn run(
                     let voids: usize = m.bodies.iter().map(|b| b.shells.iter().filter(|s| s.void).count()).sum();
                     (c, m.bodies.len(), voids)
                 });
-                built = Some((b, seams, omitted, measured, checked, whole));
+                built = Some((b, seams, omitted, measured, checked, whole, done.map(|d| d.checked)));
             }
             Err(e) => failed = Some(format!("no solid: {e}")),
         }
@@ -493,7 +520,7 @@ fn run(
         for i in untessellator::validate::validate(&mesh, &painted, &dev, &watch).iter().filter(|i| i.check == "single-facet") {
             eprintln!("warning: {}", i.message);
         }
-        if let Some((b, seams, omitted, measured, checked, whole)) = built {
+        if let Some((b, seams, omitted, measured, checked, whole, check)) = built {
             if let Some(why) = &whole {
                 eprintln!("solid: built of the whole mesh, not body by body ({why})");
             }
@@ -503,7 +530,7 @@ fn run(
                 if b.bodies == 1 { "1 body".to_string() } else { format!("{} bodies", b.bodies) },
                 b.surface_faces(),
                 b.facet_faces(),
-                as_facets(&b.demotions),
+                as_facets(&b.demotions, check.map(|c| c.share())),
                 b.edges.len(),
                 curves[0],
                 curves[1],
@@ -572,8 +599,9 @@ fn run(
 }
 
 /// The faces left as facets, by why (`brep::Reason`), for the solid's line: " (3 faces as facets: their neighbours'
-/// surfaces miss their corners or edges; 1 faces as facets: the checks find faces-cross at them)"; empty for none.
-fn as_facets(demotions: &[untessellator::brep::Demotion]) -> String {
+/// surfaces miss their corners or edges; 1 faces as facets: the checks find faces-cross at them; 0.12% of the area
+/// given up by the check)"; empty for none. `check`: the share of the area the check gave up, where it ran.
+fn as_facets(demotions: &[untessellator::brep::Demotion], check: Option<f64>) -> String {
     let mut by: Vec<(&untessellator::brep::Reason, usize)> = Vec::new();
     for d in demotions {
         match by.iter_mut().find(|(r, _)| *r == &d.reason) {
@@ -584,6 +612,10 @@ fn as_facets(demotions: &[untessellator::brep::Demotion]) -> String {
     if by.is_empty() {
         return String::new();
     }
-    let parts: Vec<String> = by.iter().map(|(r, n)| format!("{n} faces as facets: {}", r.says())).collect();
+    let mut parts: Vec<String> = by.iter().map(|(r, n)| format!("{n} faces as facets: {}", r.says())).collect();
+    let by_check: usize = by.iter().filter(|(r, _)| matches!(r, untessellator::brep::Reason::Check(_))).map(|(_, n)| n).sum();
+    if let (Some(share), true) = (check, by_check > 0) {
+        parts.push(format!("{by_check} given up by the check, {:.2}% of the area", 100.0 * share));
+    }
     format!(" ({})", parts.join("; "))
 }

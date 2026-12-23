@@ -48,7 +48,7 @@ This writes two files to `out/` (the web page, `web/`, shows a part painted):
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`) and memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle). Of bodies painted apart (`--bodies`): each body (`bodies`: its triangles, its own `diagonal`, its `tolerance`, its bars, its groups' place and kinds, its own `deviation`) and each group's body (`body`). |
 
 Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`, `--allow-invalid`,
-`--bodies`, `--classic`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 4 the STEP
+`--no-brep-check`, `--bodies`, `--classic`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 4 the STEP
 file no valid solid and not written (`--solid` without `--allow-invalid`), 130 cancelled (the first Ctrl-C stops the
 painting, a second ends the program).
 
@@ -84,7 +84,9 @@ facets it was read on, up to 2.5 times this one, and its group is judged against
 painting it, writing nothing. A STEP file that is no valid solid (see [Solid output](#solid-output): its verdict) is
 not written: the report and the GLB are, the summary says why, and the run ends with an `error:` line naming the
 reasons and exit code 4. `--allow-invalid` (with `--solid` only) writes it anyway, the reasons said as a `warning:`
-line; with `-q` too its checks are not run at all, as before the gate (nothing is told).
+line; with `-q` and `--no-brep-check` too its checks are not run at all, as before the gate (nothing is told). The
+solid is checked as it is built (step 8, the B-rep check; see [Solid output](#solid-output)): faces the checks blame
+are given up to facets and it is built again. `--no-brep-check` (with `--solid` only) builds it once, as before.
 
 The CLI and the web page paint by the NG pipeline (experimental): see [The NG pipeline](#the-ng-pipeline). `--classic`
 (on the web page, the list beside Paint) paints by the classic one, which the CI gate and the tests run; `--passes`,
@@ -253,7 +255,7 @@ kinds only noted, a volume not measured and loops not judged are said as before 
 
 ```
 $ untessellator testdata/obj_1_Galaxy_Watch_Stand.step.stl --solid -q -o out
-error: out/obj_1_Galaxy_Watch_Stand.step.step not written: the checks find 94 defects of 5 kinds; --allow-invalid writes it anyway
+error: out/obj_1_Galaxy_Watch_Stand.step.step not written: the checks find 17 defects of 4 kinds; --allow-invalid writes it anyway
 ```
 
 What a file's failing defects are laid at (`step::blame`): the writer maps each face, edge and vertex record of the
@@ -262,6 +264,26 @@ either side, a vertex's the faces round it, seams' records too), and each failin
 surfaces it names as faces, else on those at the edges and vertices it names (`brep::Blame::at`); where it names
 facet faces alone, on the faces on surfaces beside them (`near`). The other reasons a file is held back name no
 record and are blamed on nothing.
+
+The B-rep check (`pipeline::solid_checked`, step 8; the command line's default with `--solid`, `--no-brep-check`
+leaves it out; the web page builds unchecked) builds the solid, judges it as its STEP file reads back, and gives up
+the faces the failing defects are blamed on, round by round (8.1, 8.2, ...), inside the builder
+(`brep::build_checked`: the welded facets, the candidates and the merges are the build's own). The judge is the
+caller's (`brep::Check`: a `&Brep` to its blames and a line; `step::StepJudge` writes, reads back, checks and
+blames, and keeps the last round's file and verdict, so the final solid is not written or checked again). Each
+round gives up, for each blame, the weakest face left on a surface among those at the defect (doubtful first, then
+fewest facets), else among those near it; a demotion's reason is the defect's kind (`brep::Reason::Check`), its
+place the defect's. It ends when nothing is blamed, when no blamed face has a surface left to give up, when the
+watch stops it, or at the budget: the mesh area the check gives up stays within `brep::CHECK_BUDGET` (5%) of the
+mesh's (each body's, built apart). A give-up that would pass it is not made: the round's give-ups before it are, the
+solid is built and judged once more, and the check ends. A round the builder refuses leaves the round before. The
+solid's line names the faces given up by the check apart from the builder's own, with their share of the area:
+
+```
+step 8.1 round (0.63 s): the checks find 36 defects of 5 kinds; 36 defects blamed; 15 faces given up
+step 8.2 round (0.62 s): the checks find 17 defects of 4 kinds; 17 defects blamed; the next face would pass the area it may give up
+step 8 B-rep check (1.27 s): 2 rounds, 15 faces given up by the check (2.18% of the area): the next face would pass the area it may give up
+```
 
 The volume and areas come without tessellating: each face's share of the volume is a third of ∬ p·n dA, taken
 with its area round its loops by its surface's own formula (the vector area ½∮ p × dp for any surface; distance

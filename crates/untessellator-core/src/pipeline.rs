@@ -23,7 +23,7 @@
 //! [`Progress::Step`]: super::watch::Progress::Step
 
 use super::bends::{self, Bends};
-use super::brep::{Apart, Brep};
+use super::brep::{Apart, Brep, Check, Checked, Judged};
 use super::measurements::{self, Deviation};
 use super::mesh::Mesh;
 use super::painting::{self, Region, Settings};
@@ -568,6 +568,60 @@ pub fn solid(mesh: &Mesh, painted: &Painted, bodies: &[BodyPainted], watch: &Wat
         Err(Error::Refused(why)) => super::brep::build_watched(mesh, painted, watch).map(|b| (b, Some(why))),
         Err(e) => Err(e),
     }
+}
+
+/// What the checked solid's step did ([`solid_checked`]): the check's rounds, faces given up, area and why it ended,
+/// and whether the solid is the one its last round judged (built whole: the judge's last file is the solid's;
+/// bodies built apart are judged each on its own, and the solid of them all is not).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SolidChecked {
+    pub checked: Checked,
+    pub judged_whole: bool,
+}
+
+/// [`solid`], checked, as step 8 of the flow, "B-rep check": the solid built and judged by `judge` round by round,
+/// the faces on surfaces it blames given up while they take at most `budget` of the mesh's area (each body's, built
+/// apart; [`brep::build_checked`](super::brep::build_checked)). Each round is a sub-step ("8.1", ...) saying what the
+/// judge found and how many faces were given up; the step's end says how many rounds, the faces given up by the
+/// check and their share of the area, and why it ended.
+///
+/// # Errors
+/// As [`solid`].
+pub fn solid_checked(
+    mesh: &Mesh,
+    painted: &Painted,
+    bodies: &[BodyPainted],
+    (judge, budget): (&dyn Fn(&Brep) -> Judged, f64),
+    watch: &Watch,
+) -> Result<(Brep, Option<String>, SolidChecked), Error> {
+    let step = watch.begin("8", "B-rep check");
+    let check = Check::new(judge, budget, "8");
+    let built = if bodies.is_empty() {
+        super::brep::build_checked(mesh, painted, &check, watch).map(|(b, c)| (b, None, SolidChecked { checked: c, judged_whole: true }))
+    } else {
+        let apart: Vec<Apart> = bodies.iter().map(|b| Apart { mesh: &b.mesh, facets: &b.facets, groups: b.groups.clone() }).collect();
+        match super::brep::build_apart_checked(painted, &apart, &check, watch) {
+            Ok((b, c)) => Ok((b, None, SolidChecked { checked: c, judged_whole: false })),
+            Err(Error::Refused(why)) => {
+                super::brep::build_checked(mesh, painted, &check, watch).map(|(b, c)| (b, Some(why), SolidChecked { checked: c, judged_whole: true }))
+            }
+            Err(e) => Err(e),
+        }
+    };
+    let (b, whole, done) = built?;
+    let c = done.checked;
+    step.done(|| {
+        format!(
+            "{} {}, {} {} given up by the check ({:.2}% of the area): {}",
+            c.rounds,
+            if c.rounds == 1 { "round" } else { "rounds" },
+            c.given_up,
+            if c.given_up == 1 { "face" } else { "faces" },
+            100.0 * c.share(),
+            c.ended.says()
+        )
+    });
+    Ok((b, whole, done))
 }
 
 /// Steps 1 to 6 on one mesh ([`untessellate`]). `solid`: the mesh is known to be one (told with its bodies), so

@@ -40,6 +40,16 @@ A workspace (see README, Crates); keep each to its part:
   paint whole (`tests/common/hints.rs`). The solid of bodies painted apart is `pipeline::solid`: each body built on
   its own (`brep::build_apart`, of the body's own mesh kept in `BodyPainted::mesh`), the solids put together; a body
   refused alone, the whole mesh is built (`brep::build_watched`) and the refusal returned with it.
+- The B-rep check, step 8 (`pipeline::solid_checked`, the CLI's default with `--solid`; `--no-brep-check` and the web
+  crate call `pipeline::solid`): the builder (`brep::build_checked`, `build_apart_checked`) judges each round's solid
+  through the caller's `brep::Check` (a judge, `&Brep` to `brep::Judged`: blames of tiers of face indices, kind,
+  place, and a line; the budget; `step::StepJudge` is the STEP one), gives up the weakest candidate at each blame
+  (`at`, else `near`) with `Reason::Check(kind)`, and lays out again, its welded facets, candidates and `snapped`
+  kept. Sub-steps `8.1`.. are its rounds. It ends clean, with nothing to give up, refused (the round before kept),
+  stopped, or at the budget (`CHECK_BUDGET`, the given-up mesh area over the mesh's, per body built apart): the
+  give-up that would pass it is not made, those of its round before it are, and the solid is judged once more.
+  `brep::Checked` says rounds, faces given up, area share and why it ended (`Ended`). Its arrays are counted as
+  "the solid's check" (the round before kept beside the next).
 - The solid's builder (`brep.rs`, `build_stepped`) reshapes only its own welded copy of the facets (`tv`, with `src`
   back to the mesh's facets): slivers split (`split_slivers`), and, round by round with the layout, vertices of facet
   faces within the solid's tolerance merged (`brep/merge.rs`: an edge collapsed or the two facets across one edge
@@ -65,7 +75,8 @@ only the report's `seconds` may differ. `ci/equivalence.sh <commit>` does it (th
 every test, extended and gallery part, and the CPU each build took), and so checks a speed-up meant to change
 nothing. For a change to the NG pipeline give it `EQUIV_FLAGS=--ng` (without it only the classic flow runs: it gives `--classic`), for one
 to the solid `EQUIV_FLAGS=--solid` as well (a build that knows `--allow-invalid` is given it: both write every STEP
-file).
+file). A build with the B-rep check (step 8) checks the solid with `--solid` and a build from before does not: their
+refused parts' files differ by the faces the check gives up, the valid parts' do not.
 
 ## Patches: B-spline faces made by hand
 

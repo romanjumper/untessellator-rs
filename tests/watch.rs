@@ -315,6 +315,26 @@ fn a_solid_merging_its_facet_vertices_stops_when_told() {
     stops_at_any_ask("a solid merging its facet vertices", 10, &|w| brep::build_watched(&m, &painted, w).map(|s| s.faces.len()));
 }
 
+/// A solid checked as it is built (brep::build_checked), a judge blaming one face on a surface each round so that
+/// faces are given up over several rounds: stopped at any ask it is cancelled, soon.
+#[test]
+fn a_checked_solid_stops_when_told() {
+    let m = common::gridded::strips(16, 3, 0.5);
+    let painted = common::gridded::all_but_the_top(&m);
+    let judge = |b: &brep::Brep| brep::Judged {
+        blames: (0..b.faces.len())
+            .filter(|&f| b.faces[f].on_surface())
+            .take(1)
+            .map(|f| brep::Blame { kind: "loop-direction".into(), place: [0.0; 3], at: vec![f], near: Vec::new() })
+            .collect(),
+        line: String::new(),
+    };
+    let check = brep::Check::new(&judge, 0.5, "8");
+    let (_, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
+    assert!(c.rounds > 2 && c.given_up > 1, "{c:?}");
+    stops_at_any_ask("a checked solid", 10, &|w| brep::build_checked(&m, &painted, &check, w).map(|(s, _)| s.faces.len()));
+}
+
 /// Two test parts side by side, a solid of two bodies, painted body by body (pipeline::untessellate with
 /// Options::bodies) by each flow: stopped at any ask it is cancelled, soon.
 #[test]

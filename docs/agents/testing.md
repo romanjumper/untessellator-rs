@@ -94,7 +94,8 @@ builds, and for `--record`, when asked: it builds both alike (only the files the
 neither rebuilds nor enters `.git`, and clones share builds and runs), runs the CLI once per part under `perf stat`
 (`ci/equivalence.sh`'s parts and hints, the classic and the NG flow, `PERF_ONLY` to filter; with `--solid` in
 `PERF_FLAGS` SolidCraft is never started, and a build that knows `--allow-invalid` is given it, so that both write
-every STEP file) and compares user-space instructions, branches and cycles, part by part
+every STEP file; a build with the B-rep check runs it, writing and checking the STEP file each round, so its solids'
+work on refused parts is not a like-for-like comparison with a build from before) and compares user-space instructions, branches and cycles, part by part
 and in total. Its reports go to `target/perf`.
 - **Noise floor**: the base runs twice, the work once. A part changed only beyond 3x the larger of its own two base
   runs' difference and the set's root mean square of them; the total by the same rule. Some parts' counts switch
@@ -145,7 +146,10 @@ and in total. Its reports go to `target/perf`.
 5. The unit tests: every crate's, `tests/fits.rs` (each fitter recovers an exact primitive), `tests/explore/`
    (exploring on meshes made by `tests/explore/shapes.rs`; known faults as ignored tests),
    `tests/validate.rs`, `tests/brep.rs` (the exact parts as exact solids, each STEP read back and measured by
-   `step::read` and `step::measure`), `tests/memory.rs`, and the gallery's own: every
+   `step::read` and `step::measure`; the B-rep check with a made judge, and a made solid the STEP judge repairs),
+   `tests/memory.rs`, `tests/step_gate.rs` (the CLI's STEP gate: an invalid file not written unless
+   `--allow-invalid`, the B-rep check told and `--no-brep-check` building once, a valid solid the same either
+   way), and the gallery's own: every
    original STEP read, the reader of compressed STEP files, and damaged solids failing the comparison.
 6. The web page (`web/`): its crate `web/wasm` (a workspace of its own, so the steps above miss it) formatted
    (`cargo fmt --check --manifest-path web/wasm/Cargo.toml`), clippy with every warning an error natively

@@ -56,6 +56,16 @@ pub fn strips(n: usize, every: usize, share: f64) -> Mesh {
 
 /// A box mesh's sides painted each a group on its plane, but the top's facets (the highest along z), left unpainted.
 pub fn all_but_the_top(mesh: &Mesh) -> painting::Painted {
+    sides(mesh, false)
+}
+
+/// A box mesh's six sides painted each a group on its plane (the groups: -x, +x, -y, +y, -z, +z).
+pub fn all_sides(mesh: &Mesh) -> painting::Painted {
+    sides(mesh, true)
+}
+
+/// A box mesh's sides painted each a group on its plane, the top too where `top`.
+fn sides(mesh: &Mesh, top: bool) -> painting::Painted {
     let lo =
         (0..3).map(|k| (0..mesh.count).flat_map(|t| (0..3).map(move |c| (t, c))).map(|(t, c)| mesh.corner(t, c)[k]).fold(f64::INFINITY, f64::min));
     let lo: Vec<f64> = lo.collect();
@@ -66,7 +76,7 @@ pub fn all_but_the_top(mesh: &Mesh) -> painting::Painted {
     let mut groups = Vec::new();
     for k in 0..3 {
         for high in [false, true] {
-            if k == 2 && high {
+            if k == 2 && high && !top {
                 continue;
             }
             let at = if high { hi[k] } else { lo[k] };
