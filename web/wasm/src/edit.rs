@@ -48,7 +48,7 @@
 //!   again); a region's info lists them (`guides`);
 //! - `edit_patch_drawn(region)`: patch region `region`'s patch drawn as `patch(group)` draws a group's (patches.rs:
 //!   the info, headed `region`, and `patch_control`, `patch_grid`, `patch_lines`); nothing changed, no step;
-//! - `edit_remove(region)`, `edit_retype(region, kind, seed)` (refused: nothing changed, why said), `edit_clear()`,
+//! - `edit_remove(region)`, `edit_retype(region, kind, seed, tol)` (a region made a patch fitted at `tol`, 0: its own; refused: nothing changed, why said), `edit_clear()`,
 //!   `edit_discard()` (back to the painting as it was opened), `edit_undo()`, `edit_redo()`;
 //! - `edit_remove_demoted()`: the faces the solid of the painting opened demoted to facets (brep's demotions: faces
 //!   on a surface whose neighbours' surfaces do not meet near the mesh) unpainted, as the eraser unpaints them, each
@@ -1484,14 +1484,16 @@ fn remove(_mesh: &Mesh, ed: &mut Editor, region: f64) -> Result<Done, String> {
 }
 
 /// Region `region`'s facets fitted as `kind` (1 plane .. 5 torus; 0 Auto: the kind the NG walk reads on them from
-/// facet `seed`, or their first facet where `seed` is not theirs). Refused: why said, nothing changed.
+/// facet `seed`, or their first facet where `seed` is not theirs). A region made a patch is fitted at `tol` (mm) and
+/// keeps it; with 0 or no positive number, and for every other kind, at the region's own. Refused: why said, nothing
+/// changed.
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
-pub extern "C" fn edit_retype(region: f64, kind: u32, seed: f64) -> u32 {
-    with_editor(|m, ed| retype(m, ed, region, kind, seed))
+pub extern "C" fn edit_retype(region: f64, kind: u32, seed: f64, tol: f64) -> u32 {
+    with_editor(|m, ed| retype(m, ed, region, kind, seed, tol))
 }
 
-fn retype(mesh: &Mesh, ed: &mut Editor, region: f64, kind: u32, seed: f64) -> Result<Done, String> {
+fn retype(mesh: &Mesh, ed: &mut Editor, region: f64, kind: u32, seed: f64, tol: f64) -> Result<Done, String> {
     no_stroke(ed)?;
     let r = region_at(ed, region)?;
     let Some(v) = ed.regions[r].clone() else { return Err(format!("no region {region}")) };
@@ -1500,19 +1502,27 @@ fn retype(mesh: &Mesh, ed: &mut Editor, region: f64, kind: u32, seed: f64) -> Re
     let seed = facet_at(seed, mesh.count).ok().filter(|&t| ed.owner[t] == r).unwrap_or(head);
     let asked = Asked::of(kind);
     let name = name_of(r, Some(&v));
+    let tol = if matches!(asked, Asked::Patch) && v.patch.is_none() && tol.is_finite() && tol > 0.0 { tol } else { v.tol };
     let got = match asked {
-        Asked::Patch if !v.guides.is_empty() => patch::fit_guided(mesh, &tris, v.tol, &guides_of(mesh, &v.guides), &Watch::none())
+        Asked::Patch if !v.guides.is_empty() => patch::fit_guided(mesh, &tris, tol, &guides_of(mesh, &v.guides), &Watch::none())
             .map(|g| (None, Some(Arc::new(g.patch.surface)), g.patch.worst, g.uses))
             .map_err(|r| r.why()),
-        _ => fitted(mesh, &tris, asked, seed, v.tol, ed.face).map(|(s, p, w)| (s, p, w, Vec::new())),
+        _ => fitted(mesh, &tris, asked, seed, tol, ed.face).map(|(s, p, w)| (s, p, w, Vec::new())),
     };
     match got {
         Ok((surface, patch, worst, uses)) => {
             let mut step = Step::default();
-            ed.set_region(r, Some(Region { surface, patch, worst, uses, ..v }), &mut step);
+            let is_patch = patch.is_some();
+            ed.set_region(r, Some(Region { surface, patch, worst, uses, tol, ..v }), &mut step);
             let now = name_of(r, ed.regions[r].as_ref());
-            Ok(Done { step: record(ed, step), said: format!("{name} now {now}"), extra: String::new(), changed: true, listed: None })
+            let said = if is_patch {
+                format!("{name} now {now}, the vertices within {worst:.3e} mm (its tolerance {tol:.3e} mm)")
+            } else {
+                format!("{name} now {now}")
+            };
+            Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None })
         }
+        Err(why) if matches!(asked, Asked::Patch) => Ok(Done::said(format!("{name} is no patch at {tol:.3e} mm: {why}; nothing changed"))),
         Err(why) => Ok(Done::said(format!("{name} is no {}: {why}; nothing changed", asked.name()))),
     }
 }
@@ -2020,10 +2030,10 @@ mod tests {
         undoes(&mut ed, &before);
         // a cylinder retyped as a plane: fitted, then undone; as a torus refused or fitted
         let before = snapshot(&ed);
-        let done = retype(mesh, &mut ed, cyl as f64, 1, -1.0).expect("retyped");
+        let done = retype(mesh, &mut ed, cyl as f64, 1, -1.0, 0.0).expect("retyped");
         assert_eq!(kind_of(&ed, cyl), Some(Kind::Plane), "{}", done.said);
         undoes(&mut ed, &before);
-        let done = retype(mesh, &mut ed, cyl as f64, 0, seed as f64).expect("retyped");
+        let done = retype(mesh, &mut ed, cyl as f64, 0, seed as f64, 0.0).expect("retyped");
         assert_eq!(kind_of(&ed, cyl), Some(Kind::Cylinder), "{}", done.said);
         // clear, then discard: back to the painting opened
         let before = snapshot(&ed);
@@ -2324,7 +2334,7 @@ mod tests {
         let demoted = demoted_of(&k, 3);
         let mut ed = opened_as(&k, 3);
         // the top refitted on its own facets first: on another plane now
-        retype(&k.mesh, &mut ed, 0.0, 1, -1.0).expect("retyped");
+        retype(&k.mesh, &mut ed, 0.0, 1, -1.0, 0.0).expect("retyped");
         assert!(ed.regions[0] != ed.opened.1[0]);
         let before = snapshot(&ed);
         let undo = ed.undo.len();
@@ -2512,6 +2522,24 @@ mod tests {
         assert!(snapshot(&ed) == before && ed.undo.is_empty());
     }
 
+    /// A region made a patch from its menu is fitted at the tolerance asked and keeps it; a refusal names the tolerance.
+    #[test]
+    fn a_region_made_a_patch_takes_the_tolerance_asked() {
+        let (mesh, mut ed) = waved_open(12);
+        let side = (0..mesh.count).find(|&t| mesh.normals[t][0] < -0.9).expect("a side facet");
+        bucket(&mesh, &mut ed, side as f64, &[]).expect("filled");
+        let r = ed.owner[side];
+        let own = ed.regions[r].as_ref().map(|v| v.tol).expect("a region");
+        let done = retype(&mesh, &mut ed, r as f64, PATCH, -1.0, 3.0 * own).expect("retyped");
+        assert!(patch_of(&ed, r).is_some(), "{}", done.said);
+        assert_eq!(ed.regions[r].as_ref().map(|v| v.tol), Some(3.0 * own));
+        undo_redo(&mut ed, true).expect("undone");
+        assert_eq!(ed.regions[r].as_ref().map(|v| v.tol), Some(own));
+        let done = retype(&mesh, &mut ed, r as f64, PATCH, -1.0, f64::NAN).expect("retyped");
+        assert!(patch_of(&ed, r).is_some(), "{}", done.said);
+        assert_eq!(ed.regions[r].as_ref().map(|v| v.tol), Some(own));
+    }
+
     /// Every facet of the waved box painted by the bucket, then the top made a patch: the regions.
     fn waved_painted(n: usize) -> (Mesh, Editor, usize) {
         let (mesh, mut ed) = waved_open(n);
@@ -2581,10 +2609,10 @@ mod tests {
         let r = ed.owner[side];
         assert_eq!(kind_of(&ed, r), Some(Kind::Plane));
         let before = snapshot(&ed);
-        let done = retype(&mesh, &mut ed, r as f64, PATCH, -1.0).expect("retyped");
+        let done = retype(&mesh, &mut ed, r as f64, PATCH, -1.0, 0.0).expect("retyped");
         assert!(patch_of(&ed, r).is_some() && ed.regions[r].as_ref().is_some_and(|v| v.surface.is_none()), "{}", done.said);
-        assert!(done.said.ends_with(&format!("now Patch {}", r + 1)), "{}", done.said);
-        let back = retype(&mesh, &mut ed, r as f64, 1, -1.0).expect("retyped");
+        assert!(done.said.contains(&format!("now Patch {}, ", r + 1)), "{}", done.said);
+        let back = retype(&mesh, &mut ed, r as f64, 1, -1.0, 0.0).expect("retyped");
         assert!(kind_of(&ed, r) == Some(Kind::Plane) && patch_of(&ed, r).is_none(), "{}", back.said);
         undo_redo(&mut ed, true).expect("undone");
         undoes(&mut ed, &before);
@@ -2773,8 +2801,8 @@ mod tests {
         let v = ed.regions[r].clone().expect("alive");
         assert!(v.guides == curves && v.uses == vec![patch::Use::Used, patch::Use::Used], "{:?}", v.uses);
         assert!(v.patch.as_deref().is_some_and(|n| *n != guided) && ed.owner[corner] == NONE);
-        retype(&mesh, &mut ed, r as f64, 1, -1.0).expect("retyped");
-        retype(&mesh, &mut ed, r as f64, PATCH, -1.0).expect("retyped");
+        retype(&mesh, &mut ed, r as f64, 1, -1.0, 0.0).expect("retyped");
+        retype(&mesh, &mut ed, r as f64, PATCH, -1.0, 0.0).expect("retyped");
         let v = ed.regions[r].clone().expect("alive");
         assert!(v.guides == curves && v.uses.len() == 2 && v.patch.is_some(), "{:?}", v.uses);
     }
@@ -2840,8 +2868,8 @@ mod tests {
         stroke_end(&mesh, &mut ed, 0, 0.0).expect("ended");
         let v = ed.regions[r].clone().expect("alive");
         assert!(v.tol == 4.0 * exact && v.worst <= v.tol && v.guides == curves);
-        retype(&mesh, &mut ed, r as f64, 1, -1.0).expect("a plane");
-        retype(&mesh, &mut ed, r as f64, PATCH, -1.0).expect("a patch again");
+        retype(&mesh, &mut ed, r as f64, 1, -1.0, 0.0).expect("a plane");
+        retype(&mesh, &mut ed, r as f64, PATCH, -1.0, 0.0).expect("a patch again");
         assert_eq!(tol_of(&ed, r), Some(4.0 * exact));
         // zero, less or not a number: the mesh's
         for asked in [0.0, -1.0, f64::NAN, f64::INFINITY] {

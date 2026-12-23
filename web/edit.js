@@ -23,7 +23,7 @@ import * as THREE from 'three';
 const NONE = 0xffffffff;
 // the kinds by their numbers in the module's calls (0: Auto; 6 a patch, which Auto never chooses)
 const KINDS = ['auto', 'plane', 'cylinder', 'cone', 'sphere', 'torus', 'patch'];
-const PTOL_TITLE = 'How far a vertex may lie from a new patch (Add patch, or a region brushed as a Patch), mm. Empty: the painting\'s tolerance, shown. Each patch keeps the tolerance it was made at; change one patch\'s in its Patch mode (its menu, Edit patch)';
+const PTOL_TITLE = 'How far a vertex may lie from a new patch (Add patch, a region brushed as a Patch, or a region made a Patch from its menu), mm. Empty: the painting\'s tolerance, shown. Each patch keeps the tolerance it was made at; change one patch\'s in its Patch mode (its menu, Edit patch)';
 const TOOLS = {
   select: 'Nothing is painted here: drag to orbit, click a region to read what it is. Right-click a region for its menu.',
   bucket: 'Click an unpainted facet: one walk over the unpainted facets makes it a region. Right-click a region for its menu.',
@@ -829,7 +829,7 @@ export function editState(d) {
     hideMenu();
     if (b.dataset.patchedit !== undefined) patchEnter(region);
     else if (b.dataset.remove !== undefined) op({ kind: 'editRemove', region });
-    else if (b.dataset.retype !== undefined) op({ kind: 'editRetype', region, type: +b.dataset.retype, facet });
+    else if (b.dataset.retype !== undefined) op({ kind: 'editRetype', region, type: +b.dataset.retype, facet, tol: E.ptol ?? 0 });
   });
   const canvas = renderer.domElement;
   canvas.addEventListener('pointerdown', pointerDown);

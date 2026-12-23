@@ -393,7 +393,7 @@ async function editWith(a) {
       editBucket: () => { seamsTo(w, a.seams); return w.edit_bucket(a.facet); },
       editStrokeEnd: () => w.edit_stroke_end(a.type ?? 0, a.tol ?? 0),
       editRemove: () => w.edit_remove(a.region),
-      editRetype: () => w.edit_retype(a.region, a.type ?? 0, a.facet ?? -1),
+      editRetype: () => w.edit_retype(a.region, a.type ?? 0, a.facet ?? -1, a.tol ?? 0),
       editUndo: () => w.edit_undo(),
       editRedo: () => w.edit_redo(),
       editClear: () => w.edit_clear(),

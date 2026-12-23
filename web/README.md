@@ -82,7 +82,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     `edit_stroke_end(kind)` (each region changed fitted again as its kind from its surface, `fit_ng::refit_region_why`
     then the search `fit_region_why`, a refusal keeping the old surface; a new region fitted as the kind chosen,
     refused: the stroke undone; Auto: the kind the NG walk reads on the stroke's facets alone), `edit_remove(region)`,
-    `edit_retype(region, kind, seed)` (refused: why, nothing changed; the kinds 0 Auto, 1 plane to 5 torus, 6 a patch,
+    `edit_retype(region, kind, seed, tol)` (a region made a patch fitted at `tol` mm, 0: its own; refused: why, nothing changed; the kinds 0 Auto, 1 plane to 5 torus, 6 a patch,
     which Auto never chooses; a patch that gains or loses facets is fitted again as a patch, refused: its patch kept,
     and said), `edit_patch_space(facet)` (the space a patch would take round the facet, `patch::space`: reached across
     the mesh's edges, never a crease, a seam drawn or an edge of more than two facets, whoever holds its facets; nothing
