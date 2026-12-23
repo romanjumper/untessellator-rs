@@ -89,7 +89,17 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     changed and no step: the answer's facets are the space's, `space` their count), `edit_patch(facet)` (that space
     fitted as a patch at the mesh's tolerance, a new region holding its facets, taken from the regions that held them,
     each fitted again as its kind, one left with none gone; the info's `patch`: `region`, `degree`, `net`, `worst` and
-    `rms` in mm, `vertices`, `facets`; refused: why, `refused`, nothing changed), `edit_clear()`, `edit_discard()`,
+    `rms` in mm, `vertices`, `facets`; refused: why, `refused`, nothing changed), `edit_guides(words)` and
+    `edit_patch_guides(region)` (a patch region's U and V guides, RFC 0006: the buffer `edit_guides` gives, u32
+    little-endian words: the curves' count, then for each its way (0 U, 1 V), its base edges' count b, its edges' count
+    e, its b base edges as facet, facet, stop (1 a stop), its e edges as facet, facet, each edge the two facets it lies
+    between; they replace the region's guides and it is fitted again with `patch::fit_guided` at its tolerance, one step
+    to undo; the info's `patch` as `edit_patch`'s with `guides`; a malformed buffer an error; a region that is no patch
+    or a fit refused: why, nothing changed. A region's info lists its `guides`: `way`, `bases`, `edges` (their count),
+    `use` and `why`, what its fit made of each. A stroke's end and a retype to a patch fit it again with them; applied,
+    each group on a patch keeps them, for Edit opened again from that painting), `edit_patch_drawn(region)` (a patch
+    region drawn as `patch(group)` draws a group's: the same info, `region` in place of `group`, and the same
+    `patch_control_*`, `patch_grid_*`, `patch_lines_*`), `edit_clear()`, `edit_discard()`,
     `edit_undo()`, `edit_redo()`, `edit_remove_demoted()` (the faces the solid built last of the painting opened demoted
     to facets, `brep::Brep::demotions`, unpainted as the eraser unpaints them: each region that lost facets fitted
     again, one left with none gone; a face whose facets left the region that held them on opening, or whose region's
@@ -256,7 +266,16 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     walks the Bucket's, stopped at the seams drawn, whatever the Pipeline select says (`edit_paint_rest`); the Edit
     state busy meanwhile, as long as a painting of those facets takes, with no progress and no cancel; disabled with
     nothing unpainted. Undo and redo (Ctrl+Z, Ctrl+Shift+Z, the buttons): a stroke, a fill, a patch, a removal, a
-    retype, Clear all, Discard edits, Remove demoted faces and Paint the rest are a step each. Navigation while editing: the right button pans and the
+    retype, Clear all, Discard edits, Remove demoted faces and Paint the rest are a step each. **Edit patch** (a patch
+    region's menu): the Patch mode, its dashboard in Edit's place, "Patch N": **Add U curve** and **Add V curve**, each
+    a click on an edge inside the patch, tracked both ways as Barriers tracks a seam (the same clicks, base edges, stop
+    flags and menu, `lines.js`) on the patch's facets alone, so it stops at the patch's border; a U curve is to be a
+    line of one v of the surface, a V curve one of one u (RFC 0006), drawn blue and red as those knot lines are, grey
+    one the fit did not follow, its row saying why. Each change sends the curves to the module (`edit_patch_guides`,
+    one at a time), which fits the patch again: one step of Edit's to undo, the curves drawn again from what the module
+    keeps after an undo or a redo. The boxes **Surface**, **Control net** and **Knot lines** draw the patch over the
+    part as Surfaces draws one (`edit_patch_drawn`), with its numbers; **Done** or Escape (after letting go of Add, then
+    of the curve chosen) goes back to Edit. Navigation while editing: the right button pans and the
     wheel zooms as ever; a left drag orbits, but pressed on the part with the Brush or the Eraser it paints (orbit then
     from empty space, with Alt, or with the middle button). Leaving (its ×, ← Back, Surfaces, B-rep or STEP) applies the
     edits: the painting edited becomes the painting shown and kept, as a painting does (its summary says how many
@@ -315,7 +334,10 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 - `navcube.js`: the navigation cube (above), imported alike.
 - `barriers.js`: the Barriers state (above), imported alike; `seam.js`, the mesh read into vertices, edges and folds
   and the seam lines tracked and routed on it: no page and no three.js, so Node imports it too (app.js hands it to
-  barriers.js).
+  barriers.js). `lines.js`: the line tools Barriers and Edit's Patch mode share (the lines' model, their base edges
+  and stops, the menu, the pointer, the drawing, over the caller's state, words and looks), and a patch's facets read
+  alone and its curves to the module's words and back; no imports (three.js and seam.js handed to it), so Node tests
+  it (`lines.test.mjs`, in the gate).
 - `debugger.js`: the step-by-step debugger (debug mode, below), loaded only when it is used; the one-file page has none.
 - Experimental features: a bar of their own under the top bar, shown with the flask button (remembered). Each shows
   its result in a view of its own (the painting hidden, not lost) and the side panel, named on the bar over the preview;
