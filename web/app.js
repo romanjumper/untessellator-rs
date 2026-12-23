@@ -635,52 +635,151 @@ function solidSave(built) {
   const check = checkSaid(i) ? `; ${checkSaid(i)}` : '';
   status(`Saved ${built.name} (${sizeText(built.blob.size)})${invalid}: ${back}${demoted}${check}`, '', i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length > 0);
 }
-// asked before a file that is no valid solid is downloaded (`blockers`), on every click: its reasons, the read-back
-// summary and the checks folded under them; true for Download anyway, false for Cancel (Esc, a click beside it)
+// the share of the mesh's area the B-rep check may give up, in percent (0 to 100), as set in the STEP question's box:
+// every solid built takes it, for other files too, remembered as the theme is; null: the module's default
+const BUDGET_KEY = 'untessellator-brep-budget';
+const budgetOf = (t) => {
+  const v = typeof t === 'string' && t.trim() !== '' ? Number(t) : NaN;
+  return Number.isFinite(v) && v >= 0 && v <= 100 ? v : null;
+};
+let checkBudget = null;
+try { checkBudget = budgetOf(localStorage.getItem(BUDGET_KEY) ?? ''); } catch { /* the default */ }
+function budgetSet(v) {
+  checkBudget = v;
+  try { localStorage.setItem(BUDGET_KEY, String(v)); } catch { /* not remembered */ }
+}
+// asked before a file is downloaded: one that is no valid solid (`blockers`), or one the B-rep check made valid by
+// giving faces up (`check.kept`, `givenUp`)
+const solidAsked = (i) => i.blockers?.length > 0 || (i.check?.kept && i.check.givenUp > 0);
+// what the status says of a file built and asked about
+const solidPending = (i) => (i.blockers?.length
+  ? `it is not a valid solid (${i.blockers.join('; ')})${checkSaid(i) ? `; ${checkSaid(i)}` : ''}`
+  : `it is a valid solid; ${checkSaid(i)}`);
+// the question's box for the file built (solidAsked), on every click: no valid solid, its reasons (and what the check
+// tried); valid, what the check gave up to make it so, the kinds of defects it gave faces up for; the read-back summary
+// and the checks folded under them, and the check's budget with Build again (the solid built anew with it, the cached
+// one replaced: valid with nothing given up, it is saved at once; else the box asks again of the new one). The file to
+// save (Download anyway, Download), or null for Cancel (Esc, a click beside it). While it builds, its buttons and Esc
+// do nothing; a box closed all the same leaves the build to finish into the cache, not saved
 function stepAsk(built) {
-  const d = $('stepAsk'), i = built.info;
-  $('stepAskName').textContent = built.name;
-  // and, where the B-rep check gave faces up and went back, that it did
-  const tried = checkSaid(i) && !i.check.kept ? [checkSaid(i)] : [];
-  $('stepAskWhy').replaceChildren(...[...i.blockers, ...tried].map((b) => Object.assign(document.createElement('li'), { textContent: b })));
-  const back = i.readBack != null ? `read back: ${i.readBack}` : `not read back: ${i.readBackError ?? 'no reason given'}`;
-  $('stepAskChecks').textContent = `${back}\n\nchecks: ${i.checks ?? 'not run (not read back)'}`;
-  d.querySelector('details').open = false;
+  const d = $('stepAsk'), field = $('stepAskBudget'), why = $('stepAskBudgetWhy');
+  let cur = built, busy = false, over = false;
+  const fill = (b) => {
+    const i = b.info, bad = i.blockers?.length > 0;
+    $('stepAskName').textContent = b.name;
+    $('stepAskSign').hidden = !bad;
+    $('stepAskIs').textContent = bad ? 'is not a valid solid' : 'is a valid solid';
+    const c = i.check;
+    $('stepAskLead').textContent = bad ? 'A modeller is likely to refuse it or to repair it:'
+      : `The B-rep check gave up ${c.givenUp} faces, ${(100 * c.area).toFixed(2)}% of the area, to make it so; the checks found at them:`;
+    // and, where the B-rep check gave faces up and went back (or could give none up), that it did and why
+    const tried = checkSaid(i) && !c?.kept ? [checkSaid(i)] : [];
+    const lines = bad ? [...i.blockers, ...tried] : c.kinds ?? [];
+    $('stepAskWhy').replaceChildren(...lines.map((t) => Object.assign(document.createElement('li'), { textContent: t })));
+    const back = i.readBack != null ? `read back: ${i.readBack}` : `not read back: ${i.readBackError ?? 'no reason given'}`;
+    $('stepAskChecks').textContent = `${back}\n\nchecks: ${i.checks ?? 'not run (not read back)'}`;
+    d.querySelector('details').open = false;
+    const save = $('stepAskSave');
+    save.textContent = bad ? 'Download anyway' : 'Download';
+    save.className = bad ? 'danger' : 'primary';
+    $('stepAskCancel').className = bad ? 'primary' : '';
+    field.value = i.budget != null ? String(+Number(i.budget).toFixed(2)) : '';
+    field.classList.remove('bad'); field.removeAttribute('aria-invalid'); why.textContent = '';
+  };
+  const hold = (on) => {
+    busy = on;
+    d.classList.toggle('busy', on);
+    d.setAttribute('aria-busy', String(on));
+    for (const b of [$('stepAskSave'), $('stepAskCancel'), $('stepAskAgain')]) b.disabled = on;
+    field.disabled = on;
+    $('stepAskAgain').textContent = on ? 'Building…' : 'Build again';
+  };
+  fill(cur);
   return new Promise((done) => {
     const end = (save) => {
+      if (over) return;
+      over = true;
       d.removeEventListener('close', closed);
+      d.removeEventListener('cancel', escape);
       d.removeEventListener('click', beside);
-      $('stepAskSave').onclick = $('stepAskCancel').onclick = null;
+      field.removeEventListener('keydown', enter);
+      $('stepAskSave').onclick = $('stepAskCancel').onclick = $('stepAskAgain').onclick = null;
       if (d.open) d.close();
       done(save);
     };
-    // Esc closes the dialog: Cancel
-    const closed = () => end(false);
+    // Esc closes the dialog: Cancel; not while it builds
+    const escape = (e) => { if (busy) e.preventDefault(); };
+    const closed = () => end(null);
     // a click on the backdrop lands on the dialog itself, outside its box
     const beside = (e) => {
-      if (e.target !== d) return;
+      if (busy || e.target !== d) return;
       const r = d.getBoundingClientRect();
-      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) end(false);
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) end(null);
     };
+    const again = async () => {
+      if (busy) return;
+      const v = budgetOf(field.value);
+      if (v === null) {
+        field.classList.add('bad'); field.setAttribute('aria-invalid', 'true');
+        why.textContent = field.value.trim() === '' && !field.validity.badInput
+          ? 'Give the share of the area in percent, from 0 to 100.'
+          : 'Not a share of the area: give a number from 0 to 100 (percent).';
+        field.focus();
+        return;
+      }
+      budgetSet(v);
+      const k = S.solid;
+      if (!k) { end(null); return; }
+      hold(true);
+      // the solid built anew for the same painting kept, the cached one replaced (the B-rep view follows it)
+      const fresh = { worker: k.worker, here: k.here, shown: k.shown, queue: k.queue, building: false, built: null, refused: null };
+      S.solid = fresh;
+      brep?.sync();
+      await solidBuild(fresh);
+      hold(false);
+      const b = fresh.built;
+      // closed meanwhile (or the painting let go): kept in the cache, not saved
+      if (over || S.solid !== fresh || !b) {
+        if (b) status(`${b.name} is built, not saved: ${solidPending(b.info)}`, '', true);
+        end(null);
+        return;
+      }
+      cur = b;
+      if (!solidAsked(b.info)) { end(b); return; }
+      status(`${b.name} is built, not saved yet: ${solidPending(b.info)}`, '', true);
+      fill(b);
+      (b.info.blockers?.length ? $('stepAskCancel') : $('stepAskSave')).focus();
+    };
+    const enter = (e) => { if (e.key === 'Enter') { e.preventDefault(); again(); } };
     d.addEventListener('close', closed);
+    d.addEventListener('cancel', escape);
     d.addEventListener('click', beside);
-    $('stepAskSave').onclick = () => end(true);
-    $('stepAskCancel').onclick = () => end(false);
+    field.addEventListener('keydown', enter);
+    $('stepAskSave').onclick = () => end(cur);
+    $('stepAskCancel').onclick = () => end(null);
+    $('stepAskAgain').onclick = again;
+    hold(false);
     d.showModal();
-    $('stepAskCancel').focus();
+    (cur.info.blockers?.length ? $('stepAskCancel') : $('stepAskSave')).focus();
   });
 }
-// the file built downloaded once asked (stepAsk) when it is no valid solid, the status saying so meanwhile (not the
-// building it said last); cancelled, the status says it was not saved and why
+// the file built downloaded, once asked (stepAsk) when it is no valid solid or the check gave faces up to make it so,
+// the status saying so meanwhile (not the building it said last); cancelled, the status says it was not saved and why
 async function solidOffer(built) {
-  if (built.info.blockers?.length) {
-    const tried = checkSaid(built.info) ? `; ${checkSaid(built.info)}` : '';
-    const why = `it is not a valid solid (${built.info.blockers.join('; ')})${tried}`;
-    status(`${built.name} is built, not saved yet: ${why}`, '', true);
-    if (!(await stepAsk(built))) {
-      status(`${built.name} was not saved: ${why}`, '', true);
+  if (solidAsked(built.info)) {
+    status(`${built.name} is built, not saved yet: ${solidPending(built.info)}`, '', true);
+    const out = await stepAsk(built);
+    if (!out) {
+      // the file the box ended with (built again in it, maybe); still building, or built again and refused, the
+      // status says that instead
+      const k = S.solid;
+      if (k?.building || k?.refused) return;
+      const last = k?.built ?? built;
+      status(`${last.name} is built, not saved: ${solidPending(last.info)}`, '', true);
       return;
     }
+    solidSave(out);
+    return;
   }
   solidSave(built);
 }
@@ -702,7 +801,7 @@ function solidRow() {
 function keptRun(k, msg, told = () => {}) {
   const run = () => {
     if (k.here) {
-      const call = msg.kind === 'solid' ? self.untessellatorSolid && (() => self.untessellatorSolid(msg.name))
+      const call = msg.kind === 'solid' ? self.untessellatorSolid && (() => self.untessellatorSolid(msg.name, msg.budget))
         : msg.kind === 'body' ? self.untessellatorBody && (() => self.untessellatorBody(msg))
         : msg.kind.startsWith('edit') ? self.untessellatorEditing && (() => self.untessellatorEditing(msg))
         : msg.kind === 'gaps' ? self.untessellatorGaps
@@ -739,7 +838,7 @@ function solidBuild(k) {
     if (S.solid !== k || !k.building) { clearInterval(tick); return; }
     status(`Building the solid of ${file}… ${((performance.now() - t0) / 1000).toFixed(0)} s`, 'busy');
   }, 1000);
-  k.asked = keptRun(k, { kind: 'solid', name }).then((out) => {
+  k.asked = keptRun(k, { kind: 'solid', name, budget: checkBudget }).then((out) => {
     clearInterval(tick);
     // the painting let go meanwhile (a new one, a new file): nothing to say
     if (S.solid !== k) return out;

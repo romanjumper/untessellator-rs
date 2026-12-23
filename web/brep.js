@@ -24,13 +24,20 @@ const GAP = { adds: '#d55e00', takes: '#0072b2', none: '#f0f0f0' };
 // the module gives their vectors (gap.rs)
 const PARTS = 4, ROW = [0, 5, 9, 12, 14];
 
-// what the B-rep check did, in the command line's words (the info's `check`): '' where it gave up nothing (a solid
-// valid at once, or none blamed on a face)
+// the share of the area the B-rep check could give up (the info's `budget`, in percent), for people
+export const budgetText = (p) => `${Number.isInteger(p) ? p : +Number(p).toFixed(2)}%`;
+// what the B-rep check did, in the command line's words (the info's `check`), and why it did not repair the file where
+// it did not (the budget, as against no face left to give up): '' where it gave up nothing and none was to be given
+// up (a solid valid at once, or none blamed on a face)
 export function checkSaid(i) {
   const c = i?.check;
+  const over = `the next face would pass the ${budgetText(i?.budget ?? 0)} of the area it may give up`;
+  if (c && !(c.givenUp > 0) && c.ended === 'budget') return `the B-rep check gave up nothing: ${over.replace('next', 'first')}`;
   if (!c || !(c.givenUp > 0)) return '';
   const what = `${c.givenUp} faces, ${(100 * c.area).toFixed(2)}% of the area`;
-  return c.kept ? `the B-rep check gave up ${what}` : `the check gave up ${what}, and did not repair the file: nothing kept`;
+  if (c.kept) return `the B-rep check gave up ${what}`;
+  const why = c.ended === 'budget' ? over : c.ended === 'nothing' ? 'no face blamed is left to give up' : c.ended === 'refused' ? 'a round was refused' : '';
+  return `the check gave up ${what}, and did not repair the file${why ? ` (${why})` : ''}: nothing kept`;
 }
 
 export function brepState(d) {

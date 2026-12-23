@@ -140,14 +140,19 @@
   <div id="live" class="live" hidden><div id="live-now"></div><div class="bar"><div id="live-bar"></div></div><ol id="live-log"></ol></div>
   </div>
 </div>
-<!-- asked before a STEP file that is no valid solid is downloaded (app.js, stepAsk): its reasons, its checks folded,
-     Download anyway or Cancel (Esc, a click beside it) -->
+<!-- asked before a STEP file is downloaded that is no valid solid, or that the B-rep check made valid by giving faces
+     up (app.js, stepAsk): its reasons or what was given up, its checks folded, the check's budget and Build again,
+     Download anyway (Download) or Cancel (Esc, a click beside it) -->
 <dialog id="stepAsk" class="ask small" aria-labelledby="stepAskTitle">
-  <b id="stepAskTitle"><span class="warn-sign">⚠</span> <span id="stepAskName"></span> is not a valid solid</b>
-  <p>A modeller is likely to refuse it or to repair it:</p>
+  <b id="stepAskTitle"><span id="stepAskSign" class="warn-sign">⚠</span> <span id="stepAskName"></span> <span id="stepAskIs">is not a valid solid</span></b>
+  <p id="stepAskLead">A modeller is likely to refuse it or to repair it:</p>
   <ul id="stepAskWhy"></ul>
   <details><summary>Read back and checks</summary><pre id="stepAskChecks"></pre></details>
-  <div class="ask-buttons"><button id="stepAskCancel" class="primary">Cancel</button><button id="stepAskSave">Download anyway</button></div>
+  <div class="ask-budget"><label for="stepAskBudget">The B-rep check may give up at most</label>
+    <input id="stepAskBudget" type="number" min="0" max="100" step="1" inputmode="numeric" aria-describedby="stepAskBudgetWhy">
+    <span>% of the area</span><button id="stepAskAgain">Build again</button></div>
+  <div id="stepAskBudgetWhy" class="ask-why" role="alert"></div>
+  <div class="ask-buttons"><button id="stepAskCancel" class="primary">Cancel</button><button id="stepAskSave" class="danger">Download anyway</button></div>
 </dialog>
 <script type="module" src="app.js"></script>
 </body>
