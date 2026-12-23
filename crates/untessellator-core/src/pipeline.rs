@@ -571,8 +571,8 @@ pub fn solid(mesh: &Mesh, painted: &Painted, bodies: &[BodyPainted], watch: &Wat
 }
 
 /// What the checked solid's step did ([`solid_checked`]): the check's rounds, faces given up, area and why it ended,
-/// and whether the solid is the one its last round judged (built whole: the judge's last file is the solid's;
-/// bodies built apart are judged each on its own, and the solid of them all is not).
+/// and whether the solid was judged whole (the judge's file of the solid returned is the solid's; bodies built apart
+/// are judged each on its own, and the solid of them all is not).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SolidChecked {
     pub checked: Checked,
@@ -612,13 +612,14 @@ pub fn solid_checked(
     let c = done.checked;
     step.done(|| {
         format!(
-            "{} {}, {} {} given up by the check ({:.2}% of the area): {}",
+            "{} {}, {} {} given up by the check ({:.2}% of the area): {}{}",
             c.rounds,
             if c.rounds == 1 { "round" } else { "rounds" },
             c.given_up,
             if c.given_up == 1 { "face" } else { "faces" },
             100.0 * c.share(),
-            c.ended.says()
+            c.ended.says(),
+            if c.given_up > 0 && !c.kept { "; nothing kept, the solid as first built" } else { "" }
         )
     });
     Ok((b, whole, done))

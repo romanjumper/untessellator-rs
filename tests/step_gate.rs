@@ -83,14 +83,25 @@ fn the_check_gives_up_faces_and_says_so() {
     let out = fresh("checked");
     let o = run(INVALID, &["--solid"], &out);
     let err = String::from_utf8_lossy(&o.stderr);
-    // the stand's file is not repaired within the area the check may give up: still refused
+    // the stand's file is not repaired within the area the check may give up: still refused, nothing kept
     assert_eq!(o.status.code(), Some(4), "{err}");
     assert!(!written(&out, INVALID_STEM, "step"), "{err}");
     let check = err.lines().find(|l| l.starts_with("step 8 B-rep check")).unwrap_or_else(|| panic!("{err}"));
-    assert!(check.contains("given up by the check") && check.contains("% of the area"), "{check}");
+    assert!(check.contains("given up by the check") && check.contains("% of the area") && check.contains("nothing kept"), "{check}");
     assert!(err.lines().any(|l| l.starts_with("step 8.1 round")), "{err}");
     let solid = err.lines().find(|l| l.starts_with("solid: ")).unwrap_or_else(|| panic!("{err}"));
-    assert!(solid.contains("given up by the check") && solid.contains("the checks find"), "{solid}");
+    assert!(solid.contains("the check gave up") && solid.contains("nothing kept") && !solid.contains("the checks find"), "{solid}");
+}
+
+#[test]
+fn a_solid_the_check_does_not_repair_is_the_one_built_unchecked() {
+    let (checked, unchecked) = (fresh("not-repaired-checked"), fresh("not-repaired-unchecked"));
+    let o = run(INVALID, &["--solid", "--allow-invalid"], &checked);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = run(INVALID, &["--solid", "--allow-invalid", "--no-brep-check"], &unchecked);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let read = |d: &Path| std::fs::read(d.join(format!("{INVALID_STEM}.step"))).unwrap();
+    assert_eq!(read(&checked), read(&unchecked));
 }
 
 #[test]
