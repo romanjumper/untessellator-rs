@@ -171,14 +171,19 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
   therefore closed whenever the mesh is.
 - **Facet vertices merged.** Each vertex of a facet face is a vertex of the solid, and a fine mesh has edges shorter
   than the solid's tolerance, which a reader takes as one vertex. Once laid out, two vertices of facet faces within
-  the tolerance (by the numbers the file writes), the ends of one edge or the apexes of the two facets either side of
-  one, are merged, the shortest pair first: the one that goes has only facet faces round it, in one fan, and no other
-  went into it; the other stays where it is (on its curves, if it is a corner of a face on a surface); the two facets
-  between them go. A merge that would fold facets onto each other (the link condition), turn one over or leave it
-  flat is not made, and pairs neither of which may go stay. The faces are laid out again after each round of merges
+  the tolerance (by the numbers the file writes) are merged. The vertices that stay (centres) are chosen first: those
+  that may not go (faces on more than one surface round them, or a centre of a round before), then the borders'
+  vertices, then the free ones, each a centre unless one lies within the tolerance of it among what it reaches
+  through vertices within the tolerance (along its border, for a border's vertex); every other vertex goes into its
+  nearest centre so reached and nothing else, nearest first, in passes until one merges none, when the two are the
+  ends of one edge or the apexes of the two facets either side of one. So no centre moves, every vertex ends within
+  the tolerance of where it was, and no two centres free to go lie within the tolerance. The one that goes has only
+  facet faces round it, in one fan; the centre stays where it is (on its curves, if it is a corner of a face on a
+  surface); the two facets between them go. A merge that would fold facets onto each other (the link condition),
+  turn one over or leave it flat is not made, and its vertex stays where it is. The faces are laid out again after each round of merges
   (which may demote a face, and so on). A mesh facet merged away lies in the face of one beside it, its own
   demoted face's where it has one. A vertex on the border of one face on a surface, facet faces round it otherwise,
-  goes into the next vertex along that border the same way, the face keeping its surface and at least a facet, and
+  goes along that border into its centre the same way, the face keeping its surface and at least a facet, and
   not pinched or split there (it meets other faces round the vertex that stays across as many edges as before).
   Should the merged facets give a solid that is refused, the solid is built from the facets as they were.
 - **Topology.**
@@ -255,7 +260,7 @@ kinds only noted, a volume not measured and loops not judged are said as before 
 
 ```
 $ untessellator testdata/obj_1_Galaxy_Watch_Stand.step.stl --solid -q -o out
-error: out/obj_1_Galaxy_Watch_Stand.step.step not written: the checks find 36 defects of 5 kinds; --allow-invalid writes it anyway
+error: out/obj_1_Galaxy_Watch_Stand.step.step not written: the checks find 34 defects of 5 kinds; --allow-invalid writes it anyway
 ```
 
 What a file's failing defects are laid at (`step::blame`): the writer maps each face, edge and vertex record of the
@@ -283,11 +288,11 @@ all repaired or all built again unchecked. The solid's line names the faces give
 builder's own, with their share of the area, or what the check gave up and went back on ("nothing kept"):
 
 ```
-step 8.1 round (0.55 s): the checks find 36 defects of 5 kinds; 36 defects blamed; 13 faces given up
-step 8.2 round (0.58 s): the checks find 16 defects of 3 kinds; 16 defects blamed; 7 faces given up
-step 8.3 round (0.58 s): the checks find 10 defects of 2 kinds; 10 defects blamed; 4 faces given up
-step 8.4 round (0.58 s): the checks find 6 defects of 1 kind; 6 defects blamed; the next face would pass the area it may give up; nothing kept
-step 8 B-rep check (2.29 s): 4 rounds, 24 faces given up by the check (4.11% of the area): the next face would pass the area it may give up; nothing kept, the solid as first built
+step 8.1 round (0.55 s): the checks find 34 defects of 5 kinds; 34 defects blamed; 13 faces given up
+step 8.2 round (0.54 s): the checks find 13 defects of 3 kinds; 13 defects blamed; 6 faces given up
+step 8.3 round (0.56 s): the checks find 6 defects of 2 kinds; 6 defects blamed; 4 faces given up
+step 8.4 round (0.56 s): the checks find 2 defects of 1 kind; 2 defects blamed; the next face would pass the area it may give up; nothing kept
+step 8 B-rep check (2.22 s): 4 rounds, 23 faces given up by the check (4.11% of the area): the next face would pass the area it may give up; nothing kept, the solid as first built
 ```
 
 The volume and areas come without tessellating: each face's share of the volume is a third of ∬ p·n dA, taken

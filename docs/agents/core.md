@@ -55,7 +55,7 @@ A workspace (see README, Crates); keep each to its part:
 - The solid's builder (`brep.rs`, `build_stepped`) reshapes only its own welded copy of the facets (`tv`, with `src`
   back to the mesh's facets): slivers split (`split_slivers`), and, round by round with the layout, vertices of facet
   faces within the solid's tolerance merged (`brep/merge.rs`: an edge collapsed or the two facets across one edge
-  removed, under the link condition, no facet turned over, a vertex merged into never going itself). Each round
+  removed, under the link condition, no facet turned over, each vertex into the centre chosen for it first, `merge_close`'s doc, a centre never going itself). Each round
   merges, renumbers the facets and lays out again; the input mesh and painting are untouched, `mesh_volume` is the
   mesh's, and a mesh facet merged away takes the face of one beside it in `facet_face`; a vertex on one surface
   face's border may go into its neighbour along it. If the merged facets give a solid it refuses, it builds from the

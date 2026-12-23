@@ -1,10 +1,11 @@
 //! Facet vertices closer than the solid's tolerance merged ([`merge_close`]). Where facets stay facet faces (no
 //! trusted surface, or a face given up), each of their mesh vertices is a vertex of the solid; a fine mesh has edges
 //! shorter than the solid's tolerance, and two vertices that close are one vertex to any reader of the solid. Each
-//! such pair is merged where it can be without changing the shape beyond the tolerance or its topology: one vertex
-//! goes into the other, the two facets between them going with it, the rest of its facets turned to the vertex that
-//! stays. A vertex on the border of a face on a surface goes into the vertex beside it along that border, the face
-//! keeping its surface and its place. Only the builder's welded copy of the facets changes.
+//! such pair is merged where it can be without changing the shape beyond the tolerance or its topology. The vertices
+//! that stay are chosen first (the centres: no two that may go within the tolerance of each other, every other
+//! within the tolerance of one), and each other vertex goes into its own centre, the two facets between them going
+//! with it, the rest of its facets turned to the centre. A vertex on the border of a face on a surface goes along
+//! that border, the face keeping its surface and its place. Only the builder's welded copy of the facets changes.
 
 use super::super::geom::{V3, cross, dot, norm, sub};
 use super::super::hashing::HashMap;
@@ -44,8 +45,8 @@ impl Merges {
     }
 }
 
-/// A vertex another went into: it never goes itself, so no corner ends farther than the tolerance from where the
-/// layout put it.
+/// A vertex another went into (a centre): it never goes itself, so no corner ends farther than the tolerance from
+/// where the layout put it.
 const STAYS: u8 = 1;
 /// A vertex that went into another: it has no facets left.
 const GONE: u8 = 2;
@@ -71,15 +72,24 @@ struct Plan {
     beside: [[usize; 2]; 2],
 }
 
-/// Pairs of vertices of facet faces within the tolerance of each other, where the layout `l` put them, merged: the
-/// shortest pair first (ties by the vertices' numbers). A pair is two ends of one edge or the two apexes of the
-/// facets either side of one edge, both those facets facet faces; or the two ends of an edge on the border of a face
-/// on a surface, a facet face on its other side. The two facets go, and one vertex (`b`) goes into the other (`a`),
-/// which stays where it is. Each merge is judged on the facets as the merges before it left them:
+/// Vertices of facet faces within the tolerance of each other, where the layout `l` put them, merged, each into the
+/// vertex chosen to stay for it (its centre). The centres come first: every vertex that may not go (faces on more
+/// than one surface round it, or another went into it in a round before), then the vertices on the border of one
+/// face on a surface, then the free ones, each by number, each a centre unless a centre lies within the tolerance of
+/// it among the vertices it reaches through vertices within the tolerance of it: along its border for a border's
+/// vertex (it may go only there), else through the pairs a merge joins (an edge's ends, the apexes either side of an
+/// edge). A set of vertices more than the tolerance apart, every vertex left out within the tolerance of one in it:
+/// each other vertex goes into the nearest centre so reached (ties by number), and nothing else, so it ends within the
+/// tolerance of where it was laid out, and no centre moves or goes. Nearest first (ties by the vertices' numbers), in
+/// passes until one merges none, a vertex gone bringing those beyond it next to their centre: a merge is made when
+/// the two are then a pair, two ends of one edge or the two apexes of the facets either side of one edge, both those
+/// facets facet faces; or the two ends of an edge on the border of a face on a surface, a facet face on its other
+/// side. The two facets go, and the vertex (`b`) goes into its centre (`a`), which stays where it is. A vertex whose
+/// merge the rules below refuse stays where it is, and so do vertices that may not go within the tolerance of each
+/// other. Each merge is judged on the facets as the merges before it left them:
 /// - `b` is free: it has not had another merged into it, every facet round it is a facet face, they make one fan,
 ///   and every edge at it has two facets (they come round it in one cycle, each neighbour once); `a` may be any
-///   vertex (a corner of a face on a surface keeps its place on its curves). Where both are free the higher
-///   numbered goes first, and the other if that cannot.
+///   vertex (a corner of a face on a surface keeps its place on its curves).
 /// - Or `b` is on the border of one face on a surface, the rest of its facets facet faces in one fan as above: the
 ///   pair is an edge's two ends, that face's facet on one side, a facet face on the other, and those two go (the
 ///   face keeping a facet at least). `b` leaves no surface it was on, and `a`, on that face too, stays where the
@@ -114,43 +124,143 @@ pub(super) fn merge_close(
     let face = |t: usize| l.tri_face.get(t).copied().unwrap_or(NONE);
     let pos = |v: u32| l.pos.get(v as usize).copied().unwrap_or_default();
     let mut held = watch.charge("the solid's merges");
-    // the pairs within the tolerance, each edge once (from its lower half-edge): its ends, and its facets' apexes
-    let mut pairs: Vec<(f64, u32, u32)> = Vec::new();
-    for t in watch.indices(nt) {
-        if !flat(t) {
-            continue;
+    let nv = l.pos.len();
+    let state = |v: usize| merges.state.get(v).copied().unwrap_or(0);
+    // each vertex of a facet face, and the face on a surface round it (NONE: none; MANY: more than one)
+    const MANY: usize = NONE - 1;
+    let mut of_flat = vec![false; nv];
+    for t in watch.indices(nt).filter(|&t| flat(t)) {
+        for c in f.tv[t] {
+            if let Some(x) = of_flat.get_mut(c as usize) {
+                *x = state(c as usize) != GONE;
+            }
         }
-        held.at(t, || vec_bytes(&pairs));
-        let v = f.tv[t];
-        for k in 0..3 {
-            let h = 3 * t + k;
-            let g = f.twin.get(h).copied().unwrap_or(NONE);
-            if g / 3 >= nt {
-                continue;
-            }
-            let mut pair = |p: u32, q: u32| {
-                if p != q && within(pos(p), pos(q), tol) {
-                    pairs.push((norm(sub(pos(p), pos(q))), p.min(q), p.max(q)));
-                }
+    }
+    let mut surf = vec![NONE; nv];
+    if held.set(vec_bytes(&of_flat) + vec_bytes(&surf)) {
+        watch.check()?;
+    }
+    for t in watch.indices(nt).filter(|&t| !flat(t)) {
+        let s = face(t);
+        for c in f.tv[t].map(|c| c as usize).into_iter().filter(|&c| of_flat.get(c) == Some(&true)) {
+            surf[c] = match surf[c] {
+                NONE => s,
+                x if x == s => s,
+                _ => MANY,
             };
-            if !flat(g / 3) {
-                // an edge of a face on a surface's border: its ends (seen from the facet face's side alone)
-                pair(v[k], v[(k + 1) % 3]);
-                continue;
-            }
-            if g < h {
-                continue;
-            }
-            pair(v[k], v[(k + 1) % 3]);
-            pair(v[(k + 2) % 3], f.tv[g / 3][(g % 3 + 2) % 3]);
         }
     }
     watch.check()?;
-    if pairs.is_empty() {
+    // each such vertex's neighbours: the other ends of its edges and the apexes across the sides facing it (the
+    // pairs a merge joins); and, on the border of one face on a surface, the vertices beside it along that border
+    let (mut start, mut nbr) = (vec![0usize; nv + 1], Vec::<u32>::new());
+    let (mut bstart, mut bnbr) = (vec![0usize; nv + 1], Vec::<u32>::new());
+    let graph = |nbr: &Vec<u32>, bnbr: &Vec<u32>, start: &Vec<usize>| {
+        vec_bytes(&of_flat) + vec_bytes(&surf) + 2 * vec_bytes(start) + vec_bytes(nbr) + vec_bytes(bnbr)
+    };
+    let mut mine: Vec<u32> = Vec::new();
+    for v in watch.indices(nv) {
+        start[v] = nbr.len();
+        bstart[v] = bnbr.len();
+        if !of_flat[v] {
+            continue;
+        }
+        mine.clear();
+        let border = surf[v] != NONE && surf[v] != MANY;
+        for &t in around.of_vertex(v) {
+            let Some(k) = f.tv.get(t).and_then(|c| c.iter().position(|&c| c as usize == v)) else { continue };
+            let c = f.tv[t];
+            let (n1, n2) = (c[(k + 1) % 3], c[(k + 2) % 3]);
+            mine.extend([n1, n2]);
+            let g = f.twin.get(3 * t + (k + 1) % 3).copied().unwrap_or(NONE);
+            if g / 3 < nt {
+                mine.push(f.tv[g / 3][(g % 3 + 2) % 3]);
+            }
+            for (h, w) in [(3 * t + k, n1), (3 * t + (k + 2) % 3, n2)].into_iter().filter(|_| border) {
+                let g = f.twin.get(h).copied().unwrap_or(NONE);
+                if g / 3 < nt && flat(t) != flat(g / 3) && face(if flat(t) { g / 3 } else { t }) == surf[v] {
+                    bnbr.push(w);
+                }
+            }
+        }
+        mine.sort_unstable();
+        mine.dedup();
+        nbr.extend(mine.iter().copied().filter(|&w| w as usize != v && of_flat.get(w as usize) == Some(&true)));
+        if held.at(v, || graph(&nbr, &bnbr, &start)) {
+            watch.check()?;
+        }
+    }
+    start[nv] = nbr.len();
+    bstart[nv] = bnbr.len();
+    watch.check()?;
+    let near = |v: usize| nbr.get(start[v]..start[v + 1]).unwrap_or_default();
+    let beside = |v: usize| bnbr.get(bstart[v]..bstart[v + 1]).unwrap_or_default();
+    // the vertices that stay (the centres): first every one that may not go (it has faces on surfaces round it but
+    // is no border's, or another went into it in a round before), then the rest by number, each a centre unless a
+    // centre lies within the tolerance of it where it may go (beside it along its border; else among the vertices
+    // reached from it through vertices within the tolerance of it). So no two centres free to go lie within the
+    // tolerance of each other so reached, and every vertex that is no centre has one within the tolerance
+    let fixed = |v: usize| state(v) == STAYS || surf[v] == MANY;
+    let border = |v: usize| surf[v] != NONE && surf[v] != MANY;
+    let mut centre = vec![false; nv];
+    let mut mark = vec![u32::MAX; nv];
+    let mut ball: Vec<u32> = Vec::new();
+    if held.set(graph(&nbr, &bnbr, &start) + vec_bytes(&centre) + vec_bytes(&mark)) {
+        watch.check()?;
+    }
+    // the centre each other vertex goes into: the nearest within the tolerance, ties by number
+    let mut todo: Vec<(f64, u32, u32)> = Vec::new();
+    for v in watch.indices(nv).filter(|&v| of_flat[v] && fixed(v)) {
+        centre[v] = true;
+    }
+    // the border's vertices before the free ones: they may go only along their border, the free ones into them too
+    let rest = watch
+        .indices(nv)
+        .filter(|&v| of_flat[v] && !fixed(v) && border(v))
+        .chain(watch.indices(nv).filter(|&v| of_flat[v] && !fixed(v) && !border(v)));
+    for v in rest {
+        // where it may go: what is reached from it through vertices within the tolerance of it, along its border
+        // (beside it, and on) where it is on one, else through the pairs a merge joins
+        let step = |u: usize| if border(v) { beside(u) } else { near(u) };
+        ball.clear();
+        mark[v] = v as u32;
+        let mut i = 0;
+        ball.push(v as u32);
+        while i < ball.len() {
+            let u = ball[i] as usize;
+            i += 1;
+            for &w in step(u) {
+                if mark[w as usize] != v as u32 && within(pos(v as u32), pos(w), tol) {
+                    mark[w as usize] = v as u32;
+                    ball.push(w);
+                }
+            }
+            if watch.ticks(step(u).len()) {
+                break;
+            }
+        }
+        ball.swap_remove(0);
+        let best = ball
+            .iter()
+            .copied()
+            .filter(|&w| centre[w as usize])
+            .map(|w| (norm(sub(pos(v as u32), pos(w))), w))
+            .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        match best {
+            Some((d, w)) => todo.push((d, w, v as u32)),
+            None => centre[v] = true,
+        }
+        if held.at(v, || graph(&nbr, &bnbr, &start) + vec_bytes(&centre) + vec_bytes(&mark) + vec_bytes(&ball) + vec_bytes(&todo)) {
+            watch.check()?;
+        }
+    }
+    watch.check()?;
+    drop((start, nbr, bstart, bnbr, mark, ball, centre, surf, of_flat));
+    if todo.is_empty() {
         return Ok(Vec::new());
     }
-    pairs.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
-    pairs.dedup_by_key(|x| (x.1, x.2));
+    // nearest first, ties by the vertices' numbers
+    todo.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.2.cmp(&y.2)).then(x.1.cmp(&y.1)));
 
     // what the caller holds already of the merges and the copy kept, not counted again here
     let theirs = merges.bytes() + original.as_ref().map_or(0, Facets::bytes);
@@ -174,8 +284,8 @@ pub(super) fn merge_close(
     let mut before: HashMap<usize, [u32; 3]> = HashMap::default();
     let mut touched: Vec<usize> = Vec::new();
     let mut touched_shells: Vec<usize> = Vec::new();
-    let charged = |pairs: &Vec<(f64, u32, u32)>, absorbed: &HashMap<u32, Vec<u32>>, before: &HashMap<usize, [u32; 3]>, touched: &Vec<usize>| {
-        vec_bytes(pairs)
+    let charged = |todo: &Vec<(f64, u32, u32)>, absorbed: &HashMap<u32, Vec<u32>>, before: &HashMap<usize, [u32; 3]>, touched: &Vec<usize>| {
+        vec_bytes(todo)
             + vec_bytes(&whose)
             + nt
             + map_bytes(absorbed)
@@ -184,67 +294,80 @@ pub(super) fn merge_close(
             + vec_bytes(touched)
     };
     let mut kept = merges.bytes().saturating_sub(theirs);
-    if held.set(charged(&pairs, &absorbed, &before, &touched) + kept) {
+    if held.set(charged(&todo, &absorbed, &before, &touched) + kept) {
         watch.check()?;
     }
     let mut merged = 0usize;
-    for (i, &(_, p, q)) in watch.watched(pairs.iter().enumerate()) {
-        // a face on a surface keeps a facet at least
-        let keeps = |t: usize| {
-            let c = whose.get(t).copied().unwrap_or(NONE);
-            cands.get(c).is_some_and(|cand| cand.tris.len() > lost.get(&c).copied().unwrap_or(0) + 1)
-        };
-        let plan = [(p, q), (q, p)].into_iter().find_map(|(a, b)| {
+    // passes over the vertices to go, each into its centre, until one merges none: a vertex merged brings the ones
+    // beyond it next to the centre
+    let mut over = false;
+    let mut done = vec![false; todo.len()];
+    while !over && !watch.stopped() {
+        let mut this_pass = 0usize;
+        for (i, &(_, a, b)) in watch.watched(todo.iter().enumerate()) {
+            if done[i] {
+                continue;
+            }
+            // a face on a surface keeps a facet at least
+            let keeps = |t: usize| {
+                let c = whose.get(t).copied().unwrap_or(NONE);
+                cands.get(c).is_some_and(|cand| cand.tris.len() > lost.get(&c).copied().unwrap_or(0) + 1)
+            };
             let faces: (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> usize, &dyn Fn(usize) -> bool) = (&flat, &face, &keeps);
-            plan(a, b, &f.tv, &f.twin, around, (&alive, &absorbed, &before, &merges.state), faces, &pos, watch).map(|plan| (a, b, plan))
-        });
-        let Some((a, b, plan)) = plan else { continue };
-        if original.is_none() {
-            let copy = f.clone();
-            kept += copy.bytes();
-            *original = Some(copy);
-        }
-        // the twins glued across the facets that go
-        for &(x, y) in &plan.glue {
-            f.twin[x] = y;
-            f.twin[y] = x;
-        }
-        // the vertices whose faces changed, to be moved again; not a, whose faces' surfaces are the same (b's were
-        // facet faces or a face a is on), so it stays where the layout put it
-        let mut mine: Vec<usize> = Vec::new();
-        for &t in &plan.changed {
-            before.entry(t).or_insert(f.tv[t]);
-            for c in f.tv[t].iter_mut().filter(|c| **c == b) {
-                *c = a;
+            let Some(plan) = plan(a, b, &f.tv, &f.twin, around, (&alive, &absorbed, &before, &merges.state), faces, &pos, watch) else { continue };
+            if original.is_none() {
+                let copy = f.clone();
+                kept += copy.bytes();
+                *original = Some(copy);
             }
-            mine.extend(f.tv[t].map(|c| c as usize));
-        }
-        for (k, &t) in plan.removed.iter().enumerate() {
-            alive[t] = false;
-            if whose[t] != NONE {
-                *lost.entry(whose[t]).or_insert(0) += 1;
+            // the twins glued across the facets that go
+            for &(x, y) in &plan.glue {
+                f.twin[x] = y;
+                f.twin[y] = x;
             }
-            mine.extend(f.tv[t].map(|c| c as usize));
-            touched_shells.push(f.shell[t]);
-            // a mesh facet all of whose facets went: the face of a facet beside it, of its own candidate where one is
-            // (a facet of the face on a surface going from its border keeps that face, through any facet it keeps)
-            let m = f.src[t];
-            if at.get(m).is_some_and(|ts| ts.iter().all(|&u| !alive.get(u).copied().unwrap_or(false))) {
-                let side = plan.beside[k];
-                let own = || watch.watched(&cands.get(whose[t])?.tris).copied().find(|&u| alive.get(u).copied().unwrap_or(false));
-                let heir = side.iter().copied().find(|&u| whose[u] == whose[t]).or_else(own).unwrap_or(side[0]);
-                if let Some(h) = merges.heir.get_mut(m) {
-                    *h = f.src[heir];
+            // the vertices whose faces changed, to be moved again; not a, whose faces' surfaces are the same (b's were
+            // facet faces or a face a is on), so it stays where the layout put it
+            let mut mine: Vec<usize> = Vec::new();
+            for &t in &plan.changed {
+                before.entry(t).or_insert(f.tv[t]);
+                for c in f.tv[t].iter_mut().filter(|c| **c == b) {
+                    *c = a;
+                }
+                mine.extend(f.tv[t].map(|c| c as usize));
+            }
+            for (k, &t) in plan.removed.iter().enumerate() {
+                alive[t] = false;
+                if whose[t] != NONE {
+                    *lost.entry(whose[t]).or_insert(0) += 1;
+                }
+                mine.extend(f.tv[t].map(|c| c as usize));
+                touched_shells.push(f.shell[t]);
+                // a mesh facet all of whose facets went: the face of a facet beside it, of its own candidate where one is
+                // (a facet of the face on a surface going from its border keeps that face, through any facet it keeps)
+                let m = f.src[t];
+                if at.get(m).is_some_and(|ts| ts.iter().all(|&u| !alive.get(u).copied().unwrap_or(false))) {
+                    let side = plan.beside[k];
+                    let own = || watch.watched(&cands.get(whose[t])?.tris).copied().find(|&u| alive.get(u).copied().unwrap_or(false));
+                    let heir = side.iter().copied().find(|&u| whose[u] == whose[t]).or_else(own).unwrap_or(side[0]);
+                    if let Some(h) = merges.heir.get_mut(m) {
+                        *h = f.src[heir];
+                    }
                 }
             }
+            touched.extend(mine.into_iter().filter(|&v| v != a as usize));
+            touched.push(b as usize);
+            merges.state[b as usize] = GONE;
+            merges.state[a as usize] = STAYS;
+            absorbed.entry(a).or_default().push(b);
+            merged += 1;
+            this_pass += 1;
+            done[i] = true;
+            if held.at(i, || charged(&todo, &absorbed, &before, &touched) + kept + vec_bytes(&done)) {
+                over = true;
+                break;
+            }
         }
-        touched.extend(mine.into_iter().filter(|&v| v != a as usize));
-        touched.push(b as usize);
-        merges.state[b as usize] = GONE;
-        merges.state[a as usize] = STAYS;
-        absorbed.entry(a).or_default().push(b);
-        merged += 1;
-        if held.at(i, || charged(&pairs, &absorbed, &before, &touched) + kept) {
+        if this_pass == 0 {
             break;
         }
     }
@@ -269,7 +392,7 @@ pub(super) fn merge_close(
             twin.push(renumbered(f.twin[3 * t + k]));
         }
     }
-    if held.set(charged(&pairs, &HashMap::default(), &HashMap::default(), &touched) + kept + vec_bytes(&index) + vec_bytes(&twin)) {
+    if held.set(charged(&todo, &HashMap::default(), &HashMap::default(), &touched) + kept + vec_bytes(&index) + vec_bytes(&twin)) {
         watch.check()?;
     }
     watch.check()?;
