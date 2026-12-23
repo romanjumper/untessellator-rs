@@ -30,7 +30,9 @@
 //! summary (null where not read back); of bodies painted apart each body's solid is built on its own, at its own tolerance, and the
 //! solids put together, pipeline::solid: `apart` says so, and `whole` why not, where a body alone was refused and
 //! the mesh was built whole). The STEP's product name is passed through the input buffer: `input(len)`, the name's UTF-8
-//! bytes written there, then `solid()` (empty or not UTF-8: "part"). Nothing is painted again.
+//! bytes written there, then `solid(percent)` (empty or not UTF-8: "part"), `percent` the share of the mesh's area the
+//! B-rep check may give up (0 to 100; another value is refused with an error), `check_budget()` its default
+//! (`brep::CHECK_BUDGET` in percent). Nothing is painted again.
 //! Built, `solid()` also leaves what the solid is made of for the page's B-rep view (little-endian records, see
 //! [`Solid`]): `solid_edges_ptr`/`solid_edges_len` each edge drawn as segments (32 bytes: its two ends, six f32; its
 //! curve's kind, u32: 0 line, 1 circle, 2 B-spline; its edge, u32), `solid_vertices_ptr`/`_len` (three f32 a vertex),
@@ -455,17 +457,39 @@ fn shown(st: &mut State, out: Result<Output, String>) -> u32 {
     }
 }
 
-/// The solid of the painting kept ([`solid_of`]), its STEP product named by the input buffer's bytes (UTF-8; empty or
-/// not UTF-8: "part"): 0 when built (step and info set), 1 on an error (info: {"error": ...}; no painting kept, or the
-/// builder's reason the mesh is no solid).
+/// The share of the mesh's area the B-rep check may give up by default, in percent (`brep::CHECK_BUDGET`): what
+/// `solid()` takes when the page has set none.
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
-pub extern "C" fn solid() -> u32 {
+pub extern "C" fn check_budget() -> f64 {
+    100.0 * brep::CHECK_BUDGET
+}
+
+/// The share of the mesh's area a B-rep check may give up, from `percent` (0 to 100); a value that is not a finite
+/// number in that range is refused, not clamped.
+pub fn budget_of(percent: f64) -> Result<f64, String> {
+    if percent.is_finite() && (0.0..=100.0).contains(&percent) {
+        Ok(percent / 100.0)
+    } else {
+        Err(format!("the B-rep check's budget is a share of the area from 0 to 100%, not {percent}"))
+    }
+}
+
+/// The solid of the painting kept ([`solid_with`]), its STEP product named by the input buffer's bytes (UTF-8; empty
+/// or not UTF-8: "part"), the B-rep check giving up at most `percent` of the mesh's area (0 to 100, [`budget_of`]): 0
+/// when built (step and info set), 1 on an error (info: {"error": ...}; no painting kept, a budget out of range, or
+/// the builder's reason the mesh is no solid).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn solid(percent: f64) -> u32 {
     let (name, kept) = {
         let mut st = state();
         (std::mem::take(&mut st.input), st.kept.take())
     };
-    let out = solid_of(kept.as_ref(), &name, Some(&page_clock));
+    let out = match budget_of(percent) {
+        Ok(budget) => solid_with(kept.as_ref(), &name, Some(&page_clock), budget),
+        Err(why) => Err(Refused { why, defects: Vec::new() }),
+    };
     let mut st = state();
     st.kept = kept;
     match out {
@@ -1245,15 +1269,18 @@ pub(crate) fn painting_output(
 /// mesh's units cubed), `check` what the B-rep check did (`rounds`, `givenUp` the faces it gave up, `area` their share
 /// of the mesh's area, `ended`: "clean" valid, "budget" the next face would pass the area it may give up, "nothing"
 /// no face blamed left to give up, "refused" a round refused; `kept`: what it gave up is in the solid, else the
-/// solid is the one first built), and what the solid is made of for the page to draw ([`Solid`]); refused, why, and
-/// where the mesh is no solid when the builder says it ([`Refused`]). The watch as a painting's: no quota, the page's
-/// clock.
+/// solid is the one first built; `kinds`: the kinds of defects the faces it kept given up were blamed for), the
+/// budget it had (`budget`) and the default (`budgetDefault`), both in percent of the area, and what the solid is
+/// made of for the page to draw ([`Solid`]); refused, why, and where the mesh is no solid when the builder says it
+/// ([`Refused`]). The B-rep check gives up at most `brep::CHECK_BUDGET` ([`solid_with`] takes another). The watch as
+/// a painting's: no quota, the page's clock.
 pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<Built, Refused> {
     solid_with(kept, name, clock, brep::CHECK_BUDGET)
 }
 
-/// [`solid_of`], the B-rep check giving up at most `budget` of the mesh's area.
-fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 + Sync)>, budget: f64) -> Result<Built, Refused> {
+/// [`solid_of`], the B-rep check giving up at most `budget` of the mesh's area (a share, 0 to 1); the info says it
+/// (`budget`, in percent) and the default (`budgetDefault`, `brep::CHECK_BUDGET` in percent).
+pub fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 + Sync)>, budget: f64) -> Result<Built, Refused> {
     let refused = |why: String| Refused { why, defects: Vec::new() };
     let Some(kept) = kept else { return Err(refused("no painting kept: paint first".into())) };
     let Kept { mesh, painted, .. } = kept;
@@ -1321,8 +1348,18 @@ fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 
         .filter(|m| !m.bodies.is_empty())
         .and_then(|m| m.bodies.iter().map(|v| v.volume.as_ref().ok().copied()).sum::<Option<f64>>());
     let patch_faces = b.faces.iter().filter(|f| matches!(f.surface, brep::FaceSurface::BSpline { .. })).count();
+    // the kinds of defects the faces the check gave up (and kept) were blamed for, each once, in the order found
+    let mut kinds: Vec<&str> = Vec::new();
+    for d in &b.demotions {
+        if let brep::Reason::Check(kind) = &d.reason
+            && !kinds.contains(&kind.as_str())
+        {
+            kinds.push(kind);
+        }
+    }
+    let kinds = kinds.iter().map(|k| format!("\"{}\"", esc(k))).collect::<Vec<_>>().join(",");
     let info = format!(
-        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"patchFaces\":{patch_faces},\"demoted\":{},\"demotedFacets\":{},\"demotions\":[{}],\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed},\"apart\":{apart},\"whole\":{whole},\"meshVolume\":{},\"volume\":{},\"check\":{{\"rounds\":{},\"givenUp\":{},\"area\":{},\"ended\":\"{}\",\"kept\":{}}}}}",
+        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"patchFaces\":{patch_faces},\"demoted\":{},\"demotedFacets\":{},\"demotions\":[{}],\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed},\"apart\":{apart},\"whole\":{whole},\"meshVolume\":{},\"volume\":{},\"check\":{{\"rounds\":{},\"givenUp\":{},\"area\":{},\"ended\":\"{}\",\"kept\":{},\"kinds\":[{}]}},\"budget\":{},\"budgetDefault\":{}}}",
         b.bodies,
         b.surface_faces(),
         b.facet_faces(),
@@ -1347,7 +1384,10 @@ fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 
             brep::Ended::Refused => "refused",
             brep::Ended::Budget => "budget",
         },
-        c.kept
+        c.kept,
+        kinds,
+        num(100.0 * budget),
+        num(100.0 * brep::CHECK_BUDGET)
     );
     Ok(Built { text, info, solid })
 }
@@ -1857,7 +1897,7 @@ mod tests {
         }
 
         super::state().input = b"cubes".to_vec();
-        assert_eq!(super::solid(), 0, "{}", info());
+        assert_eq!(super::solid(super::check_budget()), 0, "{}", info());
         assert!(info().contains("\"bodies\":3,\"surfaceFaces\":18,") && info().contains("\"apart\":true,\"whole\":null,"), "{}", info());
         assert!(super::state().step.starts_with(b"ISO-10303-21;"));
         assert_eq!(super::paint_body(2, 0.0, 0.0, 1), 0, "{}", info());
@@ -2266,7 +2306,7 @@ mod check_tests {
         let quiet = |_: &str| {};
         let out = super::run(include_bytes!("../../../testdata/SampleBracket.stl"), &super::asked(None, None, 1), None, &quiet).expect("painted");
         let Built { text, info, .. } = solid_of(Some(&out.kept), b"SampleBracket", None).expect("a solid");
-        assert!(info.contains("\"check\":{\"rounds\":1,\"givenUp\":0,\"area\":0e0,\"ended\":\"clean\",\"kept\":false}"), "{info}");
+        assert!(info.contains("\"check\":{\"rounds\":1,\"givenUp\":0,\"area\":0e0,\"ended\":\"clean\",\"kept\":false,\"kinds\":[]}"), "{info}");
         assert!(info.contains("\"blockers\":[]") && !info.contains("by the check"), "{info}");
         assert_eq!(text, unchecked(&out.kept, "SampleBracket"));
     }
@@ -2275,7 +2315,12 @@ mod check_tests {
     fn a_solid_the_check_repairs_says_so() {
         let kept = strip_on_the_top(1.5, 1e-3);
         let Built { text, info, .. } = solid_of(Some(&kept), b"strip", None).expect("a solid");
-        assert!(info.contains("\"check\":{\"rounds\":2,\"givenUp\":1,") && info.contains("\"ended\":\"clean\",\"kept\":true}"), "{info}");
+        assert!(
+            info.contains("\"check\":{\"rounds\":2,\"givenUp\":1,")
+                && info.contains("\"ended\":\"clean\",\"kept\":true,\"kinds\":[\"vertices-coincide\"]}"),
+            "{info}"
+        );
+        assert!(info.contains("\"budget\":1.5e1,\"budgetDefault\":1.5e1}"), "{info}");
         assert!(
             info.contains("\"blockers\":[]") && info.contains("1 given up by the check") && info.contains("\"reason\":\"vertices-coincide\""),
             "{info}"
@@ -2288,8 +2333,26 @@ mod check_tests {
         // at 5%: a whole side, a sixth of the area, would be next
         let kept = strip_on_the_top(0.6, 1e-3);
         let Built { text, info, .. } = super::solid_with(Some(&kept), b"strip", None, 0.05).expect("a solid");
-        assert!(info.contains("\"givenUp\":1,") && info.contains("\"ended\":\"budget\",\"kept\":false}"), "{info}");
+        assert!(info.contains("\"givenUp\":1,") && info.contains("\"ended\":\"budget\",\"kept\":false,\"kinds\":[]}"), "{info}");
         assert!(info.contains("and did not repair the file: nothing kept") && !info.contains("\"blockers\":[]"), "{info}");
         assert_eq!(text, unchecked(&kept, "strip"));
+    }
+
+    #[test]
+    fn the_budget_the_page_gives_decides_the_repair() {
+        // repaired at the default; with no budget the strip may not go, the solid as first built and refused
+        let kept = strip_on_the_top(1.5, 1e-3);
+        let none = super::solid_with(Some(&kept), b"strip", None, super::budget_of(0.0).expect("a budget")).expect("a solid");
+        assert!(none.info.contains("\"givenUp\":0,") && none.info.contains("\"ended\":\"budget\",\"kept\":false,"), "{}", none.info);
+        assert!(none.info.contains("\"budget\":0e0,\"budgetDefault\":1.5e1}") && !none.info.contains("\"blockers\":[]"), "{}", none.info);
+        assert_eq!(none.text, unchecked(&kept, "strip"));
+        let some = super::solid_with(Some(&kept), b"strip", None, super::budget_of(2.0).expect("a budget")).expect("a solid");
+        assert!(some.info.contains("\"ended\":\"clean\",\"kept\":true,") && some.info.contains("\"budget\":2e0,"), "{}", some.info);
+        assert_eq!(super::check_budget(), 15.0);
+        for bad in [-1.0, 100.5, f64::NAN, f64::INFINITY] {
+            let e = super::budget_of(bad).expect_err("out of range");
+            assert!(e.starts_with("the B-rep check's budget is a share of the area from 0 to 100%"), "{e}");
+        }
+        assert_eq!(super::budget_of(100.0), Ok(1.0));
     }
 }

@@ -20,8 +20,11 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   `paint(tol, face, flow)` (mm; 0: auto; `flow` the pipeline, below), and each output's pointer and length (`glb_*`,
   `report_*`, `info_*`). The steps are the command line's: the tolerances from the mesh's bends, the tolerance game,
   the painting, the measurements, the report (JSON) and the painted mesh (glTF binary, with each corner's deviation
-  and face distances). A painting that succeeded is kept (its mesh and groups) for `solid()`: the solid built from it
-  as the command line's `--solid` builds it, its STEP text in `step_*` and the info (the solid's counts, the read-back
+  and face distances). A painting that succeeded is kept (its mesh and groups) for `solid(percent)`: the solid built
+  from it as the command line's `--solid` builds it, the B-rep check giving up at most `percent` of the mesh's area (0
+  to 100, as `--brep-check-budget`; another value, not a finite number in that range, is refused with an error, not
+  clamped; `check_budget()` gives the default, `brep::CHECK_BUDGET` in percent, which the worker passes where the page
+  sets none), its STEP text in `step_*` and the info (the solid's counts, the read-back
   summary, `blockers`: what makes the file no valid solid by the command line's verdict, `step::judge`, a line each,
   empty for a file to download, and `checks`: the checks' summary, null where not read back; the text is there with
   blockers too); the STEP's name goes in through `input(len)`. Nothing is painted again for it. A solid of several bodies
@@ -51,9 +54,10 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     volumes to compare: `meshVolume` (the mesh's, as the builder closed it) and `volume` (the solid's, read back; null
     where not measured), and `check`, what the B-rep check did (the solid is built as `--solid` builds it, checked:
     `pipeline::solid_checked`): `rounds`, `givenUp` the faces it gave up, `area` their share of the mesh's area,
-    `ended` ("clean": the file valid; "budget": the next face would pass the 15% it may give up, `brep::CHECK_BUDGET`; "nothing": no face
-    blamed left to give up; "refused": a round refused) and `kept` (what it gave up is in the solid; false, the solid
-    is the one first built, as unchecked). Built whole, the file and verdict are the check's last; of bodies painted
+    `ended` ("clean": the file valid; "budget": the next face would pass the share it may give up; "nothing": no face
+    blamed left to give up; "refused": a round refused), `kept` (what it gave up is in the solid; false, the solid
+    is the one first built, as unchecked) and `kinds` (the kinds of defects the faces kept given up were blamed for);
+    `budget`, the share of the area it could give up, and `budgetDefault` (`brep::CHECK_BUDGET`), both in percent. Built whole, the file and verdict are the check's last; of bodies painted
     apart each body is checked on its own and the solid of them all written and judged once more.
   - `solid()` refused: `defects_*` where the mesh is no solid (`brep::defects_located`), 40 bytes (u32 class: 0 an
     open edge, 1 an edge of more than two facets, 2 an edge two facets run the same way, 3 a facet lying on another, 4
@@ -128,10 +132,22 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   first click and downloaded, again at once on the next, its summary in the status and in Details (the Solid row: the
   command line's `solid:` line, with what the B-rep check did: "the B-rep check gave up N faces, X% of the area" where
   it repaired the file, "the check gave up N faces, X% of the area, and did not repair the file: nothing kept" where
-  it went back; nothing for a solid valid at once); a file that is no
-  valid solid (the info's `blockers`) is not downloaded at once: on every click a dialog says why (and, where the
-  check tried and kept nothing, says so too), with the read-back summary and the checks folded under it, and offers Download anyway or Cancel (Esc, a click beside it; the status says
-  the file was not saved and why); the theme), the status on a strip of its own under it, the
+  it went back, with why: "the next face would pass the X% of the area it may give up" (the budget) or "no face blamed
+  is left to give up"; nothing for a solid valid at once); a file that is no valid solid (the info's `blockers`), or
+  one the B-rep check made valid by giving faces up (`check.kept`, `givenUp` > 0), is not downloaded at once: on every
+  click a dialog (`stepAsk`) asks. No valid solid, it says why (and, where the check tried and kept nothing, that it
+  did and why) and offers Download anyway (red, the errors' colour `--error`, a download warned against) or Cancel
+  (the primary one); made valid, it says the file is a valid solid and what the check gave up to make it so (faces,
+  share of the area, the kinds of defects found at them) and offers Download (the primary one) or Cancel. Both show
+  the read-back summary and the checks folded, and a row "The B-rep check may give up at most [n] % of the area" with
+  Build again (Enter in the field too): the solid built again with that budget (the page's one build, the cached solid
+  replaced; the box busy meanwhile, its buttons and Esc doing nothing, the status counting the seconds). Valid with
+  nothing given up, the file is saved at once and the box closes; else the box asks again of the new solid, in the
+  form that fits it. A value that is not a number from 0 to 100 builds nothing: the field is marked and the box says
+  why. The value set is the budget of every solid built after it (STEP, the B-rep state, Edit's Remove demoted faces),
+  for other files too, remembered as the theme is (`localStorage`); the box shows the one the solid was built with.
+  Esc, Cancel or a click beside it saves nothing; the status says the file is built and not saved, with the check's
+  line; the theme), the status on a strip of its own under it, the
   side panel docked on the left (the view's name, its colour key, the group picked, the result, then Details: the
   tolerances used, outline, borders, neighbours, the steps) and the preview in the rest, with a bar over it. Before any
   file, a start card (Open, or the sample bracket, `pkg/SampleBracket.stl`: copied from `testdata/` by `build.sh`,

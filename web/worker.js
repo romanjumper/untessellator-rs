@@ -101,10 +101,11 @@ function bodyWith(a) {
   return out;
 }
 
-// the solid of the painting kept (`painted`), its STEP product named `name`: { step (the STEP text's UTF-8 bytes, a
+// the solid of the painting kept (`painted`), its STEP product named `name`, the B-rep check giving up at most
+// `budget` percent of the mesh's area (0 to 100; null or undefined: the module's default, check_budget()): { step (the STEP text's UTF-8 bytes, a
 // buffer), edges, vertices, facets, demotions (what the solid is made of: web/wasm/src/lib.rs, Solid), info, secs } or
 // { error, defects (where the mesh is no solid; empty when that is not why) }; nothing is painted again
-function solidWith(name) {
+function solidWith(name, budget) {
   const w = painted;
   if (!w) return { error: 'no painting kept for its solid: paint again' };
   const bytes = new TextEncoder().encode(name ?? '');
@@ -113,7 +114,7 @@ function solidWith(name) {
   try {
     const at = w.input(bytes.length);
     new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
-    failed = w.solid();
+    failed = w.solid(budget ?? w.check_budget());
   } catch (err) {
     // a trap (the module stopped): the instance is of no more use
     painted = null;
@@ -448,7 +449,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
         return;
       }
       if (kind === 'solid' || kind === 'faults' || kind === 'gaps') {
-        const out = kind === 'solid' ? solidWith(e.data.name) : kind === 'gaps' ? gapsWith() : faultsWith();
+        const out = kind === 'solid' ? solidWith(e.data.name, e.data.budget) : kind === 'gaps' ? gapsWith() : faultsWith();
         self.postMessage(out, solidMoved(out));
         return;
       }

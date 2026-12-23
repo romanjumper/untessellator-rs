@@ -323,3 +323,14 @@ dialog.ask p { margin: 8px 0 4px; color: var(--muted); }
 dialog.ask ul { margin: 0 0 8px; padding-left: 18px; overflow-wrap: anywhere; }
 dialog.ask pre { max-height: 240px; overflow: auto; margin: 4px 0 0; padding: 6px; font: 11px/1.35 ui-monospace, monospace; white-space: pre-wrap; background: var(--hover); border-radius: 4px; }
 dialog.ask .ask-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+/* the STEP question's budget row (the B-rep check's), its value marked when it is no share in percent */
+dialog.ask .ask-budget { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; color: var(--muted); }
+dialog.ask .ask-budget input { width: 56px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
+dialog.ask .ask-budget input.bad { border-color: var(--error); box-shadow: 0 0 0 2px color-mix(in srgb, var(--error) 25%, transparent); }
+dialog.ask .ask-why { min-height: 0; margin-top: 4px; color: var(--error); }
+dialog.ask .ask-why:empty { display: none; }
+dialog.ask.busy { cursor: progress; }
+/* a download warned against (a file no valid solid): the errors' colour */
+dialog.ask button.danger { background: var(--error); border-color: var(--error); color: var(--panel); }
+dialog.ask button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--error) 85%, var(--text)); border-color: color-mix(in srgb, var(--error) 85%, var(--text)); }
+dialog.ask button.danger:focus-visible { outline: 2px solid var(--error); outline-offset: 2px; }
