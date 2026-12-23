@@ -99,7 +99,8 @@
 //! The Edit state (edit.rs): the painting kept edited by hand (`edit_from_painting`), or the input painted by hand
 //! from nothing (`edit_open(tol, face)`), each operation one step to undo (`edit_bucket`, `edit_brush` and
 //! `edit_stroke_end`, `edit_remove`, `edit_retype`, `edit_clear`, `edit_discard`, `edit_undo`, `edit_redo`, and
-//! `edit_remove_demoted`: the faces the solid built last demoted to facets unpainted; `edit_patch`, a patch made on
+//! `edit_remove_demoted`: the faces the solid built last demoted to facets unpainted; `edit_paint_rest`, the facets
+//! no region holds painted by the NG loop, the regions there kept; `edit_patch`, a patch made on
 //! the space round a facet, which `edit_patch_space` gives without changing anything; the facets each changed in
 //! `edit_ptr`/`edit_len`, the distances a patch's facets are coloured by in `edit_dist_ptr`/`edit_dist_len`), then
 //! `edit_apply()`: the regions made a painting, its outputs set as

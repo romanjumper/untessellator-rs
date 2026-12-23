@@ -337,7 +337,8 @@ async function manualWith(module, bytes, a) {
 // each operation on it by its kind (`editBucket`, its walk stopped at the seams drawn (`seams`, as a painting's),
 // `editBrush` with `samples` (four numbers each: the facet and the point hit), `editStrokeEnd`, `editRemove`,
 // `editRetype`, `editUndo`, `editRedo`, `editClear`, `editDiscard`, `editRemoveDemoted`: the faces the solid built
-// last demoted to facets unpainted; `editPatchSpace`, the space a patch would take round `facet`, nothing changed;
+// last demoted to facets unpainted; `editPaintRest`, the facets no region holds painted by the NG loop, its walks
+// stopped at the seams drawn as the bucket's, the regions there kept; `editPatchSpace`, the space a patch would take round `facet`, nothing changed;
 // `editPatch`, that space made a patch; both bounded by the seams drawn as the bucket is):
 // { info, changes (two u32 a facet changed, or for editPatchSpace one of the space: its number and its region now;
 // u32::MAX unpainted), dist (28 bytes a facet of each patch region the info lists: its number, u32, and six f32, the
@@ -389,6 +390,7 @@ async function editWith(a) {
       editClear: () => w.edit_clear(),
       editDiscard: () => w.edit_discard(),
       editRemoveDemoted: () => w.edit_remove_demoted(),
+      editPaintRest: () => { seamsTo(w, a.seams); return w.edit_paint_rest(); },
       editPatchSpace: () => { seamsTo(w, a.seams); return w.edit_patch_space(a.facet); },
       editPatch: () => { seamsTo(w, a.seams); return w.edit_patch(a.facet); },
     }[a.kind];

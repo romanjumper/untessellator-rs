@@ -7,10 +7,17 @@
 //! (painting::Region::weak): no seed is taken on its facets; by default its facets stop the walks after it as any other
 //! region's, else they may spread into them ([`ExplorerNg::weak_fences`]). No walk steps across an edge the caller shut
 //! ([`ExplorerNg::barriers`], barrier_ng.rs). Last, a region another holds every facet of is dropped (cover_ng.rs). The painting gives a facet of several to one of them (painting::painted).
+//!
+//! The loop may start from facets painted already ([`surfaces_ng_over`]): no seed is taken on them, and no region it
+//! makes holds one.
 
 use super::cover_ng::uncovered;
 use super::likeness_ng::best_first;
 use super::*;
+
+/// What `owner` and `walls` say of a facet painted before the loop began (surfaces_ng_over): above every region's
+/// number the loop gives (fewer than the facets), and not usize::MAX, which the walks read as open.
+const HELD: usize = usize::MAX - 1;
 
 /// The regions of `mesh` as `explorer` walks them, the largest first, every facet but the degenerate ones in one (at least,
 /// where they may overlap). Each one's tolerance is a little past its farthest corner (WIDEN_MARGIN), at least the mesh's and at most SHORT_REACH x it.
@@ -18,6 +25,27 @@ use super::*;
 /// # Errors
 /// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota.
 pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: &Watch) -> Result<Vec<Region>, Error> {
+    regions_ng(mesh, face_tol, explorer, None, watch)
+}
+
+/// The regions of the facets `held` leaves (one number a facet; facet t is painted already where `held[t]` is not
+/// usize::MAX), as [`surfaces_ng`] walks them, the largest first: no seed is taken on a facet held, and none is in a
+/// region. A facet held stops every walk as another region's does; where the walks overlap ([`ExplorerNg::overlap`])
+/// one may cross it to read its surface, but takes it into no region. The seeds' order and the likeness are read on
+/// the whole mesh, as they are with nothing held; the progress counts the seeds not held.
+///
+/// # Errors
+/// Error::Refused when `held` is not one number a facet; Error::Cancelled once `watch` says so; Error::OverQuota past
+/// its memory quota.
+pub fn surfaces_ng_over(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, held: &[usize], watch: &Watch) -> Result<Vec<Region>, Error> {
+    if held.len() != mesh.count {
+        return Err(Error::Refused(format!("{} facets held of a mesh of {}: one a facet is needed", held.len(), mesh.count)));
+    }
+    regions_ng(mesh, face_tol, explorer, Some(held), watch)
+}
+
+/// The loop of [`surfaces_ng`], from the facets painted `before` it (surfaces_ng_over's `held`; none: nothing painted).
+fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Option<&[usize]>, watch: &Watch) -> Result<Vec<Region>, Error> {
     // the barriers the walks are given are counted with the mesh they are of
     watch.hold(Holder::Mesh, mesh.bytes() + explorer.barriers.map_or(0, Barriers::bytes))?;
     let step = watch.begin("4.1", "the facets grouped by likeness");
@@ -46,6 +74,21 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: 
     // regions hold it, unless they fence
     let mut owner = vec![usize::MAX; mesh.count];
     let mut walls = vec![usize::MAX; mesh.count];
+    // the seeds to walk from: those not painted before
+    let mut seeds = order.len();
+    if let Some(before) = before {
+        for span in watch.spans(mesh.count) {
+            for t in span {
+                if before.get(t).is_some_and(|&r| r != usize::MAX) {
+                    owner[t] = HELD;
+                    walls[t] = HELD;
+                }
+            }
+        }
+        watch.check()?;
+        seeds = watch.watched(&order).filter(|&&t| owner.get(t) == Some(&usize::MAX)).count();
+        watch.check()?;
+    }
     let mut regions: Vec<Region> = Vec::new();
     // the facets painted, and the regions' facets in all: more, where they overlap
     let (mut done, mut held) = (0, 0);
@@ -54,12 +97,14 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: 
         if owner.get(seed) != Some(&usize::MAX) {
             continue;
         }
-        watch.progress(Stage::Painting, done, order.len());
+        watch.progress(Stage::Painting, done, seeds);
         let Explored { surface, facets, weak, .. } = explorer.explore(seed, mesh, &walls, face_tol, mesh.exact(), watch);
         // a walk stopped: its result is none
         watch.check()?;
         let region = regions.len();
-        let mut support: Vec<usize> = watch.watched(facets).filter(|&t| walls.get(t).is_some_and(|&o| explorer.overlap || o == usize::MAX)).collect();
+        // a facet painted before the loop is in no region, even where the walks overlap
+        let mut support: Vec<usize> =
+            watch.watched(facets).filter(|&t| walls.get(t).is_some_and(|&o| o != HELD && (explorer.overlap || o == usize::MAX))).collect();
         // a walk holds its seed; were one not to, the seed on its own plane, so the loop ends
         let (surface, weak) = if support.contains(&seed) {
             (surface, weak)
@@ -92,10 +137,13 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: 
         watch.check()?;
     }
     watch.check()?;
-    watch.progress(Stage::Painting, order.len(), order.len());
+    watch.progress(Stage::Painting, seeds, seeds);
+    let held_before = before.map_or(String::new(), |_| format!(" over the {seeds} facets not painted before"));
     step.done(|| match explorer.barriers {
-        Some(b) => format!("{} regions; {} barrier edge{} shut to the walks", regions.len(), b.edges(), if b.edges() == 1 { "" } else { "s" }),
-        None => format!("{} regions", regions.len()),
+        Some(b) => {
+            format!("{} regions{held_before}; {} barrier edge{} shut to the walks", regions.len(), b.edges(), if b.edges() == 1 { "" } else { "s" })
+        }
+        None => format!("{} regions{held_before}", regions.len()),
     });
     drop(charge);
 
@@ -105,4 +153,87 @@ pub fn surfaces_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, watch: 
     step.done(|| format!("{} of {found} regions dropped, {} left", found - regions.len(), regions.len()));
     regions.sort_by(by_size);
     Ok(regions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A unit cube, each side `n` x `n` squares of two facets each.
+    fn cube(n: usize) -> Mesh {
+        let s = 1.0 / n as f64;
+        let mut p = Vec::new();
+        // each side: its corner, its two directions along it (the facets face out)
+        let sides: [([f64; 3], [f64; 3], [f64; 3]); 6] = [
+            ([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        ];
+        for (o, u, v) in sides {
+            let at = |i: usize, j: usize| [0, 1, 2].map(|k| o[k] + s * (i as f64 * u[k] + j as f64 * v[k]));
+            for i in 0..n {
+                for j in 0..n {
+                    for t in [[at(i, j), at(i + 1, j), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i, j + 1)]] {
+                        for c in t {
+                            p.extend(c);
+                        }
+                    }
+                }
+            }
+        }
+        Mesh::new(p).unwrap()
+    }
+
+    /// Each facet's region (usize::MAX: none), the regions' facets apart.
+    fn owners(m: &Mesh, regions: &[Region]) -> Vec<usize> {
+        let mut owner = vec![usize::MAX; m.count];
+        for (r, v) in regions.iter().enumerate() {
+            for &t in &v.support {
+                assert_eq!(owner[t], usize::MAX, "facet {t} in two regions");
+                owner[t] = r;
+            }
+        }
+        owner
+    }
+
+    #[test]
+    fn nothing_held_is_the_whole_loop() {
+        let m = cube(3);
+        let shown = |r: &[Region]| r.iter().map(|v| format!("{:?} {:?} {} {}", v.surface, v.support, v.tol, v.weak)).collect::<Vec<_>>();
+        let whole = surfaces_ng(&m, FaceTol::Chord, ExplorerNg::default(), &Watch::none()).unwrap();
+        let over = surfaces_ng_over(&m, FaceTol::Chord, ExplorerNg::default(), &vec![usize::MAX; m.count], &Watch::none()).unwrap();
+        assert_eq!(whole.len(), 6);
+        assert_eq!(shown(&whole), shown(&over));
+    }
+
+    #[test]
+    fn the_facets_held_are_in_no_region_and_the_rest_are_painted() {
+        let m = cube(3);
+        // a whole side held (its 18 facets), and half of the next: what is left of that one is painted on its own plane
+        let mut held = vec![usize::MAX; m.count];
+        for h in &mut held[..27] {
+            *h = 7;
+        }
+        for overlap in [false, true] {
+            let regions = surfaces_ng_over(&m, FaceTol::Chord, ExplorerNg { overlap, ..ExplorerNg::default() }, &held, &Watch::none()).unwrap();
+            let owner = owners(&m, &regions);
+            for t in 0..m.count {
+                assert_eq!(owner[t] == usize::MAX, held[t] != usize::MAX, "facet {t}, overlap {overlap}");
+            }
+            assert!(regions.iter().all(|v| v.surface.kind() == Kind::Plane), "overlap {overlap}");
+            assert_eq!(regions.len(), 5, "overlap {overlap}");
+        }
+    }
+
+    #[test]
+    fn everything_held_paints_nothing_and_a_wrong_length_is_refused() {
+        let m = cube(2);
+        let all = surfaces_ng_over(&m, FaceTol::Chord, ExplorerNg::default(), &vec![0; m.count], &Watch::none()).unwrap();
+        assert!(all.is_empty());
+        let short = surfaces_ng_over(&m, FaceTol::Chord, ExplorerNg::default(), &vec![usize::MAX; m.count - 1], &Watch::none());
+        assert!(matches!(short, Err(Error::Refused(_))));
+    }
 }

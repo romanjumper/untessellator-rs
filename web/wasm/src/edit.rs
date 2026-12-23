@@ -6,6 +6,10 @@
 //! - `edit_bucket(facet)`: one NG walk from an unpainted facet over the unpainted facets (painting::ExplorerNg, as
 //!   manual painting's walk), its facets a new region on the walk's surface; the seams the page drew (`seams`) are
 //!   barriers it steps across nowhere (painting::Barriers);
+//! - `edit_paint_rest()`: the unpainted facets painted as a whole painting paints them, the regions there left as they
+//!   are (none fitted again, no facet of theirs taken): the NG loop over the facets no region holds
+//!   (painting::surfaces_ng_over, its walks the bucket's, stopped at the seams drawn; the NG loop whatever flow the page
+//!   asks for, as the classic flow's game and passes would change the regions there), each region it makes a new one;
 //! - `edit_brush(facet, x, y, z, radius, target)` while the button is held: the facets round the point hit (their
 //!   centroids within `radius` of it, reached from the facet hit across its edges) painted into region `target` (-1: a
 //!   new one, made at the stroke's first call; -2: unpainted, the eraser), the facets other regions hold taken too;
@@ -35,7 +39,7 @@
 //! The kinds by number in the calls: 0 Auto, 1 plane, 2 cylinder, 3 cone, 4 sphere, 5 torus, 6 a patch.
 //!
 //! A region a hand made holds its facets within the mesh's tolerance, a patch too; one taken from the painting keeps
-//! its own. `edit_apply()` makes the regions a painting (painting::painted_with: each region's connected parts a group
+//! its own, and one `edit_paint_rest` made has the loop's own for it, as a painting's regions do. `edit_apply()` makes the regions a painting (painting::painted_with: each region's connected parts a group
 //! on its surface, each patch region's on its patch, the facets no region holds groups with none; of bodies painted
 //! apart, each body's own), measured and judged as a painting's (lib.rs,
 //! painting_output), which replaces the painting kept, its info's `edited` saying what the hand changed; the editor
@@ -756,6 +760,49 @@ fn bucket(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]) ->
     }
     let shut = barriers.map_or(String::new(), |b| format!("; {} shut to the walk by the seams drawn", counted(b.edges(), "edge")));
     let said = format!("{} from facet {seed}: {} facets{shut}", name_of(r, ed.regions[r].as_ref()), tris.len());
+    Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None })
+}
+
+/// The facets no region holds painted as a whole painting paints them (painting::surfaces_ng_over: the NG loop, its
+/// walks the bucket's, whatever flow the page asks for), the regions there are kept as they are: none fitted again, no
+/// facet of theirs taken. Each region the loop makes a new one on its surface, at the loop's own tolerance for it; all
+/// one step to undo. Nothing unpainted: said, nothing changed.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_paint_rest() -> u32 {
+    let seams = super::seam_pairs(&state());
+    with_editor(|m, ed| paint_rest(m, ed, &seams))
+}
+
+/// The rest painted: the edges `seams` (each the two facets it lies between) barriers to its walks, as the bucket's.
+fn paint_rest(mesh: &Mesh, ed: &mut Editor, seams: &[(usize, usize)]) -> Result<Done, String> {
+    no_stroke(ed)?;
+    let left = ed.unpainted;
+    if left == 0 {
+        return Ok(Done::said("nothing is unpainted: nothing changed"));
+    }
+    let watch = Watch::none();
+    let barriers = super::barriers_of(mesh, seams, &watch)?;
+    let explorer = ExplorerNg { overlap: false, weak_fences: true, barriers: barriers.as_ref() };
+    let found = painting::surfaces_ng_over(mesh, ed.face, explorer, &ed.owner, &watch).map_err(|e| e.to_string())?;
+    let mut step = Step::default();
+    let mut made = 0;
+    for v in found {
+        // only facets still unpainted: the loop takes none another region holds, nor one an earlier region took
+        let tris: Vec<usize> = v.support.iter().copied().filter(|&t| t < mesh.count && ed.owner[t] == NONE).collect();
+        if tris.is_empty() {
+            continue;
+        }
+        let r = ed.add_region();
+        let worst = worst_of(mesh, &tris, &v.surface);
+        ed.set_region(r, Some(Region { surface: Some(v.surface), patch: None, tol: v.tol, worst, group: None }), &mut step);
+        for &t in &tris {
+            ed.set_owner(t, r, &mut step);
+        }
+        made += 1;
+    }
+    let shut = barriers.map_or(String::new(), |b| format!("; {} shut to the walks by the seams drawn", counted(b.edges(), "edge")));
+    let said = format!("{} painted on the {} left; {} still unpainted{shut}", counted(made, "region"), counted(left, "facet"), ed.unpainted);
     Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None })
 }
 
@@ -1658,6 +1705,104 @@ mod tests {
         assert!(out.info.contains("\"edited\":"), "{}", out.info);
         let solid = super::super::solid_of(Some(&out.kept), b"scratch", None);
         assert!(solid.is_ok(), "{:?}", solid.err());
+    }
+
+    /// The rest painted on a painting with regions removed: the regions there and their facets exactly as they were,
+    /// the facets left painted by new regions on surfaces, one step that undoes exactly.
+    #[test]
+    fn the_rest_painted_keeps_the_regions_there_and_undoes_exactly() {
+        let out = sample();
+        let k = &out.kept;
+        let mesh = &k.mesh;
+        let mut ed = opened_on(k);
+        for kind in [Kind::Cylinder, Kind::Plane] {
+            let r = largest(&ed, kind);
+            remove(mesh, &mut ed, r as f64).expect("removed");
+        }
+        let left = ed.unpainted;
+        assert!(left > 0);
+        let before = snapshot(&ed);
+        let (owner, regions, undo) = (ed.owner.clone(), ed.regions.clone(), ed.undo.len());
+        let done = paint_rest(mesh, &mut ed, &[]).expect("painted");
+        assert_eq!(ed.undo.len(), undo + 1, "one step: {}", done.said);
+        for (t, &o) in owner.iter().enumerate() {
+            if o != NONE {
+                assert_eq!(ed.owner[t], o, "facet {t} moved from its region");
+            }
+        }
+        assert!(ed.regions[..regions.len()] == regions[..], "a region there changed");
+        let made: Vec<usize> = (regions.len()..ed.regions.len()).collect();
+        assert!(!made.is_empty() && ed.unpainted < left, "{}", done.said);
+        for &r in &made {
+            let v = ed.regions[r].as_ref().expect("made");
+            assert!(v.surface.is_some() && v.patch.is_none() && v.group.is_none() && ed.counts[r] > 0);
+            // the loop's own tolerance for it, as a painting's region has
+            assert!(
+                v.tol >= mesh.exact() && v.tol <= REACH * mesh.exact() && v.worst.is_finite(),
+                "{}: worst {} at {}",
+                name_of(r, Some(v)),
+                v.worst,
+                v.tol
+            );
+        }
+        assert!(done.said.contains(&format!("on the {left} facets left")), "{}", done.said);
+        let (_, info, _) = answer(mesh, &ed, &done, false);
+        assert!(info.contains(&format!("\"unpainted\":{}", ed.unpainted)) && info.contains("\"changed\":true"), "{info}");
+        undoes(&mut ed, &before);
+    }
+
+    /// The rest painted from nothing: the NG loop's regions of the whole mesh, every facet painted; applied, a solid.
+    /// Nothing left: nothing changed.
+    #[test]
+    fn the_rest_painted_from_nothing_is_the_whole_painting() {
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let Opened { mesh, settings, .. } = opened(data, None, None).expect("opened");
+        let mut ed = Editor::new(None, mesh.count, settings.face_tol(), Basis::default());
+        ed.seal();
+        let done = paint_rest(&mesh, &mut ed, &[]).expect("painted");
+        let whole = painting::surfaces_ng(&mesh, settings.face_tol(), ExplorerNg::default(), &Watch::none()).expect("painted");
+        assert!(ed.alive() == whole.len() && ed.unpainted == 0 && ed.undo.len() == 1, "{}", done.said);
+        let before = snapshot(&ed);
+        let again = paint_rest(&mesh, &mut ed, &[]).expect("said");
+        assert!(again.said.contains("nothing changed") && snapshot(&ed) == before && ed.undo.len() == 1, "{}", again.said);
+        let out = applied(mesh, &ed, Basis::default()).expect("applied");
+        let solid = super::super::solid_of(Some(&out.kept), b"rest", None);
+        assert!(solid.is_ok(), "{:?}", solid.err());
+    }
+
+    /// The rest painted steps across no seam: no region it makes holds facets of a face on both sides of a seam cut
+    /// across it.
+    #[test]
+    fn the_rest_painted_stops_at_the_seams() {
+        let data = include_bytes!("../../../testdata/SampleBracket.stl");
+        let Opened { mesh, settings, .. } = opened(data, None, None).expect("opened");
+        let fresh = || {
+            let mut ed = Editor::new(None, mesh.count, settings.face_tol(), Basis::default());
+            ed.seal();
+            ed
+        };
+        let face = (0..mesh.count)
+            .step_by(mesh.count / 12)
+            .map(|t| {
+                let mut ed = fresh();
+                bucket(&mesh, &mut ed, t as f64, &[]).expect("filled");
+                ed.facets_of(0)
+            })
+            .max_by_key(Vec::len)
+            .expect("a face");
+        let (pairs, first) = super::super::cut_of(&mesh, &face);
+        assert!(pairs.len() > 2);
+        let mut ed = fresh();
+        let done = paint_rest(&mesh, &mut ed, &pairs).expect("painted");
+        assert!(done.said.contains(&format!("{} edges shut", pairs.len())), "{}", done.said);
+        let mut sides = vec![[false; 2]; ed.regions.len()];
+        for &t in &face {
+            if let Some(s) = sides.get_mut(ed.owner[t]) {
+                s[usize::from(first(t))] = true;
+            }
+        }
+        assert!(sides.iter().all(|s| !(s[0] && s[1])), "a region crossed the seam");
+        assert!(sides.iter().filter(|s| s[0] || s[1]).count() >= 2);
     }
 
     /// The bucket's walk steps across no seam: a face it fills whole is filled to the seed's side of a seam cut across it.
