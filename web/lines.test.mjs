@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as seam from './seam.js';
-import { regionFacets, edgePair, curveWords, curvesModel } from './lines.js';
+import { regionFacets, edgePair, curveWords, curvesModel, tolAsked } from './lines.js';
 
 // a gently curved sheet of n x n cells, two facets a cell, in the painting's order (nine numbers a facet), and a
 // strip of walls round it (other facets, another region)
@@ -91,4 +91,16 @@ test('a curve whose base edges left the region is dropped; none: no words but th
   const wall = s.owner.indexOf(1);
   assert.deepEqual(curvesModel(M, R.of, seam, [{ way: 'u', bases: [[wall, wall + 1, 0]] }]), { lines: [], next: 1 });
   assert.deepEqual([...curveWords(M, R.of, seam, { lines: [], next: 1 }, [])], [0]);
+});
+
+test('a patch tolerance typed: a positive number taken, empty the painting\'s, anything else refused with why', () => {
+  assert.deepEqual(tolAsked('0.012'), { tol: 0.012 });
+  assert.deepEqual(tolAsked(' 1e-3 '), { tol: 0.001 });
+  assert.deepEqual(tolAsked(''), { tol: null });
+  assert.deepEqual(tolAsked(undefined), { tol: null });
+  for (const bad of ['0', '-0.5', 'abc', 'Infinity', 'NaN']) {
+    const t = tolAsked(bad);
+    assert.equal(t.tol, null);
+    assert.match(t.bad, /is no positive number$/);
+  }
 });

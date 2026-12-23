@@ -386,6 +386,15 @@ export function lineTools(B, o) {
   return { copy, solve, commit, step, lineText, arm, next, armClick, addBase, removeBase, flag, change, removeLine, choose, done, drop3, segs, wide, draw, drawHover, hitAt, screen, nearLine, intent, menuTarget, act, openMenu, closeMenu, listen, hover, lineOf, modelOf };
 }
 
+// a patch's tolerance as typed (mm): { tol } (null: left empty, the painting's), or { tol: null, bad: why } when it is
+// no positive number (zero, less, or not a number), so the painting's is taken and the page says why
+export function tolAsked(text) {
+  const t = String(text ?? '').trim();
+  if (t === '') return { tol: null };
+  const x = Number(t);
+  return Number.isFinite(x) && x > 0 ? { tol: x } : { tol: null, bad: `${t} is no positive number` };
+}
+
 // ── a patch's curves as the module takes them (edit.js's Patch mode; web/wasm/src/edit.rs, edit_patch_guides) ──
 // The facets of region `region` (`owner`: each facet's region) out of the facets' corners `pos` (nine numbers a facet,
 // the painting's order): { pos (theirs, as seam.readMesh reads them), of (each one's number in the painting) }. Read

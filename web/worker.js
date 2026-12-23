@@ -340,7 +340,8 @@ async function manualWith(module, bytes, a) {
 // `editRetype`, `editUndo`, `editRedo`, `editClear`, `editDiscard`, `editRemoveDemoted`: the faces the solid built
 // last demoted to facets unpainted; `editPaintRest`, the facets no region holds painted by the NG loop, its walks
 // stopped at the seams drawn as the bucket's, the regions there kept; `editPatchSpace`, the space a patch would take round `facet`, nothing changed;
-// `editPatch`, that space made a patch; both bounded by the seams drawn as the bucket is; `editPatchGuides`, patch region
+// `editPatch`, that space made a patch at `tol` (mm; 0: the mesh's, as `editStrokeEnd`'s new patch); both bounded by
+// the seams drawn as the bucket is; `editPatchTol`, patch region `region` fitted again at `tol`; `editPatchGuides`, patch region
 // `region`'s U and V curves set to `words` (a Uint32Array, as edit.rs's edit_patch_guides reads it) and its patch fitted
 // again to follow them):
 // { info, changes (two u32 a facet changed, or for editPatchSpace one of the space: its number and its region now;
@@ -390,7 +391,7 @@ async function editWith(a) {
       editOpen: () => w.edit_open(a.tol ?? 0, a.face ?? 0),
       editStart: () => w.edit_from_painting(),
       editBucket: () => { seamsTo(w, a.seams); return w.edit_bucket(a.facet); },
-      editStrokeEnd: () => w.edit_stroke_end(a.type ?? 0),
+      editStrokeEnd: () => w.edit_stroke_end(a.type ?? 0, a.tol ?? 0),
       editRemove: () => w.edit_remove(a.region),
       editRetype: () => w.edit_retype(a.region, a.type ?? 0, a.facet ?? -1),
       editUndo: () => w.edit_undo(),
@@ -400,7 +401,8 @@ async function editWith(a) {
       editRemoveDemoted: () => w.edit_remove_demoted(),
       editPaintRest: () => { seamsTo(w, a.seams); return w.edit_paint_rest(); },
       editPatchSpace: () => { seamsTo(w, a.seams); return w.edit_patch_space(a.facet); },
-      editPatch: () => { seamsTo(w, a.seams); return w.edit_patch(a.facet); },
+      editPatch: () => { seamsTo(w, a.seams); return w.edit_patch(a.facet, a.tol ?? 0); },
+      editPatchTol: () => w.edit_patch_tol(a.region, a.tol ?? 0),
       editPatchGuides: () => {
         const words = a.words ?? new Uint32Array(1), at = w.edit_guides(words.length);
         new Uint32Array(w.memory.buffer, at, words.length).set(words);

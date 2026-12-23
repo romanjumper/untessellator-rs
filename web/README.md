@@ -86,10 +86,16 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     which Auto never chooses; a patch that gains or loses facets is fitted again as a patch, refused: its patch kept,
     and said), `edit_patch_space(facet)` (the space a patch would take round the facet, `patch::space`: reached across
     the mesh's edges, never a crease, a seam drawn or an edge of more than two facets, whoever holds its facets; nothing
-    changed and no step: the answer's facets are the space's, `space` their count), `edit_patch(facet)` (that space
-    fitted as a patch at the mesh's tolerance, a new region holding its facets, taken from the regions that held them,
-    each fitted again as its kind, one left with none gone; the info's `patch`: `region`, `degree`, `net`, `worst` and
-    `rms` in mm, `vertices`, `facets`; refused: why, `refused`, nothing changed), `edit_guides(words)` and
+    changed and no step: the answer's facets are the space's, `space` their count), `edit_patch(facet, tol)` (that space
+    fitted as a patch at `tol` mm, 0, less or not a number the mesh's, a new region holding its facets with that
+    tolerance its own, taken from the regions that held them, each fitted again as its kind, one left with none gone;
+    the info's `patch`: `region`, `degree`, `net`, `worst` and `rms` in mm, `vertices`, `facets`, `tol`; refused: why,
+    `refused` and `tol`, nothing changed), `edit_patch_tol(region, tol)` (a patch region fitted again at `tol`, read as
+    `edit_patch` reads it, with its guides, `tol` its own from then on, one step to undo; refused, at it already or no
+    patch region: why, nothing changed; a patch region's own tolerance is what its refits use, a stroke's end, its
+    guides set and a retype back to a patch, through undo and redo; applied, it is its group's tolerance, which the
+    deviation's verdict, B-rep and the solid judge the patch by, and Edit opened again from that painting has it),
+    `edit_guides(words)` and
     `edit_patch_guides(region)` (a patch region's U and V guides, RFC 0006: the buffer `edit_guides` gives, u32
     little-endian words: the curves' count, then for each its way (0 U, 1 V, plus 2 for a curve marked a curvature
     break: its level a double knot of the patch), its base edges' count b, its edges' count
@@ -120,7 +126,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     makes the regions a painting (`painting::painted_with`, each patch region's facets a group on its patch; measured
     and judged as a painting is; its info's `edited` says how many regions changed and how many facets are unpainted),
     which replaces the painting kept, as `paint` leaves its outputs; `edit_close()` applies nothing. A manual region
-    holds its facets within the mesh's tolerance, a patch too; one taken from the painting keeps its own.
+    holds its facets within the mesh's tolerance, a patch within its own (the mesh's unless asked otherwise:
+    `edit_patch`'s and `edit_stroke_end(kind, tol)`'s `tol`, a new patch's); one taken from the painting keeps its own.
+    `edit_from_painting` and `edit_open` say the mesh's tolerance (`tol`).
   - `patch(group)` (`patches.rs`): a patch of the painting kept (`group` its id; refused: no such group, or no patch on
     it), its info (`degree`, `net`, `knots` in full and `breaks` their distinct values, `domain`, `grid`, `lines`,
     `facets`, `vertices`, `worst` and `rms` in mm, `tol`) and, little-endian: `patch_control_*` its control points
@@ -248,9 +256,13 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     count), **Add patch** (the pointer lights the space a patch would take: every facet reached from the one under it
     without crossing a crease or a seam drawn in Barriers, asked of the module (`edit_patch_space`) only once the
     pointer is on a facet outside the space lit, one request at a time; nothing lit off the part or while a click's
-    patch is fitted. A click fits one B-spline surface to that space within the mesh's tolerance (`edit_patch`): a new
+    patch is fitted. A click fits one B-spline surface to that space within the patch tolerance (`edit_patch`): a new
     region, "Patch N", taking the facets other regions hold there, each of those fitted again, one left with none gone;
-    one step to undo. Refused (a space all round a tube, past the net's cap, ...): why, nothing changed). Patch is a
+    one step to undo. Refused (a space all round a tube, past the net's cap, no surface within the tolerance, ...): why,
+    nothing changed). **Patch tolerance** (its own row, mm): how far a vertex may lie from a new patch, Add patch's or
+    a region brushed as a Patch; empty, the painting's (shown greyed in the field; **Painting's** empties it); zero,
+    less or not a number is refused, said, and the painting's taken. Each patch keeps the tolerance it was made at.
+    Patch is a
     kind like the others: in the New region chooser (a brushed region fitted as a patch) and the menu's Change type; a
     patch that gains or loses facets is fitted again as a patch. Once a stroke ends, each region that gained or lost
     facets is fitted again as its kind from its surface (refused: its surface kept, and said); a region left with none
@@ -277,9 +289,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     fillet, and the fit gives its level a double knot (the patch C1 there); such a curve is edged white, its row says
     "a curvature break". Each change sends the curves to the module (`edit_patch_guides`,
     one at a time), which fits the patch again: one step of Edit's to undo, the curves drawn again from what the module
-    keeps after an undo or a redo. The boxes **Surface**, **Control net** and **Knot lines** draw the patch over the
-    part as Surfaces draws one (`edit_patch_drawn`), with its numbers; **Done** or Escape (after letting go of Add, then
-    of the curve chosen) goes back to Edit. Navigation while editing: the right button pans and the
+    keeps after an undo or a redo. **Tolerance** (mm): the patch's own; changed (Enter, or leaving the field), the patch
+    is fitted again at it with its curves (`edit_patch_tol`), one step of Edit's to undo; refused (no surface within
+    it), nothing changes and why is said; empty or **Painting's**, the painting's tolerance; zero, less or not a number
+    is refused. The boxes **Surface**, **Control net** and **Knot lines** draw the patch over the part as Surfaces draws
+    one (`edit_patch_drawn`), with its numbers (its tolerance the patch's own); **Done** or Escape (after letting go
+    of Add, then of the curve chosen) goes back to Edit. Navigation while editing: the right button pans and the
     wheel zooms as ever; a left drag orbits, but pressed on the part with the Brush or the Eraser it paints (orbit then
     from empty space, with Alt, or with the middle button). Leaving (its ×, ← Back, Surfaces, B-rep or STEP) applies the
     edits: the painting edited becomes the painting shown and kept, as a painting does (its summary says how many
