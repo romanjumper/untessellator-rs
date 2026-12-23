@@ -39,6 +39,14 @@ both ways. A person sees the surface's own lines. Drawn as guides, they lay the 
    patch C1 there, its curvature free to jump). Such a curve is edged white, its row says "a curvature break".
 6. The curves stay with the patch: through its refits (a stroke's end, a retype back to a patch), through Apply and
    Edit opened again from that painting.
+7. **A patch's own tolerance.** Edit's dashboard has **Patch tolerance** (mm; empty: the painting's, shown in the
+   field; **Painting's** empties it): the tolerance a new patch is fitted at, Add patch's or a region brushed as a
+   Patch. So a patch refused at the painting's tolerance ("No surface holds every vertex within the tolerance ...") is
+   asked for again at a larger one with nothing else changing: no repainting, the hand edits kept. The Patch mode has
+   **Tolerance** (mm), the patch's own: changed, the patch is fitted again at it with its curves, one step of Edit's
+   to undo; refused, nothing changes and why is said. The patch keeps it as it keeps its curves: its refits, undo and
+   redo, Apply (its group's tolerance) and Edit opened again from that painting. Zero, less or not a number is
+   refused and said (the painting's is taken for a new patch; an existing one keeps its own).
 
 ## 3. The core: `patch::fit_guided`
 
@@ -120,6 +128,13 @@ guided fit at any ask, `tests/memory.rs` holds its ledger to its heap.
 - `edit_patch_drawn(region)` gives a patch region's info and buffers as `patch(group)` gives a group's, from the same
   code (`patches::drawn_on`), its info headed `region`.
 - `worker.js`: `editPatchGuides` (`region`, `words`) and `editPatchDrawn` (`region`).
+- A patch's own tolerance (section 2, item 7): `edit_patch(facet, tol)` and `edit_stroke_end(kind, tol)` fit a new
+  patch at `tol` (0, less or not a number: the mesh's, as before); `edit_patch_tol(region, tol)` fits a patch region
+  again at `tol` with its guides, one step, refused changing nothing. The region's `tol`, which every refit of it
+  already used, is then that tolerance; Apply carries it as the group's (`painting::Patched`'s `tol`, so
+  `Group::tol`), and `edit_from_painting` reads it back. A group's tolerance is what the deviation's verdict
+  (`measurements`) and the solid (`brep`: a patch face judged by its own, never below the mesh's) judge a patch by,
+  and `patch(group)` prints, so they follow the patch's own with no change of theirs. The core is unchanged.
 
 ## 5. The page
 
@@ -164,7 +179,12 @@ guided fit at any ask, `tests/memory.rs` holds its ledger to its heap.
   doubled at its level, a way word past 3 refused; guides set and undone exactly, none again giving the patch back; refusals change nothing (a
   malformed buffer, a region that is no patch, a tolerance no surface holds); a brushed patch and a retype keep the
   guides; applied and opened again, the guides and their uses kept; `edit_patch_drawn`'s buffers and numbers are
-  `patch(group)`'s of the group applied.
+  `patch(group)`'s of the group applied. A patch's own tolerance (`a_patch_keeps_its_own_tolerance`): asked for when
+  made (Add patch and a brushed patch), changed after as one step undone and done again exactly, the same again or
+  a tolerance no surface holds changing nothing, zero, less or not a number the mesh's; kept through its curves set,
+  a brush's refit and a retype back to a patch; applied, its group's tolerance, and the region opened from that
+  painting has it again.
+- Page (`web/lines.test.mjs`): a tolerance typed is a positive number, empty (the painting's), or refused with why.
 - Page (`lines.test.mjs`, run by the gate): a region read alone stops a curve at its border; curves to the module's
   words and back give the same lines, solved the same, a break's flag kept; a curve whose base edges left the region
   is dropped.

@@ -1,7 +1,8 @@
 //! The Edit state's editor (the page's edit.js): a painting made or changed by hand, then applied as the painting kept.
 //! Opened from the painting kept (`edit_from_painting`: each group on a surface or a patch a region, its surface or
-//! patch, its tolerance, its facets; the facets of the groups with neither unpainted) or from the input
-//! (`edit_open(tol, face)`: the mesh at the flow's tolerances, as manual painting opens it, nothing painted). Then,
+//! patch, its tolerance, its facets; the facets of the groups with neither unpainted; info adds `tol`, the mesh's) or
+//! from the input (`edit_open(tol, face)`: the mesh at the flow's tolerances, as manual painting opens it, nothing
+//! painted). Then,
 //! each one step to undo:
 //! - `edit_bucket(facet)`: one NG walk from an unpainted facet over the unpainted facets (painting::ExplorerNg, as
 //!   manual painting's walk), its facets a new region on the walk's surface; the seams the page drew (`seams`) are
@@ -13,18 +14,26 @@
 //! - `edit_brush(facet, x, y, z, radius, target)` while the button is held: the facets round the point hit (their
 //!   centroids within `radius` of it, reached from the facet hit across its edges) painted into region `target` (-1: a
 //!   new one, made at the stroke's first call; -2: unpainted, the eraser), the facets other regions hold taken too;
-//!   `edit_stroke_end(kind)` once released: each region that gained or lost facets fitted again as its own kind from its
-//!   surface (fit_ng::refit_region_why, else the search fit_ng::fit_region_why; both refused: its surface kept; a
-//!   patch fitted again as a patch, patch::fit at its tolerance, refused: its patch kept, why said), a region left
-//!   with none gone; a new region fitted as `kind` (refused: the stroke undone), or as the kind the NG walk reads on
-//!   the stroke's facets alone (`kind` 0, Auto; that fit refused: the walk's own surface; Auto never makes a patch);
+//!   `edit_stroke_end(kind, tol)` once released: each region that gained or lost facets fitted again as its own kind
+//!   from its surface (fit_ng::refit_region_why, else the search fit_ng::fit_region_why; both refused: its surface
+//!   kept; a patch fitted again as a patch, patch::fit at its tolerance, refused: its patch kept, why said), a region
+//!   left with none gone; a new region fitted as `kind` (refused: the stroke undone), a new patch at `tol` (mm; 0, less
+//!   or not a number: the mesh's), or as the kind the NG walk reads on the stroke's facets alone (`kind` 0, Auto; that
+//!   fit refused: the walk's own surface; Auto never makes a patch);
 //! - `edit_patch_space(facet)`: the space a patch would take round the facet (patch::space: reached across the
 //!   mesh's edges, never across a crease, a seam drawn (`seams`) or an edge of more than two facets), whoever holds
 //!   its facets: nothing changed, no step; the answer's facets are the space's, the info's `space` their count;
-//! - `edit_patch(facet)`: that space fitted as a patch (patch::fit at the mesh's tolerance), a new region on it
-//!   holding its facets, taken from the regions that held them (each fitted again as its kind, one left with none
-//!   gone); refused: why said (info `refused`), nothing changed. Info adds `patch`: `region`, `degree`, `net`, `worst`
-//!   and `rms` (mm), `vertices`, `facets`;
+//! - `edit_patch(facet, tol)`: that space fitted as a patch (patch::fit at `tol`, mm; 0, less or not a number: the
+//!   mesh's), a new region on it holding its facets, its own tolerance `tol`, taken from the regions that held them
+//!   (each fitted again as its kind, one left with none gone); refused: why said (info `refused` and `tol`), nothing
+//!   changed. Info adds `patch`: `region`, `degree`, `net`, `worst` and `rms` (mm), `vertices`, `facets`, `tol`;
+//! - `edit_patch_tol(region, tol)`: patch region `region` fitted again at `tol` (as `edit_patch` reads it), with its
+//!   guides (patch::fit_guided), `tol` its own tolerance from then on: one step to undo; refused (no patch fits at it,
+//!   or not a patch region, or at it already): why said (info `refused` when no patch fits), nothing changed. Info
+//!   adds `patch` as `edit_patch_guides` does, with `tol`. A patch region's own tolerance is the one its refits use
+//!   (a stroke's end, its guides set, a retype back to a patch), kept through undo and redo, and applied as its group's
+//!   (painting::Patched's `tol`: the group's tolerance, which the deviation's verdict and the solid's judge it by), so
+//!   the regions opened from that painting have it again;
 //! - `edit_patch_guides(region)`: patch region `region`'s guides (its U and V curves, the page's Patch mode) set to
 //!   those the page wrote in `edit_guides(words)`'s buffer, its patch fitted again to follow them (patch::fit_guided
 //!   at its tolerance: each curve an iso-parameter line of it). The buffer, little-endian u32 words: the curves'
@@ -52,7 +61,8 @@
 //!
 //! The kinds by number in the calls: 0 Auto, 1 plane, 2 cylinder, 3 cone, 4 sphere, 5 torus, 6 a patch.
 //!
-//! A region a hand made holds its facets within the mesh's tolerance, a patch too; one taken from the painting keeps
+//! A region a hand made holds its facets within the mesh's tolerance, a patch within the one asked for it (the mesh's
+//! unless given); one taken from the painting keeps
 //! its own, and one `edit_paint_rest` made has the loop's own for it, as a painting's regions do. `edit_apply()` makes the regions a painting (painting::painted_with: each region's connected parts a group
 //! on its surface, each patch region's on its patch, the facets no region holds groups with none; of bodies painted
 //! apart, each body's own), measured and judged as a painting's (lib.rs,
@@ -776,7 +786,13 @@ pub extern "C" fn edit_from_painting() -> u32 {
     guides_given(&mut ed, &st.patch_guides);
     ed.serial = Some(st.kept_serial);
     let said = format!("{} regions from the painting, {} facets unpainted", ed.alive(), ed.unpainted);
-    opened_answer(&mut st, ed, said)
+    let exact = k.mesh.exact();
+    let r = opened_answer(&mut st, ed, said);
+    if r == 0 {
+        let info = String::from_utf8_lossy(&st.info).to_string();
+        st.info = format!("{},\"tol\":{}}}", info.strip_suffix('}').unwrap_or(&info), num(exact)).into_bytes();
+    }
+    r
 }
 
 /// A patch region's guides and what its fit made of each, as kept beside the painting applied (lib.rs's
@@ -1008,27 +1024,29 @@ fn patch_space(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)
     Ok(Done { step: Step::default(), said, extra: format!(",\"space\":{n}"), changed: true, listed: Some(space) })
 }
 
-/// The space round facet `facet` ([`edit_patch_space`]) fitted as a patch (patch::fit at the mesh's tolerance): a
-/// new region on it holding the space's facets, taken from the regions that held them (each fitted again as its kind,
-/// one left with none gone), one step to undo. Refused (no patch fits): why said, nothing changed. Info adds `patch`:
-/// `region`, `degree`, `net`, `worst` and `rms` (the vertices' distances from it, mm), `vertices`, `facets`; or
-/// `refused`: why.
+/// The space round facet `facet` ([`edit_patch_space`]) fitted as a patch at the tolerance `tol` (mm; 0, less or not
+/// a number: the mesh's), patch::fit: a new region on it holding the space's facets, its tolerance `tol`, taken from
+/// the regions that held them (each fitted again as its kind, one left with none gone), one step to undo. Refused (no
+/// patch fits): why said, nothing changed. Info adds `patch`: `region`, `degree`, `net`, `worst` and `rms` (the
+/// vertices' distances from it, mm), `vertices`, `facets`, `tol`; or `refused`: why.
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
-pub extern "C" fn edit_patch(facet: f64) -> u32 {
+pub extern "C" fn edit_patch(facet: f64, tol: f64) -> u32 {
     let seams = super::seam_pairs(&state());
-    with_editor(|m, ed| make_patch(m, ed, facet, &seams))
+    with_editor(|m, ed| make_patch(m, ed, facet, &seams, tol))
 }
 
-fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]) -> Result<Done, String> {
+fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)], tol: f64) -> Result<Done, String> {
     no_stroke(ed)?;
     let space = space_of(mesh, facet, seams)?;
-    let fit = match patch::fit(mesh, &space, mesh.exact(), &Watch::none()) {
+    let tol = asked_tol(mesh, tol);
+    let fit = match patch::fit(mesh, &space, tol, &Watch::none()) {
         Ok(p) => p,
         Err(why) => {
             let why = why.why();
-            let extra = format!(",\"refused\":\"{}\"", esc(&why));
-            return Ok(Done { step: Step::default(), said: format!("no patch here: {why} Nothing changed."), extra, changed: true, listed: None });
+            let extra = format!(",\"refused\":\"{}\",\"tol\":{}", esc(&why), num(tol));
+            let said = format!("no patch here at {tol:.3e} mm: {why} Nothing changed; the tolerance of a new patch is Edit's Patch tolerance.");
+            return Ok(Done { step: Step::default(), said, extra, changed: true, listed: None });
         }
     };
     // the space's facets into a new region on the patch, as a brush stroke paints them, then the stroke ended: the
@@ -1036,15 +1054,8 @@ fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]
     let mut stroke = Stroke::default();
     let r = ed.add_region();
     let (degree, net) = (fit.surface.degree(), fit.surface.count());
-    let region = Region {
-        surface: None,
-        patch: Some(Arc::new(fit.surface)),
-        tol: mesh.exact(),
-        worst: fit.worst,
-        group: None,
-        guides: Vec::new(),
-        uses: Vec::new(),
-    };
+    let region =
+        Region { surface: None, patch: Some(Arc::new(fit.surface)), tol, worst: fit.worst, group: None, guides: Vec::new(), uses: Vec::new() };
     ed.set_region(r, Some(region), &mut stroke.step);
     for &t in &space {
         let from = ed.owner[t];
@@ -1054,15 +1065,21 @@ fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]
         }
     }
     ed.stroke = Some(stroke);
-    let done = stroke_end(mesh, ed, 0)?;
+    let done = stroke_end(mesh, ed, 0, 0.0)?;
     let name = name_of(r, ed.regions[r].as_ref());
-    let mut said = format!("{name}: a {} x {} net over {}, the vertices within {:.3e} mm", net[0], net[1], counted(space.len(), "facet"), fit.worst);
+    let mut said = format!(
+        "{name}: a {} x {} net over {}, the vertices within {:.3e} mm (its tolerance {tol:.3e} mm)",
+        net[0],
+        net[1],
+        counted(space.len(), "facet"),
+        fit.worst
+    );
     if done.said != "the stroke changed nothing" {
         said.push_str("; ");
         said.push_str(&condensed(&done.said));
     }
     let extra = format!(
-        ",\"patch\":{{\"region\":{r},\"degree\":[{},{}],\"net\":[{},{}],\"worst\":{},\"rms\":{},\"vertices\":{},\"facets\":{}}}",
+        ",\"patch\":{{\"region\":{r},\"degree\":[{},{}],\"net\":[{},{}],\"worst\":{},\"rms\":{},\"vertices\":{},\"facets\":{},\"tol\":{}}}",
         degree[0],
         degree[1],
         net[0],
@@ -1070,7 +1087,8 @@ fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]
         num(fit.worst),
         num(fit.rms),
         fit.vertices,
-        space.len()
+        space.len(),
+        num(tol)
     );
     Ok(Done { step: done.step, said, extra, changed: true, listed: None })
 }
@@ -1187,11 +1205,16 @@ fn brush(mesh: &Mesh, ed: &mut Editor, facet: f64, x: f64, y: f64, z: f64, radiu
 /// undone, why said. Info adds `undone` (whether the stroke was undone).
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
-pub extern "C" fn edit_stroke_end(kind: u32) -> u32 {
-    with_editor(|m, ed| stroke_end(m, ed, kind))
+pub extern "C" fn edit_stroke_end(kind: u32, tol: f64) -> u32 {
+    with_editor(|m, ed| stroke_end(m, ed, kind, tol))
 }
 
-fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32) -> Result<Done, String> {
+/// The tolerance a patch is asked at (mm): `tol` when it is a positive number, else the mesh's.
+fn asked_tol(mesh: &Mesh, tol: f64) -> f64 {
+    if tol.is_finite() && tol > 0.0 { tol } else { mesh.exact() }
+}
+
+fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32, tol: f64) -> Result<Done, String> {
     let Some(stroke) = ed.stroke.take() else { return Ok(Done::said("no stroke open")) };
     let Stroke { mut step, made, first, touched } = stroke;
     let mut said = Vec::new();
@@ -1214,13 +1237,11 @@ fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32) -> Result<Done, String> {
         } else {
             let seed = first.filter(|t| tris.binary_search(t).is_ok()).unwrap_or(tris[0]);
             let asked = Asked::of(kind);
-            match fitted(mesh, &tris, asked, seed, mesh.exact(), ed.face) {
+            // a new patch at the tolerance asked for it, a surface at the mesh's
+            let tol = if matches!(asked, Asked::Patch) { asked_tol(mesh, tol) } else { mesh.exact() };
+            match fitted(mesh, &tris, asked, seed, tol, ed.face) {
                 Ok((surface, patch, worst)) => {
-                    ed.set_region(
-                        r,
-                        Some(Region { surface, patch, tol: mesh.exact(), worst, group: None, guides: Vec::new(), uses: Vec::new() }),
-                        &mut step,
-                    );
+                    ed.set_region(r, Some(Region { surface, patch, tol, worst, group: None, guides: Vec::new(), uses: Vec::new() }), &mut step);
                     said.push(format!("{}: {} facets", name_of(r, ed.regions[r].as_ref()), tris.len()));
                 }
                 Err(why) => {
@@ -1348,6 +1369,57 @@ fn patch_guides(mesh: &Mesh, ed: &mut Editor, region: f64, words: &[u32]) -> Res
         num(p.rms),
         p.vertices,
         tris.len(),
+        guides_json(&v)
+    );
+    Ok(Done { step: record(ed, step), said, extra, changed: true, listed: None })
+}
+
+/// Patch region `region` fitted again at the tolerance `tol` (see the module), with its guides.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_patch_tol(region: f64, tol: f64) -> u32 {
+    with_editor(|m, ed| patch_tol(m, ed, region, tol))
+}
+
+fn patch_tol(mesh: &Mesh, ed: &mut Editor, region: f64, tol: f64) -> Result<Done, String> {
+    no_stroke(ed)?;
+    let r = region_at(ed, region)?;
+    let Some(v) = ed.regions[r].clone() else { return Err(format!("no region {region}")) };
+    let name = name_of(r, Some(&v));
+    if v.patch.is_none() {
+        return Ok(Done::said(format!("{name} is no patch: its tolerance is the painting's; nothing changed")));
+    }
+    let tol = asked_tol(mesh, tol);
+    if tol.total_cmp(&v.tol).is_eq() {
+        return Ok(Done::said(format!("{name} is at {tol:.3e} mm already; nothing changed")));
+    }
+    let tris = ed.facets_of(r);
+    let got = match patch::fit_guided(mesh, &tris, tol, &guides_of(mesh, &v.guides), &Watch::none()) {
+        Ok(g) => g,
+        Err(why) => {
+            let why = why.why();
+            let extra = format!(",\"refused\":\"{}\",\"tol\":{}", esc(&why), num(tol));
+            let said = format!("{name} not fitted at {tol:.3e} mm: {why} Nothing changed: it keeps {:.3e} mm.", v.tol);
+            return Ok(Done { step: Step::default(), said, extra, changed: true, listed: None });
+        }
+    };
+    let p = got.patch;
+    let (degree, net) = (p.surface.degree(), p.surface.count());
+    let mut step = Step::default();
+    ed.set_region(r, Some(Region { patch: Some(Arc::new(p.surface)), worst: p.worst, uses: got.uses, tol, ..v.clone() }), &mut step);
+    let v = ed.regions[r].clone().unwrap_or(v);
+    let said = format!("{name} at {tol:.3e} mm: a {} x {} net, the vertices within {:.3e} mm", net[0], net[1], p.worst);
+    let extra = format!(
+        ",\"patch\":{{\"region\":{r},\"degree\":[{},{}],\"net\":[{},{}],\"worst\":{},\"rms\":{},\"vertices\":{},\"facets\":{},\"tol\":{},\"guides\":[{}]}}",
+        degree[0],
+        degree[1],
+        net[0],
+        net[1],
+        num(p.worst),
+        num(p.rms),
+        p.vertices,
+        tris.len(),
+        num(tol),
         guides_json(&v)
     );
     Ok(Done { step: record(ed, step), said, extra, changed: true, listed: None })
@@ -1567,7 +1639,7 @@ fn remove_demoted(mesh: &Mesh, ed: &mut Editor, demoted: &Demoted) -> Result<Don
         }
     }
     ed.stroke = Some(stroke);
-    let done = stroke_end(mesh, ed, 0)?;
+    let done = stroke_end(mesh, ed, 0, 0.0)?;
     let mut said = format!("{} unpainted: {} ({})", counted(faces, "demoted face"), counted(taken.len(), "facet"), condensed(&done.said));
     for r in rest {
         said.push_str("; ");
@@ -1922,20 +1994,20 @@ mod tests {
         brush(mesh, &mut ed, hit as f64, at[0], at[1], at[2], 0.05 * mesh.diagonal, -1.0).expect("brushed");
         let made = ed.owner[hit];
         assert!(made != plane && kind_of(&ed, made).is_none());
-        let done = stroke_end(mesh, &mut ed, 1).expect("ended");
+        let done = stroke_end(mesh, &mut ed, 1, 0.0).expect("ended");
         assert_eq!(kind_of(&ed, made), Some(Kind::Plane), "{}", done.said);
         assert!(ed.counts[made] > 1 && ed.counts[plane] > 0, "{}", done.said);
         undoes(&mut ed, &before);
         // the same stroke with a cylinder asked: refused on a plane's facets, the stroke undone
         let before = snapshot(&ed);
         brush(mesh, &mut ed, hit as f64, at[0], at[1], at[2], 0.05 * mesh.diagonal, -1.0).expect("brushed");
-        let done = stroke_end(mesh, &mut ed, 2).expect("ended");
+        let done = stroke_end(mesh, &mut ed, 2, 0.0).expect("ended");
         println!("a cylinder on a plane's facets: {}", done.said);
         assert!(done.said.contains("the stroke undone") && snapshot(&ed) == before, "{}", done.said);
         // Auto: the walk's kind on the stroke's facets, a plane here
         let before = snapshot(&ed);
         brush(mesh, &mut ed, hit as f64, at[0], at[1], at[2], 0.05 * mesh.diagonal, -1.0).expect("brushed");
-        let done = stroke_end(mesh, &mut ed, 0).expect("ended");
+        let done = stroke_end(mesh, &mut ed, 0, 0.0).expect("ended");
         assert_eq!(kind_of(&ed, ed.owner[hit]), Some(Kind::Plane), "{}", done.said);
         undoes(&mut ed, &before);
         // the brush extending a region over its neighbours, and the eraser, then their strokes ended: refitted
@@ -1943,7 +2015,7 @@ mod tests {
         brush(mesh, &mut ed, hit as f64, at[0], at[1], at[2], 0.1 * mesh.diagonal, plane as f64).expect("brushed");
         brush(mesh, &mut ed, hit as f64, at[0], at[1], at[2], 0.02 * mesh.diagonal, -2.0).expect("erased");
         assert!(ed.owner[hit] == NONE);
-        let done = stroke_end(mesh, &mut ed, 0).expect("ended");
+        let done = stroke_end(mesh, &mut ed, 0, 0.0).expect("ended");
         assert!(done.said.contains("fitted again") || done.said.contains("kept its surface"), "{}", done.said);
         undoes(&mut ed, &before);
         // a cylinder retyped as a plane: fitted, then undone; as a torus refused or fitted
@@ -1968,7 +2040,7 @@ mod tests {
         let (bytes, info, _) = answer(mesh, &ed, &done, false);
         assert!(!bytes.is_empty() && bytes.chunks(8).all(|r| r[4..] == [0xff; 4]), "{info}");
         assert!(info.contains("\"region\":-1") && info.contains("\"changed\":null"), "{info}");
-        stroke_end(mesh, &mut ed, 0).expect("ended");
+        stroke_end(mesh, &mut ed, 0, 0.0).expect("ended");
     }
 
     /// Each region of the sample removed, then filled from its first facet: the kind it had, for the largest of each
@@ -2361,7 +2433,7 @@ mod tests {
         let top = tops(&mesh);
         let before = snapshot(&ed);
         let clock = std::time::Instant::now();
-        let done = make_patch(&mesh, &mut ed, top[7] as f64, &[]).expect("a patch");
+        let done = make_patch(&mesh, &mut ed, top[7] as f64, &[], 0.0).expect("a patch");
         println!("a patch on the waved top ({} facets): {:?}; {}", top.len(), clock.elapsed(), done.said);
         let r = ed.owner[top[7]];
         let n = patch_of(&ed, r).expect("a patch region").clone();
@@ -2386,7 +2458,7 @@ mod tests {
         }
         undoes(&mut ed, &before);
         // a second time the same patch
-        make_patch(&mesh, &mut ed, top[7] as f64, &[]).expect("again");
+        make_patch(&mesh, &mut ed, top[7] as f64, &[], 0.0).expect("again");
         assert_eq!(patch_of(&ed, ed.owner[top[7]]), Some(&n));
     }
 
@@ -2406,7 +2478,7 @@ mod tests {
         let held: Vec<usize> = (0..ed.regions.len()).filter(|&r| top.iter().any(|&t| ed.owner[t] == r)).collect();
         let side_region = (ed.owner[side], ed.regions[ed.owner[side]].clone());
         let before = snapshot(&ed);
-        let done = make_patch(&mesh, &mut ed, top[0] as f64, &[]).expect("a patch");
+        let done = make_patch(&mesh, &mut ed, top[0] as f64, &[], 0.0).expect("a patch");
         println!("{} regions held the top: {}", held.len(), done.said);
         let r = ed.owner[top[0]];
         assert!(patch_of(&ed, r).is_some() && top.iter().all(|&t| ed.owner[t] == r));
@@ -2435,8 +2507,8 @@ mod tests {
         let mut ed = Editor::new(None, mesh.count, FaceTol::Chord, Basis::default());
         ed.seal();
         let before = snapshot(&ed);
-        let done = make_patch(&mesh, &mut ed, 0.0, &[]).expect("said");
-        assert!(done.said.starts_with("no patch here: ") && done.said.contains("tube") && done.extra.contains("\"refused\":"), "{}", done.said);
+        let done = make_patch(&mesh, &mut ed, 0.0, &[], 0.0).expect("said");
+        assert!(done.said.starts_with("no patch here at ") && done.said.contains("tube") && done.extra.contains("\"refused\":"), "{}", done.said);
         assert!(snapshot(&ed) == before && ed.undo.is_empty());
     }
 
@@ -2449,7 +2521,7 @@ mod tests {
                 bucket(&mesh, &mut ed, t as f64, &[]).expect("filled");
             }
         }
-        make_patch(&mesh, &mut ed, top[0] as f64, &[]).expect("a patch");
+        make_patch(&mesh, &mut ed, top[0] as f64, &[], 0.0).expect("a patch");
         let r = ed.owner[top[0]];
         (mesh, ed, r)
     }
@@ -2519,7 +2591,7 @@ mod tests {
         // a patch on half the top (a seam across it), brushed over the other half: fitted again, larger
         let top = tops(&mesh);
         let (pairs, first) = super::super::cut_of(&mesh, &top);
-        make_patch(&mesh, &mut ed, top[0] as f64, &pairs).expect("half");
+        make_patch(&mesh, &mut ed, top[0] as f64, &pairs, 0.0).expect("half");
         let p = ed.owner[top[0]];
         let small = patch_of(&ed, p).expect("a patch").clone();
         // the other half's facet nearest the top's middle (beside the seam), brushed within the top's border
@@ -2529,7 +2601,7 @@ mod tests {
         let brushed = brush(&mesh, &mut ed, other as f64, c[0], c[1], c[2], 2.0, p as f64).expect("brushed");
         // the brush's call measures nothing; the stroke's end gives the patch's facets their distances
         assert!(answer(&mesh, &ed, &brushed, false).2.is_empty());
-        let done = stroke_end(&mesh, &mut ed, 0).expect("ended");
+        let done = stroke_end(&mesh, &mut ed, 0, 0.0).expect("ended");
         assert_eq!(answer(&mesh, &ed, &done, false).2.len(), 28 * ed.counts[p]);
         assert!(done.said.contains(&format!("Patch {} fitted again", p + 1)), "{}", done.said);
         assert!(patch_of(&ed, p).is_some_and(|n| *n != small) && ed.owner[other] == p);
@@ -2546,7 +2618,7 @@ mod tests {
         let mesh = &out.kept.mesh;
         let mut ed = opened_on(&out.kept);
         let seed = tops(mesh).into_iter().find(|&t| mesh.centroids[t][0] > 25.0).expect("the second's top");
-        let done = make_patch(mesh, &mut ed, seed as f64, &[]).expect("a patch");
+        let done = make_patch(mesh, &mut ed, seed as f64, &[], 0.0).expect("a patch");
         assert!(patch_of(&ed, ed.owner[seed]).is_some(), "{}", done.said);
         let cut = applied_to(out.kept, &ed).expect("applied");
         assert_eq!(cut.kept.bodies().iter().map(|b| b.tol).collect::<Vec<_>>(), tols);
@@ -2696,7 +2768,7 @@ mod tests {
         let corner = *top.iter().min_by(|&&a, &&b| sum(a).total_cmp(&sum(b))).expect("a corner");
         let c = mesh.centroids[corner];
         brush(&mesh, &mut ed, corner as f64, c[0], c[1], c[2], 1.0, -2.0).expect("erased");
-        let done = stroke_end(&mesh, &mut ed, 0).expect("ended");
+        let done = stroke_end(&mesh, &mut ed, 0, 0.0).expect("ended");
         assert!(done.said.contains(&format!("Patch {} fitted again", r + 1)), "{}", done.said);
         let v = ed.regions[r].clone().expect("alive");
         assert!(v.guides == curves && v.uses == vec![patch::Use::Used, patch::Use::Used], "{:?}", v.uses);
@@ -2729,6 +2801,76 @@ mod tests {
         assert_eq!(again.regions[back].as_ref().map(|v| (&v.guides, v.uses.len())), Some((&curves, 2)));
     }
 
+    /// A patch's own tolerance: asked for when it is made, changed after (one step, undone exactly; refused, or the
+    /// same, nothing changed; zero, less or not a number: the mesh's), kept through its curves set, a brush's refit,
+    /// a retype back to a patch, an edit applied (its group's tolerance, the deviation's verdict by it) and the regions
+    /// opened from that painting.
+    #[test]
+    fn a_patch_keeps_its_own_tolerance() {
+        let (mesh, mut ed, r, curves) = guided_top();
+        let exact = mesh.exact();
+        let tol_of = |ed: &Editor, r: usize| ed.regions[r].as_ref().map(|v| v.tol);
+        assert_eq!(tol_of(&ed, r), Some(exact));
+        let plain = patch_of(&ed, r).expect("a patch").clone();
+        // changed: one step, fitted again at it, undone and done again exactly
+        let before = snapshot(&ed);
+        let steps = ed.undo.len();
+        let done = patch_tol(&mesh, &mut ed, r as f64, 4.0 * exact).expect("changed");
+        println!("{}", done.said);
+        let v = ed.regions[r].clone().expect("alive");
+        assert!(v.tol == 4.0 * exact && v.worst <= v.tol && ed.undo.len() == steps + 1, "{}", done.said);
+        assert!(v.patch.as_deref().is_some_and(|n| n.count()[0] * n.count()[1] <= plain.count()[0] * plain.count()[1]));
+        assert!(done.extra.contains(&format!("\"tol\":{}", num(4.0 * exact))), "{}", done.extra);
+        undoes(&mut ed, &before);
+        undo_redo(&mut ed, false).expect("done again");
+        // the same again, or refused: nothing changed
+        let now = snapshot(&ed);
+        for (tol, refused) in [(4.0 * exact, false), (1e-9, true)] {
+            let done = patch_tol(&mesh, &mut ed, r as f64, tol).expect("said");
+            assert!(snapshot(&ed) == now && ed.undo.len() == steps + 1 && done.extra.contains("\"refused\":") == refused, "{}", done.said);
+        }
+        // its curves set and a corner brushed away: fitted again at its own
+        patch_guides(&mesh, &mut ed, r as f64, &words_of(&curves)).expect("set");
+        assert_eq!(tol_of(&ed, r), Some(4.0 * exact));
+        let top = tops(&mesh);
+        let sum = |t: usize| mesh.centroids[t][0] + mesh.centroids[t][1];
+        let corner = *top.iter().min_by(|&&a, &&b| sum(a).total_cmp(&sum(b))).expect("a corner");
+        let c = mesh.centroids[corner];
+        brush(&mesh, &mut ed, corner as f64, c[0], c[1], c[2], 1.0, -2.0).expect("erased");
+        stroke_end(&mesh, &mut ed, 0, 0.0).expect("ended");
+        let v = ed.regions[r].clone().expect("alive");
+        assert!(v.tol == 4.0 * exact && v.worst <= v.tol && v.guides == curves);
+        retype(&mesh, &mut ed, r as f64, 1, -1.0).expect("a plane");
+        retype(&mesh, &mut ed, r as f64, PATCH, -1.0).expect("a patch again");
+        assert_eq!(tol_of(&ed, r), Some(4.0 * exact));
+        // zero, less or not a number: the mesh's
+        for asked in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(asked_tol(&mesh, asked), exact);
+        }
+        patch_tol(&mesh, &mut ed, r as f64, f64::NAN).expect("back");
+        assert_eq!(tol_of(&ed, r), Some(exact));
+        undo_redo(&mut ed, true).expect("undone");
+        assert_eq!(tol_of(&ed, r), Some(4.0 * exact));
+        // applied: its group's tolerance, and the region opened from the painting has it again
+        let facets = ed.facets_of(r);
+        let out = applied(mesh, &ed, Basis::default()).expect("applied");
+        let g = out.kept.painted.groups.iter().find(|g| g.patch.is_some()).expect("the patch's group");
+        assert_eq!(g.tol, Some(4.0 * exact));
+        let again = opened_on(&out.kept);
+        assert_eq!(tol_of(&again, again.owner[facets[0]]), Some(4.0 * exact));
+        // asked for when made, and when brushed as a new patch
+        let (mesh, mut ed) = waved_open(16);
+        let top = tops(&mesh);
+        let done = make_patch(&mesh, &mut ed, top[0] as f64, &[], 3.0 * mesh.exact()).expect("a patch");
+        let r = ed.owner[top[0]];
+        assert!(tol_of(&ed, r) == Some(3.0 * mesh.exact()) && done.extra.contains("\"tol\":"), "{}", done.extra);
+        undo_redo(&mut ed, true).expect("undone");
+        let c = mesh.centroids[top[0]];
+        brush(&mesh, &mut ed, top[0] as f64, c[0], c[1], c[2], 2.0, -1.0).expect("brushed");
+        stroke_end(&mesh, &mut ed, PATCH, 3.0 * mesh.exact()).expect("ended");
+        assert_eq!(tol_of(&ed, ed.owner[top[0]]), Some(3.0 * mesh.exact()));
+    }
+
     /// A patch beside unpainted facets of the waved top, which the solid gives up (their planes meet it away from
     /// the mesh): the solid's info says which group the face demoted was, and that it was a patch.
     #[test]
@@ -2742,7 +2884,7 @@ mod tests {
             }
         }
         let (pairs, _) = super::super::cut_of(&mesh, &top);
-        make_patch(&mesh, &mut ed, top[0] as f64, &pairs).expect("half the top");
+        make_patch(&mesh, &mut ed, top[0] as f64, &pairs, 0.0).expect("half the top");
         let r = ed.owner[top[0]];
         assert!(patch_of(&ed, r).is_some());
         let out = applied(mesh, &ed, Basis::default()).expect("applied");

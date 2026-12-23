@@ -259,6 +259,8 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .edit-hint { color: var(--muted); margin: 2px 0 4px; }
 .edit-size { display: flex; align-items: center; gap: 6px; flex: 1; }
 .edit-size input { flex: 1; min-width: 0; }
+.edit-ptol { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.edit-ptol input { width: 76px; min-width: 0; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
 .dash-row .grow { flex: 1; }
 .editp .n { font-variant-numeric: tabular-nums; }
 .edit-said { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--text); min-height: 2.6em; }
