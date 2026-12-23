@@ -340,12 +340,15 @@ async function manualWith(module, bytes, a) {
 // `editRetype`, `editUndo`, `editRedo`, `editClear`, `editDiscard`, `editRemoveDemoted`: the faces the solid built
 // last demoted to facets unpainted; `editPaintRest`, the facets no region holds painted by the NG loop, its walks
 // stopped at the seams drawn as the bucket's, the regions there kept; `editPatchSpace`, the space a patch would take round `facet`, nothing changed;
-// `editPatch`, that space made a patch; both bounded by the seams drawn as the bucket is):
+// `editPatch`, that space made a patch; both bounded by the seams drawn as the bucket is; `editPatchGuides`, patch region
+// `region`'s U and V curves set to `words` (a Uint32Array, as edit.rs's edit_patch_guides reads it) and its patch fitted
+// again to follow them):
 // { info, changes (two u32 a facet changed, or for editPatchSpace one of the space: its number and its region now;
 // u32::MAX unpainted), dist (28 bytes a facet of each patch region the info lists: its number, u32, and six f32, the
 // signed distances of its corners and its sides' middles from the patch), secs } or { error };
 // a brush's samples in one answer, the regions their calls said all in `info.regions`. `editApply` answers as a
-// painting does (paintingOf); `editClose` lets the editing go
+// painting does (paintingOf); `editClose` lets the editing go; `editPatchDrawn` answers as `patch` does (patchWith),
+// patch region `region`'s patch to draw
 async function editWith(a) {
   if (a.kind === 'editOpen') {
     painted = null;
@@ -365,6 +368,10 @@ async function editWith(a) {
       return paintingOf(w, failed, (performance.now() - t0) / 1000);
     }
     if (a.kind === 'editClose') { w.edit_close(); return { closed: true }; }
+    if (a.kind === 'editPatchDrawn') {
+      if (w.edit_patch_drawn(a.region)) return { error: infoOf().error ?? 'no patch to draw' };
+      return { control: take(w.patch_control_ptr(), w.patch_control_len()).buffer, grid: take(w.patch_grid_ptr(), w.patch_grid_len()).buffer, lines: take(w.patch_lines_ptr(), w.patch_lines_len()).buffer, info: infoOf() };
+    }
     if (a.kind === 'editBrush') {
       const s = a.samples, changes = [], regions = new Map();
       let info = null, region;
@@ -394,6 +401,11 @@ async function editWith(a) {
       editPaintRest: () => { seamsTo(w, a.seams); return w.edit_paint_rest(); },
       editPatchSpace: () => { seamsTo(w, a.seams); return w.edit_patch_space(a.facet); },
       editPatch: () => { seamsTo(w, a.seams); return w.edit_patch(a.facet); },
+      editPatchGuides: () => {
+        const words = a.words ?? new Uint32Array(1), at = w.edit_guides(words.length);
+        new Uint32Array(w.memory.buffer, at, words.length).set(words);
+        return w.edit_patch_guides(a.region);
+      },
     }[a.kind];
     if (!call) return { error: `no such edit: ${a.kind}` };
     const failed = call();
@@ -408,7 +420,7 @@ async function editWith(a) {
   }
 }
 // the buffers of an answer of editWith, to hand over
-const editMoved = (out) => [out.changes, out.dist, out.glb, out.clouds, out.overlaps, out.sharing, out.bodies].filter(Boolean);
+const editMoved = (out) => [out.changes, out.dist, out.glb, out.clouds, out.overlaps, out.sharing, out.bodies, out.control, out.grid, out.lines].filter(Boolean);
 
 // where pairs of fitted surfaces meet (the Surface view; web/wasm/src/meet.rs), on one instance kept: `a.jobs`, each its
 // request as the module reads it (`data`, a Float64Array) and `reach`: { id, met: [the module's info, or { error }] }

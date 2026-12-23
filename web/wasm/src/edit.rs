@@ -25,6 +25,19 @@
 //!   holding its facets, taken from the regions that held them (each fitted again as its kind, one left with none
 //!   gone); refused: why said (info `refused`), nothing changed. Info adds `patch`: `region`, `degree`, `net`, `worst`
 //!   and `rms` (mm), `vertices`, `facets`;
+//! - `edit_patch_guides(region)`: patch region `region`'s guides (its U and V curves, the page's Patch mode) set to
+//!   those the page wrote in `edit_guides(words)`'s buffer, its patch fitted again to follow them (patch::fit_guided
+//!   at its tolerance: each curve an iso-parameter line of it). The buffer, little-endian u32 words: the curves'
+//!   count, then each curve's way (0 U: one v all along it; 1 V: one u), its base edges' count b and its edges' count
+//!   e, then its b base edges (each the two facets it lies between and its stop flag, 0 or 1) and its e edges in order
+//!   along it (each the two facets it lies between: the line the page tracked from the base edges, as seams are). One
+//!   step to undo; refused (no patch fits, or not a patch region): why said (info `refused`), nothing changed. Info
+//!   adds `patch` as `edit_patch` does, with `guides` ([`Curve`]: each its `way`, `bases`, `edges` count, `use` and
+//!   `why`). A patch region keeps its guides through its refits (a stroke's end, a retype back to a patch), undo and
+//!   redo, and an edit applied (lib.rs's `patch_guides`, by group: the regions opened from that painting have them
+//!   again); a region's info lists them (`guides`);
+//! - `edit_patch_drawn(region)`: patch region `region`'s patch drawn as `patch(group)` draws a group's (patches.rs:
+//!   the info, headed `region`, and `patch_control`, `patch_grid`, `patch_lines`); nothing changed, no step;
 //! - `edit_remove(region)`, `edit_retype(region, kind, seed)` (refused: nothing changed, why said), `edit_clear()`,
 //!   `edit_discard()` (back to the painting as it was opened), `edit_undo()`, `edit_redo()`;
 //! - `edit_remove_demoted()`: the faces the solid of the painting opened demoted to facets (brep's demotions: faces
@@ -66,6 +79,7 @@ use std::sync::Arc;
 use untessellator_core::brep::Brep;
 use untessellator_core::cloud::Cloud;
 use untessellator_core::fit_ng::{fit_region_why, refit_region_why};
+use untessellator_core::geom::V3;
 use untessellator_core::measurements::{self, FaceTol};
 use untessellator_core::mesh::Mesh;
 use untessellator_core::nurbs::Nurbs;
@@ -86,7 +100,8 @@ const KINDS: [Kind; 5] = [Kind::Plane, Kind::Cylinder, Kind::Cone, Kind::Sphere,
 const PATCH: u32 = 6;
 
 /// A region being edited: its surface or its patch (neither while the stroke that makes it is open), the tolerance it
-/// holds its facets within, its farthest corner from its surface, and the painting's group it was opened from.
+/// holds its facets within, its farthest corner from its surface, the painting's group it was opened from, and a
+/// patch's guides with what its last fit made of each.
 #[derive(Clone, Debug, PartialEq)]
 struct Region {
     surface: Option<Surface>,
@@ -95,6 +110,129 @@ struct Region {
     tol: f64,
     worst: f64,
     group: Option<usize>,
+    /// Its guides (kept whatever its kind, followed while it is a patch), and what the fit made of each (empty: not
+    /// fitted with them yet).
+    guides: Vec<Curve>,
+    uses: Vec<patch::Use>,
+}
+
+/// A guide of a patch region as the page draws it (Patch mode's U and V curves, tracked as seams are): its way, its
+/// base edges (each the two facets it lies between, and its stop flag), and its edges in order along it (each the two
+/// facets it lies between).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Curve {
+    way: patch::Way,
+    bases: Vec<(u32, u32, bool)>,
+    edges: Vec<(u32, u32)>,
+}
+
+impl Curve {
+    /// Its vertices along it on `mesh` (each edge's two corners its facets share, edge after edge, the corner two
+    /// edges share once), as patch::Guide takes them. An edge whose facets share no side is left out.
+    fn points(&self, mesh: &Mesh) -> Vec<V3> {
+        let side = |(a, b): (u32, u32)| -> Option<[V3; 2]> {
+            let (a, b) = (a as usize, b as usize);
+            if a >= mesh.count || b >= mesh.count {
+                return None;
+            }
+            let ca = [mesh.corner(a, 0), mesh.corner(a, 1), mesh.corner(a, 2)];
+            let cb = [mesh.corner(b, 0), mesh.corner(b, 1), mesh.corner(b, 2)];
+            let shared: Vec<V3> = ca.into_iter().filter(|p| cb.contains(p)).collect();
+            if let [p, q] = shared[..] { Some([p, q]) } else { None }
+        };
+        let sides: Vec<[V3; 2]> = self.edges.iter().filter_map(|&e| side(e)).collect();
+        let mut out: Vec<V3> = Vec::with_capacity(sides.len() + 1);
+        for (i, &[p, q]) in sides.iter().enumerate() {
+            // each side laid from the corner the line came by (the first: away from the next side)
+            let [p, q] = match out.last() {
+                Some(&last) if last == q => [q, p],
+                Some(_) => [p, q],
+                None => match sides.get(i + 1) {
+                    Some(next) if next.contains(&p) && !next.contains(&q) => [q, p],
+                    _ => [p, q],
+                },
+            };
+            if out.last() != Some(&p) {
+                out.push(p);
+            }
+            out.push(q);
+        }
+        out
+    }
+
+    /// As the info says it: its way, its base edges, its edges' count, and what the fit made of it (`uses`).
+    fn json(&self, used: Option<&patch::Use>) -> String {
+        let bases: Vec<String> = self.bases.iter().map(|&(a, b, stop)| format!("[{a},{b},{}]", u32::from(stop))).collect();
+        let (name, why) = match used {
+            Some(u) => (format!("\"{}\"", use_named(u)), format!("\"{}\"", esc(&u.why()))),
+            None => ("null".to_string(), "null".to_string()),
+        };
+        format!(
+            "{{\"way\":\"{}\",\"bases\":[{}],\"edges\":{},\"use\":{name},\"why\":{why}}}",
+            if self.way == patch::Way::U { "u" } else { "v" },
+            bases.join(","),
+            self.edges.len()
+        )
+    }
+}
+
+/// A guide's use as the info names it.
+fn use_named(u: &patch::Use) -> &'static str {
+    match u {
+        patch::Use::Used => "used",
+        patch::Use::Outside => "outside",
+        patch::Use::SameWay => "sameWay",
+        patch::Use::Overlaps => "overlaps",
+        patch::Use::Unordered => "unordered",
+        patch::Use::Folds => "folds",
+        patch::Use::Unsolved => "unsolved",
+        patch::Use::Loose => "loose",
+    }
+}
+
+/// The curves in the page's buffer (see the module's `edit_patch_guides`). Malformed: why.
+fn curves_read(words: &[u32]) -> Result<Vec<Curve>, String> {
+    let mut at = 0usize;
+    let mut next = || -> Result<u32, String> {
+        let w = words.get(at).copied().ok_or_else(|| format!("the guides' buffer ends at word {at}"))?;
+        at += 1;
+        Ok(w)
+    };
+    let n = next()? as usize;
+    // a curve takes three words at least
+    if n > words.len() / 3 {
+        return Err(format!("{n} curves in {} words", words.len()));
+    }
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let way = match next()? {
+            0 => patch::Way::U,
+            1 => patch::Way::V,
+            w => return Err(format!("no way {w}: 0 (U) or 1 (V)")),
+        };
+        let (b, e) = (next()? as usize, next()? as usize);
+        if b == 0 || 3 * b + 2 * e > words.len() {
+            return Err(format!("a curve of {b} base edges and {e} edges in {} words", words.len()));
+        }
+        let mut bases = Vec::with_capacity(b);
+        for _ in 0..b {
+            bases.push((next()?, next()?, next()? != 0));
+        }
+        let mut edges = Vec::with_capacity(e);
+        for _ in 0..e {
+            edges.push((next()?, next()?));
+        }
+        out.push(Curve { way, bases, edges });
+    }
+    if at != words.len() {
+        return Err(format!("{} words after the curves", words.len() - at));
+    }
+    Ok(out)
+}
+
+/// The curves as patch::fit_guided takes them.
+fn guides_of(mesh: &Mesh, curves: &[Curve]) -> Vec<patch::Guide> {
+    curves.iter().map(|c| patch::Guide { way: c.way, points: c.points(mesh) }).collect()
 }
 
 impl Region {
@@ -436,12 +574,18 @@ fn region_json(ed: &Editor, r: usize) -> String {
         (None, None) => ("null".into(), String::new(), "null".into()),
     };
     format!(
-        "{{\"region\":{r},\"kind\":{kind},\"p\":[{p}],\"surface\":{surface},\"tol\":{},\"facets\":{},\"worst\":{},\"group\":{}}}",
+        "{{\"region\":{r},\"kind\":{kind},\"p\":[{p}],\"surface\":{surface},\"tol\":{},\"facets\":{},\"worst\":{},\"group\":{},\"guides\":[{}]}}",
         num(v.tol),
         ed.counts.get(r).copied().unwrap_or(0),
         num(v.worst),
-        v.group.map_or("null".into(), |g| g.to_string())
+        v.group.map_or("null".into(), |g| g.to_string()),
+        guides_json(v)
     )
+}
+
+/// A region's guides as the info lists them, each with its use in the last fit.
+fn guides_json(v: &Region) -> String {
+    v.guides.iter().enumerate().map(|(k, c)| c.json(v.uses.get(k))).collect::<Vec<_>>().join(",")
 }
 
 /// A patch as a region's `surface` says it: its degrees, its net's size and its domain.
@@ -623,9 +767,25 @@ pub extern "C" fn edit_from_painting() -> u32 {
         return 1;
     };
     let mut ed = from_painting(k);
+    guides_given(&mut ed, &st.patch_guides);
     ed.serial = Some(st.kept_serial);
     let said = format!("{} regions from the painting, {} facets unpainted", ed.alive(), ed.unpainted);
     opened_answer(&mut st, ed, said)
+}
+
+/// A patch region's guides and what its fit made of each, as kept beside the painting applied (lib.rs's
+/// `patch_guides`, by group).
+pub type Guides = (Vec<Curve>, Vec<patch::Use>);
+
+/// The guides kept by group (lib.rs's `patch_guides`, as [`guides_kept`] gave them) given to the regions opened from
+/// those groups: their patch is the one fitted with them, so what the fit made of each holds too.
+fn guides_given(ed: &mut Editor, kept: &[(usize, Guides)]) {
+    for r in ed.regions.iter_mut().flatten() {
+        if let Some((_, (g, u))) = r.group.and_then(|id| kept.iter().find(|(g, _)| *g == id)) {
+            r.guides = g.clone();
+            r.uses = u.clone();
+        }
+    }
 }
 
 fn from_painting(k: &Kept) -> Editor {
@@ -645,7 +805,8 @@ fn from_painting(k: &Kept) -> Editor {
             (false, None, Some(n)) => worst_on(mesh, &g.tris, n),
             (false, None, None) => f64::NAN,
         };
-        ed.regions[r] = Some(Region { surface, patch, tol: g.tol.unwrap_or(mesh.exact()), worst, group: Some(g.id) });
+        ed.regions[r] =
+            Some(Region { surface, patch, tol: g.tol.unwrap_or(mesh.exact()), worst, group: Some(g.id), guides: Vec::new(), uses: Vec::new() });
         for &t in &g.tris {
             if t < mesh.count {
                 ed.put_owner(t, r);
@@ -754,7 +915,11 @@ fn bucket(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]) ->
     let mut step = Step::default();
     let r = ed.add_region();
     let worst = worst_of(mesh, &tris, &got.surface);
-    ed.set_region(r, Some(Region { surface: Some(got.surface), patch: None, tol: mesh.exact(), worst, group: None }), &mut step);
+    ed.set_region(
+        r,
+        Some(Region { surface: Some(got.surface), patch: None, tol: mesh.exact(), worst, group: None, guides: Vec::new(), uses: Vec::new() }),
+        &mut step,
+    );
     for &t in &tris {
         ed.set_owner(t, r, &mut step);
     }
@@ -795,7 +960,11 @@ fn paint_rest(mesh: &Mesh, ed: &mut Editor, seams: &[(usize, usize)]) -> Result<
         }
         let r = ed.add_region();
         let worst = worst_of(mesh, &tris, &v.surface);
-        ed.set_region(r, Some(Region { surface: Some(v.surface), patch: None, tol: v.tol, worst, group: None }), &mut step);
+        ed.set_region(
+            r,
+            Some(Region { surface: Some(v.surface), patch: None, tol: v.tol, worst, group: None, guides: Vec::new(), uses: Vec::new() }),
+            &mut step,
+        );
         for &t in &tris {
             ed.set_owner(t, r, &mut step);
         }
@@ -861,7 +1030,15 @@ fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]
     let mut stroke = Stroke::default();
     let r = ed.add_region();
     let (degree, net) = (fit.surface.degree(), fit.surface.count());
-    let region = Region { surface: None, patch: Some(Arc::new(fit.surface)), tol: mesh.exact(), worst: fit.worst, group: None };
+    let region = Region {
+        surface: None,
+        patch: Some(Arc::new(fit.surface)),
+        tol: mesh.exact(),
+        worst: fit.worst,
+        group: None,
+        guides: Vec::new(),
+        uses: Vec::new(),
+    };
     ed.set_region(r, Some(region), &mut stroke.step);
     for &t in &space {
         let from = ed.owner[t];
@@ -949,7 +1126,19 @@ fn brush(mesh: &Mesh, ed: &mut Editor, facet: f64, x: f64, y: f64, z: f64, radiu
             Some(r) => r,
             None => {
                 let r = ed.add_region();
-                ed.set_region(r, Some(Region { surface: None, patch: None, tol: mesh.exact(), worst: f64::NAN, group: None }), &mut stroke.step);
+                ed.set_region(
+                    r,
+                    Some(Region {
+                        surface: None,
+                        patch: None,
+                        tol: mesh.exact(),
+                        worst: f64::NAN,
+                        group: None,
+                        guides: Vec::new(),
+                        uses: Vec::new(),
+                    }),
+                    &mut stroke.step,
+                );
                 stroke.made = Some(r);
                 stroke.first = Some(hit);
                 r
@@ -1021,7 +1210,11 @@ fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32) -> Result<Done, String> {
             let asked = Asked::of(kind);
             match fitted(mesh, &tris, asked, seed, mesh.exact(), ed.face) {
                 Ok((surface, patch, worst)) => {
-                    ed.set_region(r, Some(Region { surface, patch, tol: mesh.exact(), worst, group: None }), &mut step);
+                    ed.set_region(
+                        r,
+                        Some(Region { surface, patch, tol: mesh.exact(), worst, group: None, guides: Vec::new(), uses: Vec::new() }),
+                        &mut step,
+                    );
                     said.push(format!("{}: {} facets", name_of(r, ed.regions[r].as_ref()), tris.len()));
                 }
                 Err(why) => {
@@ -1048,9 +1241,10 @@ fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32) -> Result<Done, String> {
         let watch = Watch::none();
         // a patch fitted again as a patch, at its tolerance
         if let Some(n) = v.patch.clone() {
-            match patch::fit(mesh, &tris, v.tol, &watch) {
-                Ok(p) => {
-                    ed.set_region(r, Some(Region { patch: Some(Arc::new(p.surface)), worst: p.worst, ..v }), &mut step);
+            match patch::fit_guided(mesh, &tris, v.tol, &guides_of(mesh, &v.guides), &watch) {
+                Ok(g) => {
+                    let p = g.patch;
+                    ed.set_region(r, Some(Region { patch: Some(Arc::new(p.surface)), worst: p.worst, uses: g.uses, ..v }), &mut step);
                     said.push(format!("{name} fitted again on {} facets", tris.len()));
                 }
                 Err(why) => {
@@ -1079,6 +1273,117 @@ fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32) -> Result<Done, String> {
     }
     let said = if said.is_empty() { "the stroke changed nothing".to_string() } else { said.join("; ") };
     Ok(Done { step: record(ed, step), said, extra: ",\"undone\":false".into(), changed: true, listed: None })
+}
+
+/// A buffer of `words` u32 for a patch region's guides (see the module's `edit_patch_guides`): its address in the
+/// module's memory (the page writes them there).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_guides(words: usize) -> usize {
+    let mut st = state();
+    st.edit_guides = vec![0; words];
+    st.edit_guides.as_mut_ptr() as usize
+}
+
+/// Patch region `region`'s guides set to those in `edit_guides`'s buffer, its patch fitted again to follow them (see
+/// the module).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_patch_guides(region: f64) -> u32 {
+    let words = std::mem::take(&mut state().edit_guides);
+    with_editor(|m, ed| patch_guides(m, ed, region, &words))
+}
+
+fn patch_guides(mesh: &Mesh, ed: &mut Editor, region: f64, words: &[u32]) -> Result<Done, String> {
+    no_stroke(ed)?;
+    let r = region_at(ed, region)?;
+    let Some(v) = ed.regions[r].clone() else { return Err(format!("no region {region}")) };
+    let name = name_of(r, Some(&v));
+    if v.patch.is_none() {
+        return Ok(Done::said(format!("{name} is no patch: it takes no curves; nothing changed")));
+    }
+    let curves = curves_read(words)?;
+    let tris = ed.facets_of(r);
+    let got = match patch::fit_guided(mesh, &tris, v.tol, &guides_of(mesh, &curves), &Watch::none()) {
+        Ok(g) => g,
+        Err(why) => {
+            let why = why.why();
+            let extra = format!(",\"refused\":\"{}\"", esc(&why));
+            return Ok(Done {
+                step: Step::default(),
+                said: format!("{name} not fitted to the curves: {why} Nothing changed."),
+                extra,
+                changed: true,
+                listed: None,
+            });
+        }
+    };
+    let p = got.patch;
+    let (degree, net) = (p.surface.degree(), p.surface.count());
+    let used = got.uses.iter().filter(|u| **u == patch::Use::Used).count();
+    let mut step = Step::default();
+    ed.set_region(r, Some(Region { patch: Some(Arc::new(p.surface)), worst: p.worst, guides: curves, uses: got.uses, ..v }), &mut step);
+    let v = ed.regions[r].clone().unwrap_or(v);
+    let said = format!(
+        "{name}: a {} x {} net, {} of {} followed, the vertices within {:.3e} mm",
+        net[0],
+        net[1],
+        used,
+        counted(v.guides.len(), "curve"),
+        p.worst
+    );
+    let extra = format!(
+        ",\"patch\":{{\"region\":{r},\"degree\":[{},{}],\"net\":[{},{}],\"worst\":{},\"rms\":{},\"vertices\":{},\"facets\":{},\"guides\":[{}]}}",
+        degree[0],
+        degree[1],
+        net[0],
+        net[1],
+        num(p.worst),
+        num(p.rms),
+        p.vertices,
+        tris.len(),
+        guides_json(&v)
+    );
+    Ok(Done { step: record(ed, step), said, extra, changed: true, listed: None })
+}
+
+/// Patch region `region`'s patch drawn as `patch(group)` draws a group's (patches.rs; see the module): 0 when given,
+/// 1 on an error (info: {"error": ...}; no editor, no such region, or not a patch), the buffers emptied.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_patch_drawn(region: f64) -> u32 {
+    let mut guard = state();
+    let st: &mut State = &mut guard;
+    let out = match (st.edit.as_ref(), st.kept.as_ref()) {
+        (None, _) => Err("nothing opened to edit".to_string()),
+        (Some(ed), kept) => match ed.own.as_ref().or(kept.map(|k| &k.mesh)) {
+            None => Err("no mesh to edit: the painting kept was let go".to_string()),
+            Some(mesh) => patch_drawn(mesh, ed, region),
+        },
+    };
+    match out {
+        Ok(d) => {
+            st.info = d.info.into_bytes();
+            st.patch_control = d.control;
+            st.patch_grid = d.grid;
+            st.patch_lines = d.lines;
+            0
+        }
+        Err(e) => {
+            st.patch_control = Vec::new();
+            st.patch_grid = Vec::new();
+            st.patch_lines = Vec::new();
+            st.info = format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes();
+            1
+        }
+    }
+}
+
+fn patch_drawn(mesh: &Mesh, ed: &Editor, region: f64) -> Result<super::patches::Drawn, String> {
+    let r = region_at(ed, region)?;
+    let Some(Some(v)) = ed.regions.get(r) else { return Err(format!("no region {region}")) };
+    let Some(n) = v.patch.as_deref() else { return Err(format!("{} is no patch", name_of(r, Some(v)))) };
+    Ok(super::patches::drawn_on(mesh, &ed.facets_of(r), n, Some(v.tol), &format!("\"region\":{r}")))
 }
 
 /// Region `region` removed, its facets unpainted.
@@ -1117,10 +1422,16 @@ fn retype(mesh: &Mesh, ed: &mut Editor, region: f64, kind: u32, seed: f64) -> Re
     let seed = facet_at(seed, mesh.count).ok().filter(|&t| ed.owner[t] == r).unwrap_or(head);
     let asked = Asked::of(kind);
     let name = name_of(r, Some(&v));
-    match fitted(mesh, &tris, asked, seed, v.tol, ed.face) {
-        Ok((surface, patch, worst)) => {
+    let got = match asked {
+        Asked::Patch if !v.guides.is_empty() => patch::fit_guided(mesh, &tris, v.tol, &guides_of(mesh, &v.guides), &Watch::none())
+            .map(|g| (None, Some(Arc::new(g.patch.surface)), g.patch.worst, g.uses))
+            .map_err(|r| r.why()),
+        _ => fitted(mesh, &tris, asked, seed, v.tol, ed.face).map(|(s, p, w)| (s, p, w, Vec::new())),
+    };
+    match got {
+        Ok((surface, patch, worst, uses)) => {
             let mut step = Step::default();
-            ed.set_region(r, Some(Region { surface, patch, worst, ..v }), &mut step);
+            ed.set_region(r, Some(Region { surface, patch, worst, uses, ..v }), &mut step);
             let now = name_of(r, ed.regions[r].as_ref());
             Ok(Done { step: record(ed, step), said: format!("{name} now {now}"), extra: String::new(), changed: true, listed: None })
         }
@@ -1340,7 +1651,23 @@ pub extern "C" fn edit_apply() -> u32 {
         },
     };
     st.forget();
-    super::shown(&mut st, out)
+    let shown = super::shown(&mut st, out);
+    st.patch_guides = guides_kept(&ed, st.kept.as_ref());
+    shown
+}
+
+/// The guides of `ed`'s patch regions by the groups of the painting `kept` made of them: each group on a patch, the
+/// guides of the region holding its facets.
+fn guides_kept(ed: &Editor, kept: Option<&Kept>) -> Vec<(usize, Guides)> {
+    let Some(k) = kept else { return Vec::new() };
+    let mut out = Vec::new();
+    for g in k.painted.groups.iter().filter(|g| g.patch.is_some()) {
+        let held = g.tris.first().and_then(|&t| ed.owner.get(t)).and_then(|&r| ed.regions.get(r)).and_then(Option::as_ref);
+        if let Some(v) = held.filter(|v| !v.guides.is_empty()) {
+            out.push((g.id, (v.guides.clone(), v.uses.clone())));
+        }
+    }
+    out
 }
 
 /// The painting of `ed`'s regions on the mesh of the painting `kept` it was opened from ([`applied`]). Of bodies
@@ -2224,6 +2551,151 @@ mod tests {
         assert!(cut.kept.painted.groups[..second.groups.start].iter().all(|g| g.patch.is_none()));
         let built = super::super::solid_of(Some(&cut.kept), b"two", None).unwrap_or_else(|e| panic!("no solid: {}", e.why));
         assert!(built.info.contains("\"apart\":true,") && built.info.contains("\"patchFaces\":1,"), "{}", built.info);
+    }
+
+    /// The edges along the grid line of coordinate `k` at `c` over the waved top's facets `top`, in order along it,
+    /// each as the two facets it lies between.
+    fn top_line(mesh: &Mesh, top: &[usize], k: usize, c: f64) -> Vec<(u32, u32)> {
+        let among: std::collections::HashSet<usize> = top.iter().copied().collect();
+        let mut edges: Vec<(f64, (u32, u32))> = Vec::new();
+        for &g in top {
+            for e in &mesh.adjacency[g] {
+                let u = e.neighbor;
+                if g >= u || !among.contains(&u) {
+                    continue;
+                }
+                let cu = [mesh.corner(u, 0), mesh.corner(u, 1), mesh.corner(u, 2)];
+                let shared: Vec<[f64; 3]> = (0..3).map(|q| mesh.corner(g, q)).filter(|p| cu.contains(p)).collect();
+                if shared.len() == 2 && shared.iter().all(|p| (p[k] - c).abs() < 1e-9) {
+                    edges.push((shared[0][1 - k] + shared[1][1 - k], (g as u32, u as u32)));
+                }
+            }
+        }
+        edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+        edges.into_iter().map(|(_, e)| e).collect()
+    }
+
+    /// A curve along `edges`, its first edge its base edge.
+    fn curve(way: patch::Way, edges: Vec<(u32, u32)>) -> Curve {
+        Curve { way, bases: vec![(edges[0].0, edges[0].1, false)], edges }
+    }
+
+    /// The curves as the page writes them (see the module's `edit_patch_guides`).
+    fn words_of(curves: &[Curve]) -> Vec<u32> {
+        let mut w = vec![curves.len() as u32];
+        for c in curves {
+            w.extend([u32::from(c.way == patch::Way::V), c.bases.len() as u32, c.edges.len() as u32]);
+            for &(a, b, stop) in &c.bases {
+                w.extend([a, b, u32::from(stop)]);
+            }
+            for &(a, b) in &c.edges {
+                w.extend([a, b]);
+            }
+        }
+        w
+    }
+
+    /// The waved top made a patch, and a U curve and a V curve across it (grid lines of one y and of one x).
+    fn guided_top() -> (Mesh, Editor, usize, Vec<Curve>) {
+        let (mesh, ed, r) = waved_painted(16);
+        let top = tops(&mesh);
+        let curves = vec![curve(patch::Way::U, top_line(&mesh, &top, 1, 5.0)), curve(patch::Way::V, top_line(&mesh, &top, 0, 2.5))];
+        assert!(curves.iter().all(|c| c.edges.len() == 16), "{:?}", curves.iter().map(|c| c.edges.len()).collect::<Vec<_>>());
+        (mesh, ed, r, curves)
+    }
+
+    /// A patch's curves set: one step, the patch fitted again to follow them (each used); the info lists them; undone
+    /// and done again exactly; none given again, the patch as it was.
+    #[test]
+    fn guides_are_set_and_undone_exactly() {
+        let (mesh, mut ed, r, curves) = guided_top();
+        assert_eq!(curves[0].points(&mesh).len(), 17);
+        let before = snapshot(&ed);
+        let steps = ed.undo.len();
+        let plain = patch_of(&ed, r).expect("a patch").clone();
+        let done = patch_guides(&mesh, &mut ed, r as f64, &words_of(&curves)).expect("set");
+        println!("{}", done.said);
+        let v = ed.regions[r].clone().expect("alive");
+        assert_eq!(v.guides, curves);
+        assert_eq!(v.uses, vec![patch::Use::Used, patch::Use::Used], "{}", done.said);
+        assert!(v.patch.as_deref().is_some_and(|n| *n != plain) && v.worst <= v.tol && ed.undo.len() == steps + 1);
+        assert!(done.extra.contains("\"guides\":[{\"way\":\"u\",\"bases\":[[") && done.extra.contains("\"use\":\"used\""), "{}", done.extra);
+        let (_, info, dist) = answer(&mesh, &ed, &done, false);
+        assert!(info.contains("\"edges\":16,\"use\":\"used\"") && dist.len() == 28 * ed.counts[r], "{info}");
+        undoes(&mut ed, &before);
+        patch_guides(&mesh, &mut ed, r as f64, &words_of(&curves)).expect("set");
+        patch_guides(&mesh, &mut ed, r as f64, &words_of(&[])).expect("none");
+        assert!(ed.regions[r].as_ref().is_some_and(|v| v.guides.is_empty() && v.uses.is_empty()) && patch_of(&ed, r) == Some(&plain));
+    }
+
+    /// A buffer the module cannot read, curves on a region that is no patch, and a patch no surface holds at its
+    /// tolerance: each changes nothing.
+    #[test]
+    fn guides_refused_change_nothing() {
+        let (mesh, mut ed, r, curves) = guided_top();
+        let before = snapshot(&ed);
+        let mut words = words_of(&curves);
+        words.push(7);
+        assert!(patch_guides(&mesh, &mut ed, r as f64, &words).is_err());
+        assert!(patch_guides(&mesh, &mut ed, r as f64, &words[..5]).is_err());
+        assert!(patch_guides(&mesh, &mut ed, r as f64, &[1, 2, 1, 0, 0, 0, 0]).is_err());
+        let plane = (0..ed.regions.len()).find(|&p| kind_of(&ed, p).is_some()).expect("a plane");
+        let done = patch_guides(&mesh, &mut ed, plane as f64, &words_of(&curves)).expect("said");
+        assert!(done.said.contains("is no patch"), "{}", done.said);
+        assert!(snapshot(&ed) == before);
+        // a tolerance no surface holds
+        let mut tight = ed.regions[r].clone().expect("alive");
+        tight.tol = 1e-9;
+        ed.regions[r] = Some(tight);
+        let before = snapshot(&ed);
+        let done = patch_guides(&mesh, &mut ed, r as f64, &words_of(&curves)).expect("said");
+        assert!(done.extra.contains("\"refused\":") && done.said.contains("Nothing changed"), "{}", done.said);
+        assert!(snapshot(&ed) == before);
+    }
+
+    /// A patch with curves brushed smaller (a corner of the top erased): fitted again with its curves, which it keeps;
+    /// a retype to a plane and back to a patch keeps them too.
+    #[test]
+    fn a_brushed_patch_keeps_its_guides() {
+        let (mesh, mut ed, r, curves) = guided_top();
+        patch_guides(&mesh, &mut ed, r as f64, &words_of(&curves)).expect("set");
+        let guided = patch_of(&ed, r).expect("a patch").clone();
+        let top = tops(&mesh);
+        let sum = |t: usize| mesh.centroids[t][0] + mesh.centroids[t][1];
+        let corner = *top.iter().min_by(|&&a, &&b| sum(a).total_cmp(&sum(b))).expect("a corner");
+        let c = mesh.centroids[corner];
+        brush(&mesh, &mut ed, corner as f64, c[0], c[1], c[2], 1.0, -2.0).expect("erased");
+        let done = stroke_end(&mesh, &mut ed, 0).expect("ended");
+        assert!(done.said.contains(&format!("Patch {} fitted again", r + 1)), "{}", done.said);
+        let v = ed.regions[r].clone().expect("alive");
+        assert!(v.guides == curves && v.uses == vec![patch::Use::Used, patch::Use::Used], "{:?}", v.uses);
+        assert!(v.patch.as_deref().is_some_and(|n| *n != guided) && ed.owner[corner] == NONE);
+        retype(&mesh, &mut ed, r as f64, 1, -1.0).expect("retyped");
+        retype(&mesh, &mut ed, r as f64, PATCH, -1.0).expect("retyped");
+        let v = ed.regions[r].clone().expect("alive");
+        assert!(v.guides == curves && v.uses.len() == 2 && v.patch.is_some(), "{:?}", v.uses);
+    }
+
+    /// Applied: the patch's group keeps the curves (lib.rs's `patch_guides`), and the region opened from it has them
+    /// again; `edit_patch_drawn`'s buffers and numbers are those `patch(group)` gives of the group applied.
+    #[test]
+    fn guides_survive_an_edit_applied_and_the_drawing_is_the_groups() {
+        let (mesh, mut ed, r, curves) = guided_top();
+        patch_guides(&mesh, &mut ed, r as f64, &words_of(&curves)).expect("set");
+        let facets = ed.facets_of(r);
+        let mine = patch_drawn(&mesh, &ed, r as f64).expect("drawn");
+        assert!(patch_drawn(&mesh, &ed, 1e6).is_err());
+        let out = applied(mesh, &ed, Basis::default()).expect("applied");
+        let kept = guides_kept(&ed, Some(&out.kept));
+        let g = out.kept.painted.groups.iter().find(|g| g.patch.is_some()).expect("the patch's group");
+        assert_eq!(kept, vec![(g.id, (curves.clone(), vec![patch::Use::Used, patch::Use::Used]))]);
+        let theirs = super::super::patches::drawn(&out.kept.mesh, &out.kept.painted.groups, g.id as f64).expect("drawn");
+        assert_eq!((&mine.control, &mine.grid, &mine.lines), (&theirs.control, &theirs.grid, &theirs.lines));
+        assert_eq!(mine.info.replacen(&format!("\"region\":{r}"), "", 1), theirs.info.replacen(&format!("\"group\":{}", g.id), "", 1));
+        let mut again = from_painting(&out.kept);
+        guides_given(&mut again, &kept);
+        let back = again.owner[facets[0]];
+        assert_eq!(again.regions[back].as_ref().map(|v| (&v.guides, v.uses.len())), Some((&curves, 2)));
     }
 
     /// A patch beside unpainted facets of the waved top, which the solid gives up (their planes meet it away from

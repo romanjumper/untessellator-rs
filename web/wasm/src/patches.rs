@@ -13,6 +13,9 @@
 //! in full and `breaks` their distinct values, `domain` [[u0, u1], [v0, v1]], `grid` [u, v], `lines` (segments),
 //! `facets` (the group's), `vertices` (its facets' corners welded: those at the same point one), `worst` and `rms`
 //! (the vertices' distances from the patch, mm), `tol` (the group's tolerance, mm; null: the mesh's).
+//!
+//! The Edit state's `edit_patch_drawn(region)` (edit.rs) gives a patch region's the same way ([`drawn_on`]), its info
+//! headed by `region` in place of `group`.
 
 use super::manual::num;
 use super::{esc, put_f32, put_u32, state};
@@ -92,6 +95,12 @@ pub fn drawn(mesh: &Mesh, groups: &[Group], group: f64) -> Result<Drawn, String>
     let at = if group.is_finite() && group >= 0.0 { group as usize } else { usize::MAX };
     let Some(g) = groups.iter().find(|g| g.id == at) else { return Err(format!("no group {group}")) };
     let Some(n) = g.patch.as_ref() else { return Err(format!("group {group} is on no patch")) };
+    Ok(drawn_on(mesh, &g.tris, n, g.tol, &format!("\"group\":{at}")))
+}
+
+/// The patch `n` over the facets `tris` of `mesh` at the tolerance `tol` (none: the mesh's), as `patch(group)` gives a
+/// group's (see the module), its info headed by `head` (`"group":N`, or the Edit state's `"region":N`).
+pub fn drawn_on(mesh: &Mesh, tris: &[usize], n: &Nurbs, tol: Option<f64>, head: &str) -> Drawn {
     let watch = Watch::none();
     let (degree, net, knots, dom) = (n.degree(), n.count(), n.knots(), n.domain());
     let mut control = Vec::with_capacity(12 * n.control().len());
@@ -121,10 +130,10 @@ pub fn drawn(mesh: &Mesh, groups: &[Group], group: f64) -> Result<Drawn, String>
             }
         }
     }
-    let (vertices, worst, rms) = vertices_off(mesh, &g.tris, n);
+    let (vertices, worst, rms) = vertices_off(mesh, tris, n);
     let list = |v: &[f64]| v.iter().map(|&x| num(x)).collect::<Vec<_>>().join(",");
     let info = format!(
-        "{{\"group\":{at},\"degree\":[{},{}],\"net\":[{},{}],\"knots\":[[{}],[{}]],\"breaks\":[[{}],[{}]],\"domain\":[[{},{}],[{},{}]],\"grid\":[{},{}],\"lines\":{segments},\"facets\":{},\"vertices\":{vertices},\"worst\":{},\"rms\":{},\"tol\":{}}}",
+        "{{{head},\"degree\":[{},{}],\"net\":[{},{}],\"knots\":[[{}],[{}]],\"breaks\":[[{}],[{}]],\"domain\":[[{},{}],[{},{}]],\"grid\":[{},{}],\"lines\":{segments},\"facets\":{},\"vertices\":{vertices},\"worst\":{},\"rms\":{},\"tol\":{}}}",
         degree[0],
         degree[1],
         net[0],
@@ -139,10 +148,10 @@ pub fn drawn(mesh: &Mesh, groups: &[Group], group: f64) -> Result<Drawn, String>
         num(dom[1][1]),
         g2.size[0],
         g2.size[1],
-        g.tris.len(),
+        tris.len(),
         num(worst),
         num(rms),
-        g.tol.map_or("null".to_string(), num)
+        tol.map_or("null".to_string(), num)
     );
-    Ok(Drawn { info, control, grid, lines })
+    Drawn { info, control, grid, lines }
 }
