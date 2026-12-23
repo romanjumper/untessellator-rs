@@ -12,6 +12,7 @@ import { brepState, checkSaid } from './brep.js';
 import { editState, colourFacet, surfOf, splitGeometry } from './edit.js';
 import { navCube } from './navcube.js';
 import { barrierState } from './barriers.js';
+import * as lines from './lines.js';
 import * as seam from './seam.js';
 
 const $ = (id) => document.getElementById(id);
@@ -110,6 +111,8 @@ addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   // the Barriers state's Escape lets its line chosen go first (barriers.js); with none chosen, Escape frames as ever
   if (e.key === 'Escape' && barriers?.escape()) { e.preventDefault(); return; }
+  // the Edit state's Patch mode: its menu, its Add, its curve chosen, then the mode itself let go (edit.js)
+  if (e.key === 'Escape' && edit?.escape()) { e.preventDefault(); return; }
   if (e.key === 'Escape' || e.key === 'Home') { frameAgain(); e.preventDefault(); }
 });
 
@@ -1281,11 +1284,12 @@ function patchData(id) {
 // knot lines' colours: those of one u (running along v), those of one v
 const KNOT_COLOURS = [new THREE.Color(0xd62728), new THREE.Color(0x1f77b4)];
 // patch `p` (patchData's) drawn into Surfaces: its grid as a surface (`mat`), its control net and its knot lines as
-// the boxes say, over the part
-function drawPatch(p, mat) {
+// the boxes say, over the part; or as `how` says ({ surface, net, knots: whether each is drawn; into: the group), as
+// the Edit state's Patch mode draws its patch
+function drawPatch(p, mat, how = { surface: $('meetSurfaces').checked, net: $('meetNet').checked, knots: $('meetKnots').checked, into: surfaceShow }) {
   const [gu, gv] = p.info.grid, [nu, nv] = p.info.net, pos = new Float32Array(3 * gu * gv), nor = new Float32Array(3 * gu * gv);
   for (let i = 0; i < gu * gv; i++) for (let k = 0; k < 3; k++) { pos[3 * i + k] = p.grid[6 * i + k]; nor[3 * i + k] = p.grid[6 * i + 3 + k]; }
-  if ($('meetSurfaces').checked) {
+  if (how.surface) {
     const index = [];
     for (let i = 0; i + 1 < gu; i++) for (let j = 0; j + 1 < gv; j++) {
       const a = i * gv + j, b = a + gv;
@@ -1295,10 +1299,10 @@ function drawPatch(p, mat) {
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     geo.setIndex(index);
-    surfaceShow.add(Object.assign(new THREE.Mesh(geo, mat), { renderOrder: 5, raycast: () => {} }));
+    how.into.add(Object.assign(new THREE.Mesh(geo, mat), { renderOrder: 5, raycast: () => {} }));
   }
-  const over = (l) => { l.material.depthTest = false; l.material.transparent = true; surfaceShow.add(l); };
-  if ($('meetNet').checked) {
+  const over = (l) => { l.material.depthTest = false; l.material.transparent = true; how.into.add(l); };
+  if (how.net) {
     const c = p.control, at = (i, j) => [c[3 * (i * nv + j)], c[3 * (i * nv + j) + 1], c[3 * (i * nv + j) + 2]], seg = [];
     for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
       if (i + 1 < nu) seg.push(...at(i, j), ...at(i + 1, j));
@@ -1307,9 +1311,9 @@ function drawPatch(p, mat) {
     if (seg.length) over(wideSegments(seg, new THREE.Color(0x303030), 1.5, 9));
     const pts = cloudPoints(), col = new Float32Array(c.length).fill(0.95);
     pts.set(Float32Array.from(c), col);
-    for (const o of pts.objects) { o.visible = true; o.userData.clouds = false; o.material.depthTest = false; o.material.transparent = true; o.renderOrder = 12 + (o === pts.objects[1]); surfaceShow.add(o); }
+    for (const o of pts.objects) { o.visible = true; o.userData.clouds = false; o.material.depthTest = false; o.material.transparent = true; o.renderOrder = 12 + (o === pts.objects[1]); how.into.add(o); }
   }
-  if ($('meetKnots').checked) {
+  if (how.knots) {
     const L = p.lines, n = Math.floor(L.byteLength / 28), seg = new Array(6 * n), col = new Array(6 * n);
     for (let s = 0; s < n; s++) {
       const kc = KNOT_COLOURS[L.getUint32(28 * s + 24, true) ? 1 : 0];
@@ -2557,9 +2561,10 @@ brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegmen
 
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
 edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
-  facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, edgeLook });
+  facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, edgeLook,
+  seam, lines, wideSegments, wideLines, DISC, partSize: () => partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS });
 // ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──
-barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, meetLeave, brep, editOf: () => edit, partSize: () => partSize });
+barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, lines, meetLeave, brep, editOf: () => edit, partSize: () => partSize });
 stepButton();
 // started: the status says so (until now it read "Starting…", from the page)
 status('Ready: open an STL or OpenCTM file, or try the sample bracket.');

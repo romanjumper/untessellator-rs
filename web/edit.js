@@ -12,6 +12,12 @@
 // Its tool Add patch lights the space under the pointer a patch would take (bounded by creases and the seams drawn),
 // and a click fits a patch, a B-spline surface, to it (web/wasm/src/patch.rs through edit.rs): a region like any
 // other, but the page cannot measure from a patch's numbers, so the module gives its facets' distances (`dist`).
+// A patch region's menu offers Edit patch: the Patch mode, its dashboard in Edit's place ("Patch N"), where U and V
+// curves are drawn on the patch's facets as Barriers draws seams (lines.js's tools; the patch's facets read alone, so a
+// curve is tracked to the patch's border). Each change sends the curves to the module (edit_patch_guides through the
+// worker), which fits the patch again with each a line of one parameter (a U curve one of v, a V curve one of u) and
+// says which it followed; one step of Edit's to undo. Its surface, control net and knot lines are drawn over the part
+// as Surfaces draws a patch (app.js's drawPatch, from edit_patch_drawn). Done or Escape goes back to Edit.
 import * as THREE from 'three';
 
 const NONE = 0xffffffff;
@@ -115,7 +121,8 @@ export function splitGeometry(pos) {
 
 export function editState(d) {
   const { $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
-    facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, edgeLook } = d;
+    facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, edgeLook,
+    seam, lines, wideSegments, wideLines, DISC, partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS } = d;
   const group = new THREE.Group();
   group.visible = false;
   scene.add(group);
@@ -168,12 +175,15 @@ export function editState(d) {
     for (const k of ['count', 'unpainted', 'undo', 'redo']) if (i[k] != null) E[k] = i[k];
     if (i.changed != null) E.changed = i.changed;
     recolour(touched);
+    // the Patch mode's patch: its curves and its drawing as the module has them now (after an undo, say)
+    if (P.on) patchSync();
     // a patch refused: said as a refusal, nothing changed
     if (!quiet && i.said) say(i.said, i.refused != null);
     else render();
     return true;
   }
-  function say(text, error) { E.said = text; E.error = error; render(); }
+  // said in the dashboard shown (Edit's, or the Patch mode's)
+  function say(text, error) { if (P.on) { P.said = text; P.error = error; } else { E.said = text; E.error = error; } render(); }
 
   // ── drawing ──────────────────────────────────────────────────────────────
   // the input's facets, each its colour, the facets' edges as the Edges toggle says, the brush's ring
@@ -243,6 +253,7 @@ export function editState(d) {
   function render() {
     if (!E.on) { panel.hidden = true; return; }
     panel.hidden = false;
+    if (P.on) { renderPatch(); return; }
     const tool = (t, label, title) => `<button data-tool="${t}" aria-pressed="${E.tool === t}" title="${title}">${label}</button>`;
     const r = radius();
     const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : E.building ? 'Building the solid, to find the faces it demotes…' : E.painting ? 'Painting the rest…' : '';
@@ -423,10 +434,188 @@ export function editState(d) {
     E.space = null;
   }
 
+
+  // ── the Patch mode: a patch's U and V curves ─────────────────────────────
+  // `on`: the mode entered on patch region `region`; `M`: its facets read alone (seam.readMesh), `of` their numbers in
+  // the painting, `pick` the mesh to pick them on; `model`, `res`, `chosen`, `arm` (with `way`, the curves Add makes:
+  // 'u' or 'v'), `hover`, `menu`, `drawn`: the lines' (lines.js's lineTools); `data`: the patch drawn (edit_patch_drawn:
+  // { info, grid, control, lines }, or { error }); `boxes`: what of it is drawn; `sending`: the curves sent, the answer
+  // awaited (one at a time)
+  const P = { on: false, region: null, M: null, of: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, way: 'u', hover: null, menu: null,
+    undo: [], redo: [], drawn: { lines: [], hover: [] }, said: '', error: false, data: null, boxes: { surface: true, net: false, knots: true }, sending: false,
+    group: new THREE.Group(), show: new THREE.Group() };
+  P.group.visible = P.show.visible = false;
+  scene.add(P.group, P.show);
+  E.patch = P;
+  const PHELP = {
+    first: 'Click an edge inside the patch: the curve is tracked from it both ways, up to the patch\'s border (or a crease). A right click or Escape ends Add.',
+    drawing: 'Click more edges the curve must run along; a click on one of them again takes it away. A right click: this curve done, the next click begins another.',
+    chosen: 'A click on an edge adds it to the active curve, which then runs along it (on one of its base edges again: takes it away); a right click on its line for the menu. Escape: no curve active.',
+    none: 'Add U curve or Add V curve, then click an edge inside the patch: a U curve becomes a line of one v of the surface (running along u), a V curve a line of one u. Each change fits the patch again.',
+  };
+  // a curve's colour: its knot lines' (app.js's KNOT_COLOURS: those of one u red, of one v blue), so a U curve (one v)
+  // is blue and a V curve red; one the fit did not follow grey; the active one wider, the others thinner while one is
+  const WAY_COLOUR = { u: `#${KNOT_COLOURS[1].getHexString()}`, v: `#${KNOT_COLOURS[0].getHexString()}` };
+  const curveName = (id) => { const l = P.model.lines.find((x) => x.id === id); return `${(l?.way ?? P.way).toUpperCase()} curve ${id}`; };
+  const PT = lines.lineTools(P, { THREE, group: P.group, camera, renderer, wideSegments, wideLines, DISC, seam, partSize, menuEl: $('patchMenu'), name: curveName, word: 'curve',
+    add: () => `Add ${P.way.toUpperCase()} curve`, on: () => E.on && P.on, busy: () => !!(E.busy || P.sending || E.opening || E.leaving), say, render: () => render(),
+    look: (r, active) => {
+      const l = P.model.lines.find((x) => x.id === r.id), off = l?.use && l.use !== 'used';
+      const color = off ? '#9a9aa4' : WAY_COLOUR[l?.way ?? 'u'];
+      return active ? { halo: 8, core: 5, color } : P.chosen === null ? { halo: 6, core: 3.4, color } : { halo: 4, core: 2.2, color };
+    },
+    crease: 'That edge is on the patch\'s border or on a crease: a curve runs inside the patch, and stops at its border.',
+    newLine: () => ({ way: P.way }), over: true,
+    commit: (model, said) => patchSend(model, said) });
+  PT.listen(() => PHELP.none);
+
+  // the mode entered on patch region `r` (its menu's Edit patch): its facets read alone, its curves the module's
+  function patchEnter(r) {
+    const v = E.regions.get(r);
+    if (!E.on || P.on || !v || v.kind !== 'patch' || E.opening || E.leaving || E.stroke || E.busy) return;
+    Object.assign(P, { on: true, region: r, M: null, of: null, chosen: null, arm: false, hover: null, menu: null, said: '', error: false, data: null, sending: false });
+    unlight(); ringAt(null); hideMenu();
+    P.group.visible = P.show.visible = true;
+    renderer.domElement.style.cursor = 'crosshair';
+    patchSync(true);
+    say(`${name(r)}: ${PHELP.none}`, false);
+  }
+  // back to Edit (Done, Escape; `quiet`: the editing ends)
+  function patchLeave(quiet = false) {
+    if (!P.on) return;
+    P.on = false;
+    PT.closeMenu();
+    PT.drop3(P.drawn.lines); PT.drop3(P.drawn.hover);
+    unshow();
+    P.pick?.geometry.dispose();
+    Object.assign(P, { M: null, of: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, hover: null, data: null });
+    P.group.visible = P.show.visible = false;
+    renderer.domElement.style.cursor = '';
+    if (!quiet) say(`Patch mode left; ${E.changed ? 'leaving Edit applies the edits.' : 'nothing changed yet.'}`, false);
+  }
+  // the patch as the module has it now: its facets read again when they changed, its curves from its info (each with
+  // what the fit made of it), drawn, its drawing asked for. The region no more a patch: the mode left
+  function patchSync(read = false) {
+    const r = P.region, v = E.regions.get(r);
+    if (!v || v.kind !== 'patch') { patchLeave(true); say(`${name(r)} is no more a patch: back to Edit.`, true); return; }
+    const R = lines.regionFacets(E.geo.getAttribute('position').array, E.owner, r);
+    if (read || !P.of || R.of.length !== P.of.length || R.of.some((f, i) => f !== P.of[i])) {
+      P.M = seam.readMesh(R.pos); P.of = R.of;
+      P.pick?.geometry.dispose();
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(R.pos, 3));
+      P.pick = new THREE.Mesh(geo);
+    }
+    const at = P.model.lines.findIndex((l) => l.id === P.chosen);
+    P.model = lines.curvesModel(P.M, P.of, seam, v.guides ?? []);
+    PT.solve();
+    P.chosen = at >= 0 ? P.model.lines[at]?.id ?? null : null;
+    PT.draw();
+    patchDrawn();
+  }
+  // a change of the curves (lines.js's): sent to the module, the patch fitted again to follow them; refused, the curves
+  // stay as they were
+  async function patchSend(model, said) {
+    if (!P.on) return;
+    if (E.busy || P.sending) { say('Wait: the patch is being fitted to the curves.', true); return; }
+    const r = P.region, gen = E.gen, res = seam.solve(P.M, model);
+    const words = lines.curveWords(P.M, P.of, seam, model, res);
+    // the line chosen kept by its place among the curves (the module's numbers them again)
+    const at = model.lines.findIndex((l) => l.id === P.chosen);
+    P.sending = true;
+    say('Fitting the patch to the curves…', false);
+    const out = await run({ kind: 'editPatchGuides', region: r, words });
+    if (E.gen !== gen) return;
+    P.sending = false;
+    if (!P.on || P.region !== r) return;
+    if (out.error) { say(out.error, true); return; }
+    // what the tools said of the change, on the model sent (its line numbers)
+    const before = P.model;
+    P.model = model; P.res = res;
+    const told = said();
+    P.model = before;
+    take(out, true);
+    if (P.on && at >= 0) { P.chosen = P.model.lines[at]?.id ?? null; PT.draw(); }
+    say(out.info.refused != null ? out.info.said : `${told}. ${out.info.said}.`, out.info.refused != null);
+  }
+  // the patch's drawing asked of the module (one at a time with the rest), then drawn
+  async function patchDrawn() {
+    const r = P.region, gen = E.gen;
+    const out = await run({ kind: 'editPatchDrawn', region: r });
+    if (E.gen !== gen || !P.on || P.region !== r) return;
+    P.data = out.error ? { error: out.error } : { info: out.info, grid: new Float32Array(out.grid), control: new Float32Array(out.control), lines: new DataView(out.lines) };
+    patchShow();
+    render();
+  }
+  function unshow() {
+    for (const c of [...P.show.children]) {
+      if (c.userData.wide) { wideLines.delete(c.userData.wide); c.material.dispose(); }
+      c.geometry?.dispose();
+    }
+    P.show.clear();
+  }
+  // the patch drawn over the part as the boxes say (app.js's drawPatch, as Surfaces draws a patch)
+  function patchShow() {
+    unshow();
+    if (!P.on || !P.data?.info) return;
+    drawPatch(P.data, SURFACE_MAT.clone(), { ...P.boxes, into: P.show });
+  }
+  // Escape: the menu closed, else Add let go, else no curve active, else the mode left; true when it took the key
+  function escape() {
+    if (!E.on || !P.on) return false;
+    if (P.menu) PT.closeMenu();
+    else if (P.arm) PT.arm(false);
+    else if (P.chosen !== null) PT.done();
+    else patchLeave();
+    return true;
+  }
+  // the Patch mode's dashboard: the curves, what of the patch is drawn, its numbers
+  function renderPatch() {
+    const r = P.region, i = P.data?.info, n = P.model.lines.length;
+    const rows = P.res.map((x) => {
+      const l = P.model.lines.find((q) => q.id === x.id), edges = x.edges.filter((e) => e >= 0).length, way = l?.way ?? 'u';
+      const used = l?.use == null ? 'not fitted yet' : l.use === 'used' ? 'followed' : `not followed: ${l.why}`;
+      return `<div class="barp-line${x.id === P.chosen ? ' chosen' : ''}" data-curve="${x.id}" title="${escHtml(PT.lineText(x))}"><span class="chip" style="background:${l?.use && l.use !== 'used' ? '#9a9aa4' : WAY_COLOUR[way]}">${way.toUpperCase()}${x.id}</span>
+        <span class="txt"><span class="n">${x.length.toFixed(1)} mm, ${edges} edges (${l?.bases.length ?? 0} base)</span><br><span class="${l?.use && l.use !== 'used' ? 'note' : 'ends'}">${escHtml(used)}</span></span>
+        <button data-unc="${x.id}" title="Remove ${curveName(x.id)}">×</button></div>`;
+    }).join('');
+    const box = (k, label, title) => `<label title="${title}"><input type="checkbox" data-pbox="${k}"${P.boxes[k] ? ' checked' : ''}> ${label}</label>`;
+    const nums = !P.data ? '<div class="edit-hint">Drawing the patch…</div>' : P.data.error ? `<div class="error">${escHtml(P.data.error)}</div>`
+      : `<div>B-spline, degree ${i.degree.join(' × ')}, a net of ${i.net.join(' × ')} control points (${i.breaks[0].length - 2} and ${i.breaks[1].length - 2} inner knots)</div>
+        <div>${i.facets} facets, ${i.vertices} vertices: worst ${fmt(i.worst)} mm, RMS ${fmt(i.rms)} mm from it; tolerance ${fmt(i.tol)} mm</div>`;
+    const help = P.arm ? (P.chosen === null ? PHELP.first : PHELP.drawing) : P.chosen !== null ? PHELP.chosen : PHELP.none;
+    const add = (w) => `<button data-padd="${w}" aria-pressed="${P.arm && P.way === w}" title="Add ${w.toUpperCase()} curve: click an edge inside the patch; the curve is tracked both ways from it to the patch's border, and becomes a line of one ${w === 'u' ? 'v (running along u)' : 'u (running along v)'} of the surface. More clicks add the edges it must run along; a right click ends it">Add ${w.toUpperCase()} curve</button>`;
+    panel.innerHTML = `<div class="dash-title"><b>${escHtml(name(r))}</b><span class="count">${n} curve${n === 1 ? '' : 's'}</span><button class="close" data-pdone title="Done: back to Edit (Escape too)">×</button></div>
+      <div class="dash-row edit-tools" role="group" aria-label="Curves">${add('u')}${add('v')}</div>
+      <div class="edit-hint">${help}</div>
+      <div class="barp-lines">${rows || '<div class="edit-hint">No curves yet: the patch is fitted as Add patch fits it.</div>'}</div>
+      <div class="dash-row">${box('surface', 'Surface', 'The patch\'s surface over the part')}${box('net', 'Control net', 'Its control points, joined along both ways')}${box('knots', 'Knot lines', 'Its knot lines, where one polynomial piece meets the next: red those of one u (running along v), blue those of one v')}</div>
+      <div class="patch-numbers">${nums}</div>
+      <div class="dash-row"><button data-undo title="Undo (Ctrl+Z): Edit's last step"${E.undo ? '' : ' disabled'}>Undo</button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>Redo</button><span class="grow"></span><button data-pdone title="Back to Edit (Escape too)">Done</button></div>
+      <div class="edit-said${P.error ? ' error' : ''}">${escHtml(P.sending ? 'Fitting the patch to the curves…' : P.said || PHELP.none)}</div>`;
+  }
+  panel.addEventListener('click', (e) => {
+    if (!P.on) return;
+    const b = e.target.closest('button'), row = e.target.closest('[data-curve]');
+    if (b?.disabled) return;
+    const v = b?.dataset ?? {};
+    if (v.pdone !== undefined) { patchLeave(); return; }
+    if (v.padd !== undefined) { if (P.arm && P.way === v.padd) PT.arm(false); else { P.way = v.padd; PT.arm(true, PHELP.first); } return; }
+    if (v.unc !== undefined) { PT.removeLine(+v.unc); return; }
+    if (row && !b) PT.choose(+row.dataset.curve);
+  });
+  panel.addEventListener('change', (e) => {
+    const k = e.target.dataset?.pbox;
+    if (!P.on || k === undefined) return;
+    P.boxes[k] = e.target.checked;
+    patchShow();
+  });
+
   // ── the brush ────────────────────────────────────────────────────────────
   // a left press with the brush or the eraser on the part (no Alt): a stroke begins, the press taken from the orbit
   // (app.js asks here first); false: not ours
   function press(e) {
+    if (P.on) return false;
     if (E.on && e.button === 0 && !e.altKey && E.tool === 'wipe') return wipePress(e);
     if (!E.on || e.button !== 0 || e.altKey || (E.tool !== 'brush' && E.tool !== 'eraser')) return false;
     const hit = hitAt(e.clientX, e.clientY);
@@ -465,7 +654,7 @@ export function editState(d) {
   // the pointer moved: the ring follows it; in a stroke, the points between the last one and here sampled (a fast drag
   // leaves no gaps: a sample every third of the ring's width on the screen)
   function move(e) {
-    if (!E.on) return;
+    if (!E.on || P.on) return;
     if (E.tool === 'patch' && !E.stroke) { if (!(e.buttons & 7)) hoverAt(hitAt(e.clientX, e.clientY)); else unlight(); return; }
     if (E.tool !== 'brush' && E.tool !== 'eraser' && E.tool !== 'wipe' && !E.stroke) return;
     const t0 = performance.now();
@@ -527,12 +716,12 @@ export function editState(d) {
   // ── clicks: the bucket, the region menu ──────────────────────────────────
   let down = null;
   function pointerDown(e) {
-    if (!E.on) return;
+    if (!E.on || P.on) return;
     down = { x: e.clientX, y: e.clientY, button: e.button };
     if (e.button === 0 || e.button === 2) hideMenu();
   }
   function pointerUp(e) {
-    if (!E.on) return;
+    if (!E.on || P.on) return;
     release(e);
     if (e.button === 0) wiping = false;
     const was = down;
@@ -571,6 +760,7 @@ export function editState(d) {
     menu.innerHTML = `<div class="edit-menu-head"><b>${escHtml(name(r))}</b><br>${v.facets} facets, worst deviation ${fmt(v.worst)} mm</div>
       <div class="edit-menu-sub">Change type</div>
       <div class="edit-menu-kinds">${KINDS.slice(1).concat('auto').map((k) => `<button data-retype="${KINDS.indexOf(k)}"${k === v.kind ? ' aria-pressed="true"' : ''}>${k[0].toUpperCase()}${k.slice(1)}</button>`).join('')}</div>
+      ${v.kind === 'patch' ? `<button data-patchedit title="The Patch mode: draw U and V curves on the patch, which its surface then follows (each a line of one parameter); its surface, control net and knot lines drawn over the part">Edit patch${v.guides?.length ? ` (${v.guides.length} curve${v.guides.length === 1 ? '' : 's'})` : ''}</button>` : ''}
       <button data-remove>Remove region</button>`;
     menu.dataset.region = r; menu.dataset.facet = hit.facet;
     const box = menu.parentElement.getBoundingClientRect();
@@ -585,7 +775,8 @@ export function editState(d) {
     if (!b) return;
     const region = +menu.dataset.region, facet = +menu.dataset.facet;
     hideMenu();
-    if (b.dataset.remove !== undefined) op({ kind: 'editRemove', region });
+    if (b.dataset.patchedit !== undefined) patchEnter(region);
+    else if (b.dataset.remove !== undefined) op({ kind: 'editRemove', region });
     else if (b.dataset.retype !== undefined) op({ kind: 'editRetype', region, type: +b.dataset.retype, facet });
   });
   const canvas = renderer.domElement;
@@ -602,6 +793,11 @@ export function editState(d) {
     if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'y')) {
       e.preventDefault();
       op({ kind: key === 'y' || e.shiftKey ? 'editRedo' : 'editUndo' });
+    } else if (P.on && (e.key === 'Delete' || e.key === 'Backspace') && P.chosen !== null) {
+      e.preventDefault();
+      PT.removeLine(P.chosen);
+    } else if (P.on) {
+      // the brush's keys are not the Patch mode's
     } else if (e.key === '[' || e.key === ']') {
       E.slide = Math.max(0, Math.min(SLIDE.steps, E.slide + (e.key === ']' ? 50 : -50)));
       render();
@@ -738,6 +934,7 @@ export function editState(d) {
     if (k.here) self.untessellatorForget?.();
   }
   function teardown() {
+    patchLeave(true);
     E.on = false;
     E.leaving = null;
     E.building = false;
@@ -779,5 +976,5 @@ export function editState(d) {
     }, true);
   }
   $('edit').addEventListener('click', () => (E.on ? leave() : enter()));
-  return { press, button, recolour: () => recolour(), mayPaint, drop, leave, enter, get on() { return E.on; } };
+  return { press, button, recolour: () => recolour(), mayPaint, drop, leave, enter, escape, get on() { return E.on; } };
 }
