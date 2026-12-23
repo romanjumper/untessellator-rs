@@ -519,37 +519,29 @@ pub fn owners(events: &[(u64, Event)], count: usize) -> Vec<usize> {
             *o = r;
         }
     }
-    let mut members: Vec<Vec<usize>> = Vec::new();
-    for (_, e) in &events[from..] {
+    // each region's facets, by the number the events give it (any number: looked up, never a place in a list)
+    let mut members: super::hashing::HashMap<usize, Vec<usize>> = Default::default();
+    for (_, e) in events.get(from..).unwrap_or(&[]) {
         match e {
             Event::RegionAdded { region, facets, .. } => {
-                if members.len() <= *region {
-                    members.resize(*region + 1, Vec::new());
-                }
                 for &t in facets {
                     set(&mut owner, t, *region);
-                    members[*region].push(t);
                 }
+                members.entry(*region).or_default().extend(facets);
             }
             Event::Given { region, facet, .. } => {
                 set(&mut owner, *facet, *region);
-                if members.len() <= *region {
-                    members.resize(*region + 1, Vec::new());
-                }
-                members[*region].push(*facet);
+                members.entry(*region).or_default().push(*facet);
             }
             Event::Released { facet, .. } => set(&mut owner, *facet, usize::MAX),
             Event::Merged { from, into, .. } => {
-                let moved = members.get_mut(*from).map(std::mem::take).unwrap_or_default();
+                let moved = members.remove(from).unwrap_or_default();
                 for &t in &moved {
                     if owner.get(t) == Some(from) {
                         set(&mut owner, t, *into);
                     }
                 }
-                if members.len() <= *into {
-                    members.resize(*into + 1, Vec::new());
-                }
-                members[*into].extend(moved);
+                members.entry(*into).or_default().extend(moved);
             }
             _ => {}
         }

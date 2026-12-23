@@ -204,6 +204,9 @@ impl Default for ExplorerNg<'_> {
 
 impl Explorer for ExplorerNg<'_> {
     fn explore(&self, seed: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plane_tol: f64, watch: &Watch) -> Explored {
+        if seed >= mesh.count {
+            return Explored::none();
+        }
         let mut walk = Walk::new(seed, mesh, (!self.overlap).then_some(owner), self.barriers, face_tol, plane_tol, watch);
         let (surface, facets, weak) = walk.run();
         Explored { surface, facets, cloud: Cloud::default(), weak }
@@ -1386,7 +1389,8 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 }
             }
             let least = self.round_cap * tol;
-            let widest = !(least < self.widest());
+            // a limit that is no length (the tolerance none, or not a number) grows no wider round by round: the last round
+            let widest = !(least > 0.0 && least < self.widest());
             let clear = !widest && self.clear(least);
             let wider = ROUND_WIDER * self.round_cap;
             self.deciding(|| Deciding::RoundOver { clear, next: (!widest && !clear).then(|| (wider * tol).min(self.widest())) });

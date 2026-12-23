@@ -124,7 +124,7 @@ pub fn eigen3(m: [f64; 6]) -> ([f64; 3], [V3; 3]) {
         }
     }
     let mut order = [0usize, 1, 2];
-    order.sort_by(|&i, &j| a[i][i].partial_cmp(&a[j][j]).unwrap_or(std::cmp::Ordering::Equal));
+    order.sort_by(|&i, &j| cmp_f64(a[i][i], a[j][j]));
     let values = [a[order[0]][order[0]], a[order[1]][order[1]], a[order[2]][order[2]]];
     let vectors = [
         [v[0][order[0]], v[1][order[0]], v[2][order[0]]],
@@ -170,10 +170,14 @@ pub fn solve3(a: [[f64; 3]; 3], b: V3) -> Option<V3> {
     Some(x)
 }
 
-/// k x k solve with partial pivoting (gaussMap.solveN); None when singular or not finite.
+/// k x k solve with partial pivoting (gaussMap.solveN); None when singular or not finite, or when `a` is not k rows
+/// of k numbers for the k of `b`.
 #[allow(clippy::needless_range_loop)] // rows and columns of one matrix, indexed together
 pub fn solve_n(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
     let k = b.len();
+    if a.len() != k || a.iter().any(|row| row.len() != k) {
+        return None;
+    }
     let mut m: Vec<Vec<f64>> = a
         .iter()
         .zip(b)
@@ -279,14 +283,21 @@ pub fn solve_scaled<const N: usize>(a: [[f64; N]; N], b: [f64; N]) -> Option<[f6
     Some(x)
 }
 
+/// `x` held between `lo` and `hi` as f64::clamp holds it, where they may be no range: `lo` past `hi`, or either not a
+/// number, has nothing between (NaN), which clamp panics on.
+pub fn clamped(x: f64, lo: f64, hi: f64) -> f64 {
+    if lo <= hi { x.clamp(lo, hi) } else { f64::NAN }
+}
+
 /// Orders two numbers as partial_cmp does (-0 and +0 equal), and a NaN at an end instead of failing: for sorting
 /// what may hold a NaN without a panic.
 pub fn cmp_f64(a: f64, b: f64) -> std::cmp::Ordering {
     (a + 0.0).total_cmp(&(b + 0.0))
 }
 
-/// Weighted mean of points (the loop watched: see watch.rs).
+/// Weighted mean of points (the loop watched: see watch.rs); a weight past the points counts for nothing.
 pub fn wmean(watch: &Watch, p: &[V3], w: &[f64], wsum: f64) -> V3 {
+    let w = w.get(..p.len()).unwrap_or(w);
     wmean_by(watch, |i| p[i], w, wsum)
 }
 
@@ -304,8 +315,9 @@ pub fn wmean_by(watch: &Watch, q: impl Fn(usize) -> V3, w: &[f64], wsum: f64) ->
     [s[0] / wsum, s[1] / wsum, s[2] / wsum]
 }
 
-/// Weighted covariance about `mean`, as [c00, c01, c02, c11, c12, c22].
+/// Weighted covariance about `mean`, as [c00, c01, c02, c11, c12, c22]; a weight past the points counts for nothing.
 pub fn wcov(watch: &Watch, p: &[V3], w: &[f64], wsum: f64, mean: V3) -> [f64; 6] {
+    let w = w.get(..p.len()).unwrap_or(w);
     wcov_by(watch, |i| p[i], w, wsum, mean)
 }
 

@@ -415,16 +415,18 @@ impl Nurbs {
     }
 
     /// The iso-parameter line along way `along` (0: u runs, v = `at`; 1: v runs, u = `at`), `at` held within the
-    /// domain: `steps` + 1 points over the domain, from its start to its end. Once the watch stopped, those so far.
+    /// domain: `steps` + 1 points over the domain, from its start to its end. Once the watch stopped, those so far;
+    /// none for more points than a count holds.
     pub fn iso(&self, along: usize, at: f64, steps: usize, watch: &Watch) -> Vec<V3> {
         let dom = self.domain();
         let Some(&[lo, hi]) = dom.get(along) else { return Vec::new() };
         let [alo, ahi] = dom[1 - along.min(1)];
         let at = if at.is_finite() { at.clamp(alo, ahi) } else { alo };
         let n = steps.max(1);
+        let Some(points) = n.checked_add(1) else { return Vec::new() };
         let mut held = watch.charge("a patch's line");
         let mut out = Vec::new();
-        for k in watch.indices(n + 1) {
+        for k in watch.indices(points) {
             let t = lo + (hi - lo) * k as f64 / n as f64;
             out.push(self.point(if along == 0 { [t, at] } else { [at, t] }));
             if held.at(k, || vec_bytes(&out)) {

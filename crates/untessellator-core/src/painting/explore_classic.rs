@@ -93,6 +93,9 @@ pub struct Classic;
 
 impl Explorer for Classic {
     fn explore(&self, seed: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plane_tol: f64, watch: &Watch) -> Explored {
+        if seed >= mesh.count {
+            return Explored::none();
+        }
         let (surface, facets, cloud) = explore_cloud(seed, mesh, owner, face_tol, plane_tol, watch);
         Explored { surface, facets, cloud, weak: false }
     }

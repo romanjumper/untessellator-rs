@@ -59,14 +59,25 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation, watch: &Watch) -> Vec
 
     // owner and the groups' facet lists agree, every facet once
     let mut seen = vec![usize::MAX; mesh.count];
-    for g in watch.watched(&p.groups) {
+    for (at, g) in watch.watched(p.groups.iter().enumerate()) {
+        // the groups are named by their place: what follows looks them up by it
+        if g.id != at {
+            issue(Severity::Bug, "owner", vec![at], format!("group {at} is numbered {}", g.id));
+        }
         for &t in watch.watched(&g.tris) {
-            if seen[t] != usize::MAX {
-                issue(Severity::Bug, "owner", vec![seen[t], g.id], format!("facet {t} is in groups {} and {}", seen[t], g.id));
+            // a painting of another mesh: a facet this one has none of
+            let Some(group) = seen.get_mut(t) else {
+                issue(Severity::Bug, "owner", vec![at], format!("facet {t} of group {at} is past the mesh's {}", mesh.count));
+                continue;
+            };
+            if *group != usize::MAX {
+                issue(Severity::Bug, "owner", vec![*group, at], format!("facet {t} is in groups {} and {at}", *group));
             }
-            seen[t] = g.id;
-            if p.owner[t] != g.id as i64 {
-                issue(Severity::Bug, "owner", vec![g.id], format!("facet {t} is in group {} but owned by {}", g.id, p.owner[t]));
+            *group = at;
+            match p.owner.get(t) {
+                Some(&o) if o == at as i64 => {}
+                Some(&o) => issue(Severity::Bug, "owner", vec![at], format!("facet {t} is in group {at} but owned by {o}")),
+                None => issue(Severity::Bug, "owner", vec![at], format!("facet {t} is in group {at} but owned by none")),
             }
         }
     }
@@ -92,7 +103,7 @@ pub fn validate(mesh: &Mesh, p: &Painted, dev: &Deviation, watch: &Watch) -> Vec
     }
     let tol = mesh.exact();
     for (&(a, b), &(edges, steepest)) in watch.watched(&touch) {
-        let (ga, gb) = (&p.groups[a], &p.groups[b]);
+        let (Some(ga), Some(gb)) = (p.groups.get(a), p.groups.get(b)) else { continue };
         let on = |g: &super::painting::Group, h: &super::painting::Group| {
             g.surface.is_some_and(|s| g.max_deviation <= tol && holds(&h.tris, mesh, &s, tol, watch))
         };

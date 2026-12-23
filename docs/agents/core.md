@@ -122,6 +122,12 @@ pipeline and no command-line flag makes one.
 - every way to fail returns its error to the caller (`Result`, or `Option` where "no answer" is normal), up to a
   public function: `Mesh::new` (coordinates that are not whole facets), `Mesh::set_tolerance`, `brep::build`. Input
   is not trusted: an empty, degenerate, non-finite or malformed mesh gets an error or an empty answer, not a panic;
+- a facet number a caller gives may be one the mesh has none of, and a painting, regions or events may be of
+  another mesh: a public function reads them through `Mesh::corner` (no point: NaN), `Mesh::edges` (no neighbours)
+  or `.get`, never `mesh.adjacency[t]` or `mesh.areas[t]`, and gives an empty answer (a fit of such a region is
+  none, `measure` leaves the facet out, `validate` reports it). A tolerance comes from the mesh's own public
+  fields, so bounds made of it are held with `geom::clamped`, not `f64::clamp` (which panics when they are no
+  range), and a loop that widens by it ends when it is no length;
 - where the code holds by construction (a list it just filled is not empty), say so with `let ... else` that skips
   the case, `unwrap_or` or `filter_map`, not an `unwrap`;
 - floats are compared with `geom::cmp_f64` or `total_cmp`, never `partial_cmp(..).unwrap()`; a poisoned lock is

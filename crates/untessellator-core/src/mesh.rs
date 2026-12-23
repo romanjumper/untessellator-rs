@@ -169,7 +169,7 @@ impl Mesh {
             let mut part = vec![s];
             let mut i = 0;
             while i < part.len() && !watch.ticks(1) {
-                for e in &self.adjacency[part[i]] {
+                for e in self.edges(part[i]) {
                     if set.contains(&e.neighbor) && seen.insert(e.neighbor) {
                         part.push(e.neighbor);
                     }
@@ -191,6 +191,10 @@ impl Mesh {
         let mut seen: HashMap<[u64; 3], u8> = HashMap::default();
         let mut found = 0;
         for &t in watch.watched(tris) {
+            // a facet the mesh has none of has no corner to share
+            if t >= self.count {
+                continue;
+            }
             for k in 0..3 {
                 let n = seen.entry(exact_key(self.corner(t, k))).or_insert(0);
                 *n = n.saturating_add(1);
@@ -205,10 +209,22 @@ impl Mesh {
         false
     }
 
+    /// Corner `k` (0 to 2) of facet `t`. A facet or a corner the mesh has none of: no point (NaN), which lies at no
+    /// distance from anything and equals no other.
     #[inline]
     pub fn corner(&self, t: usize, k: usize) -> V3 {
-        let o = t * 9 + k * 3;
-        [self.positions[o], self.positions[o + 1], self.positions[o + 2]]
+        match (self.positions.as_chunks::<9>().0.get(t), k) {
+            (Some(f), 0) => [f[0], f[1], f[2]],
+            (Some(f), 1) => [f[3], f[4], f[5]],
+            (Some(f), 2) => [f[6], f[7], f[8]],
+            _ => [f64::NAN; 3],
+        }
+    }
+
+    /// Facet `t`'s neighbours across its sides; none for a facet the mesh has none of.
+    #[inline]
+    pub fn edges(&self, t: usize) -> &[Edge] {
+        self.adjacency.get(t).map_or(&[], Vec::as_slice)
     }
 }
 

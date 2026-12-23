@@ -64,11 +64,20 @@ pub fn gather<'w>(tris: &[usize], mesh: &Mesh, watch: &'w Watch<'w>) -> Gather<'
     let mut nn = Vec::with_capacity(n);
     let mut w = Vec::with_capacity(n);
     let mut wsum = 0.0;
+    // a facet the mesh has none of: the region is left empty, as when stopped
+    let mut strange = false;
     for &t in watch.watched(tris) {
-        p.push(mesh.centroids[t]);
-        nn.push(mesh.normals[t]);
-        w.push(mesh.areas[t]);
-        wsum += mesh.areas[t];
+        let (Some(&c), Some(&m), Some(&a)) = (mesh.centroids.get(t), mesh.normals.get(t), mesh.areas.get(t)) else {
+            strange = true;
+            break;
+        };
+        p.push(c);
+        nn.push(m);
+        w.push(a);
+        wsum += a;
+    }
+    if strange {
+        return Gather::empty(watch, LEAST_GAIN, [0.0; 3], None);
     }
     let mut index: HashMap<[u64; 3], usize> = HashMap::default();
     let mut vp: Vec<V3> = Vec::new();
@@ -99,7 +108,15 @@ pub fn gather<'w>(tris: &[usize], mesh: &Mesh, watch: &'w Watch<'w>) -> Gather<'
     let pmean = if vp.is_empty() { wmean(watch, &p, &w, wsum) } else { wmean(watch, &vp, &vw, vwsum) };
     // stopped: the arrays may be short of n; the region is left empty, which nothing fits
     if watch.stopped() {
-        return Gather {
+        return Gather::empty(watch, least_gain, pmean, kmajor);
+    }
+    Gather { least_gain, watch, n, p, nn, w, wsum, vp, vw, vwsum, pmean, kmajor, cone: Default::default(), cylinder: Default::default() }
+}
+
+impl<'w> Gather<'w> {
+    /// A region of no facets, which nothing fits.
+    fn empty(watch: &'w Watch<'w>, least_gain: f64, pmean: V3, kmajor: Option<f64>) -> Gather<'w> {
+        Gather {
             least_gain,
             watch,
             n: 0,
@@ -114,9 +131,8 @@ pub fn gather<'w>(tris: &[usize], mesh: &Mesh, watch: &'w Watch<'w>) -> Gather<'
             kmajor,
             cone: Default::default(),
             cylinder: Default::default(),
-        };
+        }
     }
-    Gather { least_gain, watch, n, p, nn, w, wsum, vp, vw, vwsum, pmean, kmajor, cone: Default::default(), cylinder: Default::default() }
 }
 
 /// The positional sample: the region's vertices.
@@ -1447,7 +1463,7 @@ fn refine_best(g: &Gather, pos: &Pos, starts: Vec<Fit>, dedupe: bool) -> Option<
             (mad_of(g.watch, &e), i, s, e)
         })
         .collect();
-    ordered.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+    ordered.sort_by(|a, b| cmp_f64(a.0, b.0).then(a.1.cmp(&b.1)));
     // each candidate, its vertices' residuals and its facets' normals' misfit (None: still to measure)
     let mut cands: Vec<(Fit, Vec<f64>, Option<Vec<f64>>)> = Vec::new();
     let mut axes: Vec<V3> = Vec::new();
