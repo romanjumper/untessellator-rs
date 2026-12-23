@@ -31,9 +31,10 @@ pub struct Brep {
     pub vertices: Vec<V3>,
     pub edges: Vec<Edge>,
     pub faces: Vec<Face>,
-    /// Faces on a surface left as facets because their neighbours' surfaces do not meet them near the mesh.
+    /// Faces on a surface left as facets: their neighbours' surfaces do not meet them near the mesh, or a check of
+    /// the solid found a defect at them.
     pub demoted: usize,
-    /// Those faces, each as the facet faces it became (`faces`' indices), with where its neighbours' surfaces missed.
+    /// Those faces, each as the facet faces it became (`faces`' indices), with why and where.
     pub demotions: Vec<Demotion>,
     /// The volume the mesh it was built from encloses (its bodies' less their voids', the facets welded and turned
     /// outward): what the solid's own volume, measured from its faces, is to be compared with.
@@ -44,12 +45,45 @@ pub struct Brep {
     pub facet_face: Vec<usize>,
 }
 
-/// A face on a surface left as facets: the facet faces it became, and the corner or edge point where the surfaces of
-/// the faces there did not meet near the mesh when it was given up (the mesh's point; None: not known).
+/// A face on a surface left as facets: the facet faces it became, why it was given up, and where (the corner or edge
+/// point where the surfaces of the faces there did not meet near the mesh, the mesh's point; or the place of the
+/// defect a check found; None: not known).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Demotion {
     pub faces: Vec<usize>,
     pub at: Option<V3>,
+    pub reason: Reason,
+}
+
+/// Why a face on a surface was left as facets ([`Demotion`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// Its neighbours' surfaces miss its corners or edges near the mesh: no corner or edge lies on them all.
+    Missed,
+    /// A check of the solid, as its file reads back, found a defect at it: the defect's kind, by its name as the
+    /// checks give it ("faces-cross", ...).
+    Check(String),
+}
+
+impl Reason {
+    /// In words, for a line about the faces left as facets.
+    pub fn says(&self) -> String {
+        match self {
+            Reason::Missed => "their neighbours' surfaces miss their corners or edges".to_string(),
+            Reason::Check(kind) => format!("the checks find {kind} at them"),
+        }
+    }
+}
+
+/// What a check of the solid blames for a defect it found: the defect's kind (its name as the checks give it), its
+/// place, and the solid's faces on surfaces it concerns (`faces`' indices, ascending): `at`, those it lies at, and
+/// `near`, where it lies at facet faces alone, the faces on surfaces beside them (sharing a vertex).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blame {
+    pub kind: String,
+    pub place: V3,
+    pub at: Vec<usize>,
+    pub near: Vec<usize>,
 }
 
 /// An edge from one vertex to another (they are the same on a closed one) along its curve.
@@ -404,7 +438,7 @@ pub fn build_apart(painted: &Painted, bodies: &[Apart], watch: &Watch) -> Result
             all.faces.push(Face { loops, body: b0 + f.body, shell: s0 + f.shell, ..f });
         }
         for d in watch.watched(one.demotions) {
-            all.demotions.push(Demotion { faces: d.faces.into_iter().map(|f| f0 + f).collect(), at: d.at });
+            all.demotions.push(Demotion { faces: d.faces.into_iter().map(|f| f0 + f).collect(), ..d });
         }
         for (&t, &f) in watch.watched(b.facets.iter().zip(&one.facet_face)) {
             if let (Some(at), true) = (all.facet_face.get_mut(t), f != NONE) {
@@ -621,7 +655,7 @@ fn faces_of(
     for (c, cand) in watch.watched(cands.iter().enumerate()).filter(|(c, _)| !keep[*c]) {
         let faces: Vec<usize> = watch.watched(&cand.tris).filter_map(|&t| layout.tri_face.get(t).copied()).collect();
         facets += faces.len();
-        demotions.push(Demotion { faces, at: missed[c] });
+        demotions.push(Demotion { faces, at: missed[c], reason: Reason::Missed });
     }
     let mut held_demotions = watch.charge("the solid's demotions");
     held_demotions.set(vec_bytes(&demotions) + facets * size_of::<usize>());

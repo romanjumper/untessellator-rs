@@ -256,6 +256,13 @@ $ untessellator testdata/obj_1_Galaxy_Watch_Stand.step.stl --solid -q -o out
 error: out/obj_1_Galaxy_Watch_Stand.step.step not written: the checks find 94 defects of 5 kinds; --allow-invalid writes it anyway
 ```
 
+What a file's failing defects are laid at (`step::blame`): the writer maps each face, edge and vertex record of the
+file to the solid's faces (`step::write_mapped`, `step::Records`: a face's record its face, an edge's the faces
+either side, a vertex's the faces round it, seams' records too), and each failing defect is blamed on the faces on
+surfaces it names as faces, else on those at the edges and vertices it names (`brep::Blame::at`); where it names
+facet faces alone, on the faces on surfaces beside them (`near`). The other reasons a file is held back name no
+record and are blamed on nothing.
+
 The volume and areas come without tessellating: each face's share of the volume is a third of ∬ p·n dA, taken
 with its area round its loops by its surface's own formula (the vector area ½∮ p × dp for any surface; distance
 times area for a plane; the apex, the axis or the centre for a cone, cylinder or sphere; the torus's own; B-spline,
