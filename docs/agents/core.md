@@ -96,6 +96,11 @@ pipeline and no command-line flag makes one.
   tolerance until every vertex is held: the coarsest net; three rounds of parameter correction; its normal turned
   the way the facets face). Refused with a reason (`Refused::why`): empty, apart, closed, round as a tube, tangled,
   unsolved, past the net's cap.
+- `patch/guides.rs`: `fit_guided`, the same fit with guides (RFC 0006): lines drawn on the facets, each to be a line of
+  one v (U) or one u (V). The map turned to their chords, the border laid so a guide across has its ends at one
+  level, its vertices one unknown in the coordinate it holds; through the fit each held on its iso-parameter line,
+  a span cut at its level where one lies inside it. A guide that cannot be followed is let go with its reason
+  (`Use`), as is one no net under the cap follows; no guide used is exactly `fit`.
 - A painting carries a patch beside `Surface`, not in it: `Group::patch` (its `surface` None, so what knows only the
   analytic kinds reads it as a freeform group; `kind()` None, `group_name` "Patch N"). `painting::painted` makes
   none; `painting::painted_with(mesh, regions, patches: &[Patched], watch)` takes them (a facet a patch names is the
