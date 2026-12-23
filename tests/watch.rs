@@ -304,6 +304,17 @@ fn the_located_faults_stop_when_told() {
     }
 }
 
+/// A solid of unpainted facets with many vertices closer than its tolerance (a box crossed by narrow strips of
+/// cells), merged as it is built: stopped at any ask it is cancelled, soon.
+#[test]
+fn a_solid_merging_its_facet_vertices_stops_when_told() {
+    let m = common::gridded::strips(16, 3, 0.5);
+    let painted = common::gridded::unpainted(&m);
+    let b = brep::build(&m, &painted).unwrap();
+    assert!(b.facet_faces() < m.count, "nothing merged");
+    stops_at_any_ask("a solid merging its facet vertices", 10, &|w| brep::build_watched(&m, &painted, w).map(|s| s.faces.len()));
+}
+
 /// Two test parts side by side, a solid of two bodies, painted body by body (pipeline::untessellate with
 /// Options::bodies) by each flow: stopped at any ask it is cancelled, soon.
 #[test]

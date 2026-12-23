@@ -4,10 +4,13 @@
 //! vertices. Meshes made here: bodies touching along an edge, the right way out or not, come apart; a
 //! sliver filling a T-junction is absorbed; a mesh with no area or no volume is refused; `brep::check` refuses a
 //! mesh that is no solid before any painting, counting its defects; `brep::bodies` tells each facet's body before
-//! any painting, the solid's own.
+//! any painting, the solid's own; facet vertices closer than the tolerance are merged (an edge's ends, two apexes
+//! across an edge, a chain, beside a face's border, folding facets refused, a demoted face's facets kept in it), the
+//! file's checks then finding none that coincide.
 
 mod common;
 
+use common::gridded::{gridded_box, lines, unpainted};
 use common::testdata;
 use untessellator::{brep, geom::*, mesh::Mesh, nurbs::Nurbs, painting, step, stl, surface::Surface, watch::Watch};
 
@@ -3736,4 +3739,218 @@ fn a_malformed_patch_surface_is_left_out_and_named() {
     }
     let (_, _, omitted) = step::write_reported(&solid, "not finite");
     assert_eq!((omitted.surfaces, omitted.not_finite), (1, 1), "{omitted}");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Facet vertices closer than the solid's tolerance, merged
+
+/// The mesh with the facets `tris` painted one group on `surface`.
+fn one_group(mesh: &Mesh, tris: Vec<usize>, surface: Surface) -> painting::Painted {
+    let mut owner = vec![-1; mesh.count];
+    for &t in &tris {
+        owner[t] = 0;
+    }
+    let group = painting::Group { id: 0, tris, surface: Some(surface), patch: None, max_deviation: 0.0, tol: None };
+    painting::Painted { owner, groups: vec![group], unpainted: mesh.count, ..Default::default() }
+}
+
+/// The solid of `mesh` painted so: valid (no faults, no vertices or edges within the tolerance), reading back as itself.
+fn merged_solid(mesh: &Mesh, painted: &painting::Painted) -> brep::Brep {
+    let b = brep::build(mesh, painted).unwrap();
+    valid(&b).unwrap();
+    close_solid(b)
+}
+
+/// The solid with no faults, reading back as itself.
+fn close_solid(b: brep::Brep) -> brep::Brep {
+    assert_eq!(b.faults(&Watch::none()).unwrap(), vec![], "the solid built has faults");
+    read_back(&b).unwrap_or_else(|e| panic!("the STEP written reads back otherwise: {e}"));
+    b
+}
+
+/// The closest two of the solid's vertices.
+fn closest(b: &brep::Brep) -> f64 {
+    let mut d = f64::INFINITY;
+    for (i, p) in b.vertices.iter().enumerate() {
+        for q in &b.vertices[i + 1..] {
+            d = d.min(norm(sub(*p, *q)));
+        }
+    }
+    d
+}
+
+/// The failing defects the STEP checks find in the solid's file, by kind.
+fn failing(b: &brep::Brep) -> std::collections::BTreeMap<&'static str, usize> {
+    let (text, _, omitted) = step::write_reported(b, "merged");
+    let v = step::judge(&text, &omitted);
+    let mut kinds = std::collections::BTreeMap::new();
+    for d in v.checks.as_ref().map_or(&[][..], |c| &c.defects[..]).iter().filter(|d| d.kind.fails()) {
+        *kinds.entry(d.kind.name()).or_insert(0) += 1;
+    }
+    assert_eq!(v.valid(), kinds.is_empty(), "{:?}", v.blockers);
+    kinds
+}
+
+/// Every vertex of the mesh's facets in facet faces is within the tolerance of one of the solid's: none moved farther
+/// than that.
+fn none_moved_far(mesh: &Mesh, b: &brep::Brep) {
+    for t in (0..mesh.count).filter(|&t| b.faces[b.facet_face[t]].is_facet()) {
+        for k in 0..3 {
+            let p = mesh.corner(t, k);
+            let near = b.vertices.iter().map(|q| norm(sub(p, *q))).fold(f64::INFINITY, f64::min);
+            assert!(near <= b.tolerance, "{p:?} is {near:e} from the nearest vertex, the tolerance {:e}", b.tolerance);
+        }
+    }
+}
+
+/// Unpainted facets of a box with a strip of cells across it narrower than the tolerance: the short edges' ends
+/// merged, every vertex of the solid then farther from every other than the tolerance, the file's checks finding no
+/// vertices that coincide (nor anything else), the volume the box's, and every facet of the mesh in a face.
+#[test]
+fn facet_vertices_closer_than_the_tolerance_are_merged() {
+    let plain = Mesh::new(gridded_box([&lines(4, &[]), &lines(4, &[]), &lines(4, &[])])).unwrap();
+    let tol = plain.exact();
+    let strip = lines(4, &[1.0 + 0.5 * tol]);
+    let mesh = Mesh::new(gridded_box([&strip, &lines(4, &[]), &lines(4, &[])])).unwrap();
+    assert_eq!(mesh.exact(), tol);
+    let b = merged_solid(&mesh, &unpainted(&mesh));
+    assert_eq!(b.tolerance, tol);
+    // the strip's cells went, on the four sides it crosses (4 cells and 8 facets each)
+    assert_eq!(b.facet_faces(), mesh.count - 32, "facets {} of {}", b.facet_faces(), mesh.count);
+    assert!(closest(&b) > tol, "vertices {:e} apart, the tolerance {tol:e}", closest(&b));
+    assert_eq!(failing(&b), Default::default());
+    none_moved_far(&mesh, &b);
+    assert_volume(&b, 64.0, 1e-9);
+    assert!(b.facet_face.iter().all(|&f| f < b.faces.len() && b.faces[f].is_facet()), "{:?}", b.facet_face);
+    // the box without the strip: nothing merged, every facet a face
+    let b = merged_solid(&plain, &unpainted(&plain));
+    assert_eq!((b.facet_faces(), b.vertices.len()), (plain.count, 6 * 9 + 12 * 3 + 8));
+    assert_eq!(failing(&b), Default::default());
+}
+
+/// A box's top facets with two apexes closer than the tolerance either side of an edge (no edge joins them): they are
+/// merged, the two facets between them going, and the file's checks find nothing.
+#[test]
+fn apexes_either_side_of_an_edge_are_merged() {
+    let mut p = cube([0.0; 3], false);
+    for c in p.iter_mut() {
+        *c *= 10.0;
+    }
+    let tol = Mesh::new(p.clone()).unwrap().exact();
+    // the top (z = 10, its two facets the cube's 3rd and 4th) as ten facets round x, y and the apexes c, d either
+    // side of the edge x y, 0.6 x the tolerance apart
+    let e = 0.3 * tol;
+    let (a, b, c4, d4) = ([0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]);
+    let (x, y, c, d) = ([3.0, 5.0], [7.0, 5.0], [5.0, 5.0 + e], [5.0, 5.0 - e]);
+    let top = [[x, y, c], [y, x, d], [a, b, d], [b, y, d], [b, c4, y], [c4, c, y], [c4, d4, c], [d4, x, c], [d4, a, x], [a, d, x]];
+    let flat: Vec<f64> = top.iter().flat_map(|t| t.iter().flat_map(|q| [q[0], q[1], 10.0])).collect();
+    p.splice(18..36, flat);
+    let mesh = Mesh::new(p).unwrap();
+    assert_eq!(mesh.exact(), tol);
+    let before = unpainted(&mesh);
+    let b = merged_solid(&mesh, &before);
+    assert_eq!(b.facet_faces(), mesh.count - 2);
+    assert!(closest(&b) > tol, "vertices {:e} apart", closest(&b));
+    assert_eq!(failing(&b), Default::default());
+    none_moved_far(&mesh, &b);
+    assert_volume(&b, 1000.0, 1e-6);
+    // the two facets that went in the faces beside them
+    assert!(b.facet_face.iter().all(|&f| f < b.faces.len()));
+}
+
+/// A chain of three vertices along a box, each the next's 0.6 x the tolerance away (so the first and last 1.2 x it
+/// apart): a vertex another went into does not go itself, so no vertex ends farther than the tolerance from where it
+/// was; what is left is farther apart than the tolerance.
+#[test]
+fn a_chain_of_short_edges_moves_no_vertex_past_the_tolerance() {
+    let tol = Mesh::new(gridded_box([&lines(4, &[]), &lines(4, &[]), &lines(4, &[])])).unwrap().exact();
+    let chain = lines(4, &[1.0 + 0.6 * tol, 1.0 + 1.2 * tol]);
+    let mesh = Mesh::new(gridded_box([&chain, &lines(4, &[]), &lines(4, &[])])).unwrap();
+    let b = merged_solid(&mesh, &unpainted(&mesh));
+    none_moved_far(&mesh, &b);
+    assert!(closest(&b) > tol, "vertices {:e} apart", closest(&b));
+    assert_eq!(failing(&b), Default::default());
+    assert_volume(&b, 64.0, 1e-9);
+}
+
+/// A box whose bottom is a face on its plane and whose sides are unpainted facets, a row of side vertices just above
+/// the bottom (0.5 x the tolerance): each side vertex goes into the bottom's border vertex below it, which stays
+/// where it is (on its plane); the bottom stays one face.
+#[test]
+fn a_free_vertex_goes_into_a_border_vertex_beside_it() {
+    let tol = Mesh::new(gridded_box([&lines(4, &[]), &lines(4, &[]), &lines(4, &[])])).unwrap().exact();
+    let mesh = Mesh::new(gridded_box([&lines(4, &[]), &lines(4, &[]), &lines(4, &[0.5 * tol])])).unwrap();
+    let bottom: Vec<usize> = (0..mesh.count).filter(|&t| (0..3).all(|k| mesh.corner(t, k)[2] == 0.0)).collect();
+    assert_eq!(bottom.len(), 32);
+    let painted = one_group(&mesh, bottom.clone(), Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, -1.0] });
+    let b = merged_solid(&mesh, &painted);
+    assert_eq!((b.surface_faces(), b.demoted), (1, 0));
+    // the row's cells went: 4 sides of 4 cells, two facets each
+    assert_eq!(b.facet_faces(), mesh.count - bottom.len() - 32);
+    assert!(b.vertices.iter().all(|v| v[2] == 0.0 || v[2] >= 1.0), "a vertex of the row is left");
+    assert!(closest(&b) > tol, "vertices {:e} apart", closest(&b));
+    assert_eq!(failing(&b), Default::default());
+    none_moved_far(&mesh, &b);
+    let f = b.facet_face[bottom[0]];
+    assert!(b.faces[f].on_surface() && bottom.iter().all(|&t| b.facet_face[t] == f));
+}
+
+/// Where merging would fold facets onto each other the vertices stay: a tetrahedron's short edge (its two facets'
+/// apexes joined by an edge of the other two, which would lie on each other) and a double pyramid's short edge round
+/// its waist (its ends both joined to a third vertex the edge's facets do not close): the solid is built as it was,
+/// every facet a face, and the file's checks find the vertices that coincide.
+#[test]
+fn the_link_condition_keeps_facets_from_folding() {
+    let short = |tol: f64| [0.5 * tol, 0.0, 0.0];
+    let tetra = |o: V3, b: V3| -> Vec<f64> {
+        let (c, d) = ([5.0, 10.0, 0.0], [5.0, 5.0, 10.0]);
+        [[o, c, b], [o, b, d], [b, c, d], [o, d, c]].iter().flatten().flatten().copied().collect()
+    };
+    let tol = Mesh::new(tetra([0.0; 3], [1.0, 0.0, 0.0])).unwrap().exact();
+    let mesh = Mesh::new(tetra([0.0; 3], short(tol))).unwrap();
+    assert_eq!(mesh.exact(), tol, "the short edge changes no extent");
+    let b = close_solid(brep::build(&mesh, &unpainted(&mesh)).unwrap());
+    assert_eq!((b.facet_faces(), b.vertices.len()), (4, 4));
+    assert_eq!(failing(&b).get("vertices-coincide"), Some(&1));
+    // a double pyramid: apexes up and down, a waist of three, the first two of the waist close
+    let pyramids = |e1: V3| -> Vec<f64> {
+        let (n, s) = ([3.0, 3.0, 10.0], [3.0, 3.0, -10.0]);
+        let w = [[0.0, 0.0, 0.0], e1, [3.0, 9.0, 0.0]];
+        let mut f = Vec::new();
+        for k in 0..3 {
+            let (p, q) = (w[k], w[(k + 1) % 3]);
+            f.extend([p, q, n].iter().flatten());
+            f.extend([q, p, s].iter().flatten());
+        }
+        f
+    };
+    let tol = Mesh::new(pyramids([1.0, 0.0, 0.0])).unwrap().exact();
+    let mesh = Mesh::new(pyramids(short(tol))).unwrap();
+    assert_eq!(mesh.exact(), tol, "the short edge changes no extent");
+    let b = close_solid(brep::build(&mesh, &unpainted(&mesh)).unwrap());
+    assert_eq!((b.facet_faces(), b.vertices.len()), (6, 5), "the waist's short edge kept");
+    assert_eq!(failing(&b).get("vertices-coincide"), Some(&1));
+}
+
+/// A side of a box painted on a plane the mesh is nowhere near, so the solid gives it up, a strip of cells across it
+/// narrower than the tolerance: the strip's facets merge away, and every facet of the mesh the side had still lies in
+/// one of the facet faces the side became (Brep::facet_face), so what shows the faces demoted covers it whole.
+#[test]
+fn the_facets_merged_away_keep_their_demoted_face() {
+    let tol = Mesh::new(gridded_box([&lines(4, &[]), &lines(4, &[]), &lines(4, &[])])).unwrap().exact();
+    let mesh = Mesh::new(gridded_box([&lines(4, &[1.0 + 0.5 * tol]), &lines(4, &[]), &lines(4, &[])])).unwrap();
+    // the side y = 0: its plane painted a millimetre off
+    let side: Vec<usize> = (0..mesh.count).filter(|&t| (0..3).all(|k| mesh.corner(t, k)[1] == 0.0)).collect();
+    let painted = one_group(&mesh, side.clone(), Surface::Plane { origin: [0.0, -1.0, 0.0], normal: [0.0, -1.0, 0.0] });
+    let b = merged_solid(&mesh, &painted);
+    assert_eq!((b.surface_faces(), b.demoted), (0, 1));
+    assert_eq!(b.facet_faces(), mesh.count - 32);
+    let faces = &b.demotions[0].faces;
+    assert_eq!(faces.len(), side.len() - 8, "the side's facets but the strip's");
+    assert!(faces.iter().all(|&f| f < b.faces.len() && b.faces[f].is_facet()));
+    for &t in &side {
+        assert!(faces.contains(&b.facet_face[t]), "facet {t}: face {} is not one the side became", b.facet_face[t]);
+    }
+    assert!(closest(&b) > tol);
+    assert_eq!(failing(&b), Default::default());
 }

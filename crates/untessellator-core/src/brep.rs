@@ -3,7 +3,9 @@
 //! the edge is one, else a cubic B-spline through points on both surfaces: the boundary's vertices moved onto them,
 //! and more between where a chord strays from either). Facets with no trusted surface (freeform, unpainted, likely
 //! wrong) stay one planar face each, and so does a face whose corners or edges its neighbours' surfaces do not meet
-//! near the mesh: the shell is closed whenever the mesh is. Math only: untessellator-export writes it as STEP.
+//! near the mesh: the shell is closed whenever the mesh is. Vertices of facet faces closer than the solid's
+//! tolerance are merged (merge.rs), as a reader would take them for one. Math only: untessellator-export writes it
+//! as STEP.
 
 use super::geom::*;
 use super::hashing::{Fixed, HashMap};
@@ -15,6 +17,7 @@ use super::surface::{Kind, Surface};
 use super::watch::{Charge, Error, Stage, Watch, map_bytes, vec_bytes};
 
 mod faults;
+mod merge;
 pub use faults::Fault;
 
 /// The solid: its bodies' faces, their edges and those edges' end vertices, every curve and surface with its
@@ -36,7 +39,8 @@ pub struct Brep {
     /// outward): what the solid's own volume, measured from its faces, is to be compared with.
     pub mesh_volume: f64,
     /// Each facet of the mesh it was built from: the face it lies in (`faces`' index; a facet split in two: its first
-    /// part's; usize::MAX: a facet that became none).
+    /// part's; a facet whose vertices merged it away: the face of a facet beside it, its own demoted face's where one
+    /// is; usize::MAX: a facet that became none).
     pub facet_face: Vec<usize>,
 }
 
@@ -413,23 +417,72 @@ pub fn build_apart(painted: &Painted, bodies: &[Apart], watch: &Watch) -> Result
 }
 
 /// [`build_watched`], each step done told to `step` (1: welded, 2: oriented, 3: laid out, 4: assembled).
+///
+/// Facet vertices closer than the tolerance are merged as the faces are laid out ([`merge::merge_close`]); should
+/// the facets so merged give a solid build refuses, it is built from the facets as they were welded instead.
 fn build_stepped(mesh: &Mesh, painted: &Painted, watch: &Watch, step: &dyn Fn(usize) -> Result<(), Error>) -> Result<Brep, Error> {
     // the welded facets (held by `_facets` while the solid is built), each in its body, outward
     let Topology { verts, tv, src, body, twin, bodies, shell, shells, volume: mesh_volume, tol, held: _facets } = topology(mesh, watch, step)?;
-    // each mesh facet's facets here (a facet a sliver was split into is two)
-    let mut at: Vec<Vec<usize>> = vec![Vec::new(); mesh.count];
-    for (t, &m) in watch.watched(src.iter().enumerate()) {
-        at[m].push(t);
+    // each step told once: built again from the facets as welded, the steps laid out and assembled are not told twice
+    let told = std::cell::Cell::new(2);
+    let once = |k: usize| -> Result<(), Error> {
+        if k > told.get() {
+            told.set(k);
+            step(k)
+        } else {
+            watch.check()
+        }
+    };
+    let facets = merge::Facets { tv, src, body, shell, twin };
+    let mut original = None;
+    let whole = (bodies, shells.clone(), mesh_volume);
+    match faces_of(mesh, painted, &verts, facets, whole, tol, Some(&mut original), watch, &once) {
+        Err(Error::Refused(_)) if original.is_some() => {
+            let Some(welded) = original else { return Err(Error::Cancelled) };
+            let mut held = watch.charge("the solid's facets as welded");
+            held.set(welded.bytes());
+            watch.check()?;
+            faces_of(mesh, painted, &verts, welded, (bodies, shells, mesh_volume), tol, None, watch, &once)
+        }
+        built => built,
     }
+}
+
+/// The solid of the welded facets `f`: the faces that keep their surfaces chosen, laid out and assembled. With
+/// `original` (Some), facet vertices closer than the tolerance are merged, and the first merge keeps the facets as
+/// they were in it.
+#[allow(clippy::too_many_arguments)] // the mesh and its painting, the welded facets and the solid's whole, the watch
+fn faces_of(
+    mesh: &Mesh,
+    painted: &Painted,
+    verts: &[V3],
+    mut f: merge::Facets,
+    (bodies, shells, mesh_volume): (usize, Vec<Shell>, f64),
+    tol: f64,
+    mut original: Option<&mut Option<merge::Facets>>,
+    watch: &Watch,
+    step: &dyn Fn(usize) -> Result<(), Error>,
+) -> Result<Brep, Error> {
+    // each mesh facet's facets here (a facet a sliver was split into is two)
+    let sources = |src: &[usize]| -> Vec<Vec<usize>> {
+        let mut at: Vec<Vec<usize>> = vec![Vec::new(); mesh.count];
+        for (t, &m) in watch.watched(src.iter().enumerate()) {
+            if let Some(a) = at.get_mut(m) {
+                a.push(t);
+            }
+        }
+        at
+    };
+    let mut at = sources(&f.src);
     let mut held = watch.charge("the solid's facets' sources");
-    held.set(vec_bytes(&at) + src.len() * size_of::<usize>());
+    held.set(vec_bytes(&at) + f.src.len() * size_of::<usize>());
     watch.check()?;
 
     // the faces that may keep a surface: each group on one it holds, one per connected part; a facet two groups name
     // is the first's (a painting's groups share none)
     let mut cands = Vec::new();
     let mut taken = vec![false; mesh.count];
-    held.set(vec_bytes(&at) + src.len() * size_of::<usize>() + vec_bytes(&taken));
+    held.set(vec_bytes(&at) + f.src.len() * size_of::<usize>() + vec_bytes(&taken));
     for g in watch.watched(&painted.groups) {
         // its surface canonical (a cone's half angle in (0, pi/2)), or its patch; one with neither is no candidate
         let (surface, verdict) = match (g.surface, &g.patch) {
@@ -457,13 +510,13 @@ fn build_stepped(mesh: &Mesh, painted: &Painted, watch: &Watch, step: &dyn Fn(us
             // on one surface, painted as one group
             let mut by_shell: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
             for &t in watch.watched(&tris) {
-                by_shell.entry(shell.get(t).copied().unwrap_or(NONE)).or_default().push(t);
+                by_shell.entry(f.shell.get(t).copied().unwrap_or(NONE)).or_default().push(t);
             }
             for tris in watch.watched(by_shell.into_values()) {
                 // a cone turned to the nappe its facets lie on
                 let surface = match surface {
                     On::Fitted(s) => {
-                        On::Fitted(facing(s, watch.watched(&tris).flat_map(|&t| tv[t].map(|i| verts.get(i as usize).copied().unwrap_or_default()))))
+                        On::Fitted(facing(s, watch.watched(&tris).flat_map(|&t| f.tv[t].map(|i| verts.get(i as usize).copied().unwrap_or_default()))))
                     }
                     patch => patch,
                 };
@@ -480,14 +533,21 @@ fn build_stepped(mesh: &Mesh, painted: &Painted, watch: &Watch, step: &dyn Fn(us
     let mut snapped: Vec<Option<V3>> = vec![None; verts.len()];
     let mut held_snapped = watch.charge("the solid's rounds");
     held_snapped.set(vec_bytes(&snapped));
-    // the fans round the vertices, and each vertex's facets, which no choice of faces changes
-    let fan = fans(&tv, &twin, watch);
+    // the fans round the vertices, and each vertex's facets, which no choice of faces changes (merged vertices do:
+    // they are made again)
+    let mut fan = fans(&f.tv, &f.twin, watch);
     held_snapped.set(vec_bytes(&snapped) + vec_bytes(&fan));
-    let around = Around::of(&tv, verts.len(), watch);
-    held_snapped.set(vec_bytes(&snapped) + vec_bytes(&fan) + vec_bytes(&around.start) + vec_bytes(&around.facets));
+    let mut around = Around::of(&f.tv, verts.len(), watch);
+    let rounds = |snapped: &Vec<Option<V3>>, fan: &Vec<usize>, around: &Around| {
+        vec_bytes(snapped) + vec_bytes(fan) + vec_bytes(&around.start) + vec_bytes(&around.facets)
+    };
+    held_snapped.set(rounds(&snapped, &fan, &around));
+    // what the merges keep from round to round
+    let mut merges = merge::Merges::default();
+    let mut held_merges = watch.charge("the solid's merged vertices");
     let layout = loop {
         watch.check()?;
-        let mut tri_face = vec![NONE; tv.len()];
+        let mut tri_face = vec![NONE; f.tv.len()];
         let mut surfaces = Vec::new();
         let mut cand_of = Vec::new();
         for (c, cand) in watch.watched(cands.iter().enumerate()).filter(|(c, _)| keep[*c]) {
@@ -497,26 +557,52 @@ fn build_stepped(mesh: &Mesh, painted: &Painted, watch: &Watch, step: &dyn Fn(us
             surfaces.push(Some(cand.surface));
             cand_of.push(c);
         }
-        for f in watch.watched(tri_face.iter_mut()).filter(|f| **f == NONE) {
-            *f = surfaces.len();
+        for face in watch.watched(tri_face.iter_mut()).filter(|face| **face == NONE) {
+            *face = surfaces.len();
             surfaces.push(None);
             cand_of.push(NONE);
         }
         // stopped, the layout may fail for want of what it did not reach: the watch says why first
-        let laid = lay_out(&verts, (&tv, &twin, &fan, &around), tri_face, surfaces, tol, &mut snapped, watch);
+        let laid = lay_out(verts, (&f.tv, &f.twin, &fan, &around), tri_face, surfaces, tol, &mut snapped, watch);
         watch.check()?;
         match laid? {
-            Ok(l) => break l,
+            Ok(l) => {
+                // facet vertices within the tolerance merged; where some were, laid out again (which may give up a
+                // face, and that may bring more pairs: both only take away, so it ends)
+                let Some(slot) = original.as_deref_mut() else { break l };
+                if !l.surfaces.iter().any(Option::is_none) {
+                    break l;
+                }
+                let changed = merge::merge_close(&l, &mut f, &around, (&mut cands, &at, &shells), &mut merges, slot, tol, watch)?;
+                if changed.is_empty() {
+                    break l;
+                }
+                drop(l);
+                if held_merges.set(merges.bytes() + slot.as_ref().map_or(0, merge::Facets::bytes)) {
+                    watch.check()?;
+                }
+                at = sources(&f.src);
+                held.set(vec_bytes(&at) + f.src.len() * size_of::<usize>() + vec_bytes(&taken));
+                fan = fans(&f.tv, &f.twin, watch);
+                around = Around::of(&f.tv, verts.len(), watch);
+                for &v in watch.watched(&changed) {
+                    if let Some(s) = snapped.get_mut(v) {
+                        *s = None;
+                    }
+                }
+                held_snapped.set(rounds(&snapped, &fan, &around));
+                watch.check()?;
+            }
             Err((faces, at)) => {
                 let weakest = |&c: &usize| (!cands[c].doubtful, cands[c].tris.len());
-                let mut out: Vec<usize> = watch.watched(&faces).map(|&f| cand_of[f]).filter(|&c| c != NONE).collect();
+                let mut out: Vec<usize> = watch.watched(&faces).map(|&face| cand_of[face]).filter(|&c| c != NONE).collect();
                 out.sort_by_key(weakest);
                 match out.first() {
                     Some(&c) => {
                         keep[c] = false;
                         missed[c] = Some(at);
                         for &t in watch.watched(&cands[c].tris) {
-                            for i in tv.get(t).copied().unwrap_or_default() {
+                            for i in f.tv.get(t).copied().unwrap_or_default() {
                                 if let Some(s) = snapped.get_mut(i as usize) {
                                     *s = None;
                                 }
@@ -540,12 +626,26 @@ fn build_stepped(mesh: &Mesh, painted: &Painted, watch: &Watch, step: &dyn Fn(us
     let mut held_demotions = watch.charge("the solid's demotions");
     held_demotions.set(vec_bytes(&demotions) + facets * size_of::<usize>());
     watch.check()?;
-    // each mesh facet's face: that of the first facet it became here
-    let facet_face: Vec<usize> = watch.watched(&at).map(|ts| ts.first().and_then(|&t| layout.tri_face.get(t).copied()).unwrap_or(NONE)).collect();
+    // each mesh facet's face: that of the first facet it became here; one all of whose facets merged away, that of the
+    // mesh facet beside it it went into (following those that went in turn)
+    let face_of = |m: usize| -> usize {
+        let mut m = m;
+        loop {
+            if let Some(&t) = at.get(m).and_then(|ts| ts.first()) {
+                return layout.tri_face.get(t).copied().unwrap_or(NONE);
+            }
+            // each mesh facet's heir was there when it went: a chain, no cycle
+            match merges.heir.get(m) {
+                Some(&h) if h != NONE && h != m && !watch.ticks(1) => m = h,
+                _ => return NONE,
+            }
+        }
+    };
+    let facet_face: Vec<usize> = watch.indices(mesh.count).map(face_of).collect();
     let mut held_faces = watch.charge("the solid's facets' faces");
     held_faces.set(facet_face.len() * size_of::<usize>());
     watch.check()?;
-    let brep = assemble(tol, &tv, (&body, &shell), (bodies, shells, mesh_volume), layout, demotions, watch);
+    let brep = assemble(tol, &f.tv, (&f.body, &f.shell), (bodies, shells, mesh_volume), layout, demotions, watch);
     step(4)?;
     brep.map(|b| Brep { facet_face, ..b })
 }
