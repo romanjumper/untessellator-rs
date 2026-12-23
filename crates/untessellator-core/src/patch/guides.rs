@@ -15,9 +15,16 @@
 //!    other coordinate solved as before. The two coordinates are now two systems, each of its own unknowns;
 //! 4. through the fit each guide is held as a line ([`Line`], [`held_on`]): after each fit its level is the mean of its
 //!    vertices' feet along the parameter it holds, and each of its vertices is measured from (and its parameter
-//!    corrected to) its foot on the iso-parameter line at that level, not its free foot. A span the fit halves is cut
-//!    at a guide's level where one lies well inside it ([`cut`]), and that level is from then on that knot: so a
-//!    guide's vertices lie within the tolerance of a knot line wherever the net was made finer across it.
+//!    corrected to) its foot on the iso-parameter line at that level, not its free foot. The guides hold their
+//!    vertices' parameters on their lines, so the others settle about them more slowly than in a fit without guides:
+//!    the corrections run on while the worst distance falls, up to GUIDED_CORRECTIONS rounds (patch.rs). The spans
+//!    are halved at their middles, as without guides (cutting them at the guides' levels pinned knot lines where the
+//!    fit's own halvings would not put them, and the nets came out finer).
+//!
+//! A guide may be marked a curvature break ([`Guide::jump`]): the surface's curvature may jump across it, as where a
+//! flat runs tangent into a fillet. Its level is then the map's (step 3: one value for all its vertices) and a knot of
+//! multiplicity two from the first fit on: a cubic is only C1 there, its curvature free to jump, and the spans either
+//! side need not be fine to follow the jump.
 //!
 //! Positive weights and convex combinations keep the maximum principle, but no theorem keeps the map from folding
 //! once vertices are tied: each map is checked, and a guide that cannot be honoured is dropped, with its reason
@@ -27,7 +34,8 @@
 //! What guides cost: a guide turns the map's axes, and a region whose sides lay along the natural axes then sits skew
 //! in the domain's box (the parameters' box: the net's), the box's corners holding no vertex and the fairing deciding
 //! the surface there; the net then comes out finer, not coarser. Guides pay where the region fills its box either way
-//! (a smooth border, as a disc's) and the natural axes lie skew to the way the surface bends.
+//! (a smooth border, as a disc's) and the natural axes lie skew to the way the surface bends, and breaks where the
+//! curvature jumps.
 
 use super::super::geom::*;
 use super::super::hashing::HashMap;
@@ -44,11 +52,6 @@ use std::f64::consts::{PI, TAU};
 /// keeps once they are moved to their levels: closer, the border between them is crowded into a sliver of the
 /// polygon and its vertices' map all but folds; such a guide is not used (`Use::Unordered`).
 const GAP_FLOOR: f64 = 0.25;
-
-/// A span is cut at a guide's level rather than at its middle only where the level lies at least this share of its
-/// width inside it: the two spans it makes are then within a factor of three of each other, neither too narrow to
-/// hold vertices of its own (a span with few is decided by the fairing rather than by them).
-const CUT_INSIDE: f64 = 0.25;
 
 /// A facet folds where its signed area in the map, against the majority's turn, is no more than this share of its
 /// longest side (in the map) squared: rounding in numbers near 1 is about 1e-16, so a facet flatter than this is
@@ -81,11 +84,13 @@ impl Way {
     }
 }
 
-/// A guide: a chain of mesh vertices (their positions, in order along the line) that is to be an iso-parameter line.
+/// A guide: a chain of mesh vertices (their positions, in order along the line) that is to be an iso-parameter line;
+/// `jump`: a curvature break, the surface's curvature free to jump across it (its level a double knot).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Guide {
     pub way: Way,
     pub points: Vec<V3>,
+    pub jump: bool,
 }
 
 /// What became of a guide given: used, or why not.
@@ -153,12 +158,19 @@ pub(super) struct Run {
     guide: usize,
 }
 
-/// A guide as the fit holds it: the parameter it holds (0 u, 1 v), its vertices, and the level it was cut at once a
-/// span was cut there (from then on its level).
+/// A guide as the fit holds it: the parameter it holds (0 u, 1 v), its vertices, and for a curvature break its level
+/// (fixed: a double knot from the first fit on).
 pub(super) struct Line {
     held: usize,
     verts: Vec<u32>,
     knot: Option<f64>,
+}
+
+impl Line {
+    /// The double knot a break starts the fit with: (the parameter it holds, its level).
+    pub(super) fn start(&self) -> Option<(usize, f64)> {
+        self.knot.map(|k| (self.held, k))
+    }
 }
 
 pub(super) fn guided_stepped(
@@ -187,15 +199,20 @@ pub(super) fn guided_stepped(
         let Some(uv) = guided_map(&r, &s, &nat, &runs, &mut uses, steps, watch)? else {
             // none used: the natural map turned as ever, the fit as `fit` makes it
             let uv = turned(&nat.uv, nat.turn, watch)?;
-            let f = halved(&r.points, uv, &mut [], tol, cap, whole, watch)?;
+            let f = halved(&r.points, uv, &[], tol, cap, whole, watch)?;
             let (patch, _) = finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch)?;
             return Ok(Guided { patch, uses, levels: vec![None; guides.len()] });
         };
         // the guides used, held through the fit
         let used: Vec<&Run> = watch.watched(&runs).filter(|run| uses.get(run.guide) == Some(&Use::Used)).collect();
-        let mut lines: Vec<Line> = watch.map(&used, |run| Line { held: run.way.held(), verts: run.verts.clone(), knot: None });
+        // a break's level the map's: its vertices tied to one value (or the border's, where it reaches the border)
+        let lines: Vec<Line> = watch.map(&used, |run| {
+            let jump = guides.get(run.guide).is_some_and(|g| g.jump);
+            let level = run.verts.first().and_then(|&v| uv.get(v as usize)).map(|p| p[run.way.held()]);
+            Line { held: run.way.held(), verts: run.verts.clone(), knot: if jump { level } else { None } }
+        });
         watch.check()?;
-        let f = match halved(&r.points, uv, &mut lines, tol, cap, whole, watch) {
+        let f = match halved(&r.points, uv, &lines, tol, cap, whole, watch) {
             Ok(f) => f,
             Err(Refused::Loose { .. }) => {
                 let last = used.iter().map(|run| run.guide).max();
@@ -222,7 +239,7 @@ pub(super) fn guided_stepped(
     }
 }
 
-/// Each guide's level (see [`Line`]: the knot it was cut at, else the mean of its vertices' feet along the parameter
+/// Each guide's level (see [`Line`]: a break's fixed level, else the mean of its vertices' feet along the parameter
 /// it holds), then each guide vertex's foot on the iso-parameter line at its guide's level (two guides' crossing: the
 /// point at both levels) and its distance from that line ([`on_line`]), in place of its free foot's: the levels. So
 /// the guides are iso-parameter lines whatever the corrections do, and a vertex of one held within the tolerance lies
@@ -821,32 +838,4 @@ pub(super) fn on_line(s: &Nurbs, q: V3, start: [f64; 2], f: [f64; 2]) -> (f64, [
         }
     }
     (best.sqrt(), at)
-}
-
-/// Where a span from `a` to `b` along way `k` is cut when it is halved: at the level (`levels`, as `lines` holds them)
-/// of a guide holding that way's parameter that lies nearest its middle and at least CUT_INSIDE of its width inside
-/// it, and that guide's level is from then on that knot ([`Line`]); with none, at its middle. So knot lines run along
-/// the guides where the net is made finer across them, and the net is no finer than the fit needs.
-pub(super) fn cut(lines: &mut [Line], levels: &[f64], k: usize, a: f64, b: f64, watch: &Watch) -> f64 {
-    let mid = 0.5 * (a + b);
-    let inside = CUT_INSIDE * (b - a);
-    let mut best: Option<(usize, f64)> = None;
-    for (l, line) in watch.watched(lines.iter().enumerate()) {
-        let Some(&x) = levels.get(l) else { continue };
-        if line.held != k || line.knot.is_some() || !(x >= a + inside && x <= b - inside) {
-            continue;
-        }
-        if best.is_none_or(|(_, y)| (x - mid).abs() < (y - mid).abs()) {
-            best = Some((l, x));
-        }
-    }
-    match best {
-        Some((l, x)) => {
-            if let Some(line) = lines.get_mut(l) {
-                line.knot = Some(x);
-            }
-            x
-        }
-        None => mid,
-    }
 }

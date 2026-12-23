@@ -28,12 +28,13 @@
 //! - `edit_patch_guides(region)`: patch region `region`'s guides (its U and V curves, the page's Patch mode) set to
 //!   those the page wrote in `edit_guides(words)`'s buffer, its patch fitted again to follow them (patch::fit_guided
 //!   at its tolerance: each curve an iso-parameter line of it). The buffer, little-endian u32 words: the curves'
-//!   count, then each curve's way (0 U: one v all along it; 1 V: one u), its base edges' count b and its edges' count
-//!   e, then its b base edges (each the two facets it lies between and its stop flag, 0 or 1) and its e edges in order
+//!   count, then each curve's way (0 U: one v all along it; 1 V: one u; plus 2 where the curve is marked a curvature
+//!   break, the surface's curvature free to jump across it: patch::Guide's `jump`, its level a double knot), its base
+//!   edges' count b and its edges' count e, then its b base edges (each the two facets it lies between and its stop flag, 0 or 1) and its e edges in order
 //!   along it (each the two facets it lies between: the line the page tracked from the base edges, as seams are). One
 //!   step to undo; refused (no patch fits, or not a patch region): why said (info `refused`), nothing changed. Info
-//!   adds `patch` as `edit_patch` does, with `guides` ([`Curve`]: each its `way`, `bases`, `edges` count, `use` and
-//!   `why`). A patch region keeps its guides through its refits (a stroke's end, a retype back to a patch), undo and
+//!   adds `patch` as `edit_patch` does, with `guides` ([`Curve`]: each its `way`, `jump` (a curvature break),
+//!   `bases`, `edges` count, `use` and `why`). A patch region keeps its guides through its refits (a stroke's end, a retype back to a patch), undo and
 //!   redo, and an edit applied (lib.rs's `patch_guides`, by group: the regions opened from that painting have them
 //!   again); a region's info lists them (`guides`);
 //! - `edit_patch_drawn(region)`: patch region `region`'s patch drawn as `patch(group)` draws a group's (patches.rs:
@@ -116,12 +117,13 @@ struct Region {
     uses: Vec<patch::Use>,
 }
 
-/// A guide of a patch region as the page draws it (Patch mode's U and V curves, tracked as seams are): its way, its
-/// base edges (each the two facets it lies between, and its stop flag), and its edges in order along it (each the two
-/// facets it lies between).
+/// A guide of a patch region as the page draws it (Patch mode's U and V curves, tracked as seams are): its way,
+/// whether it is marked a curvature break, its base edges (each the two facets it lies between, and its stop flag),
+/// and its edges in order along it (each the two facets it lies between).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Curve {
     way: patch::Way,
+    jump: bool,
     bases: Vec<(u32, u32, bool)>,
     edges: Vec<(u32, u32)>,
 }
@@ -160,7 +162,8 @@ impl Curve {
         out
     }
 
-    /// As the info says it: its way, its base edges, its edges' count, and what the fit made of it (`uses`).
+    /// As the info says it: its way, whether it is a break, its base edges, its edges' count, and what the fit made of
+    /// it (`uses`).
     fn json(&self, used: Option<&patch::Use>) -> String {
         let bases: Vec<String> = self.bases.iter().map(|&(a, b, stop)| format!("[{a},{b},{}]", u32::from(stop))).collect();
         let (name, why) = match used {
@@ -168,8 +171,9 @@ impl Curve {
             None => ("null".to_string(), "null".to_string()),
         };
         format!(
-            "{{\"way\":\"{}\",\"bases\":[{}],\"edges\":{},\"use\":{name},\"why\":{why}}}",
+            "{{\"way\":\"{}\",\"jump\":{},\"bases\":[{}],\"edges\":{},\"use\":{name},\"why\":{why}}}",
             if self.way == patch::Way::U { "u" } else { "v" },
+            self.jump,
             bases.join(","),
             self.edges.len()
         )
@@ -205,10 +209,12 @@ fn curves_read(words: &[u32]) -> Result<Vec<Curve>, String> {
     }
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        let way = match next()? {
-            0 => patch::Way::U,
-            1 => patch::Way::V,
-            w => return Err(format!("no way {w}: 0 (U) or 1 (V)")),
+        let (way, jump) = match next()? {
+            0 => (patch::Way::U, false),
+            1 => (patch::Way::V, false),
+            2 => (patch::Way::U, true),
+            3 => (patch::Way::V, true),
+            w => return Err(format!("no way {w}: 0 (U) or 1 (V), plus 2 for a curvature break")),
         };
         let (b, e) = (next()? as usize, next()? as usize);
         if b == 0 || 3 * b + 2 * e > words.len() {
@@ -222,7 +228,7 @@ fn curves_read(words: &[u32]) -> Result<Vec<Curve>, String> {
         for _ in 0..e {
             edges.push((next()?, next()?));
         }
-        out.push(Curve { way, bases, edges });
+        out.push(Curve { way, jump, bases, edges });
     }
     if at != words.len() {
         return Err(format!("{} words after the curves", words.len() - at));
@@ -232,7 +238,7 @@ fn curves_read(words: &[u32]) -> Result<Vec<Curve>, String> {
 
 /// The curves as patch::fit_guided takes them.
 fn guides_of(mesh: &Mesh, curves: &[Curve]) -> Vec<patch::Guide> {
-    curves.iter().map(|c| patch::Guide { way: c.way, points: c.points(mesh) }).collect()
+    curves.iter().map(|c| patch::Guide { way: c.way, points: c.points(mesh), jump: c.jump }).collect()
 }
 
 impl Region {
@@ -2577,14 +2583,14 @@ mod tests {
 
     /// A curve along `edges`, its first edge its base edge.
     fn curve(way: patch::Way, edges: Vec<(u32, u32)>) -> Curve {
-        Curve { way, bases: vec![(edges[0].0, edges[0].1, false)], edges }
+        Curve { way, jump: false, bases: vec![(edges[0].0, edges[0].1, false)], edges }
     }
 
     /// The curves as the page writes them (see the module's `edit_patch_guides`).
     fn words_of(curves: &[Curve]) -> Vec<u32> {
         let mut w = vec![curves.len() as u32];
         for c in curves {
-            w.extend([u32::from(c.way == patch::Way::V), c.bases.len() as u32, c.edges.len() as u32]);
+            w.extend([u32::from(c.way == patch::Way::V) + 2 * u32::from(c.jump), c.bases.len() as u32, c.edges.len() as u32]);
             for &(a, b, stop) in &c.bases {
                 w.extend([a, b, u32::from(stop)]);
             }
@@ -2619,13 +2625,38 @@ mod tests {
         assert_eq!(v.guides, curves);
         assert_eq!(v.uses, vec![patch::Use::Used, patch::Use::Used], "{}", done.said);
         assert!(v.patch.as_deref().is_some_and(|n| *n != plain) && v.worst <= v.tol && ed.undo.len() == steps + 1);
-        assert!(done.extra.contains("\"guides\":[{\"way\":\"u\",\"bases\":[[") && done.extra.contains("\"use\":\"used\""), "{}", done.extra);
+        assert!(
+            done.extra.contains("\"guides\":[{\"way\":\"u\",\"jump\":false,\"bases\":[[") && done.extra.contains("\"use\":\"used\""),
+            "{}",
+            done.extra
+        );
         let (_, info, dist) = answer(&mesh, &ed, &done, false);
         assert!(info.contains("\"edges\":16,\"use\":\"used\"") && dist.len() == 28 * ed.counts[r], "{info}");
         undoes(&mut ed, &before);
         patch_guides(&mesh, &mut ed, r as f64, &words_of(&curves)).expect("set");
         patch_guides(&mesh, &mut ed, r as f64, &words_of(&[])).expect("none");
         assert!(ed.regions[r].as_ref().is_some_and(|v| v.guides.is_empty() && v.uses.is_empty()) && patch_of(&ed, r) == Some(&plain));
+    }
+
+    /// A curve marked a curvature break (way word plus 2): read back marked, the info saying so, and the patch's knots
+    /// along the parameter it holds doubled at its level; a way word past 3 refused.
+    #[test]
+    fn a_curve_marked_a_break_is_a_double_knot() {
+        let (mesh, mut ed, r, mut curves) = guided_top();
+        curves[1].jump = true;
+        let words = words_of(&curves);
+        assert_eq!(curves_read(&words).expect("read"), curves);
+        let done = patch_guides(&mesh, &mut ed, r as f64, &words).expect("set");
+        let v = ed.regions[r].clone().expect("alive");
+        assert_eq!(v.uses, vec![patch::Use::Used, patch::Use::Used], "{}", done.said);
+        assert!(done.extra.contains("\"way\":\"v\",\"jump\":true,") && done.extra.contains("\"way\":\"u\",\"jump\":false,"), "{}", done.extra);
+        // a V curve holds u: the u knots
+        let n = v.patch.as_deref().expect("a patch");
+        let ku = &n.knots()[0];
+        assert!(ku.windows(2).enumerate().any(|(i, w)| w[0] == w[1] && i > n.degree()[0] && i + 1 < n.count()[0]), "no inner double knot in {ku:?}");
+        let mut bad = words.clone();
+        bad[1] = 4;
+        assert!(curves_read(&bad).is_err());
     }
 
     /// A buffer the module cannot read, curves on a region that is no patch, and a patch no surface holds at its
@@ -2638,7 +2669,7 @@ mod tests {
         words.push(7);
         assert!(patch_guides(&mesh, &mut ed, r as f64, &words).is_err());
         assert!(patch_guides(&mesh, &mut ed, r as f64, &words[..5]).is_err());
-        assert!(patch_guides(&mesh, &mut ed, r as f64, &[1, 2, 1, 0, 0, 0, 0]).is_err());
+        assert!(patch_guides(&mesh, &mut ed, r as f64, &[1, 4, 1, 0, 0, 0, 0]).is_err());
         let plane = (0..ed.regions.len()).find(|&p| kind_of(&ed, p).is_some()).expect("a plane");
         let done = patch_guides(&mesh, &mut ed, plane as f64, &words_of(&curves)).expect("said");
         assert!(done.said.contains("is no patch"), "{}", done.said);

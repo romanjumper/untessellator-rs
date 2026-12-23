@@ -134,6 +134,21 @@ pub fn with_top(b: &Boxed, top: Vec<(Vec<usize>, Paint, Surface)>) -> (Painted, 
     painted(&b.mesh, &groups)
 }
 
+/// The box's sides and bottom on their planes and its whole top one patch, fitted with `guides` at the mesh's
+/// tolerance (patch::fit_guided): the painting and the fit.
+pub fn with_guided_top(b: &Boxed, guides: &[patch::Guide]) -> (Painted, patch::Guided) {
+    let w = Watch::none();
+    let tol = b.mesh.exact();
+    let regions: Vec<Region> = [Side::X0, Side::X1, Side::Y0, Side::Y1, Side::Bottom]
+        .into_iter()
+        .map(|s| Region { surface: plane(s), support: b.facets(s, |_| true), tol, kept: false, cloud: b.facets(s, |_| true), weak: false })
+        .collect();
+    let facets = b.facets(Side::Top, |_| true);
+    let g = patch::fit_guided(&b.mesh, &facets, tol, guides, &w).unwrap_or_else(|e| panic!("a guided patch: {}", e.why()));
+    let given = [Patched { surface: g.patch.surface.clone(), facets, tol }];
+    (painting::painted_with(&b.mesh, &regions, &given, &w).expect("painted"), g)
+}
+
 /// The waved top of the first solid: no line or circle on it, curved both ways.
 pub fn wave(x: f64, y: f64) -> f64 {
     5.0 + 0.6 * (0.5 * x).sin() * (0.35 * y).cos() + 0.02 * x * y

@@ -34,10 +34,11 @@ function read(w) {
   let at = 0;
   const next = () => w[at++], out = [];
   for (let n = next(), k = 0; k < n; k++) {
-    const way = next() ? 'v' : 'u', b = next(), e = next(), bases = [], edges = [];
+    const w0 = next(), way = w0 & 1 ? 'v' : 'u', jump = !!(w0 & 2), b = next(), e = next(), bases = [], edges = [];
     for (let q = 0; q < b; q++) bases.push([next(), next(), next()]);
     for (let q = 0; q < e; q++) edges.push([next(), next()]);
-    out.push({ way, bases, edges });
+    assert.ok(w0 < 4, 'a way word 0 to 3');
+    out.push({ way, jump, bases, edges });
   }
   assert.equal(at, w.length, 'no words after the curves');
   return out;
@@ -63,12 +64,15 @@ test('a region read alone: its facets in order, its border the mesh border, so a
 test('curves to words and back: the module reads what the page drew, and the page draws again what the module keeps', () => {
   const s = sheet(12), R = regionFacets(s.pos, s.owner, 0), M = seam.readMesh(R.pos);
   const model = { lines: [
-    { id: 1, way: 'u', bases: [{ e: gridEdge(M, 6, 5), stop: false }] },
-    { id: 2, way: 'v', bases: [{ e: gridEdge(M, 3, 2), stop: false }, { e: gridEdge(M, 3, 8), stop: true }] },
+    { id: 1, way: 'u', jump: false, bases: [{ e: gridEdge(M, 6, 5), stop: false }] },
+    { id: 2, way: 'v', jump: true, bases: [{ e: gridEdge(M, 3, 2), stop: false }, { e: gridEdge(M, 3, 8), stop: true }] },
   ], next: 3 };
   const res = seam.solve(M, model), w = curveWords(M, R.of, seam, model, res), got = read(w);
   assert.equal(got.length, 2);
   assert.deepEqual(got.map((c) => c.way), ['u', 'v']);
+  // the second marked a curvature break: its way word 1 + 2
+  assert.deepEqual(got.map((c) => c.jump), [false, true]);
+  assert.equal(w[1], 0);
   assert.equal(got[0].edges.length, 12);
   assert.deepEqual(got[1].bases.map((b) => b[2]), [0, 1]);
   // each edge's two facets the painting's, of the region, side by side
@@ -76,7 +80,7 @@ test('curves to words and back: the module reads what the page drew, and the pag
   // the stop holds the second's far end: it ends at its base edge on row 8
   assert.equal(res[1].ends[1].reason, 'stop');
   // the module's info (its guides: way and base edges) gives the same lines, solved the same
-  const back = curvesModel(M, R.of, seam, got.map((c, k) => ({ way: c.way, bases: c.bases, use: k ? 'loose' : 'used', why: k ? 'not followed' : 'used' })));
+  const back = curvesModel(M, R.of, seam, got.map((c, k) => ({ way: c.way, jump: c.jump, bases: c.bases, use: k ? 'loose' : 'used', why: k ? 'not followed' : 'used' })));
   assert.deepEqual(back, { lines: model.lines.map((l, k) => ({ ...l, use: k ? 'loose' : 'used', why: k ? 'not followed' : 'used' })), next: 3 });
   assert.deepEqual(seam.solve(M, back).map((r) => r.edges), res.map((r) => r.edges));
 });
