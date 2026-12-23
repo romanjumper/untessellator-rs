@@ -8,7 +8,7 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
-import { brepState } from './brep.js';
+import { brepState, checkSaid } from './brep.js';
 import { editState, colourFacet, surfOf, splitGeometry } from './edit.js';
 import { navCube } from './navcube.js';
 import { barrierState } from './barriers.js';
@@ -632,14 +632,17 @@ function solidSave(built) {
   const back = i.readBack != null ? line(i.readBack) : `not read back (${line(i.readBackError ?? 'no reason given')})`;
   const demoted = i.demoted > 0 ? `; ${i.demoted} faces as facets` : '';
   const invalid = i.blockers?.length ? ` though it is not a valid solid (${i.blockers.join('; ')})` : '';
-  status(`Saved ${built.name} (${sizeText(built.blob.size)})${invalid}: ${back}${demoted}`, '', i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length > 0);
+  const check = checkSaid(i) ? `; ${checkSaid(i)}` : '';
+  status(`Saved ${built.name} (${sizeText(built.blob.size)})${invalid}: ${back}${demoted}${check}`, '', i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length > 0);
 }
 // asked before a file that is no valid solid is downloaded (`blockers`), on every click: its reasons, the read-back
 // summary and the checks folded under them; true for Download anyway, false for Cancel (Esc, a click beside it)
 function stepAsk(built) {
   const d = $('stepAsk'), i = built.info;
   $('stepAskName').textContent = built.name;
-  $('stepAskWhy').replaceChildren(...i.blockers.map((b) => Object.assign(document.createElement('li'), { textContent: b })));
+  // and, where the B-rep check gave faces up and went back, that it did
+  const tried = checkSaid(i) && !i.check.kept ? [checkSaid(i)] : [];
+  $('stepAskWhy').replaceChildren(...[...i.blockers, ...tried].map((b) => Object.assign(document.createElement('li'), { textContent: b })));
   const back = i.readBack != null ? `read back: ${i.readBack}` : `not read back: ${i.readBackError ?? 'no reason given'}`;
   $('stepAskChecks').textContent = `${back}\n\nchecks: ${i.checks ?? 'not run (not read back)'}`;
   d.querySelector('details').open = false;
@@ -671,7 +674,8 @@ function stepAsk(built) {
 // building it said last); cancelled, the status says it was not saved and why
 async function solidOffer(built) {
   if (built.info.blockers?.length) {
-    const why = `it is not a valid solid (${built.info.blockers.join('; ')})`;
+    const tried = checkSaid(built.info) ? `; ${checkSaid(built.info)}` : '';
+    const why = `it is not a valid solid (${built.info.blockers.join('; ')})${tried}`;
     status(`${built.name} is built, not saved yet: ${why}`, '', true);
     if (!(await stepAsk(built))) {
       status(`${built.name} was not saved: ${why}`, '', true);
@@ -688,7 +692,7 @@ function solidRow() {
   const k = S.solid, i = k?.built?.info;
   row.hidden = !i && !k?.refused;
   row.lastElementChild.innerHTML = i
-    ? `${i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml(i.solid)}; read back: ${escHtml(i.readBack ?? `failed (${i.readBackError})`)}${i.blockers?.length ? `; not a valid solid: ${escHtml(i.blockers.join('; '))}` : ''}`
+    ? `${i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml(i.solid)}${i.check?.kept && checkSaid(i) ? `; ${escHtml(checkSaid(i))}` : ''}; read back: ${escHtml(i.readBack ?? `failed (${i.readBackError})`)}${i.blockers?.length ? `; not a valid solid: ${escHtml(i.blockers.join('; '))}` : ''}`
     : k?.refused ? `none: ${escHtml(k.refused)}` : '';
 }
 // a request (`msg`: `kind` 'solid' with its `name`, 'faults', 'gaps', 'patch' with its `group`, or an edit's) to the worker kept (or here, on the page's thread),

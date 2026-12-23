@@ -1230,8 +1230,9 @@ pub(crate) fn painting_output(
     Ok(Output { glb, report, info, clouds, overlaps, sharing: facets, bodies: of, kept: Kept { mesh, painted, face_tol, basis, apart } })
 }
 
-/// The solid of the painting `kept` (none: an error), as the command line's `--solid` makes it: built
-/// (brep::build_watched; an error with the builder's reason when the mesh is no solid), written as STEP, its product
+/// The solid of the painting `kept` (none: an error), as the command line's `--solid` makes it: built and checked
+/// (pipeline::solid_checked, the B-rep check; an error with the builder's reason when the mesh is no solid), written
+/// as STEP, its product
 /// named `name` (UTF-8; empty or not UTF-8: "part"), and read back from the text. The STEP text and the info (JSON: the
 /// bodies, the faces on surfaces (`patchFaces` those on patches) and as facets, those demoted (`demotions`: each one's
 /// group, kind and facets, [`demotions_json`]), the edges and their curves by kind, `solid` the command
@@ -1241,7 +1242,10 @@ pub(crate) fn painting_output(
 /// read back as bodies all closed, `apart`: each body built on its own, of bodies painted apart (pipeline::solid),
 /// `whole`: why the mesh was built whole instead, where a body alone was refused (else null), `meshVolume` the volume the mesh encloses as the builder closed it (the bodies' less
 /// their voids') and `volume` the solid's, read back from its faces (null where it could not be measured), both in the
-/// mesh's units cubed), and what the solid is made of for the page to draw ([`Solid`]); refused, why, and
+/// mesh's units cubed), `check` what the B-rep check did (`rounds`, `givenUp` the faces it gave up, `area` their share
+/// of the mesh's area, `ended`: "clean" valid, "budget" the next face would pass the area it may give up, "nothing"
+/// no face blamed left to give up, "refused" a round refused; `kept`: what it gave up is in the solid, else the
+/// solid is the one first built), and what the solid is made of for the page to draw ([`Solid`]); refused, why, and
 /// where the mesh is no solid when the builder says it ([`Refused`]). The watch as a painting's: no quota, the page's
 /// clock.
 pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<Built, Refused> {
@@ -1257,8 +1261,11 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         None => watch,
     };
     // of bodies painted apart, each body's solid of its own mesh at its own tolerance, the solids put together; the
-    // whole mesh's where one of them alone is refused (`whole`: why)
-    let (b, whole) = match pipeline::solid(mesh, painted, kept.bodies(), &watch) {
+    // whole mesh's where one of them alone is refused (`whole`: why). Checked as it is built (the B-rep check, as the
+    // command line's --solid): each round written, read back and checked, the faces its defects are blamed on given up
+    let judge = step::StepJudge::new(name);
+    let judged = |b: &brep::Brep| judge.judge(b);
+    let (b, whole, done) = match pipeline::solid_checked(mesh, painted, kept.bodies(), (&judged, brep::CHECK_BUDGET), &watch) {
         Ok(built) => built,
         Err(e @ untessellator_core::watch::Error::Refused(_)) => {
             // where the mesh is no solid, as far as its defects say (none for a refusal of another kind)
@@ -1267,21 +1274,26 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         }
         Err(e) => return Err(refused(e.to_string())),
     };
-    let (text, _, omitted) = step::write_reported(&b, name);
     // the solid as the file holds it, read back from the text written, measured and checked: what makes it no valid
-    // solid, as the command line judges it (the page asks before downloading such a file)
-    let verdict = step::judge(&text, &omitted);
+    // solid, as the command line judges it (the page asks before downloading such a file). Built whole, the check
+    // judged that file already; of bodies built apart it judged each body's, and the solid of them all is written and
+    // judged here
+    let (text, omitted, verdict) = match judge.take(done.checked.kept).filter(|_| done.judged_whole) {
+        Some((w, v)) => (w.text, w.omitted, v),
+        None => {
+            let (text, _, omitted) = step::write_reported(&b, name);
+            let verdict = step::judge(&text, &omitted);
+            (text, omitted, verdict)
+        }
+    };
+    let c = done.checked;
     let curves = b.curve_counts();
     let line = format!(
         "{}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines)",
         if b.bodies == 1 { "1 body".to_string() } else { format!("{} bodies", b.bodies) },
         b.surface_faces(),
         b.facet_faces(),
-        if b.demoted > 0 {
-            format!(" ({} faces as facets: their neighbours' surfaces miss their corners or edges)", b.demoted)
-        } else {
-            String::new()
-        },
+        step::as_facets(&b.demotions, Some(c)),
         b.edges.len(),
         curves[0],
         curves[1],
@@ -1305,7 +1317,7 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         .and_then(|m| m.bodies.iter().map(|v| v.volume.as_ref().ok().copied()).sum::<Option<f64>>());
     let patch_faces = b.faces.iter().filter(|f| matches!(f.surface, brep::FaceSurface::BSpline { .. })).count();
     let info = format!(
-        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"patchFaces\":{patch_faces},\"demoted\":{},\"demotedFacets\":{},\"demotions\":[{}],\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed},\"apart\":{apart},\"whole\":{whole},\"meshVolume\":{},\"volume\":{}}}",
+        "{{\"bodies\":{},\"surfaceFaces\":{},\"facetFaces\":{},\"patchFaces\":{patch_faces},\"demoted\":{},\"demotedFacets\":{},\"demotions\":[{}],\"vertices\":{},\"edges\":{},\"lines\":{},\"circles\":{},\"bsplines\":{},\"solid\":\"{}\",{read_back},\"closed\":{closed},\"apart\":{apart},\"whole\":{whole},\"meshVolume\":{},\"volume\":{},\"check\":{{\"rounds\":{},\"givenUp\":{},\"area\":{},\"ended\":\"{}\",\"kept\":{}}}}}",
         b.bodies,
         b.surface_faces(),
         b.facet_faces(),
@@ -1319,7 +1331,18 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         curves[2],
         esc(&line),
         num(b.mesh_volume),
-        volume.map_or("null".to_string(), num)
+        volume.map_or("null".to_string(), num),
+        c.rounds,
+        c.given_up,
+        num(c.share()),
+        match c.ended {
+            brep::Ended::NotChecked => "none",
+            brep::Ended::Clean => "clean",
+            brep::Ended::NothingToGiveUp => "nothing",
+            brep::Ended::Refused => "refused",
+            brep::Ended::Budget => "budget",
+        },
+        c.kept
     );
     Ok(Built { text, info, solid })
 }
@@ -2141,5 +2164,126 @@ mod tests {
             assert_eq!(corners.len() / 9, super::mesh_of(&data).unwrap().count);
         }
         assert!(super::triangles_of(b"OCTM").is_err());
+    }
+}
+
+/// The B-rep check as the page runs it ([`solid_of`]): its report in the info, and the file of a solid it does not
+/// repair the unchecked build's.
+#[cfg(test)]
+mod check_tests {
+    use super::{Basis, Built, Kept, painting, pipeline, solid_of, step};
+    use untessellator_core::measurements::FaceTol;
+    use untessellator_core::mesh::Mesh;
+    use untessellator_core::surface::Surface;
+    use untessellator_core::watch::Watch;
+
+    /// A box over the grid lines `lines` (per axis), each cell two facets, outward.
+    fn gridded_box(lines: [&[f64]; 3]) -> Vec<f64> {
+        let mut out = Vec::new();
+        for k in 0..3 {
+            let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+            for high in [false, true] {
+                let at = if high { *lines[k].last().unwrap() } else { lines[k][0] };
+                let p = |i: usize, j: usize| {
+                    let mut q = [0.0; 3];
+                    q[k] = at;
+                    q[u] = lines[u][i];
+                    q[v] = lines[v][j];
+                    q
+                };
+                for i in 0..lines[u].len() - 1 {
+                    for j in 0..lines[v].len() - 1 {
+                        for t in [[p(i, j), p(i + 1, j), p(i + 1, j + 1)], [p(i, j), p(i + 1, j + 1), p(i, j + 1)]] {
+                            let t = if high { t } else { [t[0], t[2], t[1]] };
+                            out.extend(t.iter().flatten());
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// A 4 x 4 x 4 box with a strip `share` x its tolerance wide across its top after x = 2, its six sides painted on
+    /// their planes but the strip on a plane of its own, tilted by `tilt` radians about the strip's edge.
+    fn strip_on_the_top(share: f64, tilt: f64) -> Kept {
+        let plain: Vec<f64> = (0..=4).map(f64::from).collect();
+        let width = share * Mesh::new(gridded_box([&plain, &plain, &plain])).unwrap().exact();
+        let mut xs = plain.clone();
+        xs.insert(3, 2.0 + width);
+        let mesh = Mesh::new(gridded_box([&xs, &xs, &xs])).unwrap();
+        let ends = |k: usize, f: fn(f64, f64) -> f64, from: f64| {
+            (0..mesh.count).flat_map(|t| (0..3).map(move |c| (t, c))).map(|(t, c)| mesh.corner(t, c)[k]).fold(from, f)
+        };
+        let (lo, hi): (Vec<f64>, Vec<f64>) =
+            ((0..3).map(|k| ends(k, f64::min, f64::INFINITY)).collect(), (0..3).map(|k| ends(k, f64::max, f64::NEG_INFINITY)).collect());
+        let mut owner = vec![-1i64; mesh.count];
+        let mut groups = Vec::new();
+        let on_strip = |t: usize| (0..3).all(|c| (2.0..=2.0 + width).contains(&mesh.corner(t, c)[0]) && mesh.corner(t, c)[2] == hi[2]);
+        for k in 0..3 {
+            for high in [false, true] {
+                let at = if high { hi[k] } else { lo[k] };
+                let tris: Vec<usize> = (0..mesh.count).filter(|&t| (0..3).all(|c| mesh.corner(t, c)[k] == at) && !on_strip(t)).collect();
+                let (mut normal, mut origin) = ([0.0; 3], [0.0; 3]);
+                normal[k] = if high { 1.0 } else { -1.0 };
+                origin[k] = at;
+                for &t in &tris {
+                    owner[t] = groups.len() as i64;
+                }
+                groups.push(painting::Group {
+                    id: groups.len(),
+                    tris,
+                    surface: Some(Surface::Plane { origin, normal }),
+                    patch: None,
+                    max_deviation: 0.0,
+                    tol: None,
+                });
+            }
+        }
+        let strip: Vec<usize> = (0..mesh.count).filter(|&t| on_strip(t)).collect();
+        for &t in &strip {
+            owner[t] = groups.len() as i64;
+        }
+        let surface = Some(Surface::Plane { origin: [2.0, 0.0, 4.0], normal: [-tilt.sin(), 0.0, tilt.cos()] });
+        groups.push(painting::Group { id: groups.len(), tris: strip, surface, patch: None, max_deviation: 0.0, tol: None });
+        let painted = painting::Painted { owner, groups, ..Default::default() };
+        Kept { mesh, painted, face_tol: FaceTol::Chord, basis: Basis::default(), apart: None }
+    }
+
+    /// The STEP text of the solid built unchecked.
+    fn unchecked(kept: &Kept, name: &str) -> String {
+        let (b, _) = pipeline::solid(&kept.mesh, &kept.painted, kept.bodies(), &Watch::none()).unwrap();
+        step::write_reported(&b, name).0
+    }
+
+    #[test]
+    fn a_valid_solid_is_checked_once_and_left_as_it_is() {
+        let quiet = |_: &str| {};
+        let out = super::run(include_bytes!("../../../testdata/SampleBracket.stl"), &super::asked(None, None, 1), None, &quiet).expect("painted");
+        let Built { text, info, .. } = solid_of(Some(&out.kept), b"SampleBracket", None).expect("a solid");
+        assert!(info.contains("\"check\":{\"rounds\":1,\"givenUp\":0,\"area\":0e0,\"ended\":\"clean\",\"kept\":false}"), "{info}");
+        assert!(info.contains("\"blockers\":[]") && !info.contains("by the check"), "{info}");
+        assert_eq!(text, unchecked(&out.kept, "SampleBracket"));
+    }
+
+    #[test]
+    fn a_solid_the_check_repairs_says_so() {
+        let kept = strip_on_the_top(1.5, 1e-3);
+        let Built { text, info, .. } = solid_of(Some(&kept), b"strip", None).expect("a solid");
+        assert!(info.contains("\"check\":{\"rounds\":2,\"givenUp\":1,") && info.contains("\"ended\":\"clean\",\"kept\":true}"), "{info}");
+        assert!(
+            info.contains("\"blockers\":[]") && info.contains("1 given up by the check") && info.contains("\"reason\":\"vertices-coincide\""),
+            "{info}"
+        );
+        assert_ne!(text, unchecked(&kept, "strip"));
+    }
+
+    #[test]
+    fn a_solid_the_check_does_not_repair_is_the_one_first_built() {
+        let kept = strip_on_the_top(0.6, 1e-3);
+        let Built { text, info, .. } = solid_of(Some(&kept), b"strip", None).expect("a solid");
+        assert!(info.contains("\"givenUp\":1,") && info.contains("\"ended\":\"budget\",\"kept\":false}"), "{info}");
+        assert!(info.contains("and did not repair the file: nothing kept") && !info.contains("\"blockers\":[]"), "{info}");
+        assert_eq!(text, unchecked(&kept, "strip"));
     }
 }

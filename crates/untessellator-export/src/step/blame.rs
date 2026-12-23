@@ -14,7 +14,7 @@ use super::measure::Defect;
 use super::{Records, Written, write_mapped};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use untessellator_core::brep::{Blame, Brep, Judged};
+use untessellator_core::brep::{Blame, Brep, Checked, Demotion, Judged, Reason};
 
 /// The judge a builder's check takes (`brep::Check`): each solid written ([`write_mapped`], its product named as
 /// given), judged as its file reads back ([`judge`]) and blamed ([`blame`]); the first and the last file and verdict
@@ -36,6 +36,7 @@ impl StepJudge {
         let w = write_mapped(brep, &self.name);
         let v = judge(&w.text, &w.omitted);
         let blames = blame(&v, &w.records, brep);
+        let valid = v.valid();
         let line = if v.valid() {
             "valid".to_string()
         } else {
@@ -47,7 +48,7 @@ impl StepJudge {
         } else {
             *self.last.borrow_mut() = Some((w, v));
         }
-        Judged { blames, line }
+        Judged { valid, blames, line }
     }
 
     /// The file and verdict of the solid the check returned, taken: the last judged where it kept what it gave up
@@ -101,3 +102,32 @@ fn blamed(d: &Defect, records: &Records, brep: &Brep, by_face: &[BTreeSet<usize>
 #[cfg(test)]
 #[path = "blame_tests.rs"]
 mod tests;
+
+/// The faces left as facets, by why (`brep::Reason`), for the solid's line: " (3 faces as facets: their neighbours'
+/// surfaces miss their corners or edges; 1 faces as facets: the checks find faces-cross at them; 0.12% of the area
+/// given up by the check)"; empty for none. `check`: what the B-rep check did, where it ran (what it gave up, kept
+/// or gone back on). The command line's and the web page's words.
+pub fn as_facets(demotions: &[Demotion], check: Option<Checked>) -> String {
+    let mut by: Vec<(&Reason, usize)> = Vec::new();
+    for d in demotions {
+        match by.iter_mut().find(|(r, _)| *r == &d.reason) {
+            Some((_, n)) => *n += 1,
+            None => by.push((&d.reason, 1)),
+        }
+    }
+    let mut parts: Vec<String> = by.iter().map(|(r, n)| format!("{n} faces as facets: {}", r.says())).collect();
+    let by_check: usize = by.iter().filter(|(r, _)| matches!(r, Reason::Check(_))).map(|(_, n)| n).sum();
+    match check {
+        Some(c) if c.kept && by_check > 0 => parts.push(format!("{by_check} given up by the check, {:.2}% of the area", 100.0 * c.share())),
+        Some(c) if !c.kept && c.given_up > 0 => parts.push(format!(
+            "the check gave up {} faces, {:.2}% of the area, and did not repair the file: nothing kept",
+            c.given_up,
+            100.0 * c.share()
+        )),
+        _ => {}
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(" ({})", parts.join("; "))
+}

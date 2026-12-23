@@ -24,6 +24,15 @@ const GAP = { adds: '#d55e00', takes: '#0072b2', none: '#f0f0f0' };
 // the module gives their vectors (gap.rs)
 const PARTS = 4, ROW = [0, 5, 9, 12, 14];
 
+// what the B-rep check did, in the command line's words (the info's `check`): '' where it gave up nothing (a solid
+// valid at once, or none blamed on a face)
+export function checkSaid(i) {
+  const c = i?.check;
+  if (!c || !(c.givenUp > 0)) return '';
+  const what = `${c.givenUp} faces, ${(100 * c.area).toFixed(2)}% of the area`;
+  return c.kept ? `the B-rep check gave up ${what}` : `the check gave up ${what}, and did not repair the file: nothing kept`;
+}
+
 export function brepState(d) {
   const { $, S, scene, camera, controls, wideSegments, cloudPoints, DISC, groupOf, borderOf, keptRun, solidBuild, status, escHtml, fmt, showSurfaces, lab, partSize, wideLines } = d;
   const colour = (c) => new THREE.Color(c);
@@ -96,7 +105,7 @@ export function brepState(d) {
       const at = v3(ms.dv, 16 * i);
       // which group's face it was, and its kind (the info's `demotions`, in the records' order)
       const said = out.info?.demotions?.[i] ?? {};
-      demotions.push({ at: Number.isNaN(at[0]) ? null : at, faces: u32(ms.dv, 16 * i + 12), tris: [], group: said.group ?? null, kind: said.kind ?? null });
+      demotions.push({ at: Number.isNaN(at[0]) ? null : at, faces: u32(ms.dv, 16 * i + 12), tris: [], group: said.group ?? null, kind: said.kind ?? null, reason: said.reason ?? 'missed' });
     }
     const loose = [];
     for (let i = 0; i < fs.n; i++) {
@@ -106,6 +115,12 @@ export function brepState(d) {
     }
     return { info: out.info, edges: [...edges.entries()].map(([id, e]) => ({ id, ...e })), vertices, demotions, loose };
   }
+  // of the faces demoted, those the B-rep check gave up (each demotion's reason: the defect's kind), for the summary
+  const byCheck = (Z) => {
+    const n = Z.demotions.filter((m) => m.reason !== 'missed').length;
+    return n ? `, ${n} of them given up by the B-rep check` : '';
+  };
+  const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
   // the patches the solid gave up (faces on a B-spline patch demoted to facets), named for the summary
   function demotedPatches(Z) {
     const given = Z.demotions.filter((m) => m.kind === 'patch');
@@ -362,11 +377,13 @@ export function brepState(d) {
       const dem = Z.demotions.map((m) => ({ ...m, n: m.tris.length })).sort((a, b) => b.n - a.n);
       row('solid', 'demoted', 'faces demoted to facets', C.demoted,
         dem.map((m) => ({ at: m.at ?? mid(m.tris.flat()), pts: m.tris.flat(), groups: m.group == null ? [] : [m.group],
-          text: m.kind === 'patch'
+          text: m.reason !== 'missed'
+            ? `${m.group == null ? (m.kind === 'patch' ? 'A patch' : 'A face on a surface') : name(m.group)} given up by the B-rep check, left as ${m.n} facets: the STEP file's checks find ${m.reason} at it${m.at ? ' here' : ''}`
+            : m.kind === 'patch'
             ? `${m.group == null ? 'A patch' : name(m.group)} became ${m.n} facets: a neighbour's facets are curved, or its neighbours' surfaces do not meet it near the mesh${m.at ? ' here' : ''}`
             : `${m.group == null ? 'A face on a surface' : `${name(m.group)}, a face on a surface,`} left as ${m.n} facets: the surfaces of the faces round it do not meet near the mesh${m.at ? ' here' : ''}` })),
         (items) => (dem.length ? [...fill(dem.flatMap((m) => m.tris), C.demoted, 0.5), ...dots(items.map((x) => x.at), C.demoted)] : []),
-        { title: 'Faces on a surface in the painting that the solid leaves as facets, because the surfaces round them do not meet near the mesh: a fault. The dot is where they missed; the largest first', shape: 'fill' });
+        { title: 'Faces on a surface in the painting that the solid leaves as facets: because the surfaces round them do not meet near the mesh (a fault), or given up by the B-rep check for a defect the STEP file\'s checks found at them. The dot is where they missed or where the defect is; the largest first', shape: 'fill' });
       const loose = pieces(Z.loose);
       row('solid', 'none', 'facets with no surface', C.none,
         loose.map((p) => ({ at: mid(p.flat()), pts: p.flat(), text: `${p.length} facets with no trusted surface, each a planar face of the solid` })),
@@ -466,7 +483,7 @@ export function brepState(d) {
       }
       if (s === 'solid') {
         const n = (r) => B.rows.find((x) => x.id === r)?.items.length ?? 0;
-        html += `<div>${Z.info.bodies} ${Z.info.bodies === 1 ? 'body' : 'bodies'}, ${Z.info.surfaceFaces} faces on surfaces${Z.info.patchFaces ? ` (${Z.info.patchFaces} on ${Z.info.patchFaces === 1 ? 'a patch' : 'patches'})` : ''} and ${Z.info.facetFaces} facets, ${Z.info.edges} edges.${Z.info.demoted ? ` ${Z.info.demoted} ${Z.info.demoted === 1 ? 'face' : 'faces'} demoted to ${Z.info.demotedFacets} facets${demotedPatches(Z)}.` : ''}${n('none') ? ` The facets with no surface in ${n('none')} ${n('none') === 1 ? 'piece' : 'pieces'}.` : ''}</div>`;
+        html += `<div>${Z.info.bodies} ${Z.info.bodies === 1 ? 'body' : 'bodies'}, ${Z.info.surfaceFaces} faces on surfaces${Z.info.patchFaces ? ` (${Z.info.patchFaces} on ${Z.info.patchFaces === 1 ? 'a patch' : 'patches'})` : ''} and ${Z.info.facetFaces} facets, ${Z.info.edges} edges.${Z.info.demoted ? ` ${Z.info.demoted} ${Z.info.demoted === 1 ? 'face' : 'faces'} demoted to ${Z.info.demotedFacets} facets${demotedPatches(Z)}${byCheck(Z)}.` : ''}${checkSaid(Z.info) && !Z.info.check.kept ? ` ${capital(checkSaid(Z.info))}.` : ''}${n('none') ? ` The facets with no surface in ${n('none')} ${n('none') === 1 ? 'piece' : 'pieces'}.` : ''}</div>`;
         html += volumes(Z.info);
       }
       }

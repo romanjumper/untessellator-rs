@@ -271,7 +271,7 @@ facet faces alone, on the faces on surfaces beside them (`near`). The other reas
 record and are blamed on nothing.
 
 The B-rep check (`pipeline::solid_checked`, step 8; the command line's default with `--solid`, `--no-brep-check`
-leaves it out; the web page builds unchecked) builds the solid, judges it as its STEP file reads back, and gives up
+leaves it out; the web page's solid is checked too) builds the solid, judges it as its STEP file reads back, and gives up
 the faces the failing defects are blamed on, round by round (8.1, 8.2, ...), inside the builder
 (`brep::build_checked`: the welded facets, the candidates and the merges are the build's own). The judge is the
 caller's (`brep::Check`: a `&Brep` to its blames and a line; `step::StepJudge` writes, reads back, checks and
@@ -279,10 +279,10 @@ blames, and keeps the first and the last round's file and verdict, so the solid 
 again). Each round gives up, for each blame, the weakest face left on a surface among those at the defect (doubtful
 first, then the least mesh area: facets count the tessellation, not the face), else among those near it, passing
 over a blame at a face the round gives up already; a demotion's reason is the defect's kind
-(`brep::Reason::Check`), its place the defect's. It ends when nothing is blamed, when no blamed face has a surface
-left to give up, when a round is refused, when the watch stops it, or at the budget: the mesh area the check gives
+(`brep::Reason::Check`), its place the defect's. It ends when the file is valid, when nothing is left to give up (nothing
+blamed, as for a file not read back or not closed, or no blamed face left on a surface), when a round is refused, when the watch stops it, or at the budget: the mesh area the check gives
 up stays within `brep::CHECK_BUDGET` (5%) of the mesh's (each body's, built apart), and a give-up that would pass
-it is not made. All or nothing: unless it ends with nothing blamed, the solid is the one first built, none of the
+it is not made. All or nothing: unless it ends with the file valid, the solid is the one first built, none of the
 check's give-ups kept (`brep::Checked::kept`), byte for byte what `--no-brep-check` gives; bodies built apart are
 all repaired or all built again unchecked. The solid's line names the faces given up by the check apart from the
 builder's own, with their share of the area, or what the check gave up and went back on ("nothing kept"):

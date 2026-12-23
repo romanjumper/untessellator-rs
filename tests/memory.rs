@@ -355,6 +355,7 @@ fn a_checked_solid_is_counted() {
     let m = common::gridded::strips(16, 3, 0.5);
     let painted = common::gridded::all_but_the_top(&m);
     let judge = |b: &brep::Brep| brep::Judged {
+        valid: !(0..b.faces.len()).any(|f| b.faces[f].on_surface()),
         blames: (0..b.faces.len())
             .filter(|&f| b.faces[f].on_surface())
             .take(1)

@@ -40,8 +40,8 @@ A workspace (see README, Crates); keep each to its part:
   paint whole (`tests/common/hints.rs`). The solid of bodies painted apart is `pipeline::solid`: each body built on
   its own (`brep::build_apart`, of the body's own mesh kept in `BodyPainted::mesh`), the solids put together; a body
   refused alone, the whole mesh is built (`brep::build_watched`) and the refusal returned with it.
-- The B-rep check, step 8 (`pipeline::solid_checked`, the CLI's default with `--solid`; `--no-brep-check` and the web
-  crate call `pipeline::solid`): the builder (`brep::build_checked`, `build_apart_checked`) judges each round's solid
+- The B-rep check, step 8 (`pipeline::solid_checked`, the CLI's default with `--solid` and the web page's solid;
+  `--no-brep-check` calls `pipeline::solid`): the builder (`brep::build_checked`, `build_apart_checked`) judges each round's solid
   through the caller's `brep::Check` (a judge, `&Brep` to `brep::Judged`: blames of tiers of face indices, kind,
   place, and a line; the budget; `step::StepJudge` is the STEP one), gives up the weakest candidate at each blame
   (`at`, else `near`; doubtful first, then least mesh area; a blame at a face the round gives up already passed
