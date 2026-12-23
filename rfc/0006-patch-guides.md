@@ -126,7 +126,12 @@ guided fit at any ask, `tests/memory.rs` holds its ledger to its heap.
   each vertex of it within the tolerance of its line, its level a knot; at the mesh's own tolerance the U across too,
   a guide no net under the cap follows let go as `Loose` and the patch then the one fitted with the rest; guides
   that cannot be followed, each with its reason (`Outside`, `SameWay`, `Overlaps`, a hairpin `Folds`); a guided fit
-  stopped; the evidence of section 8.
+  stopped; the evidence of section 8; the freeform faces of section 8.1 (`guided_fits_of_freeform_faces`, about 5 s
+  in release), each fitted without and with each guide set, asserted as seen: which fits are refused, whether the
+  guided net is smaller, the same or larger, each guide's use, every vertex held and each guide used on its line.
+- `patch/shapes.rs` (test-only, `std` alone): those faces and their guide sets; `examples/patch_shapes.rs` includes
+  it by path and writes each face as the top of a plate (its border a crease all round) into `target/patch-shapes/`,
+  with `shapes.txt` (the guides to draw on each) and `<face>.guides.json` (their points).
 - `tests/watch.rs`, `tests/memory.rs`: a guided fit with a U and a V guide on the saddle of 7200 facets.
 - Module (`edit.rs`): guides set and undone exactly, none again giving the patch back; refusals change nothing (a
   malformed buffer, a region that is no patch, a tolerance no surface holds); a brushed patch and a retype keep the
@@ -142,7 +147,10 @@ cells: painted, Edit, Add patch on the top (a 7 x 7 net), Edit patch, a U curve 
 (the edge the script clicked tracked it along u beside the U curve: not followed, `Unordered`, its row saying so),
 Ctrl+Z and Ctrl+Shift+Z (the curves drawn again from the module), the control net box, Escape out of the mode,
 Apply, Edit again (the curves and their uses kept); then Barriers: a seam from a click and its undo, as before.
-Screenshots were looked at; no person has used the mode with a mouse.
+Screenshots were looked at; no person has used the mode with a mouse. Then six of the faces of section 8.1 (a scratch
+script over the page served from the clone): each opened and painted, its face made a patch with Add patch, the
+guides of its last set drawn as a person would (Add, a click on the guide's middle edge; the view turned with the
+navigation cube where the guide was hidden), the numbers before and after (section 8.1, the page's rows).
 
 ## 8. What guides do to the net
 
@@ -169,6 +177,78 @@ that the patch holds and the guides lie on their lines, and says the cost. On a 
 sides (the natural axes already) also cost a larger net (the saddle row): the levels pin knot lines where the fit's
 own halvings would not put them.
 
+### 8.1 Freeform faces
+
+The faces of `patch/shapes.rs`, each a mesh that is no regular grid aligned to the guides: a structured mesh's inner
+nodes jittered by up to 0.3 of a cell and each cell split along a random diagonal, but along the lines the guides
+follow (a CAD tessellation has its feature lines as chains of edges; here the guides' lines are the only straight
+chains), or fans of subdivided triangles (six-sided, three-sided), or rings round a hole out to a square. Nets as
+control points (u x v), worst and RMS deviation in tolerances; "refused: w at n" the farthest vertex at the largest
+net under the cap (no more unknowns than half the vertices). The first tolerance is the mesh's own, the second 1e-4
+of its diagonal.
+
+| face (file) | guides | tolerance | unguided | guided | uses |
+|---|---|---|---|---|---|
+| a blend: a flat, a quarter fillet of radius 4, a flat (`blend`, 1200 facets) | the two jump lines | 1.855e-4 | refused: 7.15 at 33x7 | refused (the same) | |
+| | | 1.855e-3 | 29x7 (203), w 0.72, r 0.12 | 33x8 (264), w 0.95, r 0.11 | Used, Used |
+| | the jump lines and one across | 1.855e-3 | 29x7 (203) | 33x8 (264), w 0.95, r 0.11 | all Used |
+| the blend cut skew, a parallelogram (`blend-skew`, 1200) | the two jump lines | 2.544e-4 | refused: 33.98 at 19x7 | refused (the same) | |
+| | | 2.544e-3 | 28x11 (308), w 0.49, r 0.07 | 26x11 (286), w 0.90, r 0.21 | Used, Loose |
+| | the jump lines and one across | 2.544e-3 | 28x11 (308) | 26x11 (286) | Used, Loose, Loose |
+| an L of a torus, radii 20 and 8 (`torus-l`, 1512) | a meridian and a parallel | 3.392e-4 | refused: 1.29 at 20x19 | refused (the same) | |
+| | | 3.392e-3 | 11x11 (121), w 0.57, r 0.12 | 20x19 (380), w 0.91, r 0.11 | Used, Used |
+| a six-sided piece of an ellipsoid (`ellipsoid-six`, 864) | its two lines of curvature through the top | 2.078e-4 | 13x13 (169), w 0.50, r 0.11 | 13x13 (169), the same | Loose, Loose |
+| | | 2.078e-3 | 7x7 (49), w 0.39, r 0.08 | 9x8 (72), w 0.96, r 0.16 | Used, Used |
+| an ellipsoid's piece with a round hole (`ellipsoid-hole`, 960) | the lines through the hole both ways, two pieces each | 1.725e-4 | refused: 10.16 at 11x11 | refused (the same) | |
+| | | 1.725e-3 | 12x11 (132), w 0.82, r 0.26 | 12x12 (144), w 0.91, r 0.27 | all four Used |
+| a helicoid's piece (`helicoid`, 1440) | a ruling and a rail | 1.334e-4 | 19x12 (228), w 0.65, r 0.10 | 28x13 (364), w 0.92, r 0.08 | Used, Used |
+| | | 1.334e-3 | 11x6 (66), w 0.32, r 0.07 | 22x9 (198), w 0.78, r 0.08 | Used, Used |
+| a loft between two differently curved rails (`loft`, 960) | a ruling and the curve midway | 1.621e-4 | refused: 2.78 at 11x9 | refused (the same) | |
+| | | 1.621e-3 | 11x9 (99), w 0.35, r 0.13 | 12x9 (108), w 0.87, r 0.12 | Used, Used |
+| an S-shaped sweep of a cap profile (`s-sweep`, 1152) | the path | 4.542e-4 | refused: 20.83 at 11x11 | refused (the same) | |
+| | | 4.542e-3 | 19x11 (209), w 0.21, r 0.06 | 20x13 (260), w 0.99, r 0.19 | Used |
+| | the path and two across at its bends | 4.542e-3 | 19x11 (209) | 20x13 (260) | Used, Unordered, Unordered |
+| a Gaussian bump on a flat (`bump`, 1800) | both ways through its top | 1.701e-4 | refused: 13.03 at 19x19 | refused (the same) | |
+| | | 1.701e-3 | 20x21 (420), w 0.30, r 0.07 | 21x20 (420), w 0.46, r 0.08 | Used, Used |
+| a strip of aspect 11 along an arc (`strip`, 1440) | its centre line | 5.535e-4 | 19x7 (133), w 0.99, r 0.30 | 28x10 (280), w 0.53, r 0.17 | Used |
+| | | 5.535e-3 | 13x7 (91), w 0.97, r 0.34 | 16x7 (112), w 0.99, r 0.23 | Used |
+| | its centre line and one across | 5.535e-4 | 19x7 (133) | 28x11 (308), w 0.92, r 0.16 | Used, Used |
+| | | 5.535e-3 | 13x7 (91) | 16x7 (112) | Used, Used |
+| a three-sided face on a sphere's cap (`three-sided`, 576) | a line parallel to each of two sides | 1.576e-4 | 11x11 (121), w 0.79, r 0.17 | 11x11 (121), the same | Loose, Loose |
+| | | 1.576e-3 | 5x5 (25), w 0.81, r 0.23 | 9x8 (72), w 0.85, r 0.09 | Used, Loose |
+
+The same faces in the page (the files of `target/patch-shapes/`, the page's own tolerance: the Point field's,
+found from the mesh; the torus with Point 0.0034, at its own the unguided Add patch is refused, 4.375e-4 at 20x19).
+Each guide was tracked from one click on its middle edge, exactly along its chain (none of its edges missed, none
+off it, one base edge each): the meshes keep the guides' lines the only straight chains, so this says the tracker
+follows a feature line drawn as a CAD tessellation draws it, not that it would on any mesh.
+
+| face | tolerance | Add patch | the guides drawn | after | uses |
+|---|---|---|---|---|---|
+| `blend` | 7.834e-3 | 19x7 (133), w 0.22, r 0.04 | the jump lines and one across | 21x6 (126), w 0.81, r 0.24 | all Used |
+| `s-sweep` | 1.033e-2 | 11x10 (110), w 0.95, r 0.33 | the path and two across | 17x11 (187), w 0.93, r 0.26 | Used, Unordered, Unordered |
+| `torus-l` | 3.4e-3 | 11x11 (121), w 0.57, r 0.12 | a meridian and a parallel | 20x19 (380), w 0.57, r 0.10 | Used, Used |
+| `ellipsoid-six` | 7.233e-3 | 5x5 (25), w 1.00, r 0.12 | its two lines of curvature | 6x7 (42), w 0.97, r 0.12 | Used, Used |
+| `bump` | 4.657e-3 | 17x17 (289), w 0.46, r 0.05 | both ways through its top | 18x19 (342), w 0.46, r 0.05 | Used, Used |
+| `helicoid` | 3.506e-3 | 7x5 (35), w 0.76, r 0.15 | a ruling and a rail | 16x8 (128), w 0.33, r 0.04 | Used, Used |
+
+What these say:
+- **Guides do not make these nets smaller.** Of the 20 rows of the test where both fits are made, the guided net is
+  smaller in 2 (the blend cut skew, both sets: 308 to 286, one jump line let go), the same in 3 (twice every guide
+  let go, and the bump: 420 both) and larger in 15, up to three times (the helicoid at the coarse tolerance, 66 to
+  198; the torus, 121 to 380). In the page: smaller once (the blend, 133 to 126), larger in the other five.
+- **Why.** Each of these faces has four sides or corners the natural map already lays along its features (the
+  blends, the sweep, the strip, the ruled faces, the bump), or no axis a guide improves on (the ellipsoid's top, the
+  three-sided face): the guides then turn nothing worth turning, and their levels pin knot lines where the fit's own
+  halvings would not put them, so the net grows. The disc cases of section 8 remain the only ones where guides pay.
+- **A jump in curvature is not what a knot line buys.** The blend's jump lines are followed and their levels are
+  knots, but a cubic's simple knot keeps the curvature continuous, so the fit still needs fine spans either side of
+  each jump. A double knot at a jump line (the curvature free to jump there) would; that is not built.
+- **The mesh's own tolerance is past the parametric fit** for six of the eleven faces, with or without guides (the
+  cap: no more unknowns than half the vertices), as RFC 0005's section 11 says of the parametric fit.
+- **Across curves on a long face are not followed** (`Unordered`: the S-sweep's two across its bends): laying their
+  ends at one level crowds the border past the path's ends.
+
 ## 9. Not in this round
 
 - The domain stays the parameters' box. A guided map turned skew in its box (section 8) would want the domain fitted
@@ -177,6 +257,7 @@ own halvings would not put them.
   line within the tolerance but between knot lines.
 - No guide crossing itself or closing into a loop; no guide on a hole's border.
 - The pipeline and the command line take no guides.
+- No knot of more than one multiplicity at a guide (section 8.1: a blend's curvature jump would want one).
 
 ## 10. Risks
 
