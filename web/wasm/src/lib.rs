@@ -104,7 +104,9 @@
 //! `edit_remove_demoted`: the faces the solid built last demoted to facets unpainted; `edit_paint_rest`, the facets
 //! no region holds painted by the NG loop, the regions there kept; `edit_patch`, a patch made on
 //! the space round a facet, which `edit_patch_space` gives without changing anything; the facets each changed in
-//! `edit_ptr`/`edit_len`, the distances a patch's facets are coloured by in `edit_dist_ptr`/`edit_dist_len`), then
+//! `edit_ptr`/`edit_len`, the distances a patch's facets are coloured by in `edit_dist_ptr`/`edit_dist_len`; and a
+//! patch region's guides, its U and V curves, set by `edit_patch_guides` from `edit_guides`'s buffer, the patch fitted
+//! again to follow them, and drawn by `edit_patch_drawn` as `patch(group)` draws a group's), then
 //! `edit_apply()`: the regions made a painting, its outputs set as
 //! `paint` sets them and kept for its solid in place of the painting kept (`edit_close()`: nothing applied).
 //!
@@ -243,6 +245,10 @@ struct State {
     patch_lines: Vec<u8>,
     // which painting is kept: counted up each time one is, so what was drawn from one is never taken for another's
     kept_serial: u64,
+    // the guides of the painting kept's patches, by group (edit.rs: kept when an edit is applied, the regions' again
+    // when it is opened), and the buffer the page writes a patch region's guides in (`edit_guides`)
+    patch_guides: Vec<(usize, edit::Guides)>,
+    edit_guides: Vec<u32>,
     // the debug build's recording (debug.rs)
     #[cfg(feature = "steps")]
     steps: Vec<u8>,
@@ -294,6 +300,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     patch_grid: Vec::new(),
     patch_lines: Vec::new(),
     kept_serial: 0,
+    patch_guides: Vec::new(),
+    edit_guides: Vec::new(),
     #[cfg(feature = "steps")]
     steps: Vec::new(),
     #[cfg(feature = "steps")]
@@ -322,6 +330,8 @@ impl State {
         self.defects = Vec::new();
         self.gap_facets = Vec::new();
         self.gap_vectors = Vec::new();
+        self.patch_guides = Vec::new();
+        self.edit_guides = Vec::new();
     }
 }
 
