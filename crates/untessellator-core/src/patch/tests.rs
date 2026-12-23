@@ -297,3 +297,325 @@ fn a_surface_waving_between_the_vertices_fails_the_check() {
     assert!(on <= tol, "the vertices held: {on} against {tol}");
     assert!(off > BETWEEN * tol, "the wave seen: {off} against {}", BETWEEN * tol);
 }
+
+// ── guides ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// The point of grid vertex (i, j) of a sheet made by `sheet(g, a, b, n, ..)`.
+fn grid(g: &dyn Fn(f64, f64) -> V3, a: [f64; 2], b: [f64; 2], n: [usize; 2], i: usize, j: usize) -> V3 {
+    g(a[0] + (a[1] - a[0]) * i as f64 / n[0] as f64, b[0] + (b[1] - b[0]) * j as f64 / n[1] as f64)
+}
+
+/// A guide of `way` through the grid vertices `cells`, in order.
+fn guide_on(g: &dyn Fn(f64, f64) -> V3, a: [f64; 2], b: [f64; 2], n: [usize; 2], way: Way, cells: &[(usize, usize)]) -> Guide {
+    Guide { way, points: cells.iter().map(|&(i, j)| grid(g, a, b, n, i, j)).collect() }
+}
+
+/// Grid vertices from (i0, j0) by steps (di, dj), `count` steps.
+fn walk(i0: usize, j0: usize, di: isize, dj: isize, count: usize) -> Vec<(usize, usize)> {
+    (0..=count).map(|k| ((i0 as isize + di * k as isize) as usize, (j0 as isize + dj * k as isize) as usize)).collect()
+}
+
+/// How far `q` lies from the iso-parameter line of `s` a guide of `way` at `level` follows: the nearest of 2000 points
+/// along it, then Newton along the line from there (guides::on_line).
+fn off_line(s: &Nurbs, way: Way, level: f64, q: V3) -> f64 {
+    let dom = s.domain();
+    let k = if way == Way::U { 0 } else { 1 };
+    let at = |t: f64| if way == Way::U { [t, level] } else { [level, t] };
+    let best = (0..=2000)
+        .map(|i| dom[k][0] + (dom[k][1] - dom[k][0]) * i as f64 / 2000.0)
+        .min_by(|x, y| norm(sub(s.point(at(*x)), q)).total_cmp(&norm(sub(s.point(at(*y)), q))))
+        .unwrap();
+    let held = if way == Way::U { [f64::NAN, level] } else { [level, f64::NAN] };
+    super::guides::on_line(s, q, at(best), held).0
+}
+
+/// Each guide used lies on its iso-parameter line within the tolerance (every vertex given that the patch holds), and
+/// its level is a knot of its way.
+fn guides_followed(name: &str, mesh: &Mesh, got: &Guided, guides: &[Guide], tol: f64) {
+    let s = &got.patch.surface;
+    for (k, g) in guides.iter().enumerate() {
+        let Some(level) = got.levels[k] else { continue };
+        let way = if g.way == Way::U { 1 } else { 0 };
+        assert!(s.breaks(way, &Watch::none()).contains(&level), "{name}: guide {k}'s level {level} is no knot");
+        let worst = g.points.iter().map(|&q| off_line(s, g.way, level, q)).fold(0.0, f64::max);
+        let _ = mesh;
+        assert!(worst <= tol * (1.0 + 1e-6), "{name}: guide {k} lies {worst} off its line, tol {tol}");
+    }
+}
+
+/// No guides: exactly what `fit` gives; and so with guides none of which is used.
+#[test]
+fn no_guides_fit_as_fit_does() {
+    let f = |a: f64, b: f64| [a, b, (a * a - b * b) / 10.0];
+    let s = sheet(&f, [-5.0, 5.0], [-5.0, 5.0], [20, 20], &|_, _| true);
+    let tol = s.mesh.exact();
+    let w = Watch::none();
+    let plain = fit(&s.mesh, &all(&s.mesh), tol, &w).unwrap();
+    let guided = fit_guided(&s.mesh, &all(&s.mesh), tol, &[], &w).unwrap();
+    assert_eq!(guided.patch, plain);
+    assert!(guided.uses.is_empty());
+    // a guide off the mesh, lifted clear of it
+    let off = Guide { way: Way::U, points: (0..=20).map(|i| add(grid(&f, [-5.0, 5.0], [-5.0, 5.0], [20, 20], i, 10), [0.0, 0.0, 3.0])).collect() };
+    let none = fit_guided(&s.mesh, &all(&s.mesh), tol, &[off], &w).unwrap();
+    assert_eq!(none.patch, plain);
+    assert_eq!(none.uses, vec![Use::Outside]);
+    assert_eq!(none.levels, vec![None]);
+}
+
+/// The saddle over a square of 40 x 40 cells, as the guides' tests draw on it.
+const SQ: [f64; 2] = [-5.0, 5.0];
+const N40: [usize; 2] = [40, 40];
+fn saddle_z(a: f64, b: f64) -> V3 {
+    [a, b, (a * a - b * b) / 10.0 + 0.3 * (a / 2.0).sin()]
+}
+
+fn guided_on(s: &Sheet, guides: &[Guide], tol: f64) -> Guided {
+    fit_guided(&s.mesh, &all(&s.mesh), tol, guides, &Watch::none()).unwrap_or_else(|e| panic!("{}", e.why()))
+}
+
+/// A U guide across the square (border to border), a V guide across it crossing the first, a U guide with both ends
+/// free inside, and a V guide from the border to a free end: at the sag each is used, on its iso-parameter line within
+/// the tolerance, its level a knot. At the mesh's own tolerance the U guide across is too; one the surface cannot
+/// follow there under the net's cap is let go (Loose), and the patch is then the one fitted with the rest.
+#[test]
+fn guides_are_iso_parameter_lines() {
+    let s = sheet(&saddle_z, SQ, SQ, N40, &|_, _| true);
+    let w = Watch::none();
+    for (tol, strict) in [(s.mesh.exact(), false), (s.sag, true)] {
+        let plain = fit(&s.mesh, &all(&s.mesh), tol, &w).unwrap();
+        let cases: Vec<(&str, Vec<Guide>)> = vec![
+            ("a U across", vec![guide_on(&saddle_z, SQ, SQ, N40, Way::U, &walk(0, 13, 1, 0, 40))]),
+            (
+                "a U and a V crossing",
+                vec![
+                    guide_on(&saddle_z, SQ, SQ, N40, Way::U, &walk(0, 13, 1, 0, 40)),
+                    guide_on(&saddle_z, SQ, SQ, N40, Way::V, &walk(26, 0, 0, 1, 40)),
+                ],
+            ),
+            ("a U with free ends", vec![guide_on(&saddle_z, SQ, SQ, N40, Way::U, &walk(8, 28, 1, 0, 24))]),
+            ("a V from the border", vec![guide_on(&saddle_z, SQ, SQ, N40, Way::V, &walk(10, 0, 0, 1, 25))]),
+        ];
+        for (name, guides) in &cases {
+            let got = guided_on(&s, guides, tol);
+            println!(
+                "{name} at {tol:.3e}: net {:?} (unguided {:?}), worst {:.3} tol, rms {:.3} tol; uses {:?}",
+                got.patch.surface.count(),
+                plain.surface.count(),
+                got.patch.worst / tol,
+                got.patch.rms / tol,
+                got.uses,
+            );
+            if strict || *name == "a U across" {
+                assert!(got.uses.iter().all(|u| *u == Use::Used), "{name}: {:?}", got.uses);
+            }
+            assert!(got.uses.iter().all(|u| *u == Use::Used || *u == Use::Loose), "{name}: {:?}", got.uses);
+            // a guide let go: the patch is the one fitted with the guides kept
+            let kept: Vec<Guide> = guides.iter().zip(&got.uses).filter(|(_, u)| **u == Use::Used).map(|(g, _)| g.clone()).collect();
+            if kept.len() < guides.len() {
+                assert_eq!(guided_on(&s, &kept, tol).patch, got.patch, "{name}");
+            }
+            assert!(got.patch.worst <= tol);
+            let (on, _) = distances(&s, &got.patch);
+            assert!(on <= tol * (1.0 + 1e-6), "{name}: a vertex {on} off");
+            guides_followed(name, &s.mesh, &got, guides, tol);
+        }
+    }
+}
+
+/// Guides that cannot be honoured are not used, each with its reason, and the rest are: one off the patch, a second U
+/// guide crossing the first, a V guide along the first's edges, a U guide turning back on itself (a hairpin: the
+/// vertices between its arms would have to lie above one arm and below the other at one level).
+#[test]
+fn guides_that_cannot_be_followed_say_why() {
+    let s = sheet(&saddle_z, SQ, SQ, N40, &|_, _| true);
+    let tol = s.sag;
+    let u = guide_on(&saddle_z, SQ, SQ, N40, Way::U, &walk(0, 13, 1, 0, 40));
+    let off = Guide { way: Way::V, points: u.points.iter().map(|&p| add(p, [0.0, 0.0, 5.0])).collect() };
+    let crossing = guide_on(&saddle_z, SQ, SQ, N40, Way::U, &walk(20, 0, 0, 1, 40));
+    let along = guide_on(&saddle_z, SQ, SQ, N40, Way::V, &walk(5, 13, 1, 0, 10));
+    let mut hairpin = walk(6, 24, 1, 0, 24);
+    hairpin.extend(walk(30, 25, 0, 1, 3));
+    hairpin.extend(walk(29, 27, -1, 0, 23));
+    let hairpin = guide_on(&saddle_z, SQ, SQ, N40, Way::U, &hairpin);
+    let got = guided_on(&s, &[u.clone(), off, crossing, along], tol);
+    assert_eq!(got.uses, vec![Use::Used, Use::Outside, Use::SameWay, Use::Overlaps]);
+    let alone = guided_on(&s, std::slice::from_ref(&u), tol);
+    assert_eq!(got.patch, alone.patch, "the guides not used change nothing");
+    let folded = guided_on(&s, &[u.clone(), hairpin], tol);
+    assert_eq!(folded.uses, vec![Use::Used, Use::Folds]);
+    assert_eq!(folded.patch, alone.patch);
+    // the hairpin alone: dropped, the natural map's fit
+    let only = guided_on(
+        &s,
+        &[guide_on(&saddle_z, SQ, SQ, N40, Way::U, &{
+            let mut h = walk(6, 24, 1, 0, 24);
+            h.extend(walk(30, 25, 0, 1, 3));
+            h.extend(walk(29, 27, -1, 0, 23));
+            h
+        })],
+        tol,
+    );
+    assert_eq!(only.uses, vec![Use::Folds]);
+    assert_eq!(only.patch, fit(&s.mesh, &all(&s.mesh), tol, &Watch::none()).unwrap());
+    for u in [Use::Outside, Use::SameWay, Use::Overlaps, Use::Unordered, Use::Folds, Use::Unsolved] {
+        assert!(!u.why().is_empty());
+    }
+}
+
+/// Stopped at once, a guided fit says so and gives nothing.
+#[test]
+fn a_guided_fit_stops() {
+    let s = sheet(&saddle_z, SQ, SQ, N40, &|_, _| true);
+    let u = guide_on(&saddle_z, SQ, SQ, N40, Way::U, &walk(0, 13, 1, 0, 40));
+    let stop = || true;
+    let progress = |_: super::super::watch::Progress<'_>| {};
+    let w = Watch::new(&stop, &progress);
+    assert_eq!(fit_guided(&s.mesh, &all(&s.mesh), s.sag, &[u], &w).err(), Some(Refused::Stopped(Error::Cancelled)));
+}
+
+/// What a fit with and without guides gives: (net, worst, rms) each, printed.
+fn compared(name: &str, s: &Sheet, guides: &[Guide], tol: f64) -> ([usize; 2], [usize; 2], Guided) {
+    let w = Watch::none();
+    let plain = fit(&s.mesh, &all(&s.mesh), tol, &w);
+    let got = fit_guided(&s.mesh, &all(&s.mesh), tol, guides, &w);
+    let say = |p: &Result<Patch, Refused>| match p {
+        Ok(p) => format!("net {:?} ({}), worst {:.3} tol, rms {:.3} tol", p.surface.count(), p.surface.control().len(), p.worst / tol, p.rms / tol),
+        Err(e) => format!("refused: {}", e.why()),
+    };
+    let drift = got.as_ref().map_or(0.0, |g| {
+        guides
+            .iter()
+            .enumerate()
+            .filter_map(|(k, gd)| g.levels[k].map(|l| gd.points.iter().map(|&q| off_line(&g.patch.surface, gd.way, l, q)).fold(0.0, f64::max)))
+            .fold(0.0, f64::max)
+    });
+    println!(
+        "{name} at {tol:.3e}: unguided {}; guided {}; uses {:?}; guides off their lines {:.3} tol",
+        say(&plain),
+        say(&got.clone().map(|g| g.patch)),
+        got.as_ref().map(|g| g.uses.clone()),
+        drift / tol
+    );
+    let plain = plain.unwrap();
+    let Ok(got) = got else { return (plain.surface.count(), [usize::MAX / 4; 2], Guided { patch: plain, uses: Vec::new(), levels: Vec::new() }) };
+    (plain.surface.count(), got.patch.surface.count(), got)
+}
+
+/// A wave running diagonally across a square, z = 0.6 sin(0.5 (a + b)): the natural map's axes lie along the square's
+/// sides, skew to the wave, so the surface bends along both and the net is fine both ways. Guides along three crests'
+/// lines (lines of a + b constant: the cells' diagonals) lay u along the crests, and the surface bends along v alone.
+fn diagonal_wave() -> (Sheet, Vec<Guide>) {
+    let g = |a: f64, b: f64| [a, b, 0.6 * (0.5 * (a + b)).sin()];
+    let (a, b, n) = ([0.0, 10.0], [0.0, 10.0], [40, 40]);
+    let s = sheet(&g, a, b, n, &|_, _| true);
+    // the diagonal from (s, 0) to (0, s): grid vertices (s - k, k)
+    let crest = |sum: usize| guide_on(&g, a, b, n, Way::U, &walk(sum, 0, -1, 1, sum));
+    let crest_top = |sum: usize| guide_on(&g, a, b, n, Way::U, &walk(40, sum - 40, -1, 1, 80 - sum));
+    (s, vec![crest(20), crest(40), crest_top(60)])
+}
+
+/// Half a cylinder over a parallelogram of its unrolled plane, its two long sides skew to the cylinder's lines: the
+/// natural map lays the parallelogram on a quadrilateral that is not its affine image, so the lines (along which the
+/// surface does not bend) are not lines of one u. Guides along three of the lines (the cells' diagonals, of x = s + t
+/// constant) as V guides make them lines of one u.
+fn sheared_half_cylinder() -> (Sheet, Vec<Guide>) {
+    let r = 20.0 / PI;
+    let g = move |s: f64, t: f64| {
+        let x = s + t;
+        [r * (x / r).cos(), t, r * (x / r).sin()]
+    };
+    let (a, b, n) = ([0.0, 10.0], [0.0, 10.0], [40, 40]);
+    let sh = sheet(&g, a, b, n, &|_, _| true);
+    let line = |sum: usize| {
+        if sum <= 40 {
+            guide_on(&g, a, b, n, Way::V, &walk(sum, 0, -1, 1, sum))
+        } else {
+            guide_on(&g, a, b, n, Way::V, &walk(40, sum - 40, -1, 1, 80 - sum))
+        }
+    };
+    (sh, vec![line(20), line(40), line(60)])
+}
+
+/// A disc of `rings` rings by `spokes` spokes, radius `rho`, lifted by `g` from its plane: its border a smooth circle
+/// (no crease corners), so the natural map lays it on the unit circle with u through the border vertex its loop starts
+/// at (spoke 0's: the outer ring's facets come first), whatever way the surface bends.
+fn disc(g: &dyn Fn(f64, f64) -> V3, rho: f64, rings: usize, spokes: usize) -> Sheet {
+    let at = |k: usize, j: usize| {
+        let (r, a) = (rho * k as f64 / rings as f64, std::f64::consts::TAU * (j % spokes) as f64 / spokes as f64);
+        g(r * a.cos(), r * a.sin())
+    };
+    let mut flat = Vec::new();
+    for k in (0..rings).rev() {
+        for j in 0..spokes {
+            let tris: Vec<[V3; 3]> = if k == 0 {
+                vec![[at(0, 0), at(1, j), at(1, j + 1)]]
+            } else {
+                vec![[at(k, j), at(k + 1, j), at(k + 1, j + 1)], [at(k, j), at(k + 1, j + 1), at(k, j + 1)]]
+            };
+            for t in tris {
+                flat.extend(t.iter().flatten());
+            }
+        }
+    }
+    Sheet { mesh: Mesh::new(flat).unwrap(), between: Vec::new(), sag: 0.0 }
+}
+
+/// A guide along the disc's diameter through spoke `j` and the one opposite.
+fn diameter(g: &dyn Fn(f64, f64) -> V3, rho: f64, rings: usize, spokes: usize, way: Way, j: usize) -> Guide {
+    let at = |k: usize, j: usize| {
+        let (r, a) = (rho * k as f64 / rings as f64, std::f64::consts::TAU * (j % spokes) as f64 / spokes as f64);
+        g(r * a.cos(), r * a.sin())
+    };
+    let mut points: Vec<V3> = (0..=rings).rev().map(|k| at(k, j + spokes / 2)).collect();
+    points.extend((1..=rings).map(|k| at(k, j)));
+    Guide { way, points }
+}
+
+/// Guides help where the natural map's axes lie skew to the way the surface bends: a disc of a cylinder and a disc of
+/// a straight wave, each with its axis at 45 degrees to the natural u, bend along both of the map's axes, so the
+/// unguided net is fine both ways. Two crossing diameters as guides, one along the lines the surface does not bend
+/// along and one across them, lay the axes along them: the guided net is smaller, at the mesh's tolerance and a
+/// coarser one, each guide on its iso-parameter line within the tolerance.
+#[test]
+fn guides_make_nets_smaller_where_the_natural_axes_are_skew() {
+    let (rho, rings, spokes) = (8.0, 24, 64);
+    // the features' axis at 45 degrees (spoke 8 lies across them, spoke 24 along)
+    let across = |x: f64, y: f64| (x + y) * std::f64::consts::FRAC_1_SQRT_2;
+    let along = |x: f64, y: f64| (y - x) * std::f64::consts::FRAC_1_SQRT_2;
+    let cylinder = move |x: f64, y: f64| {
+        let (a, b) = (across(x, y), along(x, y));
+        [6.0 * (a / 6.0).sin(), b, 6.0 * (a / 6.0).cos()]
+    };
+    let wave = move |x: f64, y: f64| [x, y, 0.6 * (0.6 * across(x, y)).sin()];
+    let cases: [(&str, &dyn Fn(f64, f64) -> V3, [Way; 2]); 2] =
+        [("a disc of a cylinder", &cylinder, [Way::V, Way::U]), ("a disc of a wave", &wave, [Way::U, Way::V])];
+    for (name, g, [along_way, across_way]) in cases {
+        let s = disc(g, rho, rings, spokes);
+        let guides = vec![diameter(g, rho, rings, spokes, along_way, 24), diameter(g, rho, rings, spokes, across_way, 8)];
+        for tol in [s.mesh.exact(), 1e-4 * s.mesh.diagonal] {
+            let (plain, guided, got) = compared(name, &s, &guides, tol);
+            assert!(got.uses.iter().all(|u| *u == Use::Used), "{name}: {:?}", got.uses);
+            assert!(guided[0] * guided[1] < plain[0] * plain[1], "{name} at {tol:.3e}: guided {guided:?} against {plain:?}");
+            assert!(got.patch.worst <= tol);
+            guides_followed(name, &s.mesh, &got, &guides, tol);
+        }
+    }
+}
+
+/// What guides cost where laying the axes along them turns the region in its box: a diagonal wave over a square and
+/// a sheared half cylinder, guided along the lines they do not bend along. The natural map's axes lie along the
+/// square's sides; the guides turn them by 45 degrees or so, and the square then sits skew in the domain's box, its
+/// corners of the box holding no vertex. The fairing decides the surface there, and the net comes out finer than the
+/// unguided one (not asserted smaller: this is what the guides cost). The fit still holds every vertex and each guide
+/// used lies on its iso-parameter line within the tolerance.
+#[test]
+fn guides_that_turn_a_square_in_its_box_hold_still() {
+    for (name, (s, guides)) in [("a diagonal wave", diagonal_wave()), ("a sheared half cylinder", sheared_half_cylinder())] {
+        for tol in [s.mesh.exact(), s.sag] {
+            let (_, _, got) = compared(name, &s, &guides, tol);
+            assert!(got.uses.iter().all(|u| *u == Use::Used || *u == Use::Loose), "{name}: {:?}", got.uses);
+            assert!(got.patch.worst <= tol);
+            guides_followed(name, &s.mesh, &got, &guides, tol);
+        }
+    }
+}

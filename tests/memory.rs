@@ -430,9 +430,9 @@ fn saddle(n: usize) -> Mesh {
     Mesh::new(flat).unwrap()
 }
 
-/// A patch's space (patch::space) and its fit (patch::fit) on a saddle of 7200 facets: each one's ledger follows the
-/// heap (the mesh, made before, aside), at its peak it gives what it gives with no quota, and below it it stops over the
-/// quota.
+/// A patch's space (patch::space), its fit (patch::fit) and its fit with two guides (patch::fit_guided) on a saddle of
+/// 7200 facets: each one's ledger follows the heap (the mesh, made before, aside), at its peak it gives what it gives
+/// with no quota, and below it it stops over the quota.
 #[test]
 fn a_patch_is_counted() {
     use untessellator::patch;
@@ -445,7 +445,22 @@ fn a_patch_is_counted() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => panic!("refused: {}", e.why()),
     };
-    let runs: [(&str, Run); 2] = [("space", Box::new(|w: &Watch| patch::space(&m, 0, None, w).map(|s| s.len()))), ("fit", Box::new(fitted))];
+    // with a U guide and a V guide crossing it, from border to border (the saddle's grid vertices along two lines)
+    let at = |i: usize, j: usize| {
+        let (a, b) = (-5.0 + 10.0 * i as f64 / 60.0, -5.0 + 10.0 * j as f64 / 60.0);
+        [a, b, (a * a - b * b) / 10.0]
+    };
+    let guides = [
+        patch::Guide { way: patch::Way::U, points: (0..=60).map(|i| at(i, 20)).collect() },
+        patch::Guide { way: patch::Way::V, points: (0..=60).map(|j| at(30, j)).collect() },
+    ];
+    let guided = |w: &Watch| match patch::fit_guided(&m, &all, m.exact(), &guides, w) {
+        Ok(p) => Ok(p.patch.surface.control().len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => panic!("refused: {}", e.why()),
+    };
+    let runs: [(&str, Run); 3] =
+        [("space", Box::new(|w: &Watch| patch::space(&m, 0, None, w).map(|s| s.len()))), ("fit", Box::new(fitted)), ("guided fit", Box::new(guided))];
     for (name, run) in &runs {
         let start = NOW.load(Relaxed);
         PEAK.store(start, Relaxed);

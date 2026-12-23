@@ -482,6 +482,16 @@ fn a_patch_stops_when_told() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => Err(Error::from(e.why())),
     });
+    // with a U guide and a V guide crossing it, from border to border
+    let guides = [
+        patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| at(i, 20)).collect() },
+        patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(30, j)).collect() },
+    ];
+    stops_at_any_ask("a patch's guided fit", 10, &|w| match patch::fit_guided(&m, &all, m.exact(), &guides, w) {
+        Ok(p) => Ok(p.patch.surface.control().len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => Err(Error::from(e.why())),
+    });
     // a painting with the patch, and its measurement against it
     let fitted = patch::fit(&m, &all, m.exact(), &Watch::none()).unwrap();
     let given = [untessellator::painting::Patched { surface: fitted.surface, facets: all.clone(), tol: m.exact() }];
