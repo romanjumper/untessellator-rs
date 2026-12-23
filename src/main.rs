@@ -503,11 +503,7 @@ fn run(
                 if b.bodies == 1 { "1 body".to_string() } else { format!("{} bodies", b.bodies) },
                 b.surface_faces(),
                 b.facet_faces(),
-                if b.demoted > 0 {
-                    format!(" ({} faces as facets: their neighbours' surfaces miss their corners or edges)", b.demoted)
-                } else {
-                    String::new()
-                },
+                as_facets(&b.demotions),
                 b.edges.len(),
                 curves[0],
                 curves[1],
@@ -573,4 +569,21 @@ fn run(
         return Ok(Outcome::Invalid(format!("{} not written: {}", dir.join(format!("{stem}.step")).display(), blockers.join("; "))));
     }
     Ok(Outcome::Done)
+}
+
+/// The faces left as facets, by why (`brep::Reason`), for the solid's line: " (3 faces as facets: their neighbours'
+/// surfaces miss their corners or edges; 1 faces as facets: the checks find faces-cross at them)"; empty for none.
+fn as_facets(demotions: &[untessellator::brep::Demotion]) -> String {
+    let mut by: Vec<(&untessellator::brep::Reason, usize)> = Vec::new();
+    for d in demotions {
+        match by.iter_mut().find(|(r, _)| *r == &d.reason) {
+            Some((_, n)) => *n += 1,
+            None => by.push((&d.reason, 1)),
+        }
+    }
+    if by.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = by.iter().map(|(r, n)| format!("{n} faces as facets: {}", r.says())).collect();
+    format!(" ({})", parts.join("; "))
 }

@@ -10,11 +10,13 @@
 //! A file is judged before it is handed on (`judge`): read back, measured and checked, with what makes it no valid
 //! solid.
 
+mod blame;
 mod judge;
 mod measure;
 mod read;
 mod seams;
 
+pub use blame::blame;
 pub use judge::{Verdict, judge};
 pub use measure::{BodyMeasure, Checks, Defect, DefectKind, Measure, check, check_at, edge_points, measure, mesh_crosses};
 
@@ -110,6 +112,48 @@ impl Display for Omitted {
     }
 }
 
+/// Each face, edge and vertex record of a STEP file ([`write_mapped`]) with the solid's faces it belongs to: a face's
+/// record, that face; an edge's, the faces either side of it; a vertex's, the faces round it. The records the file
+/// makes of its own belong to the faces they were made for: a seam's edge and vertices to the face it closes, an edge
+/// a seam split to the faces of the edge it was, the vertex and edges bounding the whole of a closed surface to that
+/// face. A record not written is in it no more than any other number the file does not hold.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Records {
+    faces: BTreeMap<u64, Vec<usize>>,
+}
+
+impl Records {
+    /// The solid's faces (`Brep::faces`' indices, ascending) the record numbered `record` belongs to; empty for a record
+    /// that is none of a face, edge or vertex, or that the file does not hold.
+    pub fn faces(&self, record: u64) -> &[usize] {
+        self.faces.get(&record).map_or(&[], Vec::as_slice)
+    }
+
+    /// `faces` of the record: the face `f` among them.
+    fn add(&mut self, record: usize, f: usize) {
+        let at = self.faces.entry(record as u64).or_default();
+        if let Err(k) = at.binary_search(&f) {
+            at.insert(k, f);
+        }
+    }
+}
+
+/// A STEP file written ([`write_mapped`]): its text, the seams it was given, what it left out of the solid, and its
+/// records' faces.
+#[derive(Clone, Debug)]
+pub struct Written {
+    pub text: String,
+    pub seams: Seams,
+    pub omitted: Omitted,
+    pub records: Records,
+}
+
+/// [`write_reported`], and each face, edge and vertex record's faces of the solid ([`Records`]).
+pub fn write_mapped(brep: &Brep, name: &str) -> Written {
+    let (text, seams, omitted, records) = written(brep, name, true);
+    Written { text, seams, omitted, records }
+}
+
 /// The STEP file of the solid, its product named `name`.
 pub fn write(brep: &Brep, name: &str) -> String {
     write_with_seams(brep, name).0
@@ -117,14 +161,15 @@ pub fn write(brep: &Brep, name: &str) -> String {
 
 /// The STEP file of the solid, its product named `name`, and the seams it was given.
 pub fn write_with_seams(brep: &Brep, name: &str) -> (String, Seams) {
-    let (text, seams, _) = written(brep, name, true);
+    let (text, seams, _, _) = written(brep, name, true);
     (text, seams)
 }
 
 /// [`write_with_seams`], and what the file left out of the solid to stay valid STEP (nothing for a solid without
 /// [`Brep::faults`]).
 pub fn write_reported(brep: &Brep, name: &str) -> (String, Seams, Omitted) {
-    written(brep, name, true)
+    let (text, seams, omitted, _) = written(brep, name, true);
+    (text, seams, omitted)
 }
 
 /// The STEP file of the solid as the model holds it, with no seams: every face bounded by its loops alone, a face
@@ -241,8 +286,9 @@ fn multiplicities(knots: &[f64]) -> Vec<(f64, usize)> {
     out
 }
 
-fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams, Omitted) {
+fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams, Omitted, Records) {
     let mut om = Omitted::default();
+    let mut records = Records::default();
     let mut count = |bad: Unwritable, kind: &mut usize| {
         *kind += 1;
         if bad == Unwritable::NotFinite {
@@ -322,6 +368,15 @@ fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams, Omitted) {
         FALLBACK_TOLERANCE
     };
     let ctx = w.header(name, tol);
+    // each edge's faces (a seam's: the face it closes, twice), and so each vertex's
+    let mut edge_faces: Vec<Vec<usize>> = vec![Vec::new(); sealed.edges.len()];
+    for (fi, loops) in sealed.loops.iter().enumerate() {
+        for &(e, _) in loops.iter().flatten() {
+            if let Some(at) = edge_faces.get_mut(e) {
+                at.push(fi);
+            }
+        }
+    }
     // each vertex's entity, written when an edge first reaches it, and each curve's, when an edge first runs on it
     let mut vertex_ent: Vec<Option<usize>> = vec![None; sealed.vertices.len()];
     let mut curve_ent: Vec<Option<usize>> = vec![None; sealed.curves.len()];
@@ -357,7 +412,13 @@ fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams, Omitted) {
                 c
             }
         };
-        edge_ent.push(Some(w.add(format_args!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)"))));
+        let ent = w.add(format_args!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)"));
+        for &fi in edge_faces.get(edge_ent.len()).map_or(&[][..], Vec::as_slice) {
+            for x in [ent, a, b] {
+                records.add(x, fi);
+            }
+        }
+        edge_ent.push(Some(ent));
     }
     let mut shells: Vec<Vec<usize>> = vec![Vec::new(); brep.shells.len()];
     for (fi, ((f, loops), lps)) in brep.faces.iter().zip(&sealed.loops).zip(&kept).enumerate() {
@@ -383,10 +444,17 @@ fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams, Omitted) {
             let lp = w.add(format_args!("EDGE_LOOP('',({oes}))"));
             bounds.push(Ref(w.add(format_args!("FACE_BOUND('',#{lp},{})", b(!void)))));
         }
-        if loops.is_empty() {
-            bounds.extend(w.whole(&f.surface, f.same_sense != void).map(Ref));
+        // the whole surface's bound, and its own vertex and edges
+        if loops.is_empty()
+            && let Some((bound, own)) = w.whole(&f.surface, f.same_sense != void)
+        {
+            bounds.push(Ref(bound));
+            for x in own {
+                records.add(x, fi);
+            }
         }
         let af = w.add(format_args!("ADVANCED_FACE('',({}),#{surf},{})", joined(&bounds, ","), b(f.same_sense != void)));
+        records.add(af, fi);
         if let Some(sh) = shells.get_mut(f.shell) {
             sh.push(af);
         }
@@ -413,7 +481,7 @@ fn written(brep: &Brep, name: &str, seamed: bool) -> (String, Seams, Omitted) {
         }));
     }
     w.footer(ctx, &solids);
-    (w.text, Seams { added: sealed.seams, left: sealed.left }, om)
+    (w.text, Seams { added: sealed.seams, left: sealed.left }, om, records)
 }
 
 /// A reference to an entity: `#` and its number.
@@ -506,15 +574,14 @@ impl Step {
 
     /// The bound of a face that is the whole of its closed surface (STEP gives every face one), its normal along
     /// the surface's (`along`) or against it: a sphere's, a vertex loop at its pole; a torus's, its seams, the outer
-    /// parallel and the meridian through the reference direction, each run both ways round the square of its
-    /// parameters. None for a surface that is not closed.
-    fn whole(&mut self, s: &FaceSurface, along: bool) -> Option<usize> {
+    /// parameters. None for a surface that is not closed; with the bound, its vertex and edge records.
+    fn whole(&mut self, s: &FaceSurface, along: bool) -> Option<(usize, Vec<usize>)> {
         match s {
             FaceSurface::Sphere { frame, radius } => {
                 let c = self.point(add(frame.origin, scale(frame.axis, *radius)));
                 let v = self.add(format_args!("VERTEX_POINT('',#{c})"));
                 let lp = self.add(format_args!("VERTEX_LOOP('',#{v})"));
-                Some(self.add(format_args!("FACE_BOUND('',#{lp},.T.)")))
+                Some((self.add(format_args!("FACE_BOUND('',#{lp},.T.)")), vec![v]))
             }
             FaceSurface::Torus { frame, major, minor } => {
                 let c = self.point(add(frame.origin, scale(frame.ref_dir, major + minor)));
@@ -531,7 +598,7 @@ impl Step {
                     .map(|(e, fw)| Ref(self.add(format_args!("ORIENTED_EDGE('',*,*,#{e},{})", b(fw)))))
                     .into();
                 let lp = self.add(format_args!("EDGE_LOOP('',({}))", joined(&oes, ",")));
-                Some(self.add(format_args!("FACE_BOUND('',#{lp},{})", b(along))))
+                Some((self.add(format_args!("FACE_BOUND('',#{lp},{})", b(along))), vec![v, p, m]))
             }
             _ => None,
         }

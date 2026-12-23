@@ -3975,3 +3975,33 @@ fn a_pair_along_a_faces_border_is_merged() {
     let f = b.facet_face[bottom[0]];
     assert!(b.faces[f].on_surface() && bottom.iter().all(|&t| b.facet_face[t] == f));
 }
+
+/// The exact parts' files (seamed): every face record is one face of the solid, each once, and every edge and vertex
+/// record of a face's loops (a seam's too) is that face's (`step::Records`).
+#[test]
+fn every_record_of_a_file_names_its_faces() {
+    for name in EXACT {
+        let (mesh, painted) = painted(name);
+        let b = brep::build(&mesh, &painted).unwrap();
+        let w = step::write_mapped(&b, name);
+        assert!(w.omitted.is_empty(), "{name}");
+        let m = step::read(&w.text).unwrap();
+        let mut seen = vec![0usize; b.faces.len()];
+        for f in &m.faces {
+            let [one] = w.records.faces(f.record) else { panic!("{name}: face #{} has faces {:?}", f.record, w.records.faces(f.record)) };
+            seen[*one] += 1;
+            for bd in &f.bounds {
+                let step::Loop::Edges(es) = &bd.lp else { continue };
+                for &(e, _) in es {
+                    let edge = &m.edges[e];
+                    assert!(w.records.faces(edge.record).contains(one), "{name}: edge #{} not of face {one}", edge.record);
+                    for v in [edge.start, edge.end] {
+                        assert!(w.records.faces(m.vertex_records[v]).contains(one), "{name}: vertex #{} not of face {one}", m.vertex_records[v]);
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|&n| n == 1), "{name}: faces written {seen:?}");
+        assert!(w.seams.added > 0 || name == "SampleBracket" || name == "countersunk-plate", "{name}: no seam to look at");
+    }
+}

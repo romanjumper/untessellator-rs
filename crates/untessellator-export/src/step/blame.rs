@@ -1,0 +1,59 @@
+//! What the checks of a solid's STEP file blame (`blame`): for each defect that fails the file, the solid's faces on
+//! surfaces it concerns, so that a builder may give them up (leave them as facets) and build again.
+//!
+//! A defect names records of the file: a face, an edge or a vertex, and sometimes another (the other face of a pair,
+//! the face a vertex or edge lies off, the vertex a gap is at, the other vertex of two that coincide). The faces it
+//! lies `at` are the faces it names as faces; where it names none, the faces at the edges and vertices it names.
+//! Where it names faces and all of them are facet faces (a facet's loop against it, facets crossing), it is the
+//! faces on surfaces beside them that put it there (the layout moves the facets' border vertices onto them): those
+//! are `near`. Only faces on surfaces are blamed. What makes a file no solid apart from the checks' defects (not read
+//! back, a body not closed, a gap past the tolerance, a part left out) names no record, and is blamed on nothing.
+
+use super::Records;
+use super::judge::Verdict;
+use super::measure::Defect;
+use std::collections::BTreeSet;
+use untessellator_core::brep::{Blame, Brep};
+
+/// Each defect of the `verdict` on the file of `brep` (written with `records`) that fails it, as a blame of the
+/// solid's faces on surfaces, in the checks' order; empty where the file was not checked.
+pub fn blame(verdict: &Verdict, records: &Records, brep: &Brep) -> Vec<Blame> {
+    let Some(checks) = &verdict.checks else { return Vec::new() };
+    let by_face = vertices_of(brep);
+    checks.defects.iter().filter(|d| d.kind.fails()).map(|d| blamed(d, records, brep, &by_face)).collect()
+}
+
+/// Each face's vertices (by its loops' edges' ends).
+fn vertices_of(brep: &Brep) -> Vec<BTreeSet<usize>> {
+    brep.faces
+        .iter()
+        .map(|f| f.loops.iter().flatten().filter_map(|&(e, _)| brep.edges.get(e)).flat_map(|e| [e.start, e.end]).collect::<BTreeSet<usize>>())
+        .collect()
+}
+
+/// One defect's blame.
+fn blamed(d: &Defect, records: &Records, brep: &Brep, by_face: &[BTreeSet<usize>]) -> Blame {
+    let on = |f: &usize| brep.faces.get(*f).is_some_and(|x| x.on_surface());
+    let named: Vec<(&str, u64)> = std::iter::once((d.what, d.record)).chain(d.other).collect();
+    let faces_named: BTreeSet<usize> = named.iter().filter(|(w, _)| *w == "face").flat_map(|&(_, r)| records.faces(r).iter().copied()).collect();
+    let (at, near) = if faces_named.is_empty() {
+        // named by edges and vertices: the faces at them
+        let at: BTreeSet<usize> = named.iter().flat_map(|&(_, r)| records.faces(r).iter().copied()).filter(on).collect();
+        (at, BTreeSet::new())
+    } else {
+        let at: BTreeSet<usize> = faces_named.iter().copied().filter(on).collect();
+        // facet faces alone: the faces on surfaces sharing a vertex with them
+        let near: BTreeSet<usize> = if at.is_empty() {
+            let corners: BTreeSet<usize> = faces_named.iter().filter_map(|&f| by_face.get(f)).flatten().copied().collect();
+            by_face.iter().enumerate().filter(|(f, vs)| on(f) && !vs.is_disjoint(&corners)).map(|(f, _)| f).collect()
+        } else {
+            BTreeSet::new()
+        };
+        (at, near)
+    };
+    Blame { kind: d.kind.name().to_string(), place: d.at, at: at.into_iter().collect(), near: near.into_iter().collect() }
+}
+
+#[cfg(test)]
+#[path = "blame_tests.rs"]
+mod tests;
