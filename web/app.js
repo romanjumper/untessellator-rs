@@ -106,6 +106,8 @@ function frameAgain() {
 }
 addEventListener('keydown', (e) => {
   if (e.target.closest?.('input, textarea')) return;
+  // a dialog open (the STEP's question, stepAsk) has the keys: its Escape is its Cancel, not taken here
+  if (document.querySelector('dialog[open]')) return;
   // the Barriers state's Escape lets its line chosen go first (barriers.js); with none chosen, Escape frames as ever
   if (e.key === 'Escape' && barriers?.escape()) { e.preventDefault(); return; }
   if (e.key === 'Escape' || e.key === 'Home') { frameAgain(); e.preventDefault(); }
@@ -665,12 +667,16 @@ function stepAsk(built) {
     $('stepAskCancel').focus();
   });
 }
-// the file built downloaded once asked (stepAsk) when it is no valid solid; cancelled, the status says it was not
-// saved and why
+// the file built downloaded once asked (stepAsk) when it is no valid solid, the status saying so meanwhile (not the
+// building it said last); cancelled, the status says it was not saved and why
 async function solidOffer(built) {
-  if (built.info.blockers?.length && !(await stepAsk(built))) {
-    status(`${built.name} was not saved: it is not a valid solid (${built.info.blockers.join('; ')})`, '', true);
-    return;
+  if (built.info.blockers?.length) {
+    const why = `it is not a valid solid (${built.info.blockers.join('; ')})`;
+    status(`${built.name} is built, not saved yet: ${why}`, '', true);
+    if (!(await stepAsk(built))) {
+      status(`${built.name} was not saved: ${why}`, '', true);
+      return;
+    }
   }
   solidSave(built);
 }
