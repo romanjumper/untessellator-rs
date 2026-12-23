@@ -84,7 +84,11 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     to facets, `brep::Brep::demotions`, unpainted as the eraser unpaints them: each region that lost facets fitted
     again, one left with none gone; a face whose facets left the region that held them on opening, or whose region's
     surface changed since, is left and counted; refused with no solid built of that painting, or opened from the input;
-    `solid()` keeps each demoted face's mesh facets from `Brep::facet_face`, until the next painting kept). Each answers
+    `solid()` keeps each demoted face's mesh facets from `Brep::facet_face`, until the next painting kept),
+    `edit_paint_rest()` (the facets no region holds painted as a whole painting paints them, by the NG loop whatever the
+    Pipeline select says, `painting::surfaces_ng_over`: its walks the bucket's, stopped at the seams drawn, and no
+    region there refitted or a facet of it taken; each region the loop makes a new one at the loop's own tolerance for
+    it; nothing unpainted: said, nothing changed; run to its end with no progress told and no cancel). Each answers
     the facets it changed (`edit_ptr`/`edit_len`: two u32 a facet, its number and its region now) and the info (the
     regions changed: kind, surface numbers, tolerance, facets, worst deviation; the counts; what it did). A patch
     region's `kind` is "patch", its `p` empty and its `surface` its `degree`, `net` and `domain`: the page cannot
@@ -220,8 +224,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     one left with none goes; a face whose region was changed since entering Edit is left, and said. Not built yet, the
     click builds the solid first (the one build STEP and B-rep share; the Edit state busy meanwhile); disabled, the
     reason in its tooltip, when painting from nothing, when the mesh is no solid, or when the solid demoted no face.
-    Undo and redo (Ctrl+Z, Ctrl+Shift+Z, the buttons): a stroke, a fill, a patch, a removal, a retype, Clear all,
-    Discard edits and Remove demoted faces are a step each. Navigation while editing: the right button pans and the
+    **Paint the rest** (beside it) paints the facets no region holds as the bar's Paint paints a part, the regions
+    there kept as they are (none fitted again, no facet of theirs taken): the NG loop over the unpainted facets, its
+    walks the Bucket's, stopped at the seams drawn, whatever the Pipeline select says (`edit_paint_rest`); the Edit
+    state busy meanwhile, as long as a painting of those facets takes, with no progress and no cancel; disabled with
+    nothing unpainted. Undo and redo (Ctrl+Z, Ctrl+Shift+Z, the buttons): a stroke, a fill, a patch, a removal, a
+    retype, Clear all, Discard edits, Remove demoted faces and Paint the rest are a step each. Navigation while editing: the right button pans and the
     wheel zooms as ever; a left drag orbits, but pressed on the part with the Brush or the Eraser it paints (orbit then
     from empty space, with Alt, or with the middle button). Leaving (its ×, ← Back, Surfaces, B-rep or STEP) applies the
     edits: the painting edited becomes the painting shown and kept, as a painting does (its summary says how many

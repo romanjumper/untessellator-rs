@@ -118,7 +118,8 @@ group, its value the average likeness of its facets side by side x their number 
 the facets are taken from the best group down, each group's in the classic seeding order, the most curved first; from
 each no region has yet the NG walk explores, and what it wins is a region as it stands. No plane
 detection, no passes: nothing is merged, claimed or fitted again after a walk, and no border is settled. The solid and the
-measurement are the classic flow's.
+measurement are the classic flow's. The same loop may start from facets painted already (`painting::surfaces_ng_over`,
+the web page's Edit, Paint the rest): no seed is taken on them and no region it makes holds one.
 
 A caller may give the NG flow barriers (`painting::Barriers`, `painting/barrier_ng.rs`; `pipeline::Options::barriers`,
 `painting::ExplorerNg::barriers`): edges of the mesh, each as the two facets it lies between, that no walk steps
