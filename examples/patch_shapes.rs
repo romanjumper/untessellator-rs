@@ -6,6 +6,7 @@
 //! Run: `cargo run --release --example patch_shapes`.
 
 #[path = "../crates/untessellator-core/src/patch/shapes.rs"]
+#[allow(dead_code, reason = "the faces' true points between their vertices are for the tests, not the files")]
 mod shapes;
 
 use std::collections::HashMap;

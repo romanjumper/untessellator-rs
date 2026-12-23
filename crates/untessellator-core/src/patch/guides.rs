@@ -199,7 +199,7 @@ pub(super) fn guided_stepped(
         let Some(uv) = guided_map(&r, &s, &nat, &runs, &mut uses, steps, watch)? else {
             // none used: the natural map turned as ever, the fit as `fit` makes it
             let uv = turned(&nat.uv, nat.turn, watch)?;
-            let f = halved(&r.points, uv, &[], tol, cap, whole, watch)?;
+            let f = halved(&r.points, &r.tris, uv, &[], tol, cap, whole, watch)?;
             let (patch, _) = finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch)?;
             return Ok(Guided { patch, uses, levels: vec![None; guides.len()] });
         };
@@ -212,7 +212,7 @@ pub(super) fn guided_stepped(
             Line { held: run.way.held(), verts: run.verts.clone(), knot: if jump { level } else { None } }
         });
         watch.check()?;
-        let f = match halved(&r.points, uv, &lines, tol, cap, whole, watch) {
+        let f = match halved(&r.points, &r.tris, uv, &lines, tol, cap, whole, watch) {
             Ok(f) => f,
             Err(Refused::Loose { .. }) => {
                 let last = used.iter().map(|run| run.guide).max();

@@ -36,6 +36,8 @@ pub struct Shape {
     pub name: &'static str,
     pub file: &'static str,
     pub tris: Vec<[P3; 3]>,
+    /// With each facet, the true surface's point at the centroid of its corners' parameters: a point between them.
+    pub between: Vec<P3>,
     pub sets: Vec<(&'static str, Vec<Line>)>,
 }
 
@@ -62,6 +64,7 @@ impl Rng {
 struct Grid {
     n: [usize; 2],
     tris: Vec<[P3; 3]>,
+    between: Vec<P3>,
     nodes: Vec<P3>,
 }
 
@@ -69,31 +72,35 @@ impl Grid {
     fn new(n: [usize; 2], at: &dyn Fn(f64, f64) -> P3, fixed: [&[usize]; 2], keep: &dyn Fn(usize, usize) -> bool, seed: u64) -> Grid {
         let mut rng = Rng(seed);
         let mut nodes = Vec::with_capacity((n[0] + 1) * (n[1] + 1));
+        let mut index = Vec::with_capacity((n[0] + 1) * (n[1] + 1));
         for i in 0..=n[0] {
             for j in 0..=n[1] {
                 let (a, b) = (rng.next(), rng.next());
                 let di = if i == 0 || i == n[0] || fixed[0].contains(&i) { 0.0 } else { JITTER * (2.0 * a - 1.0) };
                 let dj = if j == 0 || j == n[1] || fixed[1].contains(&j) { 0.0 } else { JITTER * (2.0 * b - 1.0) };
                 nodes.push(at(i as f64 + di, j as f64 + dj));
+                index.push([i as f64 + di, j as f64 + dj]);
             }
         }
         let id = |i: usize, j: usize| i * (n[1] + 1) + j;
         let mut tris = Vec::new();
+        let mut between = Vec::new();
         for i in 0..n[0] {
             for j in 0..n[1] {
                 let flip = rng.next() < 0.5;
                 if !keep(i, j) {
                     continue;
                 }
-                let [a, b, c, d] = [nodes[id(i, j)], nodes[id(i + 1, j)], nodes[id(i + 1, j + 1)], nodes[id(i, j + 1)]];
-                if flip {
-                    tris.extend([[a, b, c], [a, c, d]]);
-                } else {
-                    tris.extend([[a, b, d], [b, c, d]]);
+                let ids = [id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1)];
+                let halves = if flip { [[0, 1, 2], [0, 2, 3]] } else { [[0, 1, 3], [1, 2, 3]] };
+                for h in halves {
+                    tris.push(h.map(|k| nodes[ids[k]]));
+                    let c = h.iter().fold([0.0; 2], |c, &k| [c[0] + index[ids[k]][0] / 3.0, c[1] + index[ids[k]][1] / 3.0]);
+                    between.push(at(c[0], c[1]));
                 }
             }
         }
-        Grid { n, tris, nodes }
+        Grid { n, tris, between, nodes }
     }
     fn node(&self, i: usize, j: usize) -> P3 {
         self.nodes[i * (self.n[1] + 1) + j]
@@ -115,16 +122,17 @@ fn bary(p: [[f64; 2]; 3], n: usize, i: usize, j: usize) -> [f64; 2] {
 }
 
 /// Triangle `p` (counter-clockwise in the plane) subdivided n times along each side, lifted by `g`: n^2 facets.
-fn subdivided(p: [[f64; 2]; 3], n: usize, g: &dyn Fn(f64, f64) -> P3, tris: &mut Vec<[P3; 3]>) {
-    let at = |i: usize, j: usize| {
-        let q = bary(p, n, i, j);
-        g(q[0], q[1])
+fn subdivided(p: [[f64; 2]; 3], n: usize, g: &dyn Fn(f64, f64) -> P3, tris: &mut Vec<[P3; 3]>, between: &mut Vec<P3>) {
+    let mut put = |c: [(usize, usize); 3]| {
+        let q = c.map(|(i, j)| bary(p, n, i, j));
+        tris.push(q.map(|q| g(q[0], q[1])));
+        between.push(g((q[0][0] + q[1][0] + q[2][0]) / 3.0, (q[0][1] + q[1][1] + q[2][1]) / 3.0));
     };
     for i in 0..n {
         for j in 0..n - i {
-            tris.push([at(i, j), at(i + 1, j), at(i, j + 1)]);
+            put([(i, j), (i + 1, j), (i, j + 1)]);
             if i + j + 2 <= n {
-                tris.push([at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
+                put([(i + 1, j), (i + 1, j + 1), (i, j + 1)]);
             }
         }
     }
@@ -192,7 +200,7 @@ pub fn all() -> Vec<Shape> {
         let mut across = jumps();
         across.push(m.row(true, 10, 0, 30));
         let sets = vec![("the jump lines", jumps()), ("the jump lines and one across", across), ("the jump lines as breaks", breaks(jumps()))];
-        out.push(Shape { name, file, sets, tris: m.tris });
+        out.push(Shape { name, file, sets, tris: m.tris, between: m.between });
     }
 
     // a torus piece cut by an L: theta over 1.2, phi from -0.5 to 1.3, the cells past column 18 and row 18 left out
@@ -200,7 +208,13 @@ pub fn all() -> Vec<Shape> {
         let at = |fi: f64, fj: f64| torus(1.2 * fi / 30.0, -0.5 + 1.8 * fj / 30.0);
         let m = Grid::new([30, 30], &at, [&[9, 18], &[9, 18]], &|i, j| i < 18 || j < 18, 0x2545_f491_4f6c_dd1d);
         let set = vec![m.column(false, 9, 0, 30), m.row(true, 9, 0, 30)];
-        out.push(Shape { name: "an L of a torus", file: "torus-l.stl", sets: vec![("a meridian and a parallel", set)], tris: m.tris });
+        out.push(Shape {
+            name: "an L of a torus",
+            file: "torus-l.stl",
+            sets: vec![("a meridian and a parallel", set)],
+            tris: m.tris,
+            between: m.between,
+        });
     }
 
     // an ellipsoid's piece within a six-sided border: a fan of six subdivided triangles from the top, the lines x = 0
@@ -210,9 +224,10 @@ pub fn all() -> Vec<Shape> {
         let v: Vec<[f64; 2]> = corners.iter().map(|&(a, r)| [r * a.to_radians().cos(), r * a.to_radians().sin()]).collect();
         let n = 12;
         let mut tris = Vec::new();
+        let mut between = Vec::new();
         let fan = |k: usize| [[0.0, 0.0], v[k], v[(k + 1) % 6]];
         for k in 0..v.len() {
-            subdivided(fan(k), n, &ellipsoid, &mut tris);
+            subdivided(fan(k), n, &ellipsoid, &mut tris, &mut between);
         }
         // the spoke to corner k: nodes (m, 0) of triangle k, as subdivided puts them
         let spoke = |k: usize, m: usize| {
@@ -229,6 +244,7 @@ pub fn all() -> Vec<Shape> {
             file: "ellipsoid-six.stl",
             sets: vec![("its two lines of curvature through the top", vec![through(4, 0, true), through(5, 2, false)])],
             tris,
+            between,
         });
     }
 
@@ -244,15 +260,23 @@ pub fn all() -> Vec<Shape> {
             let r = r0 + (edge - r0) * k as f64 / rings as f64;
             ellipsoid(c[0] + r * ca, c[1] + r * sa)
         };
+        let within = |k: f64, j: f64| {
+            let a = 2.0 * PI * j / spokes as f64;
+            let (ca, sa) = (a.cos(), a.sin());
+            let r = r0 + (h / ca.abs().max(sa.abs()) - r0) * k / rings as f64;
+            ellipsoid(c[0] + r * ca, c[1] + r * sa)
+        };
         let mut rng = Rng(0x1234_5678_9abc_def1);
         let mut tris = Vec::new();
+        let mut between = Vec::new();
         for k in 0..rings {
             for j in 0..spokes {
-                let [a, b, cc, d] = [at(k, j), at(k + 1, j), at(k + 1, (j + 1) % spokes), at(k, (j + 1) % spokes)];
-                if rng.next() < 0.5 {
-                    tris.extend([[a, b, cc], [a, cc, d]]);
-                } else {
-                    tris.extend([[a, b, d], [b, cc, d]]);
+                let ids = [(k, j), (k + 1, j), (k + 1, j + 1), (k, j + 1)];
+                let halves = if rng.next() < 0.5 { [[0, 1, 2], [0, 2, 3]] } else { [[0, 1, 3], [1, 2, 3]] };
+                for hf in halves {
+                    tris.push(hf.map(|q| at(ids[q].0, ids[q].1 % spokes)));
+                    let (fk, fj) = hf.iter().fold((0.0, 0.0), |(a, b), &q| (a + ids[q].0 as f64 / 3.0, b + ids[q].1 as f64 / 3.0));
+                    between.push(within(fk, fj));
                 }
             }
         }
@@ -269,6 +293,7 @@ pub fn all() -> Vec<Shape> {
             file: "ellipsoid-hole.stl",
             sets: vec![("the lines through the hole, in two pieces each", set)],
             tris,
+            between,
         });
     }
 
@@ -281,7 +306,13 @@ pub fn all() -> Vec<Shape> {
         };
         let m = Grid::new([24, 30], &at, [&[12], &[15]], &|_, _| true, 0x0bad_5eed_dead_beef);
         let set = vec![m.row(false, 15, 0, 24), m.column(true, 12, 0, 30)];
-        out.push(Shape { name: "a helicoid piece", file: "helicoid.stl", sets: vec![("a ruling and a rail", set)], tris: m.tris });
+        out.push(Shape {
+            name: "a helicoid piece",
+            file: "helicoid.stl",
+            sets: vec![("a ruling and a rail", set)],
+            tris: m.tris,
+            between: m.between,
+        });
     }
 
     // a loft between two differently curved rails: A(s) = (s, 0, 2 sin(s / 3)), B(s) = (s, 8 + 1.2 sin(s / 4),
@@ -300,6 +331,7 @@ pub fn all() -> Vec<Shape> {
             file: "loft.stl",
             sets: vec![("a ruling and the curve midway between the rails", set)],
             tris: m.tris,
+            between: m.between,
         });
     }
 
@@ -324,6 +356,7 @@ pub fn all() -> Vec<Shape> {
             file: "s-sweep.stl",
             sets: vec![("the path", along()), ("the path and two across at its bends", both)],
             tris: m.tris,
+            between: m.between,
         });
     }
 
@@ -337,7 +370,7 @@ pub fn all() -> Vec<Shape> {
         // the lines marked breaks too: a wrong mark (the bump is smooth), to see what it costs
         let set = || vec![m.row(true, 14, 0, 30), m.column(false, 18, 0, 30)];
         let sets = vec![("both ways through the bump's top", set()), ("both ways, wrongly marked as breaks", breaks(set()))];
-        out.push(Shape { name: "a bump on a flat", file: "bump.stl", sets, tris: m.tris });
+        out.push(Shape { name: "a bump on a flat", file: "bump.stl", sets, tris: m.tris, between: m.between });
     }
 
     // a long narrow strip: along an arc of radius 40 over 1.4 radians (56 long), 5 across (rows), waving along its
@@ -357,6 +390,7 @@ pub fn all() -> Vec<Shape> {
             file: "strip.stl",
             sets: vec![("its centre line", along()), ("its centre line and one across", both)],
             tris: m.tris,
+            between: m.between,
         });
     }
 
@@ -367,7 +401,8 @@ pub fn all() -> Vec<Shape> {
         let p = [[0.0, 0.0], [12.0, 0.0], [4.0, 10.0]];
         let n = 24;
         let mut tris = Vec::new();
-        subdivided(p, n, &cap, &mut tris);
+        let mut between = Vec::new();
+        subdivided(p, n, &cap, &mut tris, &mut between);
         let lift = |q: [f64; 2]| cap(q[0], q[1]);
         let u = Line { u: true, points: (0..=n - 12).map(|i| lift(bary(p, n, i, 12))).collect(), jump: false };
         let v = Line { u: false, points: (0..=n - 8).map(|j| lift(bary(p, n, 8, j))).collect(), jump: false };
@@ -376,6 +411,7 @@ pub fn all() -> Vec<Shape> {
             file: "three-sided.stl",
             sets: vec![("a line parallel to each of two sides", vec![u, v])],
             tris,
+            between,
         });
     }
     out
