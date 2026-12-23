@@ -619,7 +619,7 @@ function stepButton() {
 // `n` bytes for people
 const sizeText = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} kB`);
 // the file built downloaded, and said on one line: its name, size and the read-back summary; a warning sign when faces
-// were demoted to facets or the solid did not read back closed
+// were demoted to facets, the solid did not read back closed or it is no valid solid (`blockers`: saved all the same)
 function solidSave(built) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(built.blob);
@@ -629,7 +629,50 @@ function solidSave(built) {
   const i = built.info, line = (t) => t.replace(/\s*\n\s*/g, '; ');
   const back = i.readBack != null ? line(i.readBack) : `not read back (${line(i.readBackError ?? 'no reason given')})`;
   const demoted = i.demoted > 0 ? `; ${i.demoted} faces as facets` : '';
-  status(`Saved ${built.name} (${sizeText(built.blob.size)}): ${back}${demoted}`, '', i.demoted > 0 || i.readBack == null || !i.closed);
+  const invalid = i.blockers?.length ? ` though it is not a valid solid (${i.blockers.join('; ')})` : '';
+  status(`Saved ${built.name} (${sizeText(built.blob.size)})${invalid}: ${back}${demoted}`, '', i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length > 0);
+}
+// asked before a file that is no valid solid is downloaded (`blockers`), on every click: its reasons, the read-back
+// summary and the checks folded under them; true for Download anyway, false for Cancel (Esc, a click beside it)
+function stepAsk(built) {
+  const d = $('stepAsk'), i = built.info;
+  $('stepAskName').textContent = built.name;
+  $('stepAskWhy').replaceChildren(...i.blockers.map((b) => Object.assign(document.createElement('li'), { textContent: b })));
+  const back = i.readBack != null ? `read back: ${i.readBack}` : `not read back: ${i.readBackError ?? 'no reason given'}`;
+  $('stepAskChecks').textContent = `${back}\n\nchecks: ${i.checks ?? 'not run (not read back)'}`;
+  d.querySelector('details').open = false;
+  return new Promise((done) => {
+    const end = (save) => {
+      d.removeEventListener('close', closed);
+      d.removeEventListener('click', beside);
+      $('stepAskSave').onclick = $('stepAskCancel').onclick = null;
+      if (d.open) d.close();
+      done(save);
+    };
+    // Esc closes the dialog: Cancel
+    const closed = () => end(false);
+    // a click on the backdrop lands on the dialog itself, outside its box
+    const beside = (e) => {
+      if (e.target !== d) return;
+      const r = d.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) end(false);
+    };
+    d.addEventListener('close', closed);
+    d.addEventListener('click', beside);
+    $('stepAskSave').onclick = () => end(true);
+    $('stepAskCancel').onclick = () => end(false);
+    d.showModal();
+    $('stepAskCancel').focus();
+  });
+}
+// the file built downloaded once asked (stepAsk) when it is no valid solid; cancelled, the status says it was not
+// saved and why
+async function solidOffer(built) {
+  if (built.info.blockers?.length && !(await stepAsk(built))) {
+    status(`${built.name} was not saved: it is not a valid solid (${built.info.blockers.join('; ')})`, '', true);
+    return;
+  }
+  solidSave(built);
 }
 // the Details block's Solid row: the solid built (the command line's solid: line and the read-back summary) or why
 // there is none; hidden before it was asked for
@@ -639,7 +682,7 @@ function solidRow() {
   const k = S.solid, i = k?.built?.info;
   row.hidden = !i && !k?.refused;
   row.lastElementChild.innerHTML = i
-    ? `${i.demoted > 0 || i.readBack == null || !i.closed ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml(i.solid)}; read back: ${escHtml(i.readBack ?? `failed (${i.readBackError})`)}`
+    ? `${i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml(i.solid)}; read back: ${escHtml(i.readBack ?? `failed (${i.readBackError})`)}${i.blockers?.length ? `; not a valid solid: ${escHtml(i.blockers.join('; '))}` : ''}`
     : k?.refused ? `none: ${escHtml(k.refused)}` : '';
 }
 // a request (`msg`: `kind` 'solid' with its `name`, 'faults', 'gaps', 'patch' with its `group`, or an edit's) to the worker kept (or here, on the page's thread),
@@ -705,9 +748,9 @@ function solidBuild(k) {
 $('step').addEventListener('click', async () => {
   const k = S.solid;
   if (!k || k.building || k.refused || S.running || lab.view === 'debug') return;
-  if (k.built) { solidSave(k.built); return; }
+  if (k.built) { await solidOffer(k.built); return; }
   await solidBuild(k);
-  if (S.solid === k && k.built) solidSave(k.built);
+  if (S.solid === k && k.built) await solidOffer(k.built);
 });
 
 // ── the painting shown ──────────────────────────────────────────────────────

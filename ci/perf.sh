@@ -11,7 +11,8 @@
 #   ci/perf.sh HEAD --record cone-sweep also the instructions and cycles per function for these parts (perf record,
 #                                       PERF_RECORD_RUNS recordings of each build summed)
 #   PERF_ONLY=00000620,gear ci/perf.sh HEAD     only parts whose name contains one of these
-#   PERF_FLAGS=--solid ci/perf.sh HEAD          the CLI given these flags too (--solid: SolidCraft never started)
+#   PERF_FLAGS=--solid ci/perf.sh HEAD          the CLI given these flags too (--solid: SolidCraft never started,
+#                                               --allow-invalid given to a build that knows it)
 #   PERF_CORE=3 (the core --record and the probe are pinned to; default the last), PERF_JOBS=4 (parts at once; default
 #   all cores), PERF_FRESH=1 (measure both builds again, not reuse their runs), PERF_REBUILD=1 (build again),
 #   PERF_CONFIRM=3 (the more runs of each build for a part that looks changed; default 2, 0 for none),
@@ -176,11 +177,16 @@ filter() { # <names|all>: the lines of the list whose name contains one of them
 }
 
 # ---- what this machine counts: each event probed once, on one part
-flowflag() { # <binary> <flow>: the flag that asks a build for that flow; "-" when it has none
+flowflag() { # <binary> <flow>: the flag that asks a build for that flow; "-" when it has none. With --solid in
+  # PERF_FLAGS, --allow-invalid too to a build that knows it: every STEP file written, unchecked under -q, as a build
+  # from before the flag writes it
+  local help ff; help=$("$1" --help)
   if [[ "$2" == ng ]]; then
-    if grep -q -- '--ng' <<<"$("$1" --help)"; then echo --ng; else echo -; fi
-  elif grep -q -- '--classic' <<<"$("$1" --help)"; then echo --classic
-  else echo ""; fi # a build from before the flag: the classic flow by default
+    if grep -q -- '--ng' <<<"$help"; then ff=--ng; else echo -; return; fi
+  elif grep -q -- '--classic' <<<"$help"; then ff=--classic
+  else ff=""; fi # a build from before the flag: the classic flow by default
+  if [[ " ${PERF_FLAGS:-} " == *" --solid "* ]] && grep -q -- '--allow-invalid' <<<"$help"; then ff="${ff:+$ff }--allow-invalid"; fi
+  echo "$ff"
 }
 hw=(instructions:u branches:u cycles:u)
 sw=(page-faults context-switches cpu-migrations)

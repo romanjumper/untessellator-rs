@@ -72,7 +72,8 @@ def compare_part(pid, hint, tol_arg, keep):
         with zipfile.ZipFile(os.path.join(ROOT, "gallery", "parts", pid, f"{pid}.zip")) as z:
             z.extract("input.stl", work)
             z.extract("original.step", work)
-        args = [UNTESS, os.path.join(work, "input.stl"), "-o", work, "-q", "--solid", "--classic"]
+        # the STEP written whatever its own checks find: SolidCraft's comparison judges it here
+        args = [UNTESS, os.path.join(work, "input.stl"), "-o", work, "-q", "--solid", "--allow-invalid", "--classic"]
         for h in hint.split():  # one or more, space-separated
             if h.startswith("tol="):
                 args += ["--tol", h[4:]]

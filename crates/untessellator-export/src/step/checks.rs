@@ -235,13 +235,18 @@ impl Checks {
         out
     }
 
+    /// The defects that fail a solid, and how many kinds of them (none: [`Checks::valid`]).
+    pub fn failing(&self) -> (usize, usize) {
+        let counts = self.counts();
+        (counts.iter().filter(|(k, _)| k.fails()).map(|(_, n)| n).sum(), counts.keys().filter(|k| k.fails()).count())
+    }
+
     /// The verdict in a line (valid, or how many defects of how many kinds), then a line for each kind found: how
     /// many, and its largest with its record, surface, place and size; then the kinds only noted, and the vertex
     /// farthest from its surfaces.
     pub fn summary(&self) -> String {
         let counts = self.counts();
-        let failing: usize = counts.iter().filter(|(k, _)| k.fails()).map(|(_, n)| n).sum();
-        let kinds = counts.keys().filter(|k| k.fails()).count();
+        let (failing, kinds) = self.failing();
         let mut out = if failing == 0 {
             "valid".to_string()
         } else {

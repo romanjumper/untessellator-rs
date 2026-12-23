@@ -6,11 +6,16 @@
 //! pole or a cone's apex) is written with a seam, as STEP's writers give one and its readers expect: one edge along
 //! the surface's closing direction used twice in the face's one loop, once each way (`seams`). The seams are the
 //! file's, not the solid's: the `Brep` is written as it is otherwise, its edges split only where a seam ends on one.
+//!
+//! A file is judged before it is handed on (`judge`): read back, measured and checked, with what makes it no valid
+//! solid.
 
+mod judge;
 mod measure;
 mod read;
 mod seams;
 
+pub use judge::{Verdict, judge};
 pub use measure::{BodyMeasure, Checks, Defect, DefectKind, Measure, check, check_at, edge_points, measure, mesh_crosses};
 
 pub use read::{BSplineCurve, BSplineSurface, Body, Bound, Curve, Edge, Face, Loop, Model, Shell, Surface, read};

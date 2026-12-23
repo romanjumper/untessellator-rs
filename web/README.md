@@ -22,7 +22,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   the painting, the measurements, the report (JSON) and the painted mesh (glTF binary, with each corner's deviation
   and face distances). A painting that succeeded is kept (its mesh and groups) for `solid()`: the solid built from it
   as the command line's `--solid` builds it, its STEP text in `step_*` and the info (the solid's counts, the read-back
-  summary); the STEP's name goes in through `input(len)`. Nothing is painted again for it. A solid of several bodies
+  summary, `blockers`: what makes the file no valid solid by the command line's verdict, `step::judge`, a line each,
+  empty for a file to download, and `checks`: the checks' summary, null where not read back; the text is there with
+  blockers too); the STEP's name goes in through `input(len)`. Nothing is painted again for it. A solid of several bodies
   is painted body by body (`pipeline::Options::bodies`: each body at its own tolerances, by its own size; the report's
   `bodies` and each group's `body`, the info's `bodies` count, `bodies_*` each facet's body as a u32), and
   `paint_body(body, tol, face, flow)` paints one body of the painting kept anew, at tolerances of its own, the others
@@ -113,7 +115,10 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 - `index.html`, `app.js`, `style.css`: the page: a bar on top (the name, the build its tooltip; Open, the tolerances,
   the pipeline (NG by default, or Classic), one button that reads Paint, Repaint when the fields differ from the painting
   shown, Paint + debug in debug mode, or Cancel while it runs; STEP, the painting shown as a STEP solid, AP214, built on the
-  first click and downloaded, again at once on the next, its summary in the status and in Details; the theme), the status on a strip of its own under it, the
+  first click and downloaded, again at once on the next, its summary in the status and in Details; a file that is no
+  valid solid (the info's `blockers`) is not downloaded at once: on every click a dialog says why, with the read-back
+  summary and the checks folded under it, and offers Download anyway or Cancel (Esc, a click beside it; the status says
+  the file was not saved and why); the theme), the status on a strip of its own under it, the
   side panel docked on the left (the view's name, its colour key, the group picked, the result, then Details: the
   tolerances used, outline, borders, neighbours, the steps) and the preview in the rest, with a bar over it. Before any
   file, a start card (Open, or the sample bracket, `pkg/SampleBracket.stl`: copied from `testdata/` by `build.sh`,
