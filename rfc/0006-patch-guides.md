@@ -3,10 +3,11 @@
 - Status: implemented 2026-12-23 on branch `patch-guides`, in three stages (core, module, page), then revised the
   same day after measuring how guides are held (section 8.2) and adding curvature breaks (a curve marked so is a
   double knot). Section 9 says what it leaves, and section 8 where guides make a patch's net larger rather than
-  smaller.
+  smaller. Walls (a stretch of the patch's border as a guide) and the automatic layout's switch were added after
+  that (sections 2.1, 3.1 and 8.4).
 - Depends on: patches (RFC 0005: `patch.rs`, `nurbs.rs`, the Edit state's Add patch) and the seam tracker of the
   Barriers state (`web/seam.js`, `web/barriers.js`).
-- Touches: new `patch/guides.rs` in the core, `patch.rs` (the map split from its turn, the fit's halvings shared);
+- Touches: new `patch/guides.rs` and `patch/walls.rs` in the core, `nurbs.rs` (the nearest point, section 3.1), `patch.rs` (the map split from its turn, the fit's halvings shared);
   `tests/watch.rs`, `tests/memory.rs`; the module's `edit.rs`, `patches.rs`, `lib.rs`; the page's new `lines.js`
   (the line tools Barriers and the Patch mode share) and `lines.test.mjs`, `barriers.js`, `edit.js`, `app.js`,
   `worker.js`, `index.html`, `style.css`, `bundle.py`; `ci/check.sh` (the new script parsed, its tests run).
@@ -48,13 +49,32 @@ both ways. A person sees the surface's own lines. Drawn as guides, they lay the 
    redo, Apply (its group's tolerance) and Edit opened again from that painting. Zero, less or not a number is
    refused and said (the painting's is taken for a new patch; an existing one keeps its own).
 
+### 2.1 Walls, and the automatic layout off
+
+- **A wall is a curve.** With Add U curve or Add V curve pressed, a click on an edge of the patch's outer border makes
+  that wall the curve, listed ("a wall"), coloured, followed or refused with why, undone, kept and removed as any
+  other. It runs from corner to corner: a corner is where the border turns by 30 degrees (a crease's angle) or more,
+  either way. What the faces beside it are does not matter (tried first: ending it where the region beside changes; a
+  freeform side is painted as many small regions, so a click marked a fraction of the side). On a border with fewer
+  than two corners it ends where the face beside it changes or a crease between the faces beside it meets the border;
+  with fewer than two of those either, it is its base edges alone and what lies between them. A stop flag shortens a
+  wall, more base edges carry it on, but never round a corner.
+- One curve is a wall or runs inside, not both; an edge of a hole's border is refused with why.
+- **Curvature breaks here** is not offered on a wall: the patch ends there, so there is nothing for its curvature to
+  jump to.
+- **Automatic layout** (a box in the Patch mode, on as every patch begins): off, the patch finds nothing itself. The
+  border's corners are not looked for and nothing is turned to its longest side: the curves alone lay the map, the rest
+  of the border lying on a circle by its length. With no curve the panel says that is what is fitted. One step to undo;
+  a patch no surface holds so keeps its layout, and why is said.
+
 ## 3. The core: `patch::fit_guided`
 
       pub enum Way { U, V }
       pub struct Guide { pub way: Way, pub points: Vec<V3>, pub jump: bool }   // jump: a curvature break
-      pub enum Use { Used, Outside, SameWay, Overlaps, Unordered, Folds, Unsolved, Loose }   // Use::why(): a sentence
+      pub enum Use { Used, Outside, Hole, Edge, Corner, Sides, SameWay, Overlaps, Unordered, Folds, Unsolved, Loose }   // Use::why(): a sentence
       pub struct Guided { pub patch: Patch, pub uses: Vec<Use>, pub levels: Vec<Option<f64>> }
       pub fn fit_guided(mesh, facets, tol, guides: &[Guide], watch) -> Result<Guided, Refused>
+      pub fn fit_drawn(mesh, facets, tol, guides: &[Guide], watch) -> Result<Guided, Refused>   // the automatic layout off
 
 No guides: exactly `fit` (a test holds the two equal), and so when none is used. Everything not said here is the
 fit of RFC 0005.
@@ -111,6 +131,30 @@ The watch: every loop over the guides' vertices asks it; the stage arrays are co
 "a patch's guides held"); `tests/watch.rs` stops a
 guided fit at any ask, `tests/memory.rs` holds its ledger to its heap.
 
+### 3.1 Walls (`patch/walls.rs`) and `fit_drawn`
+
+- **Read from the geometry.** `Guide` has no mark for a wall: a guide whose longest run lies on the outer border's
+  edges is one (as long a run inside: the inner one).
+- **The border laid by walls** in place of steps 3 and 4, if any guide used is one. Each wall is a straight side of a
+  box along its axis: a U wall below or above, a V wall to the right or left, in the border's own order. The box's
+  width and height are the means of what lies across from each other. Between walls the border lies on arcs that turn
+  by their share of its length, kept convex; with the corners found, straight between those. One wall alone is a chord
+  of the unit circle. With the corners found, a wall's side goes on to the corners either side of it. The ends of an
+  inner guide that crosses are slid along that curve to one level (`Unordered` where one would pass another's end or a
+  corner). The ties, the fold check, and the holding of a guide to its line are those of steps 5 to 8.
+- **Refused:** `Hole` (on a hole's border), `Edge` (a wall marked a break), `Corner` (a wall round a corner: a line of
+  one parameter is smooth, and could only stand still there), `Sides` (a third wall of one way, or one out of turn:
+  next to a wall of its own way with none of the other between, or on the side one of the other way has), `SameWay`
+  (two walls of one way meeting at a corner). So **a three-sided face has two walls at most**: the third meets both.
+- **`fit_drawn`** is `fit_guided` with no corners found and no turn of its own. Where no surface holds the guides, and
+  none without them, the refusal is that of the attempt with the most guides.
+- **A wall is not the surface's edge.** The domain keeps its margin of 5 % round the facets (RFC 0005), so a wall is a
+  line of one parameter just inside the domain's side, and the surface runs on past it a little, as every patch's does.
+- **The nearest point** (`Nurbs::nearest` with no start). In its margin a surface may come back past itself, more often
+  where the layout is by hand; the nearest seed could then lie on the farther sheet, and a patch within its tolerance
+  read as several times off (seen in the Patch mode's numbers: 2.9 tolerances where the fit held 0.96). It is now
+  looked for from each seed no farther than those round it. Fits are the same: they always give a start.
+
 ## 4. The module (`web/wasm`)
 
 - A region (`edit.rs`'s `Region`) keeps its guides, `Curve { way, bases: [(facet, facet, stop)], edges: [(facet,
@@ -127,7 +171,12 @@ guided fit at any ask, `tests/memory.rs` holds its ledger to its heap.
   the painting kept); `edit_from_painting` gives them back to the regions opened from those groups.
 - `edit_patch_drawn(region)` gives a patch region's info and buffers as `patch(group)` gives a group's, from the same
   code (`patches::drawn_on`), its info headed `region`.
-- `worker.js`: `editPatchGuides` (`region`, `words`) and `editPatchDrawn` (`region`).
+- An edge of a wall is its facet of the patch and the one beside it; where the mesh ends there, the facet and
+  u32::MAX - 2 + its side.
+- The switch: a region's `by_hand` (its info's `auto`), set by `edit_patch_auto(region, auto)`: one step, refused
+  changing nothing. Every refit of the region (a stroke's end, its curves, its tolerance, a retype) goes by it, and it
+  is kept beside the guides when applied.
+- `worker.js`: `editPatchGuides` (`region`, `words`), `editPatchAuto` (`region`, `auto`) and `editPatchDrawn` (`region`).
 - A patch's own tolerance (section 2, item 7): `edit_patch(facet, tol)` and `edit_stroke_end(kind, tol)` fit a new
   patch at `tol` (0, less or not a number: the mesh's, as before); `edit_patch_tol(region, tol)` fits a patch region
   again at `tol` with its guides, one step, refused changing nothing. The region's `tol`, which every refit of it
@@ -143,6 +192,9 @@ guided fit at any ask, `tests/memory.rs` holds its ledger to its heap.
   them as before; the Patch mode with its own commit (the module's fit) and looks (the knot-line colours). It also
   reads a region's facets alone (`regionFacets`: the patch's border is then the mesh's border, so a curve stops
   there as at a crease) and turns the curves into the module's words and back (`curveWords`, `curvesModel`).
+- Walls, `lines.js`: `readBorder` (the outer border in order, the facet beside each edge, where a wall stops),
+  `solveCurves` (a curve whose base edges are on the border run along it, the others by the seam tracker),
+  `curveRefuses` (which edges a click may not take, and why).
 - `edit.js`: the Patch mode (section 2). It sends one change at a time; after every answer (a fit, an undo, a redo)
   it draws the curves again from the region's info, its facets read again if they changed; the region no longer a
   patch, the mode is left.
@@ -184,6 +236,14 @@ guided fit at any ask, `tests/memory.rs` holds its ledger to its heap.
   a tolerance no surface holds changing nothing, zero, less or not a number the mesh's; kept through its curves set,
   a brush's refit and a retype back to a patch; applied, its group's tolerance, and the region opened from that
   painting has it again.
+- Walls, core: `walls_on_freeform_faces` (section 8.4, asserted as seen), `walls_that_cannot_be_laid_say_why`,
+  `a_map_laid_by_hand_finds_nothing_itself`, `walls_anywhere_on_the_border` (random stretches on six surfaces, both
+  ways of laying: every fit within the tolerance at the vertices and 5 of it between them); `nurbs.rs`: the nearest
+  point on a sheet folded back; `tests/watch.rs` and `tests/memory.rs`: a fit laid by hand with three walls. Compared
+  once by hand against the build before: 108 fits of `fit_guided` with no wall, the same to the bit.
+- Walls, module: `walls_and_the_switch_are_kept` (a tolerance, a brush's refit, a retype, undo and redo, applied and
+  opened again), `walls_refused_say_why` (with edges past the mesh). Page (`lines.test.mjs`): a wall corner to corner,
+  its words and back, stop flags, a border without corners, the edges a click may not take.
 - Page (`web/lines.test.mjs`): a tolerance typed is a positive number, empty (the painting's), or refused with why.
 - Page (`lines.test.mjs`, run by the gate): a region read alone stops a curve at its border; curves to the module's
   words and back give the same lines, solved the same, a break's flag kept; a curve whose base edges left the region
@@ -203,6 +263,11 @@ navigation cube where the guide was hidden), the numbers before and after (secti
 revision, the same script on seven faces, and on the blends and the bump each guide marked a break as a person
 would: Add let go, the curve chosen from its row, a right click on its line, **Curvature breaks here** in its menu
 (screenshots looked at: the menu, the white-edged lines, the rows saying "a curvature break").
+
+Walls and the switch, the same way (a scratch script): on the skew quad four walls marked by one click each, the switch
+off, the last wall removed, two undos and a redo, Apply, Edit again (walls, switch and net as left); the switch off
+with nothing drawn and with one inner curve; three walls on the three-sided face; a click on the hole and four walls
+round it; four walls with one curved. The screenshots show the knot lines running along the marked walls.
 
 ## 8. What guides do to the net
 
@@ -431,13 +496,76 @@ The fit without guides with thirty corrections: nets a tenth smaller on the whol
 1.68), and it fits four refused rows (the blend's two sets, the torus and the loft at their own tolerances). That is RFC 0005's own finding, not taken here: the fit without guides keeps
 three (`fit` unchanged, and so the painting and the gate's work); against it, the guided fit's 1.04 above is 1.13.
 
+### 8.4 Walls
+
+Each row: the net (its control points) and its farthest vertex in tolerances, without guides, with the walls and the
+corners found, and with the walls laid by hand alone (`fit_drawn`). The faces `quad` (four-sided, freeform), `quad-skew`
+(the same surface, its border a skew quadrilateral) and `quad-curved` (one wall curved) are in `patch/shapes.rs` with the rest. Each at
+the mesh's own tolerance and at 1e-4 of the diagonal. The last column: the guides not used, by their place.
+
+| face / guides | tolerance | none | walls | walls, by hand | not used |
+|---|---|---|---|---|---|
+| quad / all four walls | 1.595e-4 | 11x8 (88), 0.93 | 11x7 (77), 0.98 | 11x7 (77), 0.98 | all |
+| quad / all four walls | 1.595e-3 | 8x6 (48), 0.89 | 7x5 (35), 0.58 | 7x5 (35), 0.58 | all |
+| quad / all four walls and the middle lines | 1.595e-4 | 11x8 (88), 0.93 | 11x9 (99), 0.89 | 11x9 (99), 0.89 | all |
+| quad / all four walls and the middle lines | 1.595e-3 | 8x6 (48), 0.89 | 7x5 (35), 0.83 | 7x5 (35), 0.83 | all |
+| quad-skew / all four walls | 1.675e-4 | 11x11 (121), 0.99 | 11x10 (110), 0.96 | 11x10 (110), 0.96 | all |
+| quad-skew / all four walls | 1.675e-3 | 9x6 (54), 0.35 | 7x7 (49), 0.57 | 7x7 (49), 0.57 | all |
+| quad-skew / all four walls and the middle lines | 1.675e-4 | 11x11 (121), 0.99 | 11x10 (110), 0.93 | 11x10 (110), 0.93 | all |
+| quad-skew / all four walls and the middle lines | 1.675e-3 | 9x6 (54), 0.35 | 7x7 (49), 0.83 | 7x7 (49), 0.83 | all |
+| quad-skew / one wall | 1.675e-4 | 11x11 (121), 0.99 | 16x11 (176), 0.92 | 18x13 (234), 0.29 | all |
+| quad-skew / one wall | 1.675e-3 | 9x6 (54), 0.35 | 7x7 (49), 0.57 | 8x8 (64), 0.69 | all |
+| quad-skew / two adjacent walls | 1.675e-4 | 11x11 (121), 0.99 | 12x11 (132), 0.84 | 12x10 (120), 0.88 | all |
+| quad-skew / two adjacent walls | 1.675e-3 | 9x6 (54), 0.35 | 7x7 (49), 0.48 | 7x7 (49), 0.69 | all |
+| quad-skew / two opposite walls | 1.675e-4 | 11x11 (121), 0.99 | 14x11 (154), 0.78 | 16x14 (224), 0.81 | all |
+| quad-skew / two opposite walls | 1.675e-3 | 9x6 (54), 0.35 | 7x7 (49), 0.57 | 9x8 (72), 0.44 | all |
+| quad-skew / three walls | 1.675e-4 | 11x11 (121), 0.99 | 12x10 (120), 0.88 | 11x11 (121), 0.99 | all |
+| quad-skew / three walls | 1.675e-3 | 9x6 (54), 0.35 | 7x7 (49), 0.47 | 8x7 (56), 0.60 | all |
+| quad-skew / one wall and the middle line across it | 1.675e-4 | 11x11 (121), 0.99 | 18x12 (216), 0.99 | 17x13 (221), 0.48 | all |
+| quad-skew / one wall and the middle line across it | 1.675e-3 | 9x6 (54), 0.35 | 8x7 (56), 0.71 | 11x9 (99), 0.49 | all |
+| quad-curved / all four walls | 1.784e-4 | 14x12 (168), 0.94 | 17x12 (204), 0.66 | 17x12 (204), 0.66 | all |
+| quad-curved / all four walls | 1.784e-3 | 9x9 (81), 0.51 | 7x7 (49), 0.96 | 7x7 (49), 0.96 | all |
+| quad-curved / all four walls and the middle lines | 1.784e-4 | 14x12 (168), 0.94 | 19x13 (247), 0.38 | 19x13 (247), 0.38 | all |
+| quad-curved / all four walls and the middle lines | 1.784e-3 | 9x9 (81), 0.51 | 11x8 (88), 0.54 | 11x8 (88), 0.54 | all |
+| quad-curved / its curved wall | 1.784e-4 | 14x12 (168), 0.94 | 17x13 (221), 0.63 | refused: 2.72 at 11x11 | all |
+| quad-curved / its curved wall | 1.784e-3 | 9x9 (81), 0.51 | 7x7 (49), 0.96 | 11x9 (99), 0.43 | all |
+| blend-skew / all four walls | 2.544e-4 | refused: 4.88 at 27x11 | refused: 4.88 at 27x11 | refused: 1.70 at 27x11 | - |
+| blend-skew / all four walls | 2.544e-3 | 27x11 (297), 0.49 | 25x11 (275), 0.27 | 25x11 (275), 0.27 | all |
+| ellipsoid-hole / all four walls | 1.725e-4 | refused: 10.16 at 11x11 | refused: 10.16 at 11x11 | refused: 7.23 at 11x11 | - |
+| ellipsoid-hole / all four walls | 1.725e-3 | 12x11 (132), 0.82 | 11x11 (121), 0.73 | 11x11 (121), 0.73 | all |
+| ellipsoid-hole / all four walls and the lines through the hole | 1.725e-4 | refused: 10.16 at 11x11 | refused: 10.16 at 11x11 | refused: 7.22 at 11x11 | - |
+| ellipsoid-hole / all four walls and the lines through the hole | 1.725e-3 | 12x11 (132), 0.82 | 11x11 (121), 0.73 | 11x11 (121), 0.73 | all |
+| helicoid / all four walls | 1.334e-4 | 19x12 (228), 0.65 | 7x13 (91), 0.62 | 7x13 (91), 0.62 | all |
+| helicoid / all four walls | 1.334e-3 | 11x6 (66), 0.32 | 5x7 (35), 0.68 | 5x7 (35), 0.68 | all |
+| loft / all four walls | 1.621e-4 | refused: 2.78 at 11x9 | 19x12 (228), 0.61 | 19x12 (228), 0.61 | all |
+| loft / all four walls | 1.621e-3 | 11x9 (99), 0.35 | 9x7 (63), 0.88 | 9x7 (63), 0.88 | all |
+| strip / all four walls | 5.535e-4 | 19x7 (133), 0.99 | 19x7 (133), 0.54 | 19x7 (133), 0.54 | all |
+| strip / all four walls | 5.535e-3 | 13x7 (91), 0.97 | 11x5 (55), 0.92 | 11x5 (55), 0.92 | all |
+| three-sided / two of its walls | 1.576e-4 | 11x11 (121), 0.79 | 11x11 (121), 0.94 | 7x7 (49), 0.98 | all |
+| three-sided / two of its walls | 1.576e-3 | 5x5 (25), 0.81 | 7x7 (49), 0.38 | 5x5 (25), 0.52 | all |
+| three-sided / all three walls | 1.576e-4 | 11x11 (121), 0.79 | 11x11 (121), 0.94 | 7x7 (49), 0.98 | 3: `SameWay` |
+| three-sided / all three walls | 1.576e-3 | 5x5 (25), 0.81 | 7x7 (49), 0.38 | 5x5 (25), 0.52 | 3: `SameWay` |
+
+- **All four walls** make the net smaller or leave it on the quads, the helicoid, the loft (refused without them at its
+  own tolerance) and the strip, and there the switch changes nothing: the walls lay the whole border. On the face with
+  a curved wall they save at the coarser tolerance and cost at the finer (204 against 168); the blend and the face with
+  a hole are refused at their own tolerance as they are without.
+- **Some of the walls** are mixed, and often worse at the finer tolerance: one wall of the skew quad costs half as much
+  again with the corners found (176 against 121), and twice as much by hand (234).
+- **By hand alone** is no way to a smaller net by itself: it is for borders whose corners mislead. The three-sided face
+  is one: two walls by hand take 49 where the corners take 121.
+
 ## 9. Not in this round
 
 - The domain stays the parameters' box. A guided map turned skew in its box (section 8) would want the domain fitted
   to the region (a trimmed or a turned box); that is the next step if guides are to help on squares.
 - A guide's level is no knot (but a break's): a guide lies on its iso-parameter line within the tolerance, between
   knot lines.
-- No guide crossing itself or closing into a loop; no guide on a hole's border.
+- No guide crossing itself or closing into a loop; no guide on a hole's border (a click there says so).
+- A wall is within the domain's margin, not on its side (3.1); trimming the domain to the walls is not done.
+- A wall round a corner, and a third wall of a three-sided face, are refused (3.1).
+- Where two sheets of a surface's margin lie nearer each other than its seeds, the distance shown can still be to the
+  farther one (2 of 180 random fits, both by hand): the fit is within its tolerance, the number shown too large.
 - The pipeline and the command line take no guides.
 - **A solid with a curvature break is not measured from its STEP.** Its edges where the patch meets other faces cross
   the jump; the cubic edge fit (brep.rs, `thinned`) cannot follow it, and they become polylines of 40 to 80 points,

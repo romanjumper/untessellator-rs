@@ -281,13 +281,17 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     nothing unpainted. Undo and redo (Ctrl+Z, Ctrl+Shift+Z, the buttons): a stroke, a fill, a patch, a removal, a
     retype, Clear all, Discard edits, Remove demoted faces and Paint the rest are a step each. **Edit patch** (a patch
     region's menu): the Patch mode, its dashboard in Edit's place, "Patch N": **Add U curve** and **Add V curve**, each
-    a click on an edge inside the patch, tracked both ways as Barriers tracks a seam (the same clicks, base edges, stop
+    a click on an edge inside the patch (or on its border: a wall, below), tracked both ways as Barriers tracks a seam (the same clicks, base edges, stop
     flags and menu, `lines.js`) on the patch's facets alone, so it stops at the patch's border; a U curve is to be a
     line of one v of the surface, a V curve one of one u (RFC 0006), drawn blue and red as those knot lines are, grey
     one the fit did not follow, its row saying why. A curve's right-click menu also has **Curvature breaks here** (and
     back, **Smooth here**): the surface's curvature may jump across that curve, as where a flat runs tangent into a
     fillet, and the fit gives its level a double knot (the patch C1 there); such a curve is edged white, its row says
-    "a curvature break". Each change sends the curves to the module (`edit_patch_guides`,
+    "a curvature break". A click on an edge of the patch's outer border makes that **wall** the curve: from corner to
+    corner (where the border turns 30 degrees or more), or, on a border with fewer than two corners, to where the face
+    beside it changes; not on a hole's border, not round a corner, and with no curvature break. **Automatic layout**
+    (on): off, the border's corners are not found and nothing turns the patch but its curves (`edit_patch_auto`), one
+    step to undo; kept with the patch as its curves are. Each change sends the curves to the module (`edit_patch_guides`,
     one at a time), which fits the patch again: one step of Edit's to undo, the curves drawn again from what the module
     keeps after an undo or a redo. **Tolerance** (mm): the patch's own; changed (Enter, or leaving the field), the patch
     is fitted again at it with its curves (`edit_patch_tol`), one step of Edit's to undo; refused (no surface within

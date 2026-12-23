@@ -449,28 +449,31 @@ export function editState(d) {
 
   // ── the Patch mode: a patch's U and V curves ─────────────────────────────
   // `on`: the mode entered on patch region `region`; `M`: its facets read alone (seam.readMesh), `of` their numbers in
-  // the painting, `pick` the mesh to pick them on; `model`, `res`, `chosen`, `arm` (with `way`, the curves Add makes:
+  // the painting, `border` its border and what lies beside it (lines.readBorder), for the curves along it (walls), `pick` the mesh to pick them on; `model`, `res`, `chosen`, `arm` (with `way`, the curves Add makes:
   // 'u' or 'v'), `hover`, `menu`, `drawn`: the lines' (lines.js's lineTools); `data`: the patch drawn (edit_patch_drawn:
   // { info, grid, control, lines }, or { error }); `boxes`: what of it is drawn; `sending`: the curves sent, the answer
   // awaited (one at a time)
-  const P = { on: false, region: null, M: null, of: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, way: 'u', hover: null, menu: null,
+  const P = { on: false, region: null, M: null, of: null, border: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, way: 'u', hover: null, menu: null,
     undo: [], redo: [], drawn: { lines: [], hover: [] }, said: '', error: false, data: null, boxes: { surface: true, net: false, knots: true }, sending: false,
     group: new THREE.Group(), show: new THREE.Group() };
   P.group.visible = P.show.visible = false;
   scene.add(P.group, P.show);
   E.patch = P;
   const PHELP = {
-    first: 'Click an edge inside the patch: the curve is tracked from it both ways, up to the patch\'s border (or a crease). A right click or Escape ends Add.',
+    first: 'Click an edge inside the patch: the curve is tracked from it both ways, up to the patch\'s border (or a crease). Or click an edge of its border: that wall, from corner to corner (or, on a border without corners, to where the face beside it changes), becomes the curve. A right click or Escape ends Add.',
     drawing: 'Click more edges the curve must run along; a click on one of them again takes it away. A right click: this curve done, the next click begins another.',
-    chosen: 'A click on an edge adds it to the active curve, which then runs along it (on one of its base edges again: takes it away); a right click on its line for the menu (a curvature break there too). Escape: no curve active.',
-    none: 'Add U curve or Add V curve, then click an edge inside the patch: a U curve becomes a line of one v of the surface (running along u), a V curve a line of one u. Each change fits the patch again.',
+    chosen: 'A click on an edge adds it to the active curve, which then runs along it (on one of its base edges again: takes it away); a right click on its line for the menu (a curvature break there too, but for a wall). Escape: no curve active.',
+    none: 'Add U curve or Add V curve, then click an edge inside the patch, or a wall (an edge of its border): a U curve becomes a line of one v of the surface (running along u), a V curve a line of one u. Each change fits the patch again.',
   };
   // a curve's colour: its knot lines' (app.js's KNOT_COLOURS: those of one u red, of one v blue), so a U curve (one v)
   // is blue and a V curve red; one the fit did not follow grey; the active one wider, the others thinner while one is;
   // one marked a curvature break edged white, not black
   const WAY_COLOUR = { u: `#${KNOT_COLOURS[1].getHexString()}`, v: `#${KNOT_COLOURS[0].getHexString()}` };
   const curveName = (id) => { const l = P.model.lines.find((x) => x.id === id); return `${(l?.way ?? P.way).toUpperCase()} curve ${id}`; };
-  const PT = lines.lineTools(P, { THREE, group: P.group, camera, renderer, wideSegments, wideLines, DISC, seam, partSize, menuEl: $('patchMenu'), name: curveName, word: 'curve',
+  // the tracker, with the curves along the border run along it
+  const PSEAM = { ...seam, REASONS: { ...seam.REASONS, ...lines.WALL_REASONS }, solve: (M, model) => lines.solveCurves(M, P.border, seam, model) };
+  const isWall = (l) => !!P.border && l.bases.every((p) => P.border.place[p.e] >= 0);
+  const PT = lines.lineTools(P, { THREE, group: P.group, camera, renderer, wideSegments, wideLines, DISC, seam: PSEAM, partSize, menuEl: $('patchMenu'), name: curveName, word: 'curve',
     add: () => `Add ${P.way.toUpperCase()} curve`, on: () => E.on && P.on, busy: () => !!(E.busy || P.sending || E.opening || E.leaving), say, render: () => render(),
     look: (r, active) => {
       const l = P.model.lines.find((x) => x.id === r.id), off = l?.use && l.use !== 'used';
@@ -478,13 +481,15 @@ export function editState(d) {
       const edge = l?.jump ? 0xffffff : 0x000000;
       return active ? { halo: 8, core: 5, color, edge } : P.chosen === null ? { halo: 6, core: 3.4, color, edge } : { halo: 4, core: 2.2, color, edge };
     },
-    crease: 'That edge is on the patch\'s border or on a crease: a curve runs inside the patch, and stops at its border.',
+    refuse: (e, l) => lines.curveRefuses(P.M, P.border, l, e),
+    unjoined: (l) => (isWall(l) ? 'Not added: a corner of the border lies between. A wall is one side of the patch; mark the next one as a curve of its own.' : null),
     newLine: () => ({ way: P.way, jump: false }), over: true,
     // a curve marked a curvature break: the surface's curvature may jump across it (a flat running tangent into a
-    // fillet), its level a double knot of the patch (C1 there)
-    menu: (l) => [l.jump
+    // fillet), its level a double knot of the patch (C1 there); a wall has nothing across it to break from (one marked
+    // before the patch shrank to it can be marked smooth)
+    menu: (l) => (isWall(l) && !l.jump ? [] : [l.jump
       ? { key: 'jump', label: 'Smooth here', title: 'The surface is smooth across this curve: its curvature does not jump here' }
-      : { key: 'jump', label: 'Curvature breaks here', title: 'The surface\'s curvature jumps across this curve (as where a flat runs tangent into a fillet): the patch is made to bend freely there, its knot doubled along it' }],
+      : { key: 'jump', label: 'Curvature breaks here', title: 'The surface\'s curvature jumps across this curve (as where a flat runs tangent into a fillet): the patch is made to bend freely there, its knot doubled along it' }]),
     menuAct: (key, id) => {
       const l = P.model.lines.find((x) => x.id === id);
       if (key === 'jump' && l) PT.change(id, { jump: !l.jump }, () => `${curveName(id)} ${l.jump ? 'marked smooth' : 'marked a curvature break'}`);
@@ -502,7 +507,7 @@ export function editState(d) {
   function patchEnter(r) {
     const v = E.regions.get(r);
     if (!E.on || P.on || !v || v.kind !== 'patch' || E.opening || E.leaving || E.stroke || E.busy) return;
-    Object.assign(P, { on: true, region: r, M: null, of: null, chosen: null, arm: false, hover: null, menu: null, said: '', error: false, data: null, sending: false });
+    Object.assign(P, { on: true, region: r, M: null, of: null, border: null, chosen: null, arm: false, hover: null, menu: null, said: '', error: false, data: null, sending: false });
     unlight(); ringAt(null); hideMenu();
     P.group.visible = P.show.visible = true;
     renderer.domElement.style.cursor = 'crosshair';
@@ -517,7 +522,7 @@ export function editState(d) {
     PT.drop3(P.drawn.lines); PT.drop3(P.drawn.hover);
     unshow();
     P.pick?.geometry.dispose();
-    Object.assign(P, { M: null, of: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, hover: null, data: null });
+    Object.assign(P, { M: null, of: null, border: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, hover: null, data: null });
     P.group.visible = P.show.visible = false;
     renderer.domElement.style.cursor = '';
     if (!quiet) say(`Patch mode left; ${E.changed ? 'leaving Edit applies the edits.' : 'nothing changed yet.'}`, false);
@@ -535,8 +540,10 @@ export function editState(d) {
       geo.setAttribute('position', new THREE.BufferAttribute(R.pos, 3));
       P.pick = new THREE.Mesh(geo);
     }
+    // what lies beside it may have changed with its facets the same
+    P.border = lines.readBorder(P.M, P.of, seam, E.geo.getAttribute('position').array, E.owner, r);
     const at = P.model.lines.findIndex((l) => l.id === P.chosen);
-    P.model = lines.curvesModel(P.M, P.of, seam, v.guides ?? []);
+    P.model = lines.curvesModel(P.M, P.of, seam, v.guides ?? [], P.border);
     PT.solve();
     P.chosen = at >= 0 ? P.model.lines[at]?.id ?? null : null;
     PT.draw();
@@ -547,8 +554,8 @@ export function editState(d) {
   async function patchSend(model, said) {
     if (!P.on) return;
     if (E.busy || P.sending) { say('Wait: the patch is being fitted to the curves.', true); return; }
-    const r = P.region, gen = E.gen, res = seam.solve(P.M, model);
-    const words = lines.curveWords(P.M, P.of, seam, model, res);
+    const r = P.region, gen = E.gen, res = PSEAM.solve(P.M, model);
+    const words = lines.curveWords(P.M, P.of, seam, model, res, P.border);
     // the line chosen kept by its place among the curves (the module's numbers them again)
     const at = model.lines.findIndex((l) => l.id === P.chosen);
     P.sending = true;
@@ -565,7 +572,7 @@ export function editState(d) {
     P.model = before;
     take(out, true);
     if (P.on && at >= 0) { P.chosen = P.model.lines[at]?.id ?? null; PT.draw(); }
-    say(out.info.refused != null ? out.info.said : `${told}. ${out.info.said}.`, out.info.refused != null);
+    say(out.info.refused != null ? out.info.said : `${told.replace(/\.$/, "")}. ${out.info.said}.`, out.info.refused != null);
   }
   // the patch fitted again at the tolerance `tol` (mm; 0: the painting's), one step; refused, nothing changes
   async function patchTol(tol) {
@@ -575,6 +582,21 @@ export function editState(d) {
     P.sending = true;
     say(`Fitting the patch at ${tol > 0 ? `${fmt(tol)} mm` : `the painting's tolerance (${fmt(E.tol)} mm)`}…`, false);
     const out = await run({ kind: 'editPatchTol', region: r, tol });
+    if (E.gen !== gen) return;
+    P.sending = false;
+    if (!P.on || P.region !== r) return;
+    if (out.error) { say(out.error, true); return; }
+    take(out, true);
+    say(`${out.info.said}.`.replace(/\.\.$/, '.'), out.info.refused != null);
+  }
+  // the automatic layout switched on or off, the patch fitted again so, one step; refused, nothing changes
+  async function patchAuto(auto) {
+    if (!P.on) return;
+    if (E.busy || P.sending) { say('Wait: the patch is being fitted.', true); return; }
+    const r = P.region, gen = E.gen;
+    P.sending = true;
+    say(auto ? 'Fitting the patch with the automatic layout…' : 'Fitting the patch laid by your curves alone…', false);
+    const out = await run({ kind: 'editPatchAuto', region: r, auto });
     if (E.gen !== gen) return;
     P.sending = false;
     if (!P.on || P.region !== r) return;
@@ -616,11 +638,12 @@ export function editState(d) {
   // the Patch mode's dashboard: the curves, what of the patch is drawn, its numbers
   function renderPatch() {
     const r = P.region, i = P.data?.info, n = P.model.lines.length, own = E.regions.get(r)?.tol ?? null;
+    const auto = E.regions.get(r)?.auto !== false, lost = (E.regions.get(r)?.guides?.length ?? 0) - n;
     const rows = P.res.map((x) => {
       const l = P.model.lines.find((q) => q.id === x.id), edges = x.edges.filter((e) => e >= 0).length, way = l?.way ?? 'u';
       const used = l?.use == null ? 'not fitted yet' : l.use === 'used' ? 'followed' : `not followed: ${l.why}`;
       return `<div class="barp-line${x.id === P.chosen ? ' chosen' : ''}" data-curve="${x.id}" title="${escHtml(PT.lineText(x))}"><span class="chip" style="background:${l?.use && l.use !== 'used' ? '#9a9aa4' : WAY_COLOUR[way]}">${way.toUpperCase()}${x.id}</span>
-        <span class="txt"><span class="n">${x.length.toFixed(1)} mm, ${edges} edges (${l?.bases.length ?? 0} base)${l?.jump ? ', <b title="Its curvature may jump across it: a double knot along it">a curvature break</b>' : ''}</span><br><span class="${l?.use && l.use !== 'used' ? 'note' : 'ends'}">${escHtml(used)}</span></span>
+        <span class="txt"><span class="n">${x.wall ? '<b title="Along the patch\'s border: that side of it is laid along one parameter">a wall</b>, ' : ''}${x.length.toFixed(1)} mm, ${edges} edges (${l?.bases.length ?? 0} base)${l?.jump ? ', <b title="Its curvature may jump across it: a double knot along it">a curvature break</b>' : ''}</span><br><span class="${l?.use && l.use !== 'used' ? 'note' : 'ends'}">${escHtml(used)}</span></span>
         <button data-unc="${x.id}" title="Remove ${curveName(x.id)}">×</button></div>`;
     }).join('');
     const box = (k, label, title) => `<label title="${title}"><input type="checkbox" data-pbox="${k}"${P.boxes[k] ? ' checked' : ''}> ${label}</label>`;
@@ -628,11 +651,12 @@ export function editState(d) {
       : `<div>B-spline, degree ${i.degree.join(' × ')}, a net of ${i.net.join(' × ')} control points (${i.breaks[0].length - 2} and ${i.breaks[1].length - 2} inner knots)</div>
         <div>${i.facets} facets, ${i.vertices} vertices: worst ${fmt(i.worst)} mm, RMS ${fmt(i.rms)} mm from it; tolerance ${fmt(i.tol)} mm</div>`;
     const help = P.arm ? (P.chosen === null ? PHELP.first : PHELP.drawing) : P.chosen !== null ? PHELP.chosen : PHELP.none;
-    const add = (w) => `<button data-padd="${w}" aria-pressed="${P.arm && P.way === w}" title="Add ${w.toUpperCase()} curve: click an edge inside the patch; the curve is tracked both ways from it to the patch's border, and becomes a line of one ${w === 'u' ? 'v (running along u)' : 'u (running along v)'} of the surface. More clicks add the edges it must run along; a right click ends it">Add ${w.toUpperCase()} curve</button>`;
+    const add = (w) => `<button data-padd="${w}" aria-pressed="${P.arm && P.way === w}" title="Add ${w.toUpperCase()} curve: click an edge inside the patch, and the curve is tracked both ways from it to the patch's border; or an edge of the border, and it is that wall. It becomes a line of one ${w === 'u' ? 'v (running along u)' : 'u (running along v)'} of the surface. More clicks add the edges it must run along; a right click ends it">Add ${w.toUpperCase()} curve</button>`;
     panel.innerHTML = `<div class="dash-title"><b>${escHtml(name(r))}</b><span class="count">${n} curve${n === 1 ? '' : 's'}</span><button class="close" data-pdone title="Done: back to Edit (Escape too)">×</button></div>
       <div class="dash-row edit-tools" role="group" aria-label="Curves">${add('u')}${add('v')}</div>
       <div class="edit-hint">${help}</div>
-      <div class="barp-lines">${rows || '<div class="edit-hint">No curves yet: the patch is fitted as Add patch fits it.</div>'}</div>
+      <div class="barp-lines">${rows || `<div class="edit-hint">${auto ? 'No curves yet: the patch is fitted as Add patch fits it.' : 'No curves yet, and the automatic layout is off: the border is laid evenly round a circle, its corners not found, and nothing turns it. Draw curves or mark walls to lay it.'}</div>`}${lost > 0 ? `<div class="edit-hint">${lost} curve${lost === 1 ? '' : 's'} no longer on the patch's facets: not followed, and dropped at the next change of the curves (Undo takes that back).</div>` : ''}</div>
+      <div class="dash-row"><label title="On: what your curves do not lay, the patch lays itself: the corners of its border are found and joined by straight sides, and with no curve its longest side runs along u. Off: only your curves lay it (walls, and curves drawn inside); the rest of the border lies evenly round a circle. One step to undo"><input type="checkbox" data-pauto${auto ? ' checked' : ''}${P.sending ? ' disabled' : ''}> Automatic layout</label></div>
       <div class="dash-row">${box('surface', 'Surface', 'The patch\'s surface over the part')}${box('net', 'Control net', 'Its control points, joined along both ways')}${box('knots', 'Knot lines', 'Its knot lines, where one polynomial piece meets the next: red those of one u (running along v), blue those of one v')}</div>
       <div class="dash-row"><label class="edit-ptol" title="How far a vertex may lie from this patch, mm: changed, the patch is fitted again at it (one step to undo; refused, nothing changes). Empty: the painting's tolerance">Tolerance <input type="number" data-pptol min="0" step="any" placeholder="${fmt(E.tol)}" value="${own ?? ''}"${P.sending ? ' disabled' : ''}> mm</label><span class="grow"></span><button data-pptolback title="This patch fitted again at the painting's tolerance (${fmt(E.tol)} mm)"${own == null || own === E.tol || P.sending ? ' disabled' : ''}>Painting's</button></div>
       <div class="patch-numbers">${nums}</div>
@@ -657,6 +681,7 @@ export function editState(d) {
       patchTol(t.tol ?? 0);
       return;
     }
+    if (P.on && e.target.dataset?.pauto !== undefined) { patchAuto(e.target.checked); return; }
     const k = e.target.dataset?.pbox;
     if (!P.on || k === undefined) return;
     P.boxes[k] = e.target.checked;
