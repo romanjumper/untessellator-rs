@@ -806,9 +806,13 @@ impl Banded {
 }
 
 /// The net fitted to the points `x` at parameters `uv` on these knots: least squares, and FAIR of thin-plate
-/// fairing. None for a system not positive definite (Unsolved), or once stopped.
+/// fairing; where one way is left free by the data (`free`: fewer rows of facets across it than a cubic has control
+/// points), the fairing keeps the bend along that way and the twist and leaves out the bend along the other, so
+/// between the rows the surface runs straight along the free way, as the facets do, and the curve the rows draw along
+/// the other way is the data's (the thin plate would flatten it, the rows being far apart). None for a system not
+/// positive definite (Unsolved), or once stopped.
 #[allow(clippy::needless_range_loop)] // the two ways' basis rows and the net's numbers, indexed together
-fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: &[V3], watch: &Watch) -> Result<Vec<V3>, Refused> {
+fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: &[V3], free: [bool; 2], watch: &Watch) -> Result<Vec<V3>, Refused> {
     let count = [knots[0].len() - DEGREE - 1, knots[1].len() - DEGREE - 1];
     // the unknowns numbered along the way with fewer first, so the band is narrowest
     let inner_v = count[1] <= count[0];
@@ -842,8 +846,14 @@ fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: &[V3], watch: &Watch) -> R
         }
     }
     watch.check()?;
-    // the fairing: the integral of |Suu|^2 + 2 |Suv|^2 + |Svv|^2 over the domain, span by span
+    // the fairing: the integral of |Suu|^2 + 2 |Suv|^2 + |Svv|^2 over the domain, span by span (with one way free, not
+    // the other way's bend)
     let spans = [count[0] - DEGREE, count[1] - DEGREE];
+    let terms = match free {
+        [true, false] => [1.0, 2.0, 0.0],
+        [false, true] => [0.0, 2.0, 1.0],
+        _ => [1.0, 2.0, 1.0],
+    };
     for s in watch.indices(spans[0] * spans[1]) {
         let (su, sv) = (s / spans[1] + DEGREE, s % spans[1] + DEGREE);
         let ([u0, u1], [v0, v1]) = ([knots[0][su], knots[0][su + 1]], [knots[1][sv], knots[1][sv + 1]]);
@@ -866,7 +876,7 @@ fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: &[V3], watch: &Watch) -> R
                 for (r, er) in at {
                     for (c, ec) in at {
                         if c <= r {
-                            fair.add(r, c, w * (er[0] * ec[0] + 2.0 * er[1] * ec[1] + er[2] * ec[2]));
+                            fair.add(r, c, w * (terms[0] * er[0] * ec[0] + terms[1] * er[1] * ec[1] + terms[2] * er[2] * ec[2]));
                         }
                     }
                 }
@@ -909,16 +919,28 @@ fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: &[V3], watch: &Watch) -> R
 }
 
 /// Each vertex's foot on the surface from its parameters: the distances and the feet's parameters (held within the
-/// domain). With guides (`lines`; none: none), each guide's level is then set ([`guides::held_on`]) and its vertices'
-/// feet are on its iso-parameter line at that level: the levels too.
-fn measure(s: &Nurbs, x: &[V3], uv: &[[f64; 2]], lines: &[guides::Line], watch: &Watch) -> Result<(Vec<f64>, Vec<[f64; 2]>, Vec<f64>), Refused> {
+/// domain; along a way `held`, where the net has as many control points as the facets have rows across it, each
+/// vertex's own parameter kept: the surface along it is the fit's choice there, not the data's, and its feet would
+/// move the vertices by the fit's error, not toward where they belong). With guides (`lines`; none: none), each
+/// guide's level is then set ([`guides::held_on`]) and its vertices' feet are on its iso-parameter line at that
+/// level: the levels too.
+fn measure(
+    s: &Nurbs,
+    x: &[V3],
+    uv: &[[f64; 2]],
+    held: [bool; 2],
+    lines: &[guides::Line],
+    watch: &Watch,
+) -> Result<(Vec<f64>, Vec<[f64; 2]>, Vec<f64>), Refused> {
     let dom = s.domain();
     let mut d = Vec::with_capacity(x.len());
     let mut feet = Vec::with_capacity(x.len());
     for (k, &q) in watch.watched(x.iter().enumerate()) {
-        let f = s.nearest(q, uv.get(k).copied());
-        let (dist, at) = f.map_or((f64::INFINITY, uv.get(k).copied().unwrap_or([0.0; 2])), |f| (f.distance.abs(), f.uv));
+        let here = uv.get(k).copied().unwrap_or([0.0; 2]);
+        let f = s.nearest(q, Some(here));
+        let (dist, at) = f.map_or((f64::INFINITY, here), |f| (f.distance.abs(), f.uv));
         d.push(dist);
+        let at = [0, 1].map(|w| if held[w] { here[w] } else { at[w] });
         feet.push([at[0].clamp(dom[0][0], dom[0][1]), at[1].clamp(dom[1][0], dom[1][1])]);
     }
     watch.check()?;
@@ -936,17 +958,27 @@ fn worst_of(d: &[f64], watch: &Watch) -> (f64, usize) {
 /// The surface on `knots` fitted to the points at `uv`, then its parameters corrected (each moved to its foot and
 /// fitted again, the guides `lines` held as [`measure`] holds them) while the worst distance falls and is past `tol`:
 /// the surface, the distances, the parameters and the guides' levels.
-fn fit_corrected(knots: &[Vec<f64>; 2], x: &[V3], uv: &[[f64; 2]], lines: &[guides::Line], tol: f64, watch: &Watch) -> Result<Corrected, Refused> {
+fn fit_corrected(
+    knots: &[Vec<f64>; 2],
+    x: &[V3],
+    rows: [f64; 2],
+    uv: &[[f64; 2]],
+    lines: &[guides::Line],
+    tol: f64,
+    watch: &Watch,
+) -> Result<Corrected, Refused> {
     let count = [knots[0].len() - DEGREE - 1, knots[1].len() - DEGREE - 1];
+    let free = rows.map(|r| r < (DEGREE + 1) as f64);
+    let held = [0, 1].map(|k| count[k] as f64 >= rows[k]);
     let make = |uv: &[[f64; 2]]| -> Result<Nurbs, Refused> {
-        let control = fit_net(knots, uv, x, watch)?;
+        let control = fit_net(knots, uv, x, free, watch)?;
         Nurbs::new([DEGREE; 2], count, control, knots.clone(), watch).ok_or_else(|| match watch.check() {
             Err(e) => Refused::Stopped(e),
             Ok(()) => Refused::Unsolved,
         })
     };
     let mut s = make(uv)?;
-    let (mut d, mut feet, mut levels) = measure(&s, x, uv, lines, watch)?;
+    let (mut d, mut feet, mut levels) = measure(&s, x, uv, held, lines, watch)?;
     for _ in 0..if lines.is_empty() { CORRECTIONS } else { GUIDED_CORRECTIONS } {
         let worst = worst_of(&d, watch).0;
         if worst.is_nan() {
@@ -956,7 +988,7 @@ fn fit_corrected(knots: &[Vec<f64>; 2], x: &[V3], uv: &[[f64; 2]], lines: &[guid
             break;
         }
         let s2 = make(&feet)?;
-        let (d2, feet2, levels2) = measure(&s2, x, &feet, lines, watch)?;
+        let (d2, feet2, levels2) = measure(&s2, x, &feet, held, lines, watch)?;
         if !(worst_of(&d2, watch).0 < worst) {
             break;
         }
@@ -1006,7 +1038,7 @@ fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, steps: usize, most: usiz
     let _kept = region_held(&r, &s, watch)?;
     let uv = parameters(&r, &s, steps, watch)?;
     let (cap, whole) = cap(r.points.len(), most);
-    let f = halved(&r.points, uv, &[], tol, cap, whole, watch)?;
+    let f = halved(&r.points, &r.tris, uv, &[], tol, cap, whole, watch)?;
     finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch).map(|(p, _)| p)
 }
 
@@ -1044,11 +1076,53 @@ fn domain_of(uv: &[[f64; 2]], watch: &Watch) -> Result<([f64; 2], [f64; 2]), Ref
     Ok((lo, hi))
 }
 
+/// How many rows of facets' corners lie across each way of the map `uv`: one more than the facets `tris` crossing it,
+/// the parameters' extent along it over the facets' (the median of each facet's extent along it). A cubic along a way
+/// has as many control points as it needs rows of data to set them (Schoenberg and Whitney): with no more rows than
+/// control points the data do not decide the surface along that way.
+fn rows_of(uv: &[[f64; 2]], tris: &[[u32; 3]], watch: &Watch) -> Result<[f64; 2], Refused> {
+    let mut held = watch.charge("a patch's rows");
+    let mut out = [f64::INFINITY; 2];
+    for (k, o) in out.iter_mut().enumerate() {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for p in watch.watched(uv) {
+            lo = lo.min(p[k]);
+            hi = hi.max(p[k]);
+        }
+        let mut extent: Vec<f64> = watch.map(tris, |t| {
+            let c = t.map(|v| uv.get(v as usize).map_or(0.0, |p| p[k]));
+            c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
+        });
+        if held.set(vec_bytes(&extent)) {
+            break;
+        }
+        extent.sort_unstable_by(|a, b| cmp_f64(*a, *b));
+        let h = extent.get(extent.len() / 2).copied().unwrap_or(0.0);
+        if h > 0.0 && hi > lo {
+            *o = 1.0 + (hi - lo) / h;
+        }
+    }
+    watch.check()?;
+    Ok(out)
+}
+
 /// The coarsest net that holds the points `x` within `tol` at parameters `uv` (corrected as it goes, the guides
 /// `lines` held: none, none), from one span each way (each curvature break's level a double knot from the start), the
-/// spans holding a point farther out halved each time, under the cap.
-fn halved(x: &[V3], mut uv: Vec<[f64; 2]>, lines: &[guides::Line], tol: f64, cap: usize, whole: bool, watch: &Watch) -> Result<Fitted, Refused> {
+/// spans holding a point farther out halved each time, under the cap, and along each way under the rows of the
+/// facets `tris` across it ([`rows_of`]): a span is halved along a way only while the net keeps fewer control points
+/// along it than there are rows (the spans whose vertices lie farthest out first).
+fn halved(
+    x: &[V3],
+    tris: &[[u32; 3]],
+    mut uv: Vec<[f64; 2]>,
+    lines: &[guides::Line],
+    tol: f64,
+    cap: usize,
+    whole: bool,
+    watch: &Watch,
+) -> Result<Fitted, Refused> {
     let (lo, hi) = domain_of(&uv, watch)?;
+    let rows = rows_of(&uv, tris, watch)?;
     // a cubic's inner knot may repeat up to three times; twice is C1, the curvature free to jump (breaks at one
     // level, as the two pieces of a line, make one double knot)
     let mut levels: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
@@ -1065,7 +1139,7 @@ fn halved(x: &[V3], mut uv: Vec<[f64; 2]>, lines: &[guides::Line], tol: f64, cap
     for _ in 0..=MAX_HALVINGS {
         let knots = [clamped(lo[0], hi[0], &inner[0]), clamped(lo[1], hi[1], &inner[1])];
         let net = [inner[0].len() + DEGREE + 1, inner[1].len() + DEGREE + 1];
-        let (surface, d, feet, levels) = fit_corrected(&knots, x, &uv, lines, tol, watch)?;
+        let (surface, d, feet, levels) = fit_corrected(&knots, x, rows, &uv, lines, tol, watch)?;
         uv = feet;
         let (worst, at) = worst_of(&d, watch);
         if worst <= tol {
@@ -1076,7 +1150,8 @@ fn halved(x: &[V3], mut uv: Vec<[f64; 2]>, lines: &[guides::Line], tol: f64, cap
         // along both where they bend alike
         let breaks = [surface.breaks(0, watch), surface.breaks(1, watch)];
         let spans = [breaks[0].len().saturating_sub(1), breaks[1].len().saturating_sub(1)];
-        let mut marked = [vec![false; spans[0]], vec![false; spans[1]]];
+        // each span's farthest vertex past the tolerance (0: none)
+        let mut marked = [vec![0.0; spans[0]], vec![0.0; spans[1]]];
         for (i, &di) in watch.watched(d.iter().enumerate()) {
             if !(di <= tol) {
                 let p = uv[i];
@@ -1089,14 +1164,31 @@ fn halved(x: &[V3], mut uv: Vec<[f64; 2]>, lines: &[guides::Line], tol: f64, cap
                     if !(bend[k] < BOTH * most)
                         && let Some(m) = marked[k].get_mut(span[k])
                     {
-                        *m = true;
+                        *m = f64::max(*m, di - tol);
+                    }
+                }
+            }
+        }
+        for k in 0..2 {
+            // the most control points the rows across this way leave room for: one fewer than the rows
+            let room = (rows[k] - 1.0 - net[k] as f64).floor().max(0.0);
+            let mut farthest: Vec<f64> = watch.watched(&marked[k]).copied().filter(|&m| m > 0.0).collect();
+            if farthest.len() as f64 > room {
+                farthest.sort_unstable_by(|a, b| cmp_f64(*b, *a));
+                let least = if room >= 1.0 { farthest.get(room as usize - 1).copied().unwrap_or(f64::INFINITY) } else { f64::INFINITY };
+                let mut kept = 0.0;
+                for m in watch.watched(marked[k].iter_mut()) {
+                    if *m >= least && kept < room {
+                        kept += 1.0;
+                    } else {
+                        *m = 0.0;
                     }
                 }
             }
         }
         let mut halved = [inner[0].clone(), inner[1].clone()];
         for k in 0..2 {
-            for (s, _) in watch.watched(marked[k].iter().enumerate()).filter(|(_, m)| **m) {
+            for (s, _) in watch.watched(marked[k].iter().enumerate()).filter(|(_, m)| **m > 0.0) {
                 halved[k].push(0.5 * (breaks[k][s] + breaks[k][s + 1]));
             }
             halved[k].sort_unstable_by(|a, b| cmp_f64(*a, *b));

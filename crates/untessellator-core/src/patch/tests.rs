@@ -58,6 +58,25 @@ fn distances(s: &Sheet, p: &Patch) -> (f64, f64) {
 /// twice the tolerance holds for a fair fit and a wave of any size beside the tolerance fails.
 const BETWEEN: f64 = 2.0;
 
+/// How far, in tolerances, any fit accepted may lie from the true surface between the vertices (at the facets' points
+/// between their corners: Sheet::between). It is measured against the true surface, not the facets, because the
+/// facets themselves lie off it by their chord sag, which the facets alone do not tell apart from a surface folded or
+/// bulging between them: on the five, whose fits lie within one tolerance of the true surface between the vertices,
+/// the facets' edge middles lie up to 7.5 tolerances from the fit past a sag estimated from their normals. BETWEEN
+/// holds where each span holds several rows of vertices; the error between the vertices is the spline's, bounded by
+/// the tolerance at them and growing between them with fewer rows to a span (a net near its rows' limit, a guided fit
+/// whose guides crowd the knots), so this bound is looser. The surfaces it guards against, folded or bulging between
+/// rows the fit left free (strips one or two facets wide, faces of long slivers), lay 9 to 407 tolerances off.
+const FACETS_BETWEEN: f64 = 5.0;
+
+/// The fit `p` of `s` at `tol` lies within FACETS_BETWEEN tolerances of the true surface between the vertices: how
+/// far, in tolerances.
+fn on_facets(name: &str, s: &Sheet, p: &Patch, tol: f64) -> f64 {
+    let off = distances(s, p).1;
+    assert!(off <= FACETS_BETWEEN * tol, "{name} at {tol:.3e}: {:.2} tolerances off the facets between their vertices", off / tol);
+    off / tol
+}
+
 /// The saddle, the half turn, the plate with a hole, the L and the three-sided cap: each fitted within the
 /// tolerance at every vertex, within BETWEEN tolerances between them, with at most the net given, its normal the way
 /// the facets face.
@@ -290,7 +309,7 @@ fn a_surface_waving_between_the_vertices_fails_the_check() {
     }
     let inner: Vec<f64> = (1..60).map(|k| -5.5 + 11.0 * k as f64 / 60.0).collect();
     let knots = [clamped(-5.5, 5.5, &inner), clamped(-5.5, 5.5, &inner)];
-    let control = fit_net(&knots, &uv, &x, &w).unwrap();
+    let control = fit_net(&knots, &uv, &x, [false; 2], &w).unwrap();
     let surface = Nurbs::new([3, 3], [63, 63], control, knots, &w).unwrap();
     let wave = Patch { surface, worst: 0.0, at: [0.0; 3], rms: 0.0, vertices: 121 };
     let (on, off) = distances(&s, &wave);
@@ -502,7 +521,9 @@ fn compared(name: &str, s: &Sheet, guides: &[Guide], tol: f64) -> ([usize; 2], [
         drift / tol
     );
     let plain = plain.unwrap();
+    on_facets(name, s, &plain, tol);
     let Ok(got) = got else { return (plain.surface.count(), [usize::MAX / 4; 2], Guided { patch: plain, uses: Vec::new(), levels: Vec::new() }) };
+    on_facets(name, s, &got.patch, tol);
     (plain.surface.count(), got.patch.surface.count(), got)
 }
 
@@ -674,26 +695,33 @@ fn rowed(name: &str, s: &Sheet, guides: &[Guide], tol: f64) -> (Result<Patch, Re
 /// unguided fit at last (its guides let go one by one), so it is refused where that is and its uses are none.
 ///
 /// What it says: guides along the features make the net smaller or leave it about the same on most faces (the blends,
-/// the loft, the sweep at the coarser tolerance, the bump, the ellipsoid with a hole, the helicoid), and the blend and
-/// the loft are fitted at the mesh's own tolerance where the unguided fit is refused. The blends' jump lines marked as
-/// curvature breaks (each a double knot) take the net from 29 x 7 to 8 x 4 and fit both blends at the mesh's own
-/// tolerance (14 x 4 and 13 x 4). They cost where the face's own axes suited it already: the strip (its centre line,
-/// 19 x 7 to 20 x 11), the ellipsoid's lines of curvature at the mesh's tolerance, and the three-sided face, whose
-/// lines parallel to its sides turn its map. The bump's lines wrongly marked as breaks cost little here (20 x 19
-/// against 21 x 18).
+/// the loft, the sweep at the coarser tolerance, the bump, the ellipsoid with a hole, the helicoid), and the loft and
+/// the skew blend (its lines across and the jump lines) are fitted at the mesh's own tolerance where the unguided fit
+/// is refused. The blends' jump lines marked as curvature breaks (each a double knot) take the net from 27 x 7 to
+/// 8 x 4 and fit both blends at the mesh's own tolerance (14 x 4 and 13 x 4). They cost where the face's own axes
+/// suited it already: the ellipsoid's lines of curvature at the mesh's tolerance, and the three-sided face, whose
+/// lines parallel to its sides turn its map. The strip's centre line is let go at the mesh's tolerance (the net the
+/// strip's nine rows across allow does not hold it there). The bump's lines wrongly marked as breaks cost little here
+/// (20 x 19 against 21 x 18). Each fit accepted lies within FACETS_BETWEEN of the true surface between the vertices.
 ///
-/// blend 0 1.855e-4: refused: 7.15 at 33x7; 37x7 w 0.75 r 0.10; [Used, Used]
-/// blend 0 1.855e-3: 29x7 w 0.72 r 0.12; 25x5 w 0.18 r 0.05; [Used, Used]
-/// blend 1 1.855e-4: refused: 7.15 at 33x7; 37x7 w 0.75 r 0.10; [Used, Used, Used]
-/// blend 1 1.855e-3: 29x7 w 0.72 r 0.12; 25x5 w 0.18 r 0.05; [Used, Used, Used]
-/// blend 2 1.855e-4: refused: 7.15 at 33x7; 14x4 w 0.86 r 0.29; [Used, Used]
-/// blend 2 1.855e-3: 29x7 w 0.72 r 0.12; 8x4 w 0.98 r 0.42; [Used, Used]
-/// blend-skew 0 2.544e-4: refused: 33.98 at 19x7; refused: 33.98 at 19x7; []
-/// blend-skew 0 2.544e-3: 28x11 w 0.49 r 0.07; 25x7 w 0.15 r 0.05; [Used, Used]
-/// blend-skew 1 2.544e-4: refused: 33.98 at 19x7; refused: 33.98 at 19x7; []
-/// blend-skew 1 2.544e-3: 28x11 w 0.49 r 0.07; 25x11 w 0.14 r 0.03; [Used, Used, Used]
-/// blend-skew 2 2.544e-4: refused: 33.98 at 19x7; 13x4 w 0.77 r 0.24; [Used, Used]
-/// blend-skew 2 2.544e-3: 28x11 w 0.49 r 0.07; 8x4 w 0.98 r 0.44; [Used, Used]
+/// Since stage 3 (RFC 0005, 5.3) no net is finer along a way than the facets' rows across it: the blend's guided fit
+/// at the mesh's tolerance, 37 x 7 on its rows along and 6.3 tolerances off the true surface between them, is refused
+/// now (7.16 at 27 x 10); the unguided blends come out 27 for 29 control points along, the skew blend's guided fit
+/// with three lines is fitted at the mesh's tolerance (27 x 11), and the strip's guided fits stay at its seven
+/// across (17 x 7 for 17 x 8; 19 x 7 at the mesh's tolerance, its line let go, for 20 x 11).
+///
+/// blend 0 1.855e-4: refused: 7.16 at 27x10; refused: 7.16 at 27x10; []
+/// blend 0 1.855e-3: 27x7 w 0.72 r 0.12; 25x5 w 0.18 r 0.05; [Used, Used]
+/// blend 1 1.855e-4: refused: 7.16 at 27x10; refused: 7.16 at 27x10; []
+/// blend 1 1.855e-3: 27x7 w 0.72 r 0.12; 25x5 w 0.18 r 0.05; [Used, Used, Used]
+/// blend 2 1.855e-4: refused: 7.16 at 27x10; 14x4 w 0.86 r 0.29; [Used, Used]
+/// blend 2 1.855e-3: 27x7 w 0.72 r 0.12; 8x4 w 0.98 r 0.42; [Used, Used]
+/// blend-skew 0 2.544e-4: refused: 4.88 at 27x11; refused: 4.88 at 27x11; []
+/// blend-skew 0 2.544e-3: 27x11 w 0.49 r 0.07; 25x7 w 0.15 r 0.05; [Used, Used]
+/// blend-skew 1 2.544e-4: refused: 4.88 at 27x11; 27x11 w 0.99 r 0.21; [Used, Used, Used]
+/// blend-skew 1 2.544e-3: 27x11 w 0.49 r 0.07; 25x11 w 0.14 r 0.03; [Used, Used, Used]
+/// blend-skew 2 2.544e-4: refused: 4.88 at 27x11; 13x4 w 0.77 r 0.24; [Used, Used]
+/// blend-skew 2 2.544e-3: 27x11 w 0.49 r 0.07; 8x4 w 0.98 r 0.44; [Used, Used]
 /// torus-l 0 3.392e-4: refused: 1.29 at 20x19; refused: 1.29 at 20x19; []
 /// torus-l 0 3.392e-3: 11x11 w 0.57 r 0.12; 11x11 w 0.97 r 0.15; [Used, Used]
 /// ellipsoid-six 0 2.078e-4: 13x13 w 0.50 r 0.11; 16x14 w 0.57 r 0.11; [Used, Used]
@@ -704,18 +732,18 @@ fn rowed(name: &str, s: &Sheet, guides: &[Guide], tol: f64) -> (Result<Patch, Re
 /// helicoid 0 1.334e-3: 11x6 w 0.32 r 0.07; 9x7 w 0.92 r 0.10; [Used, Used]
 /// loft 0 1.621e-4: refused: 2.78 at 11x9; 19x11 w 0.99 r 0.16; [Used, Used]
 /// loft 0 1.621e-3: 11x9 w 0.35 r 0.13; 10x7 w 0.90 r 0.17; [Used, Used]
-/// s-sweep 0 4.542e-4: refused: 20.83 at 11x11; refused: 20.83 at 11x11; []
+/// s-sweep 0 4.542e-4: refused: 2.05 at 19x11; refused: 2.05 at 19x11; []
 /// s-sweep 0 4.542e-3: 19x11 w 0.21 r 0.06; 11x10 w 1.00 r 0.23; [Used]
-/// s-sweep 1 4.542e-4: refused: 20.83 at 11x11; refused: 20.83 at 11x11; []
+/// s-sweep 1 4.542e-4: refused: 2.05 at 19x11; refused: 2.05 at 19x11; []
 /// s-sweep 1 4.542e-3: 19x11 w 0.21 r 0.06; 11x10 w 1.00 r 0.23; [Used, Unordered, Unordered]
 /// bump 0 1.701e-4: refused: 13.03 at 19x19; refused: 13.03 at 19x19; []
 /// bump 0 1.701e-3: 20x21 w 0.30 r 0.07; 21x18 w 0.32 r 0.06; [Used, Used]
 /// bump 1 1.701e-4: refused: 13.03 at 19x19; refused: 13.03 at 19x19; []
 /// bump 1 1.701e-3: 20x21 w 0.30 r 0.07; 20x19 w 0.45 r 0.08; [Used, Used]
-/// strip 0 5.535e-4: 19x7 w 0.99 r 0.30; 20x11 w 0.83 r 0.23; [Used]
-/// strip 0 5.535e-3: 13x7 w 0.97 r 0.34; 17x8 w 0.53 r 0.15; [Used]
-/// strip 1 5.535e-4: 19x7 w 0.99 r 0.30; 20x11 w 0.82 r 0.23; [Used, Used]
-/// strip 1 5.535e-3: 13x7 w 0.97 r 0.34; 17x8 w 0.53 r 0.15; [Used, Used]
+/// strip 0 5.535e-4: 19x7 w 0.99 r 0.30; 19x7 w 0.99 r 0.30; [Loose]
+/// strip 0 5.535e-3: 13x7 w 0.97 r 0.34; 17x7 w 0.53 r 0.15; [Used]
+/// strip 1 5.535e-4: 19x7 w 0.99 r 0.30; 19x7 w 0.99 r 0.30; [Loose, Loose]
+/// strip 1 5.535e-3: 13x7 w 0.97 r 0.34; 17x7 w 0.53 r 0.15; [Used, Used]
 /// three-sided 0 1.576e-4: 11x11 w 0.79 r 0.17; 11x11 w 0.78 r 0.19; [Used, Loose]
 /// three-sided 0 1.576e-3: 5x5 w 0.81 r 0.23; 8x8 w 0.98 r 0.18; [Used, Used]
 ///
@@ -726,18 +754,18 @@ fn rowed(name: &str, s: &Sheet, guides: &[Guide], tol: f64) -> (Result<Patch, Re
 fn guided_fits_of_freeform_faces() {
     #[allow(clippy::type_complexity, reason = "a table of rows as seen")]
     const SEEN: &[(&str, usize, usize, Option<usize>, Option<usize>, &[Use])] = &[
-        ("blend", 0, 0, None, Some(259), &[Use::Used, Use::Used]),
-        ("blend", 0, 1, Some(203), Some(125), &[Use::Used, Use::Used]),
-        ("blend", 1, 0, None, Some(259), &[Use::Used, Use::Used, Use::Used]),
-        ("blend", 1, 1, Some(203), Some(125), &[Use::Used, Use::Used, Use::Used]),
+        ("blend", 0, 0, None, None, &[]),
+        ("blend", 0, 1, Some(189), Some(125), &[Use::Used, Use::Used]),
+        ("blend", 1, 0, None, None, &[]),
+        ("blend", 1, 1, Some(189), Some(125), &[Use::Used, Use::Used, Use::Used]),
         ("blend", 2, 0, None, Some(56), &[Use::Used, Use::Used]),
-        ("blend", 2, 1, Some(203), Some(32), &[Use::Used, Use::Used]),
+        ("blend", 2, 1, Some(189), Some(32), &[Use::Used, Use::Used]),
         ("blend-skew", 0, 0, None, None, &[]),
-        ("blend-skew", 0, 1, Some(308), Some(175), &[Use::Used, Use::Used]),
-        ("blend-skew", 1, 0, None, None, &[]),
-        ("blend-skew", 1, 1, Some(308), Some(275), &[Use::Used, Use::Used, Use::Used]),
+        ("blend-skew", 0, 1, Some(297), Some(175), &[Use::Used, Use::Used]),
+        ("blend-skew", 1, 0, None, Some(297), &[Use::Used, Use::Used, Use::Used]),
+        ("blend-skew", 1, 1, Some(297), Some(275), &[Use::Used, Use::Used, Use::Used]),
         ("blend-skew", 2, 0, None, Some(52), &[Use::Used, Use::Used]),
-        ("blend-skew", 2, 1, Some(308), Some(32), &[Use::Used, Use::Used]),
+        ("blend-skew", 2, 1, Some(297), Some(32), &[Use::Used, Use::Used]),
         ("torus-l", 0, 0, None, None, &[]),
         ("torus-l", 0, 1, Some(121), Some(121), &[Use::Used, Use::Used]),
         ("ellipsoid-six", 0, 0, Some(169), Some(224), &[Use::Used, Use::Used]),
@@ -756,24 +784,28 @@ fn guided_fits_of_freeform_faces() {
         ("bump", 0, 1, Some(420), Some(378), &[Use::Used, Use::Used]),
         ("bump", 1, 0, None, None, &[]),
         ("bump", 1, 1, Some(420), Some(380), &[Use::Used, Use::Used]),
-        ("strip", 0, 0, Some(133), Some(220), &[Use::Used]),
-        ("strip", 0, 1, Some(91), Some(136), &[Use::Used]),
-        ("strip", 1, 0, Some(133), Some(220), &[Use::Used, Use::Used]),
-        ("strip", 1, 1, Some(91), Some(136), &[Use::Used, Use::Used]),
+        ("strip", 0, 0, Some(133), Some(133), &[Use::Loose]),
+        ("strip", 0, 1, Some(91), Some(119), &[Use::Used]),
+        ("strip", 1, 0, Some(133), Some(133), &[Use::Loose, Use::Loose]),
+        ("strip", 1, 1, Some(91), Some(119), &[Use::Used, Use::Used]),
         ("three-sided", 0, 0, Some(121), Some(121), &[Use::Used, Use::Loose]),
         ("three-sided", 0, 1, Some(25), Some(64), &[Use::Used, Use::Used]),
     ];
     let mut rows = 0;
     for shape in super::shapes::all() {
         let mesh = Mesh::new(shape.tris.iter().flatten().flatten().copied().collect()).unwrap();
-        let s = Sheet { mesh, between: Vec::new(), sag: 0.0 };
+        let s = Sheet { mesh, between: shape.between.clone(), sag: 0.0 };
         let file = shape.file.trim_end_matches(".stl");
         for (k, (set, lines)) in shape.sets.iter().enumerate() {
             let guides: Vec<Guide> =
                 lines.iter().map(|l| Guide { way: if l.u { Way::U } else { Way::V }, points: l.points.clone(), jump: l.jump }).collect();
             for (t, tol) in [s.mesh.exact(), 1e-4 * s.mesh.diagonal].into_iter().enumerate() {
                 let (plain, got) = rowed(&format!("{} ({}, {} facets), {set}", shape.name, shape.file, s.mesh.count), &s, &guides, tol);
+                if let Ok(p) = &plain {
+                    on_facets(shape.name, &s, p, tol);
+                }
                 if let Ok(got) = &got {
+                    on_facets(shape.name, &s, &got.patch, tol);
                     assert!(got.patch.worst <= tol);
                     let (knots, off) = on_lines(got, &guides);
                     println!("  levels that are knots: {knots}; guides off their lines {:.3} tol", off / tol);
@@ -796,4 +828,112 @@ fn guided_fits_of_freeform_faces() {
         }
     }
     assert_eq!(rows, SEEN.len());
+}
+
+/// Faces the data leave the surface free across, each a sheet with guides along an inner line where it has one: a
+/// strip one facet wide, straight and curved (the curved one a strip of a wall along an arc, its top waving, as the
+/// side of a plate), a strip two facets wide (the same wall, its middle row a guide), a fan of twelve facets round one
+/// vertex (a diameter through it a guide), a face of long slivers (three facets across, sixty along, a column a guide)
+/// and a quarter cylinder of slivers twenty long across one facet, as a CAD file tessellates one.
+fn narrow() -> Vec<(&'static str, Sheet, Vec<Guide>)> {
+    let tau = 2.0 * PI;
+    let straight = |a: f64, h: f64| [a, 0.5 * (a / 9.0).sin(), h];
+    let wall = |t: f64, h: f64| [40.0 * t.cos(), 40.0 * t.sin(), h + 0.8 * (40.0 * t / 6.0).sin()];
+    let dome = |r: f64, f: f64| {
+        let (x, y) = (r * f.cos(), r * f.sin());
+        [x, y, (100.0 - x * x - y * y).sqrt()]
+    };
+    let slivers = |a: f64, b: f64| [a, b, 0.05 * (a * a + a * b) + (b / 3.0).sin()];
+    let cylinder = |a: f64, b: f64| [5.0 * a.cos(), 5.0 * a.sin(), b];
+    let every = |_: f64, _: f64| true;
+    vec![
+        ("a strip one facet wide, straight", sheet(&straight, [0.0, 56.0], [0.0, 1.4], [90, 1], &every), Vec::new()),
+        ("a strip one facet wide, curved", sheet(&wall, [0.0, 1.4], [0.0, 1.4], [90, 1], &every), Vec::new()),
+        (
+            "a strip two facets wide",
+            sheet(&wall, [0.0, 1.4], [0.0, 1.4], [90, 2], &every),
+            vec![guide_on(&wall, [0.0, 1.4], [0.0, 1.4], [90, 2], Way::U, &walk(0, 1, 1, 0, 90))],
+        ),
+        (
+            "a fan round one vertex",
+            sheet(&dome, [0.0, 4.0], [0.0, tau], [1, 12], &every),
+            vec![guide_on(&dome, [0.0, 4.0], [0.0, tau], [1, 12], Way::U, &[(1, 0), (0, 0), (1, 6)])],
+        ),
+        (
+            "a face of long slivers",
+            sheet(&slivers, [-5.0, 5.0], [-5.0, 5.0], [3, 60], &every),
+            vec![guide_on(&slivers, [-5.0, 5.0], [-5.0, 5.0], [3, 60], Way::V, &walk(1, 0, 0, 1, 60))],
+        ),
+        ("a quarter cylinder of slivers", sheet(&cylinder, [0.0, PI / 2.0], [0.0, 20.0], [12, 1], &every), Vec::new()),
+    ]
+}
+
+/// The narrow faces at the mesh's tolerance and at their own chord sag: each fit accepted lies within FACETS_BETWEEN of
+/// the true surface between the vertices, unguided, guided and with the guide marked a curvature break (each guide
+/// used on its line). Fewer rows across a way than a cubic's control points: the net stays at four that way, the
+/// parameters along it as the map laid them, the surface straight along it between the rows (RFC 0005, 5.3); before,
+/// these lay up to hundreds of tolerances off. The slivers' face and the cylinder of slivers at the mesh's tolerance,
+/// and the fan there, are refused (the most their vertices allow, or past it); each net is asserted as seen. Two
+/// guided fits still lie farther off, asserted as seen: the two-facet strip guided along its middle row at the mesh's
+/// tolerance (8.4 tolerances; 10.5 with the row marked a break: its rows' parameters along it drift apart over the
+/// guided fit's corrections, the twist between them left to the fairing), and the fan with its diameter marked a break
+/// there (715: the break's double knot is put in along a way of three rows, past what they can set).
+#[test]
+fn narrow_faces_and_slivers_stay_on_their_facets() {
+    const SEEN: &[Option<[usize; 2]>] = &[
+        Some([11, 4]),
+        Some([17, 4]),
+        Some([11, 4]),
+        Some([7, 4]),
+        Some([11, 4]),
+        Some([7, 4]),
+        None,
+        Some([4, 4]),
+        None,
+        Some([4, 4]),
+        None,
+        Some([4, 4]),
+    ];
+    // each guided fit: refused (None), within FACETS_BETWEEN (true) or not
+    const GUIDED_SEEN: &[Option<bool>] =
+        &[Some(false), Some(false), Some(true), Some(true), None, Some(false), Some(true), Some(true), None, None, Some(true), Some(true)];
+    let mut seen = SEEN.iter();
+    let mut guided_seen = GUIDED_SEEN.iter();
+    let w = Watch::none();
+    for (name, s, guides) in narrow() {
+        for tol in [s.mesh.exact(), s.sag] {
+            let plain = fit(&s.mesh, &all(&s.mesh), tol, &w);
+            let say = |p: &Result<Patch, Refused>| match p {
+                Ok(p) => format!("net {:?}, worst {:.2}, between {:.2}", p.surface.count(), p.worst / tol, distances(&s, p).1 / tol),
+                Err(Refused::Loose { worst, net, .. }) => format!("refused: {:.2} at {net:?}", worst / tol),
+                Err(e) => format!("refused: {}", e.why()),
+            };
+            println!("{name} at {tol:.3e}: {}", say(&plain));
+            if let Ok(p) = &plain {
+                assert!(p.worst <= tol);
+                on_facets(name, &s, p, tol);
+            }
+            assert_eq!(plain.as_ref().ok().map(|p| p.surface.count()), *seen.next().unwrap(), "{name} at {tol:.3e}");
+            for jump in [false, true] {
+                if guides.is_empty() {
+                    break;
+                }
+                let guides: Vec<Guide> = guides.iter().map(|g| Guide { jump, ..g.clone() }).collect();
+                let got = fit_guided(&s.mesh, &all(&s.mesh), tol, &guides, &w);
+                println!(
+                    "  guided{}: {}; uses {:?}",
+                    if jump { ", a break" } else { "" },
+                    say(&got.clone().map(|g| g.patch)),
+                    got.as_ref().map(|g| g.uses.clone())
+                );
+                if let Ok(got) = &got {
+                    assert!(got.patch.worst <= tol);
+                    guides_followed(name, got, &guides, tol);
+                }
+                let within = got.as_ref().ok().map(|g| distances(&s, &g.patch).1 <= FACETS_BETWEEN * tol);
+                assert_eq!(Some(&within), guided_seen.next(), "{name} at {tol:.3e}, guided (a break: {jump})");
+            }
+        }
+    }
+    assert!(seen.next().is_none() && guided_seen.next().is_none());
 }

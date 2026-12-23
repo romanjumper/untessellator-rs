@@ -226,18 +226,18 @@ of its diagonal.
 
 | face (file) | guides | tolerance | unguided | guided | uses |
 |---|---|---|---|---|---|
-| a blend: a flat, a quarter fillet of radius 4, a flat (`blend`, 1200 facets) | the two jump lines | 1.855e-4 | refused: 7.15 at 33x7 | 37x7 (259), w 0.75, r 0.10 | Used, Used |
-| | | 1.855e-3 | 29x7 (203), w 0.72, r 0.12 | 25x5 (125), w 0.18, r 0.05 | Used, Used |
-| | the jump lines and one across | 1.855e-4 | refused | 37x7 (259) | all Used |
-| | | 1.855e-3 | 29x7 (203) | 25x5 (125) | all Used |
+| a blend: a flat, a quarter fillet of radius 4, a flat (`blend`, 1200 facets) | the two jump lines | 1.855e-4 | refused: 7.16 at 27x10 | refused (the same) | |
+| | | 1.855e-3 | 27x7 (189), w 0.72, r 0.12 | 25x5 (125), w 0.18, r 0.05 | Used, Used |
+| | the jump lines and one across | 1.855e-4 | refused | refused | |
+| | | 1.855e-3 | 27x7 (189) | 25x5 (125) | all Used |
 | | the jump lines as breaks | 1.855e-4 | refused | **14x4 (56)**, w 0.86, r 0.29 | Used, Used |
-| | | 1.855e-3 | 29x7 (203) | **8x4 (32)**, w 0.98, r 0.42 | Used, Used |
-| the blend cut skew, a parallelogram (`blend-skew`, 1200) | the two jump lines | 2.544e-4 | refused: 33.98 at 19x7 | refused (the same) | |
-| | | 2.544e-3 | 28x11 (308), w 0.49, r 0.07 | 25x7 (175), w 0.15, r 0.05 | Used, Used |
-| | the jump lines and one across | 2.544e-4 | refused | refused | |
-| | | 2.544e-3 | 28x11 (308) | 25x11 (275), w 0.14, r 0.03 | all Used |
+| | | 1.855e-3 | 27x7 (189) | **8x4 (32)**, w 0.98, r 0.42 | Used, Used |
+| the blend cut skew, a parallelogram (`blend-skew`, 1200) | the two jump lines | 2.544e-4 | refused: 4.88 at 27x11 | refused (the same) | |
+| | | 2.544e-3 | 27x11 (297), w 0.49, r 0.07 | 25x7 (175), w 0.15, r 0.05 | Used, Used |
+| | the jump lines and one across | 2.544e-4 | refused | 27x11 (297), w 0.99, r 0.21 | all Used |
+| | | 2.544e-3 | 27x11 (297) | 25x11 (275), w 0.14, r 0.03 | all Used |
 | | the jump lines as breaks | 2.544e-4 | refused | **13x4 (52)**, w 0.77, r 0.24 | Used, Used |
-| | | 2.544e-3 | 28x11 (308) | **8x4 (32)**, w 0.98, r 0.44 | Used, Used |
+| | | 2.544e-3 | 27x11 (297) | **8x4 (32)**, w 0.98, r 0.44 | Used, Used |
 | an L of a torus, radii 20 and 8 (`torus-l`, 1512) | a meridian and a parallel | 3.392e-4 | refused: 1.29 at 20x19 | refused (the same) | |
 | | | 3.392e-3 | 11x11 (121), w 0.57, r 0.12 | 11x11 (121), w 0.97, r 0.15 | Used, Used |
 | a six-sided piece of an ellipsoid (`ellipsoid-six`, 864) | its two lines of curvature through the top | 2.078e-4 | 13x13 (169), w 0.50, r 0.11 | 16x14 (224), w 0.57, r 0.11 | Used, Used |
@@ -248,18 +248,26 @@ of its diagonal.
 | | | 1.334e-3 | 11x6 (66), w 0.32, r 0.07 | 9x7 (63), w 0.92, r 0.10 | Used, Used |
 | a loft between two differently curved rails (`loft`, 960) | a ruling and the curve midway | 1.621e-4 | refused: 2.78 at 11x9 | 19x11 (209), w 0.99, r 0.16 | Used, Used |
 | | | 1.621e-3 | 11x9 (99), w 0.35, r 0.13 | 10x7 (70), w 0.90, r 0.17 | Used, Used |
-| an S-shaped sweep of a cap profile (`s-sweep`, 1152) | the path | 4.542e-4 | refused: 20.83 at 11x11 | refused (the same) | |
+| an S-shaped sweep of a cap profile (`s-sweep`, 1152) | the path | 4.542e-4 | refused: 2.05 at 19x11 | refused (the same) | |
 | | | 4.542e-3 | 19x11 (209), w 0.21, r 0.06 | 11x10 (110), w 1.00, r 0.23 | Used |
 | | the path and two across at its bends | 4.542e-3 | 19x11 (209) | 11x10 (110) | Used, Unordered, Unordered |
 | a Gaussian bump on a flat (`bump`, 1800) | both ways through its top | 1.701e-4 | refused: 13.03 at 19x19 | refused (the same) | |
 | | | 1.701e-3 | 20x21 (420), w 0.30, r 0.07 | 21x18 (378), w 0.32, r 0.06 | Used, Used |
 | | the same, wrongly marked as breaks | 1.701e-3 | 20x21 (420) | 20x19 (380), w 0.45, r 0.08 | Used, Used |
-| a strip of aspect 11 along an arc (`strip`, 1440) | its centre line | 5.535e-4 | 19x7 (133), w 0.99, r 0.30 | 20x11 (220), w 0.83, r 0.23 | Used |
-| | | 5.535e-3 | 13x7 (91), w 0.97, r 0.34 | 17x8 (136), w 0.53, r 0.15 | Used |
-| | its centre line and one across | 5.535e-4 | 19x7 (133) | 20x11 (220) | Used, Used |
-| | | 5.535e-3 | 13x7 (91) | 17x8 (136) | Used, Used |
+| a strip of aspect 11 along an arc (`strip`, 1440) | its centre line | 5.535e-4 | 19x7 (133), w 0.99, r 0.30 | 19x7 (133), w 0.99, r 0.30 | Loose |
+| | | 5.535e-3 | 13x7 (91), w 0.97, r 0.34 | 17x7 (119), w 0.53, r 0.15 | Used |
+| | its centre line and one across | 5.535e-4 | 19x7 (133) | 19x7 (133) | Loose, Loose |
+| | | 5.535e-3 | 13x7 (91) | 17x7 (119) | Used, Used |
 | a three-sided face on a sphere's cap (`three-sided`, 576) | a line parallel to each of two sides | 1.576e-4 | 11x11 (121), w 0.79, r 0.17 | 11x11 (121), w 0.78, r 0.19 | Used, Loose |
 | | | 1.576e-3 | 5x5 (25), w 0.81, r 0.23 | 8x8 (64), w 0.98, r 0.18 | Used, Used |
+
+Rows moved by RFC 0005's stage 3 (no net finer along a way than the facets' rows across it): the blend's guided fits
+at the mesh's tolerance (37 x 7 on its rows along, 6.3 tolerances off the true surface between them) are refused
+now, the unguided blends are 27 for 29 and 28 control points along, the skew blend with its lines across is fitted at
+the mesh's tolerance, the sweep's refusal there is 2.05 tolerances for 20.83, and the strip's guided nets keep its
+seven across (17 x 7 for 17 x 8; at the mesh's tolerance its line is let go, 19 x 7 for 20 x 11, which was 11
+control points across nine rows). Every fit of the table that is made lies within five tolerances of the true
+surface between the vertices (the test's FACETS_BETWEEN; the most, 4.4, the guided loft at the mesh's tolerance).
 
 The same faces in the page (the files of `target/patch-shapes/`, the page's own tolerance: the Point field's,
 found from the mesh; the torus with Point 0.0034, at its own the unguided Add patch is refused, 4.375e-4 at 20x19).
@@ -281,15 +289,14 @@ face's last set; the breaks marked through the menu, one after the other (the ne
 What these say:
 - **Guides along the features now make the net smaller or leave it alone on most of these faces.** Of the 20 rows of
   the test where both fits are made (the sets of breaks apart), the guided net is smaller in 10 (the blends, the loft,
-  the sweep, the ellipsoid with a hole, the helicoid at the coarser tolerance, the bump), the same in 4 and larger in
-  6:
-  the strip (its centre line: 133 to 220, 91 to 136), the ellipsoid's lines of curvature at its own tolerance (169
-  to 224) and the three-sided face at the coarser one (25 to 64). Before the revision 2 were smaller and 15 larger,
+  the sweep, the ellipsoid with a hole, the helicoid at the coarser tolerance, the bump), the same in 6 and larger in
+  4: the strip at the coarser tolerance (its centre line: 91 to 119), the ellipsoid's lines of curvature at its own
+  tolerance (169 to 224) and the three-sided face at the coarser one (25 to 64). Before the revision 2 were smaller and 15 larger,
   up to three times. In the page: smaller in four of seven, the same in two, larger once (the helicoid, 35 to 54).
-- **Fitted where the unguided fit is refused.** The blend and the loft at the mesh's own tolerance (259 and 209
-  control points), and with the jump lines marked as breaks both blends.
+- **Fitted where the unguided fit is refused.** The loft at the mesh's own tolerance (209 control points) and the
+  skew blend with its jump lines and one across (297), and with the jump lines marked as breaks both blends.
 - **A curvature break is what a jump in curvature wants.** The blends' jump lines marked as breaks: 8 x 4 at the
-  coarser tolerance (against 29 x 7 and 28 x 11 unguided, a sixth and a tenth), 14 x 4 and 13 x 4 at the mesh's own
+  coarser tolerance (against 27 x 7 and 27 x 11 unguided, a sixth and a ninth), 14 x 4 and 13 x 4 at the mesh's own
   where the unguided fit is refused, and the same 8 x 4 in the page. A wrong mark costs little where the surface is
   smooth (the bump: 380 against 378 unmarked, 272 against 270 in the page); at four times the bump's own tolerance
   (not in the table) it refused the fit where the unmarked guides gave 24 x 19, one let go.

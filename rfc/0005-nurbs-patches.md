@@ -137,6 +137,19 @@ with the border on a convex polygon the map folds nowhere, however the region be
   bounded number of halvings): refused, with the worst distance and where.
 - After each fit, up to three rounds of parameter correction: each vertex's parameters moved to its foot on the
   surface, and the surface fitted again, while the worst distance falls and is past the tolerance.
+- What the data can set along each way (stage 3): the rows of vertices across it, one more than the facets crossing
+  it (the parameters' extent along it over the median facet's). A cubic along a way needs a row of data for each
+  control point (Schoenberg and Whitney); with no more rows than control points the surface along that way is the
+  fit's choice, not the data's. So a span is halved along a way only while the net keeps fewer control points along
+  it than there are rows (the spans whose vertices lie farthest out first); where the net has as many control points
+  as rows, the corrections keep each vertex's parameter along that way (its foot's move along it is the surface's
+  error, not where the vertex belongs); and with one way of fewer rows than a cubic's four control points, the
+  fairing keeps the bend along that way and the twist and leaves out the bend along the other, so between the rows
+  the surface runs straight, as the facets do, and the curve the rows draw is the data's (the thin plate would
+  flatten it, the rows being far apart). Without this a strip of
+  facets one or two wide, or a face of long slivers, came out folded or bulging between its vertices while holding
+  every vertex: its two rows' parameters, corrected from a coarse surface, spread over the domain, the net was
+  halved across past its rows, and the surface lay up to hundreds of tolerances off the facets between them.
 - Its normal is turned the way the region's facets face.
 
       pub fn fit(mesh, facets, tol, watch) -> Result<Patch, Refused>
