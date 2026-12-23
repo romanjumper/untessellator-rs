@@ -126,6 +126,8 @@ const REACH: f64 = 0.05;
 /// product under the watch's ASK_EVERY. Newton from a seed converges in a handful.
 const NEWTON_STEPS: usize = 32;
 const HALVINGS: usize = 30;
+/// The most places the nearest point is looked for from: a surface that comes back near itself has one on each sheet.
+const SHEETS: usize = 6;
 
 /// A tensor-product B-spline surface, clamped, its weights all 1: the control points' net, count[0] along u by
 /// count[1] along v, u outer (`control[i * count[1] + j]`), and each way's knots in full (each repeated as many times
@@ -139,6 +141,8 @@ pub struct Nurbs {
     /// The points the search for the nearest starts from, each with its parameters: the domain divided along each
     /// way at its knots and between them, SEEDS values at most.
     seeds: Vec<([f64; 2], V3)>,
+    /// The seeds along v, of each value along u.
+    wide: usize,
 }
 
 /// The surface and its first and second derivatives at a point of its parameters.
@@ -198,12 +202,13 @@ impl Nurbs {
         if !Nurbs::formed(degree, count, &control, &knots, watch) {
             return None;
         }
-        let mut s = Nurbs { degree, count, control, knots, seeds: Vec::new() };
+        let mut s = Nurbs { degree, count, control, knots, seeds: Vec::new(), wide: 0 };
         let along = [s.seed_values(0, watch), s.seed_values(1, watch)];
         if watch.stopped() {
             return None;
         }
         // at most SEEDS x SEEDS: bounded, so plain loops
+        s.wide = along[1].len();
         s.seeds = along[0].iter().flat_map(|&u| along[1].iter().map(move |&v| [u, v])).map(|uv| (uv, s.point(uv))).collect();
         Some(s)
     }
@@ -327,20 +332,37 @@ impl Nurbs {
 
     /// The point of the surface nearest `q`, by Newton on (u, v) from `start` (or, with none, from the nearest seed),
     /// each step halved until it comes nearer, a bounded number of steps. The parameters stay within REACH past the
-    /// domain: a point whose foot would lie farther out is measured to that edge. None for a point that is not finite.
+    /// domain: a point whose foot would lie farther out is measured to that edge. With no start, it
+    /// is looked for from every seed no farther than the seeds round it (SHEETS of them at most, the nearest): where the
+    /// surface comes back past itself, as it may beyond the facets it was fitted to, the nearest seed can lie on the
+    /// farther sheet. None for a point that is not finite.
     pub fn nearest(&self, q: V3, start: Option<[f64; 2]>) -> Option<Foot> {
         if !finite3(q) {
             return None;
         }
+        if let Some(s) = start.filter(|s| s.iter().all(|x| x.is_finite())) {
+            return self.descend(q, s);
+        }
+        // the seeds' squared distances (SEEDS^2 at most), row by row along u
+        let far: Vec<f64> = self.seeds.iter().map(|s| dist2(s.1, q)).collect();
+        let wide = self.wide.max(1);
+        let lowest = |k: usize| {
+            let (i, j) = (k / wide, k % wide);
+            (i.saturating_sub(1)..=i + 1)
+                .all(|a| (j.saturating_sub(1)..=(j + 1).min(wide - 1)).all(|b| far.get(a * wide + b).is_none_or(|d| far[k] <= *d)))
+        };
+        let mut low: Vec<usize> = (0..far.len()).filter(|&k| lowest(k)).collect();
+        low.sort_by(|&a, &b| far[a].total_cmp(&far[b]));
+        let feet = low.iter().take(SHEETS).filter_map(|&k| self.descend(q, self.seeds[k].0));
+        // the first of equals: the nearest seed's
+        feet.reduce(|a, b| if b.distance.abs() < a.distance.abs() { b } else { a })
+    }
+
+    /// [`Nurbs::nearest`]'s descent from the parameters `from`.
+    fn descend(&self, q: V3, from: [f64; 2]) -> Option<Foot> {
         let box_ = self.reach();
         let clamp = |uv: [f64; 2]| [0, 1].map(|k| uv[k].clamp(box_[k][0], box_[k][1]));
-        let mut uv = match start {
-            Some(s) if s.iter().all(|x| x.is_finite()) => clamp(s),
-            _ => {
-                let near = self.seeds.iter().min_by(|a, b| dist2(a.1, q).total_cmp(&dist2(b.1, q)))?;
-                near.0
-            }
-        };
+        let mut uv = clamp(from);
         let tiny = [0, 1].map(|k| 1e-14 * (box_[k][1] - box_[k][0]));
         let mut d = self.derivs(uv);
         let mut f = dist2(d.point, q);
@@ -839,6 +861,25 @@ mod tests {
             asks.fetch_add(1, Ordering::Relaxed);
             false
         }
+    }
+
+    /// A sheet that turns back over itself, its folds nearer each other than its seeds are: every point of it but at the
+    /// bend (where the folds are one place among the seeds) is found on it,
+    /// though for some the nearest seed lies on the other fold, and the descent from that one ends there.
+    #[test]
+    fn the_nearest_point_is_on_the_nearer_fold() {
+        let control: Vec<V3> =
+            [[0.0, 0.0], [20.0, 0.0], [20.0, 0.05], [0.7, 0.05]].iter().flat_map(|c| [[c[0], 0.0, c[1]], [c[0], 1.0, c[1]]]).collect();
+        let knots = [vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]];
+        let s = Nurbs::new([3, 1], [4, 2], control, knots, &Watch::none()).unwrap();
+        let mut missed = 0;
+        for k in (0..90).chain(110..=200) {
+            let q = s.point([k as f64 / 200.0, 0.43]);
+            let seed = s.seeds.iter().min_by(|a, b| dist2(a.1, q).total_cmp(&dist2(b.1, q))).unwrap();
+            missed += usize::from(s.nearest(q, Some(seed.0)).unwrap().distance.abs() > 0.01);
+            assert!(s.distance(q).abs() < 1e-7, "{k}: {}", s.distance(q));
+        }
+        assert!(missed > 10, "{missed}");
     }
 
     /// A long net (3000 x 2 control points) asks the watch while it is checked and made, and so do its knot lines and
