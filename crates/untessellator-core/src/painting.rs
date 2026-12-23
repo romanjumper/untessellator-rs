@@ -92,7 +92,7 @@ pub fn surfaces(mesh: &Mesh, watch: &Watch) -> Result<Vec<Region>, Error> {
 /// is read as, each facet's corners within SHORT_REACH x its kind's tolerance (a plane's `plane_tol`, any other's the
 /// mesh's) and its edges' midpoints as `face_tol` allows. Picking the seed is the game's ([`Settings::explorer`]
 /// picks the walk); an explorer only grows from the one given. Once `watch` has stopped, the result is to be
-/// discarded.
+/// discarded. A seed the mesh has none of: no facets ([`Explored::none`]).
 pub trait Explorer: Sync {
     fn explore(&self, seed: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plane_tol: f64, watch: &Watch) -> Explored;
 }
@@ -105,6 +105,13 @@ pub struct Explored {
     pub cloud: Cloud,
     /// Whether its surface was possible at most when it won (a weak region, [`Region::weak`]).
     pub weak: bool,
+}
+
+impl Explored {
+    /// What a seed the mesh has none of gives: no facets, on a plane that holds nothing.
+    pub fn none() -> Explored {
+        Explored { surface: Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, 1.0] }, facets: Vec::new(), cloud: Cloud::default(), weak: false }
+    }
 }
 
 /// Which [`Explorer`] the game seeds its regions with ([`Settings::explorer`]).
@@ -464,7 +471,7 @@ fn take_planes(taken: &mut Taken, settings: &Settings, watch: &Watch) -> Result<
         let surface = Surface::Plane { origin: p.point, normal: p.normal };
         let far = watch.watched(&support).map(|&u| corner_dist(u, mesh, &surface)).fold(0.0, f64::max);
         taken.seeds.push(support.clone());
-        taken.take(surface, support, (WIDEN_MARGIN * far).clamp(tol, reach), true, watch)?;
+        taken.take(surface, support, clamped(WIDEN_MARGIN * far, tol, reach), true, watch)?;
     }
     let told = taken.plane_tol.map_or_else(|| "none".to_string(), |p| format!("{p:.3e}"));
     step.done(|| {
@@ -1222,7 +1229,7 @@ impl Game {
         let tol = if surface.kind() == Kind::Plane { self.fill.plane_tol } else { mesh.exact() };
         self.explored = seed.len();
         let far = watch.watched(&seed).map(|&u| corner_dist(u, mesh, &surface)).fold(0.0, f64::max);
-        let start = (WIDEN_MARGIN * far).clamp(tol, SHORT_REACH * tol);
+        let start = clamped(WIDEN_MARGIN * far, tol, SHORT_REACH * tol);
         // the surface as explored, not fitted again: refitted as claims and merges change its facets
         let v = Region { surface, support: Vec::new(), tol: start, kept: false, cloud: Vec::new(), weak: false };
         Some(self.fill.add_still(v, &seed, seed.len(), Some(cloud).filter(|c| !c.facets.is_empty()), mesh, watch))

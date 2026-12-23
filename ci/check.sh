@@ -134,12 +134,18 @@ if [[ -z $only ]]; then
   [[ "$native" == "$wasi" ]] || fail "WASI paints otherwise than native"
 
   step "no panics in untessellator-core (unwrap, expect, panic, assert: its lints in lib.rs)"
-  cargo clippy --release -p untessellator-core --lib -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic \
-    -D clippy::todo -D clippy::unimplemented -D clippy::unreachable -D clippy::manual_assert -D clippy::unwrap_in_result \
-    -D clippy::get_unwrap -A clippy::all
-  awk 'FNR == 1 { tests = FILENAME ~ /\/tests\.rs$/ } /^#\[cfg\(test\)\]/ { tests = 1 }
+  # with the steps feature too: what records the painting's decisions is compiled only with it
+  for features in "" steps; do
+    cargo clippy --release -p untessellator-core --lib --features "$features" -- -D clippy::unwrap_used -D clippy::expect_used \
+      -D clippy::panic -D clippy::todo -D clippy::unimplemented -D clippy::unreachable -D clippy::manual_assert \
+      -D clippy::unwrap_in_result -D clippy::get_unwrap -A clippy::all \
+      || fail "untessellator-core may panic (features: ${features:-none})"
+  done
+  # every file of the crate, its modules' folders too; a file of tests is one named tests.rs or *_tests.rs, and what
+  # follows a module's #[cfg(test)]
+  find crates/untessellator-core/src -name '*.rs' -print0 | sort -z | xargs -0 awk '
+    FNR == 1 { tests = FILENAME ~ /(\/|_)tests\.rs$/ } /^#\[cfg\(test\)\]/ { tests = 1 }
     !tests && /(^|[^_a-z])(debug_)?assert(_eq|_ne)?!/ { print FILENAME ":" FNR ": " $0; bad = 1 } END { exit bad }' \
-    crates/untessellator-core/src/*.rs \
     || fail "an assert in untessellator-core outside its tests: return an error to the caller instead"
 
   step "clippy, every warning an error (SolidCraft's lints: [workspace.lints] in Cargo.toml)"

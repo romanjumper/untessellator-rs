@@ -3,7 +3,7 @@
 //! (its sag). Two edges meeting almost straight on are chords of a curve the mesh was faceted from: their sags show
 //! how coarsely it was faceted, and so the tolerances its surfaces hold it within ([`Bends::tolerances`]).
 
-use super::geom::{V3, cross, dot, norm, sub};
+use super::geom::{V3, clamped, cross, dot, norm, sub};
 use super::hashing::HashMap;
 use super::mesh::{Mesh, exact_key};
 use super::watch::{Error, Watch, map_bytes, vec_bytes};
@@ -68,7 +68,7 @@ pub fn auto_tolerances(mesh: &Mesh, watch: &Watch) -> Result<(Bends, Option<(f64
     watch.check()?;
     let most = super::measurements::MAX_TOL * mesh.diagonal;
     let both = bends.tolerances().map(|(p, f)| {
-        let point = p.clamp(mesh.exact(), most.max(mesh.exact()));
+        let point = clamped(p, mesh.exact(), most.max(mesh.exact()));
         (point, f.max(point))
     });
     Ok((bends, both))

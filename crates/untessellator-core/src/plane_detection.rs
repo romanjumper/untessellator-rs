@@ -276,7 +276,7 @@ pub fn is_polygon(mesh: &Mesh, facets: &[usize], tolerance: f64) -> bool {
 /// are none like their neighbours, a band of a faceted curve is (its next band, turned by a chord's angle).
 pub fn alike_beside(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings) -> bool {
     facets.iter().any(|&t| {
-        mesh.adjacency[t].iter().any(|e| {
+        mesh.edges(t).iter().any(|e| {
             let u = e.neighbor;
             plane.get(u) != Some(&id) && bend(mesh, t, u) < settings.wall && score(mesh, t, u) >= settings.stop
         })
@@ -295,7 +295,7 @@ pub const GENTLE_MOST: f64 = 0.4;
 pub fn gentle_outline(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings) -> bool {
     let (mut gentle, mut outline) = (0usize, 0usize);
     for &t in facets {
-        let sides = &mesh.adjacency[t];
+        let sides = mesh.edges(t);
         outline += 3usize.saturating_sub(sides.len());
         for e in sides {
             if plane.get(e.neighbor) != Some(&id) {
@@ -325,7 +325,7 @@ pub const FLAT_APART: f64 = 10.0;
 pub fn flat_inside(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings, watch: &Watch) -> bool {
     let (mut inside, mut outline) = (0.0f64, f64::INFINITY);
     for &t in watch.watched(facets) {
-        for e in &mesh.adjacency[t] {
+        for e in mesh.edges(t) {
             let b = bend(mesh, t, e.neighbor);
             if plane.get(e.neighbor) == Some(&id) {
                 inside = inside.max(b);
@@ -392,7 +392,7 @@ pub fn on_two_lines(mesh: &Mesh, facets: &[usize], n: V3, reach: f64, watch: &Wa
 /// round. A row of a faceted curve is one, between its next rows turned a chord's angle either side, whatever walls
 /// end it; a flat face holds facets away from its outline, a narrow one (a chamfer) meets its neighbours at creases.
 pub fn open_strip(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings) -> bool {
-    facets.iter().all(|&t| mesh.adjacency[t].iter().any(|e| plane.get(e.neighbor) != Some(&id) && bend(mesh, t, e.neighbor) < settings.wall))
+    facets.iter().all(|&t| mesh.edges(t).iter().any(|e| plane.get(e.neighbor) != Some(&id) && bend(mesh, t, e.neighbor) < settings.wall))
 }
 
 /// Whether plane `id` (its `facets`; `plane` each facet's plane) is a chord of a curve: with the facets beside it across
@@ -408,7 +408,7 @@ pub fn chord_of_curve(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize,
     use super::surface::Kind;
     let mut all: Vec<usize> = facets.to_vec();
     for &t in watch.watched(facets) {
-        for e in &mesh.adjacency[t] {
+        for e in mesh.edges(t) {
             let u = e.neighbor;
             if plane.get(u) != Some(&id) && bend(mesh, t, u) < settings.wall {
                 all.push(u);
@@ -441,7 +441,7 @@ pub fn chord_of_curve(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize,
 /// a facet bending from it by Settings::wall or more (none open).
 pub fn creased_round(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings) -> bool {
     facets.iter().all(|&t| {
-        let sides = &mesh.adjacency[t];
+        let sides = mesh.edges(t);
         sides.len() >= 3 && sides.iter().all(|e| plane.get(e.neighbor) == Some(&id) || bend(mesh, t, e.neighbor) >= settings.wall)
     })
 }
@@ -454,9 +454,9 @@ pub fn creased_round(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, 
 pub fn chord_across_walls(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings, reach: f64, watch: &Watch) -> bool {
     let cos = settings.plane_angle.to_radians().cos();
     let mut all: Vec<usize> = facets.to_vec();
-    let mut ways: Vec<V3> = facets.first().map(|&t| mesh.normals[t]).into_iter().collect();
+    let mut ways: Vec<V3> = facets.first().and_then(|&t| mesh.normals.get(t).copied()).into_iter().collect();
     for &t in watch.watched(facets) {
-        for e in &mesh.adjacency[t] {
+        for e in mesh.edges(t) {
             let u = e.neighbor;
             if plane.get(u) != Some(&id) && bend(mesh, t, u) >= settings.wall && score(mesh, t, u) >= settings.stop {
                 all.push(u);
@@ -485,8 +485,9 @@ fn on_round(mesh: &Mesh, set: &[usize], cone: bool, reach: f64, watch: &Watch) -
     use super::geom::{cross, eigen3, perp, solve3};
     let (mut nn, mut sum, mut nx) = ([0.0f64; 6], [0.0f64; 3], [0.0f64; 3]);
     for &t in watch.watched(set) {
-        let n = mesh.normals[t];
-        let d = dot(n, mesh.centroids[t]);
+        // a facet the mesh has none of shows nothing
+        let (Some(&n), Some(&c)) = (mesh.normals.get(t), mesh.centroids.get(t)) else { continue };
+        let d = dot(n, c);
         let row = [n[0] * n[0], n[0] * n[1], n[0] * n[2], n[1] * n[1], n[1] * n[2], n[2] * n[2]];
         for k in 0..6 {
             nn[k] += row[k];
@@ -575,7 +576,7 @@ fn on_round(mesh: &Mesh, set: &[usize], cone: bool, reach: f64, watch: &Watch) -
 fn outline_band(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, all: &[usize], watch: &Watch) -> Vec<usize> {
     let mut band: Vec<usize> = all.iter().copied().filter(|&t| plane.get(t) != Some(&id)).collect();
     for &t in watch.watched(facets) {
-        let sides = &mesh.adjacency[t];
+        let sides = mesh.edges(t);
         if sides.len() < 3 || sides.iter().any(|e| plane.get(e.neighbor) != Some(&id)) {
             band.push(t);
         }
@@ -590,7 +591,7 @@ fn outline_band(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, all: 
 pub fn stands_apart(mesh: &Mesh, facets: &[usize], plane: &[usize], id: usize, settings: &Settings) -> bool {
     let (mut walled, mut unlike) = (true, true);
     for &t in facets {
-        for e in &mesh.adjacency[t] {
+        for e in mesh.edges(t) {
             let u = e.neighbor;
             if plane.get(u) == Some(&id) {
                 continue;

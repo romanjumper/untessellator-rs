@@ -100,7 +100,9 @@ pub struct Deviation {
     pub rms_rel: f64,
 }
 
-/// Stopped by `watch`, it measures what it reached: the caller checks the watch before using it.
+/// Stopped by `watch`, it measures what it reached: the caller checks the watch before using it. A painting that is
+/// not of this mesh is measured as far as it fits: a group's facet the mesh has none of is left out, a facet the
+/// painting's owners do not reach is in no group.
 pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
     let diag = if mesh.diagonal > 0.0 { mesh.diagonal } else { 1.0 };
     // its tables by corner and by facet, in the ledger (over the quota, it stops as at a cancel)
@@ -113,7 +115,7 @@ pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
     let (mut worst_rel, mut sq, mut sq_area) = (0.0f64, 0.0, 0.0);
     for g in watch.watched(&painted.groups) {
         let t0 = watch.step_clock();
-        let area: f64 = watch.watched(&g.tris).map(|&t| mesh.areas[t]).sum();
+        let area: f64 = watch.watched(&g.tris).filter_map(|&t| mesh.areas.get(t)).sum();
         // a corner's distance from the group's surface, or its patch's (from its foot on it)
         let from = |q: V3| match (&g.surface, &g.patch) {
             (Some(s), _) => s.distance(q).abs(),
@@ -128,23 +130,25 @@ pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
         let mut seen = HashSet::default();
         let mut d: Vec<f64> = Vec::new();
         for &t in watch.watched(&g.tris) {
+            let Some(&facet_area) = mesh.areas.get(t) else { continue };
+            let (Some(worst), Some(corners)) = (triangle.get_mut(t), levels.as_chunks_mut::<3>().0.get_mut(t)) else { continue };
             let mut tw = 0.0f64;
-            for k in 0..3 {
+            for (k, level) in corners.iter_mut().enumerate() {
                 let q = mesh.corner(t, k);
                 let mut dist = from(q);
                 if dist.is_nan() {
                     dist = f64::INFINITY; // a NaN distance counts as far
                 }
                 let rel = dist / diag;
-                levels[t * 3 + k] = rel.log10().clamp(LEVEL_RANGE.0, LEVEL_RANGE.1) as f32;
+                *level = rel.log10().clamp(LEVEL_RANGE.0, LEVEL_RANGE.1) as f32;
                 tw = tw.max(rel);
                 if seen.insert(exact_key(q)) {
                     d.push(dist);
                 }
-                sq += mesh.areas[t] / 3.0 * rel * rel;
+                sq += facet_area / 3.0 * rel * rel;
             }
-            sq_area += mesh.areas[t];
-            triangle[t] = tw;
+            sq_area += facet_area;
+            *worst = tw;
         }
         d.sort_by(|a, b| cmp_f64(*a, *b));
         let n = d.len().max(1) as f64;
@@ -168,10 +172,10 @@ pub fn measure(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Deviation {
         groups.push(gd);
         watch.worked("a group's deviation measured", g.tris.len(), t0);
     }
-    for t in watch.indices(mesh.count) {
-        total += mesh.areas[t];
-        if painted.owner[t] < 0 {
-            share[3] += mesh.areas[t];
+    for (t, &facet_area) in watch.watched(mesh.areas.iter().enumerate()) {
+        total += facet_area;
+        if painted.owner.get(t).is_none_or(|&o| o < 0) {
+            share[3] += facet_area;
         }
     }
     if total > 0.0 {
@@ -436,10 +440,12 @@ fn boundary(mesh: &Mesh, owner: &[i64], watch: &Watch) -> (Vec<V3>, Vec<Vec<usiz
             pos.len() - 1
         })
     };
+    // a facet `owner` does not reach belongs to none
+    let of = |t: usize| owner.get(t).copied().unwrap_or(-1);
     for t in watch.indices(mesh.count) {
-        for e in &mesh.adjacency[t] {
+        for e in mesh.edges(t) {
             let n = e.neighbor;
-            if n <= t || owner[t] < 0 || owner[n] < 0 || owner[t] == owner[n] {
+            if n <= t || of(t) < 0 || of(n) < 0 || of(t) == of(n) {
                 continue;
             }
             let theirs: [[u64; 3]; 3] = std::array::from_fn(|k| exact_key(mesh.corner(n, k)));
@@ -522,18 +528,22 @@ pub fn shared_edge(mesh: &Mesh, t: usize, u: usize) -> f64 {
 /// A region's (area, perimeter) once facet `u` joins it (`inside`: whether a facet is in it): its area added, its
 /// edges along the region's facets taken off the perimeter, the others added.
 pub fn grown_outline((area, perimeter): (f64, f64), u: usize, mesh: &Mesh, inside: impl Fn(usize) -> bool) -> (f64, f64) {
+    // a facet the mesh has none of joins nothing
+    let Some(edges) = mesh.adjacency.get(u) else { return (area, perimeter) };
     let c = [mesh.corner(u, 0), mesh.corner(u, 1), mesh.corner(u, 2)];
     let own: f64 = (0..3).map(|k| norm(sub(c[k], c[(k + 1) % 3]))).sum();
-    let along: f64 = mesh.adjacency[u].iter().filter(|e| inside(e.neighbor)).map(|e| shared_edge(mesh, u, e.neighbor)).sum();
+    let along: f64 = edges.iter().filter(|e| inside(e.neighbor)).map(|e| shared_edge(mesh, u, e.neighbor)).sum();
     (area + mesh.areas.get(u).copied().unwrap_or(0.0), (perimeter + own - 2.0 * along).max(0.0))
 }
 
 /// A region's (area, perimeter) once facet `u` leaves it (`inside`: whether a facet is in it): the inverse of
 /// [`grown_outline`].
 pub fn shrunk_outline((area, perimeter): (f64, f64), u: usize, mesh: &Mesh, inside: impl Fn(usize) -> bool) -> (f64, f64) {
+    // a facet the mesh has none of leaves nothing
+    let Some(edges) = mesh.adjacency.get(u) else { return (area, perimeter) };
     let c = [mesh.corner(u, 0), mesh.corner(u, 1), mesh.corner(u, 2)];
     let own: f64 = (0..3).map(|k| norm(sub(c[k], c[(k + 1) % 3]))).sum();
-    let along: f64 = mesh.adjacency[u].iter().filter(|e| inside(e.neighbor)).map(|e| shared_edge(mesh, u, e.neighbor)).sum();
+    let along: f64 = edges.iter().filter(|e| inside(e.neighbor)).map(|e| shared_edge(mesh, u, e.neighbor)).sum();
     ((area - mesh.areas.get(u).copied().unwrap_or(0.0)).max(0.0), (perimeter - own + 2.0 * along).max(0.0))
 }
 

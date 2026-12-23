@@ -127,7 +127,7 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
         let far = worst_distance(&support, mesh, &surface, f64::INFINITY, watch);
         // as the classic flow's regions: the measurement counts a facet farther off than this as off its surface, however
         // wide the walk's own limit was
-        let tol = (WIDEN_MARGIN * far).clamp(mesh.exact(), SHORT_REACH * mesh.exact());
+        let tol = clamped(WIDEN_MARGIN * far, mesh.exact(), SHORT_REACH * mesh.exact());
         let v = Region { surface, support, tol, kept: false, cloud: Vec::new(), weak };
         watch.record_coarse(|| Event::RegionAdded { region, kind: v.surface.kind(), facets: v.support.clone() });
         surfaced(watch, Some(region), &v, mesh);
