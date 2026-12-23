@@ -14,6 +14,8 @@
 // on() and busy() (whether clicks are taken), say(text, error), render(), name(id), word ('seam'), add() (the Add
 // button's name), look(r, active) (a line's look: { halo, core, color, edge (the halo's colour, black by default) };
 // active: the one chosen), crease (said of a click on an edge no line may take), newLine() (a new line's own fields),
+// refuse(e, line) (why edge e may not be a base edge, of `line` of the model or, null, of a new one; null: it may; by
+// default no crease may), unjoined(line) (why an edge added to `line` is not joined to it),
 // commit(model, said) (a change: by default kept here, the model before it kept for Undo), over (the lines drawn over
 // what is half transparent: a patch's surface drawn over the part), menu(l) (more of the right click's menu for line
 // `l`, of the model: [{ key, label, title }]) and menuAct(key, id) (one of them clicked on line `id`) }.
@@ -91,7 +93,11 @@ export function lineTools(B, o) {
     say(`${name(id)} done. Click an edge of the next ${o.word}; a right click again ends ${o.add()}.`, false);
   }
   // an edge no line takes (a crease, the barrier the line stops at)
-  const crease = (e) => { if (!B.M.crease[e]) return false; say(o.crease, true); return true; };
+  const crease = (e, l = null) => {
+    const why = o.refuse ? o.refuse(e, l) : B.M.crease[e] ? o.crease : null;
+    if (why) say(why, true);
+    return !!why;
+  };
   function armClick(e) {
     if (crease(e)) return;
     const m = copy(B.model), id = m.next++;
@@ -110,11 +116,11 @@ export function lineTools(B, o) {
       else if (!l.bases[had].stop) flag(id, had);
       return;
     }
-    if (crease(e)) return;
+    if (crease(e, l)) return;
     const at = seam.placeOf(B.M, r, e), m = copy(B.model), ml = m.lines.find((x) => x.id === id);
     ml.bases.splice(at, 0, { e, stop });
     const t = trial(m, id);
-    if (t.broken.length || t.crossing.length) { say(`Not added: no way over the edges to that edge from its neighbours along ${name(id)} without crossing a crease or the line itself.`, true); return; }
+    if (t.broken.length || t.crossing.length) { say(o.unjoined?.(l) ?? `Not added: no way over the edges to that edge from its neighbours along ${name(id)} without crossing a crease or the line itself.`, true); return; }
     B.chosen = id;
     commit(m, () => `${stop ? 'Stop edge' : 'Base edge'} ${at + 1} of ${ml.bases.length} added. ${lineText(lineOf(id))}`);
   }
@@ -406,25 +412,144 @@ export function regionFacets(pos, owner, region) {
   of.forEach((f, i) => { for (let q = 0; q < 9; q++) out[9 * i + q] = pos[9 * f + q]; });
   return { pos: out, of: Uint32Array.from(of) };
 }
+// a facet's side k with no facet beside it, as the second facet of an edge: OPEN + k (edit.rs's OPEN)
+const OPEN = 0xfffffffd;
+// The patch's border, for the curves drawn along it (walls): `M` the region's facets read alone, `of` their numbers in
+// the painting, `pos` and `owner` the painting's facets' corners and regions. { out (each edge of M: the facet beside
+// it out of the region, by its number; -1: none, or an inner edge), loop (the outer border's edges in order, the way
+// the facets turn: the longest loop, as the core takes it), verts (the vertex each begins at), place (each edge's
+// place in it; -1: not on it), stops (what a wall tracked along it stops at, at the vertex each edge begins at: null, or
+// 'corner' (the border turns there by a crease's angle, either way); and, of a border with fewer than two corners,
+// 'neighbour' (the face beside it changes: another region, or none) or 'meets' (a crease between the faces beside it
+// comes to the border there)). A side of the patch is what lies between two corners, whatever is beside it: the core
+// lays it whole, and a part of it marked bends the rest }
+export function readBorder(M, of, seam, pos, owner, region) {
+  const out = new Int32Array(M.E).fill(-1), place = new Int32Array(M.E).fill(-1), next = new Map();
+  for (let e = 0; e < M.E; e++) if (M.ecount[e] === 1) next.set(M.corner[3 * M.ef[2 * e] + M.es[2 * e]], e);
+  // the loops, the longest kept
+  const from = (e) => M.corner[3 * M.ef[2 * e] + M.es[2 * e]], to = (e) => M.corner[3 * M.ef[2 * e] + (M.es[2 * e] + 1) % 3];
+  const long = (e) => Math.hypot(...[0, 1, 2].map((k) => M.vx[3 * M.ea[e] + k] - M.vx[3 * M.eb[e] + k]));
+  const seen = new Set();
+  let loop = [], most = 0;
+  for (const first of next.values()) {
+    const l = [];
+    let sum = 0;
+    for (let e = first; e !== undefined && !seen.has(e); e = next.get(to(e))) { seen.add(e); l.push(e); sum += long(e); }
+    if (sum > most) { most = sum; loop = l; }
+  }
+  loop.forEach((e, i) => { place[e] = i; });
+  // the facets out of the region with a corner on its border: read as a mesh of their own, for the creases among them
+  const key = (x, y, z) => `${x === 0 ? 0 : x},${y === 0 ? 0 : y},${z === 0 ? 0 : z}`, at = new Map(), xs = new Set();
+  for (const v of next.keys()) { const p = [M.vx[3 * v], M.vx[3 * v + 1], M.vx[3 * v + 2]]; at.set(key(...p), v); xs.add(p[0]); }
+  const vertex = (f, k) => { const o = 9 * f + 3 * k; return xs.has(pos[o]) ? at.get(key(pos[o], pos[o + 1], pos[o + 2])) ?? -1 : -1; };
+  const ring = [];
+  for (let f = 0; f < owner.length; f++) {
+    if (owner[f] === region) continue;
+    const v = [vertex(f, 0), vertex(f, 1), vertex(f, 2)];
+    if (v[0] < 0 && v[1] < 0 && v[2] < 0) continue;
+    ring.push(f);
+    for (let k = 0; k < 3; k++) {
+      const a = v[k], b = v[(k + 1) % 3], e = a >= 0 && b >= 0 ? seam.edgeBetween(M, a, b) : -1;
+      if (e >= 0 && M.ecount[e] === 1 && out[e] < 0) out[e] = f;
+    }
+  }
+  const rp = new Float32Array(9 * ring.length);
+  ring.forEach((f, i) => { for (let q = 0; q < 9; q++) rp[9 * i + q] = pos[9 * f + q]; });
+  const R = seam.readMesh(rp), met = new Set();
+  for (let e = 0; e < R.E; e++) {
+    if (R.ecount[e] < 2 || !R.crease[e]) continue;
+    for (const v of [R.ea[e], R.eb[e]]) { const w = at.get(key(R.vx[3 * v], R.vx[3 * v + 1], R.vx[3 * v + 2])); if (w !== undefined) met.add(w); }
+  }
+  // the region's angle at each vertex: pi where its border runs straight on
+  const angle = new Float64Array(M.V);
+  const P = (v) => [M.vx[3 * v], M.vx[3 * v + 1], M.vx[3 * v + 2]];
+  for (let f = 0; f < M.n; f++) for (let k = 0; k < 3; k++) {
+    const [p, q, r] = [0, 1, 2].map((d) => P(M.corner[3 * f + (k + d) % 3])), a = q.map((x, i) => x - p[i]), b = r.map((x, i) => x - p[i]);
+    const c = Math.hypot(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]);
+    angle[M.corner[3 * f + k]] += Math.atan2(c, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
+  }
+  const beside = (e) => (out[e] < 0 ? -1 : owner[out[e]]);
+  const stops = loop.map((e, i) => {
+    const v = from(e), before = loop[(i + loop.length - 1) % loop.length];
+    if (Math.abs(Math.PI - angle[v]) >= seam.CREASE_DEG * Math.PI / 180) return 'corner';
+    return beside(before) !== beside(e) ? 'neighbour' : met.has(v) ? 'meets' : null;
+  });
+  if (stops.filter((x) => x === 'corner').length > 1) stops.forEach((x, i) => { if (x !== 'corner') stops[i] = null; });
+  return { out, loop, verts: loop.map(from), place, stops };
+}
+// why a wall's end stopped, in words (beside seam.js's REASONS)
+export const WALL_REASONS = {
+  corner: 'a corner of the border',
+  neighbour: 'the face beside it changes',
+  meets: 'a crease meets the border',
+  smooth: 'its last base edge (this border has no two ends to run between)',
+};
+// A curve along the patch's border `B` (readBorder's), line `l` whose base edges lie on it, as seam.solve gives a line
+// (and `wall`: true): from its first base edge the way the border turns to its last, and on past each end to where the
+// border stops a wall (readBorder's `stops`), or not at all past a base edge flagged as
+// a stop, nor where fewer than two such places cut the border (it would run all round). A corner between two base
+// edges: not joined (`broken`: no wall goes round one)
+export function wallLine(M, B, l) {
+  const n = B.loop.length, p0 = B.place[l.bases[0].e], off = l.bases.map((p) => (B.place[p.e] - p0 + n) % n);
+  const broken = [], crossing = [], idle = [];
+  let last = 0;
+  off.forEach((d, k) => {
+    if (k === 0) return;
+    if (d <= last) { crossing.push(k - 1); return; }
+    for (let i = last + 1; i <= d; i++) if (B.stops[(p0 + i) % n] === 'corner') { broken.push(k - 1); break; }
+    last = d;
+  });
+  l.bases.forEach((p, k) => { if (p.stop && k > 0 && k < l.bases.length - 1) idle.push(k); });
+  const cut = B.stops.filter(Boolean).length >= 2;
+  let back = 0, on = last, from = l.bases[0].stop ? 'stop' : 'smooth', to = l.bases[l.bases.length - 1].stop ? 'stop' : 'smooth';
+  if (cut && from !== 'stop') { while (!B.stops[(p0 + back + n) % n] && on - back + 1 < n) back--; from = B.stops[(p0 + back + n) % n] ?? 'closed'; }
+  if (cut && to !== 'stop') { while (!B.stops[(p0 + on + 1) % n] && on - back + 1 < n) on++; to = B.stops[(p0 + on + 1) % n] ?? 'closed'; }
+  const edges = [], verts = [];
+  for (let i = back; i <= on; i++) { const j = (p0 + i + n) % n; edges.push(B.loop[j]); verts.push(B.verts[j]); }
+  verts.push(B.verts[(p0 + on + 1) % n]);
+  let length = 0;
+  for (const e of edges) length += Math.hypot(...[0, 1, 2].map((k) => M.vx[3 * M.ea[e] + k] - M.vx[3 * M.eb[e] + k]));
+  return { id: l.id, wall: true, verts, edges, bases: off.map((d) => d - back), ends: [{ reason: from, at: verts[0] }, { reason: to, at: verts[verts.length - 1] }], length, idle, broken, crossing };
+}
+// a patch's curves as they run: those whose base edges all lie on its outer border along it (wallLine), the others as
+// seam.solve tracks them
+export function solveCurves(M, B, seam, model) {
+  const wall = (l) => !!B && l.bases.every((p) => B.place[p.e] >= 0);
+  const inner = seam.solve(M, { lines: model.lines.filter((l) => !wall(l)) });
+  return model.lines.map((l) => (wall(l) ? wallLine(M, B, l) : inner.find((r) => r.id === l.id)));
+}
+// why edge e of `M` may be no base edge of curve `l` (null: of a new curve); null: it may
+export function curveRefuses(M, B, l, e) {
+  const outer = B.place[e] >= 0;
+  if (!outer && M.ecount[e] === 1) return 'That edge is on a hole\'s border: a wall is a stretch of the patch\'s outer border.';
+  if (!outer && M.crease[e]) return 'That edge is on a crease: a curve runs over the smooth face, or along its border.';
+  if (!l) return null;
+  const wall = l.bases.every((p) => B.place[p.e] >= 0);
+  if (wall && !outer) return 'The active curve is a wall: it runs along the border only. A right click (or Escape) ends it; then the next begins.';
+  if (!wall && outer) return 'The active curve runs inside the patch and stops at its border. To mark the wall there, end this curve first (a right click or Escape).';
+  return null;
+}
 // an edge of `M` (the region's facets read, `of` their numbers in the painting) as the two facets it lies between, in
-// the painting's numbers (the smaller first); null for an edge of one facet (the patch's border)
-export function edgePair(M, of, seam, e) {
+// the painting's numbers (the smaller first); for an edge of one facet (the patch's border `B`, readBorder's) that
+// facet and the one beside it out of the region, or OPEN + its side where there is none; null with no border given
+export function edgePair(M, of, seam, e, B = null) {
   const f = seam.edgeFacets(M, e).facets;
-  if (f.length !== 2) return null;
-  const [a, b] = [of[f[0]], of[f[1]]];
+  if (f.length === 1 && B && B.out[e] < 0) return [of[f[0]], OPEN + M.es[2 * e]];
+  if (f.length !== 2 && !(f.length === 1 && B)) return null;
+  const [a, b] = [of[f[0]], f.length === 2 ? of[f[1]] : B.out[e]];
   return a < b ? [a, b] : [b, a];
 }
 // the lines `model` (each { id, way: 'u' or 'v', jump, bases }) as they run (`res`, seam.solve's) on `M`, as the
 // module reads them: the curves' count, then each one's way (0 U, 1 V; plus 2 for one marked a curvature break,
 // `jump`), its base edges' count and its edges' count, its base edges (each its two facets and its stop flag) and its
-// edges in order (each its two facets); an edge of one facet left out
-export function curveWords(M, of, seam, model, res) {
+// edges in order (each its two facets, as edgePair gives them on the border `B`)
+export function curveWords(M, of, seam, model, res, B = null) {
   const w = [0];
   for (const l of model.lines) {
     const r = res.find((x) => x.id === l.id);
     if (!r) continue;
-    const bases = l.bases.map((p) => [edgePair(M, of, seam, p.e), p.stop]).filter(([q]) => q);
-    const edges = r.edges.filter((e) => e >= 0).map((e) => edgePair(M, of, seam, e)).filter(Boolean);
+    const bases = l.bases.map((p) => [edgePair(M, of, seam, p.e, B), p.stop]).filter(([q]) => q);
+    const edges = r.edges.filter((e) => e >= 0).map((e) => edgePair(M, of, seam, e, B)).filter(Boolean);
     if (!bases.length) continue;
     w[0]++;
     w.push((l.way === 'v' ? 1 : 0) + (l.jump ? 2 : 0), bases.length, edges.length);
@@ -435,13 +560,22 @@ export function curveWords(M, of, seam, model, res) {
 }
 // the lines again from the module's `guides` (each { way, jump, bases: [[a, b, stop]], use, why }, a region's info),
 // on `M` (`of` the facets' numbers in the painting): { lines: [{ id, way, jump, bases, use, why }], next } (`use`,
-// `why`: what the fit made of it); a base edge no more between two of its facets left out, a curve with none left too
-export function curvesModel(M, of, seam, guides) {
+// `why`: what the fit made of it); a base edge no more the region's (inside it, or on its border `B`) left out, a curve
+// with none left too
+export function curvesModel(M, of, seam, guides, B = null) {
   const at = new Map();
   of.forEach((f, i) => at.set(f, i));
   const edgeOf = (a, b) => {
     const fa = at.get(a), fb = at.get(b);
-    if (fa === undefined || fb === undefined) return -1;
+    if (fa === undefined || fb === undefined) {
+      const f = fa ?? fb, beside = fa === undefined ? a : b;
+      if (f === undefined || !B) return -1;
+      for (let k = 0; k < 3; k++) {
+        const e = M.fedge[3 * f + k];
+        if (e >= 0 && M.ecount[e] === 1 && (beside >= OPEN ? B.out[e] < 0 && beside - OPEN === k : B.out[e] === beside)) return e;
+      }
+      return -1;
+    }
     for (let k = 0; k < 3; k++) {
       const e = M.fedge[3 * fa + k];
       if (e >= 0 && seam.edgeFacets(M, e).facets.includes(fb)) return e;
