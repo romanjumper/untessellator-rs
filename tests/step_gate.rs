@@ -1,5 +1,6 @@
 //! The command line's STEP gate: with --solid a file its checks refuse is not written (exit code 4) unless
-//! --allow-invalid is given; a valid one is written as before; --allow-invalid alone is a bad argument.
+//! --allow-invalid is given; a valid one is written as before; --allow-invalid alone is a bad argument. The solid is
+//! checked as it is built (faces the checks blame given up) unless --no-brep-check is given, which needs --solid.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -74,5 +75,55 @@ fn allow_invalid_needs_solid() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert_eq!(o.status.code(), Some(2), "{err}");
     assert!(err.contains("--allow-invalid needs --solid"), "{err}");
+    assert!(!written(&out, "SampleBracket", "glb"), "{err}");
+}
+
+#[test]
+fn the_check_gives_up_faces_and_says_so() {
+    let out = fresh("checked");
+    let o = run(INVALID, &["--solid"], &out);
+    let err = String::from_utf8_lossy(&o.stderr);
+    // the stand's file is not repaired within the area the check may give up: still refused
+    assert_eq!(o.status.code(), Some(4), "{err}");
+    assert!(!written(&out, INVALID_STEM, "step"), "{err}");
+    let check = err.lines().find(|l| l.starts_with("step 8 B-rep check")).unwrap_or_else(|| panic!("{err}"));
+    assert!(check.contains("given up by the check") && check.contains("% of the area"), "{check}");
+    assert!(err.lines().any(|l| l.starts_with("step 8.1 round")), "{err}");
+    let solid = err.lines().find(|l| l.starts_with("solid: ")).unwrap_or_else(|| panic!("{err}"));
+    assert!(solid.contains("given up by the check") && solid.contains("the checks find"), "{solid}");
+}
+
+#[test]
+fn no_brep_check_builds_the_solid_once() {
+    let out = fresh("unchecked");
+    let o = run(INVALID, &["--solid", "--no-brep-check"], &out);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(4), "{err}");
+    assert!(!err.lines().any(|l| l.starts_with("step 8")) && !err.contains("by the check"), "{err}");
+    let solid = err.lines().find(|l| l.starts_with("solid: ")).unwrap_or_else(|| panic!("{err}"));
+    assert!(!solid.contains("the checks find"), "{solid}");
+    let o = run(INVALID, &["--solid", "--no-brep-check", "--allow-invalid", "-q"], &out);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(written(&out, INVALID_STEM, "step"));
+}
+
+#[test]
+fn the_check_leaves_a_valid_solid_as_it_is() {
+    let (checked, unchecked) = (fresh("valid-checked"), fresh("valid-unchecked"));
+    let o = run("SampleBracket.stl", &["--solid", "-q"], &checked);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = run("SampleBracket.stl", &["--solid", "-q", "--no-brep-check"], &unchecked);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let read = |d: &Path| std::fs::read(d.join("SampleBracket.step")).unwrap();
+    assert_eq!(read(&checked), read(&unchecked));
+}
+
+#[test]
+fn no_brep_check_needs_solid() {
+    let out = fresh("bad-argument-check");
+    let o = run("SampleBracket.stl", &["--no-brep-check", "-q"], &out);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    assert!(err.contains("--no-brep-check needs --solid"), "{err}");
     assert!(!written(&out, "SampleBracket", "glb"), "{err}");
 }

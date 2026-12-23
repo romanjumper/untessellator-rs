@@ -4005,3 +4005,170 @@ fn every_record_of_a_file_names_its_faces() {
         assert!(w.seams.added > 0 || name == "SampleBracket" || name == "countersunk-plate", "{name}: no seam to look at");
     }
 }
+
+/// A 4 x 4 x 4 box, its six sides painted on their planes (`all_sides`).
+fn six_sides() -> (Mesh, painting::Painted) {
+    let mesh = Mesh::new(gridded_box([&lines(4, &[]), &lines(4, &[]), &lines(4, &[])])).unwrap();
+    let painted = common::gridded::all_sides(&mesh);
+    (mesh, painted)
+}
+
+/// The face on a surface whose every vertex has coordinate `k` at `at` (a side of the box).
+fn side(b: &brep::Brep, k: usize, at: f64) -> Option<usize> {
+    (0..b.faces.len()).find(|&f| {
+        b.faces[f].on_surface()
+            && b.faces[f].loops.iter().flatten().all(|&(e, _)| [b.edges[e].start, b.edges[e].end].iter().all(|&v| b.vertices[v][k] == at))
+    })
+}
+
+/// The solid built under a made judge: each round blamed for what `blames` makes of its solid.
+fn checked_by(
+    mesh: &Mesh,
+    painted: &painting::Painted,
+    budget: f64,
+    blames: &dyn Fn(&brep::Brep) -> Vec<brep::Blame>,
+) -> (brep::Brep, brep::Checked) {
+    let judge = |b: &brep::Brep| brep::Judged { blames: blames(b), line: "made".into() };
+    let check = brep::Check::new(&judge, budget, "8");
+    brep::build_checked(mesh, painted, &check, &Watch::none()).unwrap()
+}
+
+fn blamed(kind: &str, at: Vec<usize>, near: Vec<usize>) -> brep::Blame {
+    brep::Blame { kind: kind.into(), place: [1.0, 2.0, 4.0], at, near }
+}
+
+/// The judge blames the top while it is a face on its plane: it is given up, the defect's kind its reason and its
+/// place where; the next round blames nothing and the check ends, two rounds judged.
+#[test]
+fn a_face_the_check_blames_is_given_up_with_its_reason() {
+    let (mesh, painted) = six_sides();
+    let (b, c) = checked_by(&mesh, &painted, 0.5, &|b| side(b, 2, 4.0).map(|f| vec![blamed("loop-direction", vec![f], vec![])]).unwrap_or_default());
+    assert_eq!((c.rounds, c.given_up, c.ended), (2, 1, brep::Ended::Clean));
+    assert!((c.share() - 1.0 / 6.0).abs() < 1e-9, "{}", c.share());
+    assert_eq!((b.surface_faces(), b.demoted), (5, 1));
+    assert_eq!(b.demotions[0].reason, brep::Reason::Check("loop-direction".into()));
+    assert_eq!(b.demotions[0].at, Some([1.0, 2.0, 4.0]));
+    assert!(side(&b, 2, 4.0).is_none());
+    close_solid(b);
+}
+
+/// `near` is used only where `at` has no face left to give up: with the top at and the bottom near, the top goes;
+/// with nothing at (or a facet face), the bottom.
+#[test]
+fn faces_near_a_defect_are_given_up_only_where_none_at_it_is() {
+    let (mesh, painted) = six_sides();
+    let once = std::cell::Cell::new(true);
+    let (b, c) = checked_by(&mesh, &painted, 0.5, &|b| {
+        if !once.replace(false) {
+            return Vec::new();
+        }
+        vec![blamed("faces-cross", vec![side(b, 2, 4.0).unwrap()], vec![side(b, 2, 0.0).unwrap()])]
+    });
+    assert_eq!((c.given_up, side(&b, 2, 4.0), side(&b, 2, 0.0).is_some()), (1, None, true));
+    let once = std::cell::Cell::new(true);
+    let (b, c) = checked_by(&mesh, &painted, 0.5, &|b| {
+        if !once.replace(false) {
+            return Vec::new();
+        }
+        vec![blamed("loop-direction", vec![], vec![side(b, 2, 0.0).unwrap()])]
+    });
+    assert_eq!((c.given_up, side(&b, 2, 4.0).is_some(), side(&b, 2, 0.0)), (1, true, None));
+}
+
+/// The budget: a give-up that would pass it is not made, and the check ends there: the round's give-ups before it are
+/// made and the solid laid out once more; with none, the solid stays as that round built it (here as built
+/// unchecked).
+#[test]
+fn the_budget_stops_the_check_before_a_give_up_that_would_pass_it() {
+    let (mesh, painted) = six_sides();
+    let top = |b: &brep::Brep| side(b, 2, 4.0).map(|f| vec![blamed("gap-past-edge", vec![f], vec![])]).unwrap_or_default();
+    let (b, c) = checked_by(&mesh, &painted, 0.1, &top);
+    assert_eq!((c.rounds, c.given_up, c.ended, b.demoted), (1, 0, brep::Ended::Budget, 0));
+    let plain = brep::build(&mesh, &painted).unwrap();
+    assert_eq!((b.faces.len(), b.edges.len(), b.vertices.len()), (plain.faces.len(), plain.edges.len(), plain.vertices.len()));
+    // two blamed, the first within the budget and the second past it: the first is made, the solid laid out and
+    // judged once more (still blamed for the bottom, not given up), and the check ends
+    let two = |b: &brep::Brep| [side(b, 2, 4.0), side(b, 2, 0.0)].into_iter().flatten().map(|f| blamed("gap-past-edge", vec![f], vec![])).collect();
+    let (b, c) = checked_by(&mesh, &painted, 0.25, &two);
+    assert_eq!((c.rounds, c.given_up, c.ended, b.demoted), (2, 1, brep::Ended::Budget, 1));
+    assert!(side(&b, 2, 4.0).is_none() && side(&b, 2, 0.0).is_some());
+    let (b, c) = checked_by(&mesh, &painted, 0.34, &two);
+    assert_eq!((c.given_up, c.ended, b.demoted, c.rounds), (2, brep::Ended::Clean, 2, 2));
+}
+
+/// Blames with no face on a surface to give up end the check, the solid as built; a judge that blames nothing, after
+/// one round. The same input gives the same solid.
+#[test]
+fn a_check_with_nothing_to_give_up_ends_and_is_the_same_each_time() {
+    let (mesh, painted) = six_sides();
+    let (b, c) = checked_by(&mesh, &painted, 0.5, &|_| vec![blamed("vertices-coincide", vec![], vec![])]);
+    assert_eq!((c.rounds, c.given_up, c.ended, b.demoted), (1, 0, brep::Ended::NothingToGiveUp, 0));
+    let (_, c) = checked_by(&mesh, &painted, 0.5, &|_| Vec::new());
+    assert_eq!((c.rounds, c.ended), (1, brep::Ended::Clean));
+    let all =
+        |b: &brep::Brep| (0..b.faces.len()).filter(|&f| b.faces[f].on_surface()).map(|f| blamed("edge-off", vec![f], vec![])).collect::<Vec<_>>();
+    let (b1, c1) = checked_by(&mesh, &painted, 0.5, &all);
+    let (b2, c2) = checked_by(&mesh, &painted, 0.5, &all);
+    assert_eq!(c1, c2);
+    assert_eq!(b1.demotions, b2.demotions);
+    assert_eq!(step::write(&b1, "a"), step::write(&b2, "a"));
+    // all six blamed in one round: three are given up, the fourth would pass the budget
+    assert_eq!((c1.rounds, c1.given_up, c1.ended), (2, 3, brep::Ended::Budget));
+}
+
+/// A 4 x 4 x 4 box with a strip of cells `share` x its tolerance wide on its top, its six sides painted on their
+/// planes but the strip on a plane of its own, tilted by `tilt` radians about the strip's edge.
+fn a_strip_on_the_top(share: f64, tilt: f64) -> (Mesh, painting::Painted) {
+    let m = common::gridded::strips(4, 2, share);
+    let mut painted = common::gridded::all_sides(&m);
+    let w = share * m.exact();
+    let top = painted.groups.len() - 1;
+    let on = |t: usize| (0..3).all(|c| (2.0..=2.0 + w).contains(&m.corner(t, c)[0]));
+    let strip: Vec<usize> = painted.groups[top].tris.iter().copied().filter(|&t| on(t)).collect();
+    painted.groups[top].tris.retain(|&t| !on(t));
+    for &t in &strip {
+        painted.owner[t] = painted.groups.len() as i64;
+    }
+    let surface = Some(Surface::Plane { origin: [2.0, 0.0, 4.0], normal: [-tilt.sin(), 0.0, tilt.cos()] });
+    painted.groups.push(painting::Group { id: painted.groups.len(), tris: strip, surface, patch: None, max_deviation: 0.0, tol: None });
+    (m, painted)
+}
+
+/// A solid whose file the checks refuse (a strip a little wider than the tolerance, on a plane of its own: its
+/// corners at either end lie closer than the checks' tolerance, vertices that coincide) is repaired by the check
+/// through the STEP judge: the strip is given up as facets, and the file is valid; the judge keeps the last round's
+/// file and verdict.
+#[test]
+fn a_solid_the_checks_refuse_is_repaired_by_giving_up_a_face() {
+    let (m, painted) = a_strip_on_the_top(1.5, 1e-3);
+    let plain = brep::build(&m, &painted).unwrap();
+    let j = step::StepJudge::new("made");
+    let first = j.judge(&plain);
+    assert!(!first.blames.is_empty() && first.line.starts_with("the checks find"), "{}", first.line);
+    let judge = |b: &brep::Brep| j.judge(b);
+    let check = brep::Check::new(&judge, brep::CHECK_BUDGET, "8");
+    let (b, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
+    assert_eq!((c.rounds, c.given_up, c.ended), (2, 1, brep::Ended::Clean));
+    assert!(c.share() > 0.0 && c.share() < brep::CHECK_BUDGET, "{}", c.share());
+    assert_eq!((plain.surface_faces(), b.surface_faces()), (8, 7));
+    let [d] = &b.demotions[..] else { panic!("{:?}", b.demotions) };
+    assert!(matches!(&d.reason, brep::Reason::Check(k) if first.blames.iter().any(|x| &x.kind == k)), "{:?}", d.reason);
+    let (written, verdict) = j.take().unwrap();
+    assert!(verdict.valid(), "{verdict:?}");
+    assert_eq!(written.text, step::write(&b, "made"));
+    close_solid(b);
+}
+
+/// A strip narrower than the tolerance given up is not repaired: its facets leave the file refused, and the check
+/// ends at the budget (a whole side would be next).
+#[test]
+fn a_strip_narrower_than_the_tolerance_given_up_stays_refused() {
+    let (m, painted) = a_strip_on_the_top(0.6, 1e-3);
+    let j = step::StepJudge::new("made");
+    let judge = |b: &brep::Brep| j.judge(b);
+    let check = brep::Check::new(&judge, brep::CHECK_BUDGET, "8");
+    let (_, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
+    assert_eq!((c.given_up, c.ended), (1, brep::Ended::Budget));
+    let (_, verdict) = j.take().unwrap();
+    assert!(!verdict.valid());
+}

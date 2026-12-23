@@ -16,7 +16,7 @@ mod measure;
 mod read;
 mod seams;
 
-pub use blame::blame;
+pub use blame::{StepJudge, blame};
 pub use judge::{Verdict, judge};
 pub use measure::{BodyMeasure, Checks, Defect, DefectKind, Measure, check, check_at, edge_points, measure, mesh_crosses};
 
