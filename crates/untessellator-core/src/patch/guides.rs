@@ -1,0 +1,852 @@
+//! Guides: lines a person draws on a patch's facets, each to be an iso-parameter line of its surface. A U guide runs
+//! along u (one v all along it), a V guide along v (one u). The fit's map is parametric (each vertex's parameters
+//! fixed before the net is fitted), so its net is only as small as the map's axes suit the surface; guides let a
+//! person lay the axes and the knot lines along the surface's own features.
+//!
+//! With guides the natural map (the mean-value map, `natural`) is changed in four ways:
+//! 1. turned so the guides' chords lie along their axes (the length-weighted circular mean of their misalignments,
+//!    angles doubled, as a chord has no sign), not so the polygon's longest side lies along u;
+//! 2. the outer border laid again so each guide crossing from border to border has its ends at one level: a U guide's
+//!    ends at angles with θp + θq ≡ π (mod 2π) on the unit circle (the same v), a V guide's with θp + θq ≡ 0 (the same
+//!    u), both ends moved by the same δ (half the wrapped residual), every other border vertex by δ interpolated
+//!    along the border between the ends either side of it: the ends become corners of the convex polygon;
+//! 3. in the mean-value system of the coordinate a guide holds, its vertices one unknown (their rows summed, so the
+//!    level is the weighted mean of their neighbours outside it), or known where the guide reaches the border; the
+//!    other coordinate solved as before. The two coordinates are now two systems, each of its own unknowns;
+//! 4. through the fit each guide is held as a line ([`Line`], [`held_on`]): after each fit its level is the mean of its
+//!    vertices' feet along the parameter it holds, and each of its vertices is measured from (and its parameter
+//!    corrected to) its foot on the iso-parameter line at that level, not its free foot. A span the fit halves is cut
+//!    at a guide's level where one lies well inside it ([`cut`]), and that level is from then on that knot: so a
+//!    guide's vertices lie within the tolerance of a knot line wherever the net was made finer across it.
+//!
+//! Positive weights and convex combinations keep the maximum principle, but no theorem keeps the map from folding
+//! once vertices are tied: each map is checked, and a guide that cannot be honoured is dropped, with its reason
+//! ([`Use`]), never followed into a bad fit. So is one no surface under the net's cap follows within the tolerance
+//! (the fit refused as loose with it): the last such first, the fit made again without it.
+//!
+//! What guides cost: a guide turns the map's axes, and a region whose sides lay along the natural axes then sits skew
+//! in the domain's box (the parameters' box: the net's), the box's corners holding no vertex and the fairing deciding
+//! the surface there; the net then comes out finer, not coarser. Guides pay where the region fills its box either way
+//! (a smooth border, as a disc's) and the natural axes lie skew to the way the surface bends.
+
+use super::super::geom::*;
+use super::super::hashing::HashMap;
+use super::super::mesh::Mesh;
+use super::super::nurbs::Nurbs;
+use super::super::watch::{Watch, map_bytes, vec_bytes};
+use super::{
+    MAX_UNKNOWNS, NONE, Natural, Patch, Refused, Region, Rows, SOLVER_STEPS, Shape, bicgstab, cap, finished, fit, halved, key, natural, region,
+    region_held, shape, stopped, turned,
+};
+use std::f64::consts::{PI, TAU};
+
+/// The least share of its natural gap (along the border, as an angle) a gap between two guides' ends on the border
+/// keeps once they are moved to their levels: closer, the border between them is crowded into a sliver of the
+/// polygon and its vertices' map all but folds; such a guide is not used (`Use::Unordered`).
+const GAP_FLOOR: f64 = 0.25;
+
+/// A span is cut at a guide's level rather than at its middle only where the level lies at least this share of its
+/// width inside it: the two spans it makes are then within a factor of three of each other, neither too narrow to
+/// hold vertices of its own (a span with few is decided by the fairing rather than by them).
+const CUT_INSIDE: f64 = 0.25;
+
+/// A facet folds where its signed area in the map, against the majority's turn, is no more than this share of its
+/// longest side (in the map) squared: rounding in numbers near 1 is about 1e-16, so a facet flatter than this is
+/// turned over, or collapsed onto a line, as far as the fit can tell.
+const FLAT: f64 = 1e-12;
+
+/// Newton's steps along an iso-parameter line for a guide vertex's foot, and the halvings of each: a line's search
+/// starts at the vertex's own parameter, a step or two from its foot.
+const LINE_STEPS: usize = 24;
+const LINE_HALVINGS: usize = 30;
+
+/// Which way a guide runs: a U guide along u (it holds v), a V guide along v (it holds u).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    U,
+    V,
+}
+
+impl Way {
+    /// The parameter a guide of this way holds: 1 (v) for a U guide, 0 (u) for a V guide.
+    fn held(self) -> usize {
+        match self {
+            Way::U => 1,
+            Way::V => 0,
+        }
+    }
+
+    fn slot(self) -> usize {
+        1 - self.held()
+    }
+}
+
+/// A guide: a chain of mesh vertices (their positions, in order along the line) that is to be an iso-parameter line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Guide {
+    pub way: Way,
+    pub points: Vec<V3>,
+}
+
+/// What became of a guide given: used, or why not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Use {
+    Used,
+    /// It runs along no edge between two of the patch's facets.
+    Outside,
+    /// It meets an earlier guide of its own way at a vertex (two lines of one parameter never meet).
+    SameWay,
+    /// It meets an earlier guide of the other way at more than one vertex (two such lines cross once).
+    Overlaps,
+    /// Its ends on the border cannot both be laid at one level without crowding past another guide's ends.
+    Unordered,
+    /// With it the map folds: a facet turned over or collapsed.
+    Folds,
+    /// With it the map's system did not converge.
+    Unsolved,
+    /// With it no surface under the net's cap holds the vertices within the tolerance, though one does without it.
+    Loose,
+}
+
+impl Use {
+    /// The sentence the page says.
+    pub fn why(&self) -> String {
+        String::from(match self {
+            Use::Used => "used",
+            Use::Outside => "it runs along no edge inside the patch",
+            Use::SameWay => "it meets an earlier curve of its own way, and two curves of one way never meet",
+            Use::Overlaps => "it meets an earlier curve of the other way more than once, and two such curves cross once",
+            Use::Unordered => "its ends on the border cannot be put at one level without crowding past another curve's ends",
+            Use::Folds => "with it the parameters fold: a curve that turns back on itself, or curves too close together",
+            Use::Unsolved => "with it the parameters could not be solved",
+            Use::Loose => "no surface within the tolerance follows it: the patch is fitted without it",
+        })
+    }
+}
+
+/// A patch fitted with guides: the patch, what became of each guide (in the order given), and each guide's level on
+/// the surface (its v for a U guide, its u for a V guide; none for one not used).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Guided {
+    pub patch: Patch,
+    pub uses: Vec<Use>,
+    pub levels: Vec<Option<f64>>,
+}
+
+/// One surface fitted to the facets `facets` of `mesh` as [`fit`] fits it, with `guides` iso-parameter lines of it
+/// (see the module). No guides, or none used: exactly what [`fit`] gives.
+///
+/// # Errors
+/// What [`Refused`] says, with `Refused::Stopped` once the watch stopped. A guide that cannot be honoured is no error:
+/// it is left out, and `uses` says why.
+pub fn fit_guided(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], watch: &Watch) -> Result<Guided, Refused> {
+    if guides.is_empty() {
+        return Ok(Guided { patch: fit(mesh, facets, tol, watch)?, uses: Vec::new(), levels: Vec::new() });
+    }
+    guided_stepped(mesh, facets, tol, guides, SOLVER_STEPS, MAX_UNKNOWNS, watch)
+}
+
+/// A guide on the region: its way, its vertices (the region's, in order) and its place among the guides given.
+pub(super) struct Run {
+    way: Way,
+    verts: Vec<u32>,
+    guide: usize,
+}
+
+/// A guide as the fit holds it: the parameter it holds (0 u, 1 v), its vertices, and the level it was cut at once a
+/// span was cut there (from then on its level).
+pub(super) struct Line {
+    held: usize,
+    verts: Vec<u32>,
+    knot: Option<f64>,
+}
+
+pub(super) fn guided_stepped(
+    mesh: &Mesh,
+    facets: &[usize],
+    tol: f64,
+    guides: &[Guide],
+    steps: usize,
+    most: usize,
+    watch: &Watch,
+) -> Result<Guided, Refused> {
+    if !(tol > 0.0 && tol.is_finite()) {
+        return Err(Refused::NoTolerance);
+    }
+    let r = region(mesh, facets, watch)?;
+    let s = shape(&r, watch)?;
+    let _kept = region_held(&r, &s, watch)?;
+    let mut uses = vec![Use::Used; guides.len()];
+    let runs = runs_of(mesh, &r, &s, guides, &mut uses, watch)?;
+    let nat = natural(&r, &s, steps, watch)?;
+    let (cap, whole) = cap(r.points.len(), most);
+    // each round fits with the guides still used; one the surface cannot follow within the tolerance (the fit refused
+    // as loose) is let go, the last first as a fold's is, and the fit made again without it: at most once a guide
+    loop {
+        watch.check()?;
+        let Some(uv) = guided_map(&r, &s, &nat, &runs, &mut uses, steps, watch)? else {
+            // none used: the natural map turned as ever, the fit as `fit` makes it
+            let uv = turned(&nat.uv, nat.turn, watch)?;
+            let f = halved(&r.points, uv, &mut [], tol, cap, whole, watch)?;
+            let (patch, _) = finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch)?;
+            return Ok(Guided { patch, uses, levels: vec![None; guides.len()] });
+        };
+        // the guides used, held through the fit
+        let used: Vec<&Run> = watch.watched(&runs).filter(|run| uses.get(run.guide) == Some(&Use::Used)).collect();
+        let mut lines: Vec<Line> = watch.map(&used, |run| Line { held: run.way.held(), verts: run.verts.clone(), knot: None });
+        watch.check()?;
+        let f = match halved(&r.points, uv, &mut lines, tol, cap, whole, watch) {
+            Ok(f) => f,
+            Err(Refused::Loose { .. }) => {
+                let last = used.iter().map(|run| run.guide).max();
+                match last.and_then(|g| uses.get_mut(g)) {
+                    Some(u) => *u = Use::Loose,
+                    None => return Err(Refused::Unsolved),
+                }
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let (patch, flipped) = finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch)?;
+        // each guide's level, v mirrored where the surface was turned over (as `Nurbs::flipped` mirrors its knots)
+        let [lo, hi] = patch.surface.domain()[1];
+        let mut out = vec![None; guides.len()];
+        for (run, (line, &level)) in watch.watched(used.iter().zip(lines.iter().zip(&f.levels))) {
+            let level = if flipped && line.held == 1 { lo + hi - level } else { level };
+            if let Some(o) = out.get_mut(run.guide) {
+                *o = Some(level);
+            }
+        }
+        watch.check()?;
+        return Ok(Guided { patch, uses, levels: out });
+    }
+}
+
+/// Each guide's level (see [`Line`]: the knot it was cut at, else the mean of its vertices' feet along the parameter
+/// it holds), then each guide vertex's foot on the iso-parameter line at its guide's level (two guides' crossing: the
+/// point at both levels) and its distance from that line ([`on_line`]), in place of its free foot's: the levels. So
+/// the guides are iso-parameter lines whatever the corrections do, and a vertex of one held within the tolerance lies
+/// within it of its line.
+pub(super) fn held_on(s: &Nurbs, x: &[V3], lines: &[Line], d: &mut [f64], feet: &mut [[f64; 2]], watch: &Watch) -> Result<Vec<f64>, Refused> {
+    let dom = s.domain();
+    let levels: Vec<f64> = watch.map(lines, |l| {
+        l.knot.unwrap_or_else(|| {
+            let sum: f64 = l.verts.iter().filter_map(|&v| feet.get(v as usize)).map(|f| f[l.held]).sum();
+            sum / l.verts.len().max(1) as f64
+        })
+    });
+    let mut held = watch.charge("a patch's guides held");
+    let mut at = vec![[f64::NAN; 2]; x.len()];
+    if held.set(vec_bytes(&at) + vec_bytes(&levels)) {
+        watch.check()?;
+    }
+    for (line, &level) in watch.watched(lines.iter().zip(&levels)) {
+        for &v in watch.watched(&line.verts) {
+            if let Some(p) = at.get_mut(v as usize) {
+                p[line.held] = level;
+            }
+        }
+    }
+    watch.check()?;
+    for (v, h) in watch.watched(at.iter().enumerate()) {
+        if !(h[0].is_finite() || h[1].is_finite()) {
+            continue;
+        }
+        let (Some(&q), Some(foot)) = (x.get(v), feet.get(v).copied()) else { continue };
+        let (dist, p) = on_line(s, q, foot, *h);
+        if let Some(e) = d.get_mut(v) {
+            *e = dist;
+        }
+        if let Some(f) = feet.get_mut(v) {
+            *f = [p[0].clamp(dom[0][0], dom[0][1]), p[1].clamp(dom[1][0], dom[1][1])];
+        }
+    }
+    watch.check()?;
+    Ok(levels)
+}
+
+/// Each guide on the region (see the module's first step): its points matched to the region's vertices (welded as
+/// `region` welds them), and its longest run of consecutive edges between two of the region's facets, a run ending
+/// where the chain leaves the region or reaches the outer border (a border vertex is a run's end, never inside one)
+/// and before it would visit a vertex again. None: `Outside`. A run meeting an earlier one of its own way at a vertex
+/// is not used (`SameWay`), nor one meeting an earlier one of the other way at more than one (`Overlaps`).
+fn runs_of(mesh: &Mesh, r: &Region, s: &Shape, guides: &[Guide], uses: &mut [Use], watch: &Watch) -> Result<Vec<Run>, Refused> {
+    let nv = r.points.len();
+    let quant = if mesh.diagonal > 0.0 && mesh.diagonal.is_finite() { 1e6 / mesh.diagonal } else { 1e4 };
+    let weld = |p: V3| [0, 1, 2].map(|k| (p[k] * quant + 0.5).floor() as i64);
+    let mut held = watch.charge("a patch's guides");
+    let mut ids: HashMap<[i64; 3], u32> = HashMap::default();
+    for (i, &p) in watch.watched(r.points.iter().enumerate()) {
+        if held.at(i, || map_bytes(&ids)) {
+            break;
+        }
+        ids.entry(weld(p)).or_insert(i as u32);
+    }
+    watch.check()?;
+    // each edge's facets in the region
+    let mut edges: HashMap<(u32, u32), u32> = HashMap::default();
+    for (t, tri) in watch.watched(r.tris.iter().enumerate()) {
+        if held.at(t, || map_bytes(&ids) + map_bytes(&edges)) {
+            break;
+        }
+        for k in 0..3 {
+            let c = edges.entry(key(tri[k], tri[(k + 1) % 3])).or_insert(0);
+            *c = c.saturating_add(1);
+        }
+    }
+    watch.check()?;
+    let mut outer = vec![false; nv];
+    for &v in watch.watched(s.loops.first().map_or(&[][..], |l| &l[..])) {
+        if let Some(o) = outer.get_mut(v as usize) {
+            *o = true;
+        }
+    }
+    let mut stamp = vec![0usize; nv];
+    let mut run_id = 0usize;
+    // the vertices of the guides taken, by way (U, V): which guide holds each
+    let mut on: [HashMap<u32, usize>; 2] = [HashMap::default(), HashMap::default()];
+    let mut out: Vec<Run> = Vec::new();
+    let fixed_bytes = map_bytes(&ids) + map_bytes(&edges) + vec_bytes(&outer) + vec_bytes(&stamp);
+    for (g, guide) in watch.watched(guides.iter().enumerate()) {
+        let verts: Vec<u32> = watch.map(&guide.points, |&p| if finite3(p) { ids.get(&weld(p)).copied().unwrap_or(NONE) } else { NONE });
+        let taken: usize = out.iter().map(|x| vec_bytes(&x.verts)).sum();
+        if held.set(fixed_bytes + map_bytes(&on[0]) + map_bytes(&on[1]) + vec_bytes(&verts) + taken) {
+            break;
+        }
+        // the longest run: (its first point's place, its edges)
+        let mut best: Option<(usize, usize)> = None;
+        let (mut start, mut len) = (0usize, 0usize);
+        for i in watch.indices(verts.len().saturating_sub(1)) {
+            let (a, b) = (verts[i], verts[i + 1]);
+            if a == NONE || b == NONE || a == b || edges.get(&key(a, b)) != Some(&2) {
+                len = 0;
+                continue;
+            }
+            let goes_on = len > 0 && !outer[a as usize] && stamp[b as usize] != run_id;
+            if !goes_on {
+                run_id += 1;
+                start = i;
+                len = 0;
+                stamp[a as usize] = run_id;
+            }
+            stamp[b as usize] = run_id;
+            len += 1;
+            if best.is_none_or(|(_, l)| len > l) {
+                best = Some((start, len));
+            }
+        }
+        watch.check()?;
+        let Some((from, edges_in)) = best else {
+            uses[g] = Use::Outside;
+            continue;
+        };
+        let run: Vec<u32> = verts[from..=from + edges_in].to_vec();
+        let w = guide.way.slot();
+        if watch.watched(&run).any(|v| on[w].contains_key(v)) {
+            uses[g] = Use::SameWay;
+            continue;
+        }
+        let mut shared: HashMap<usize, usize> = HashMap::default();
+        for v in watch.watched(&run) {
+            if let Some(&o) = on[1 - w].get(v) {
+                *shared.entry(o).or_insert(0) += 1;
+            }
+        }
+        watch.check()?;
+        if shared.values().any(|&c| c > 1) {
+            uses[g] = Use::Overlaps;
+            continue;
+        }
+        for &v in watch.watched(&run) {
+            on[w].insert(v, g);
+        }
+        out.push(Run { way: guide.way, verts: run, guide: g });
+    }
+    watch.check()?;
+    Ok(out)
+}
+
+/// The map with the guides still used (steps 1 to 3 of the module; each round drops at most one guide, so there are
+/// at most as many rounds as guides): None once none is left.
+fn guided_map(
+    r: &Region,
+    s: &Shape,
+    nat: &Natural,
+    runs: &[Run],
+    uses: &mut [Use],
+    steps: usize,
+    watch: &Watch,
+) -> Result<Option<Vec<[f64; 2]>>, Refused> {
+    loop {
+        if watch.ticks(1) {
+            return Err(stopped(watch));
+        }
+        let live: Vec<usize> = (0..runs.len()).filter(|&k| uses.get(runs[k].guide) == Some(&Use::Used)).collect();
+        let Some(&last) = live.last() else { return Ok(None) };
+        let turn = turn_of(nat, runs, &live);
+        let border = match laid(r, s, nat, runs, &live, turn, watch)? {
+            Ok(b) => b,
+            Err(k) => {
+                uses[runs[k].guide] = Use::Unordered;
+                continue;
+            }
+        };
+        let uv = match tied(r, s, &border, runs, &live, steps, watch) {
+            Ok(uv) => uv,
+            Err(Refused::Unsolved) => {
+                uses[runs[last].guide] = Use::Unsolved;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if folds(r, &uv, runs, &live, watch)? {
+            uses[runs[last].guide] = Use::Folds;
+            continue;
+        }
+        return Ok(Some(uv));
+    }
+}
+
+/// The turn that lays the guides `live` along their axes: each one's chord (first vertex to last) in the natural map
+/// has an angle, a U guide's goal 0 and a V guide's pi/2, both modulo pi; their misalignments' mean, weighted by the
+/// chords' lengths, angles doubled (a chord has no sign).
+fn turn_of(nat: &Natural, runs: &[Run], live: &[usize]) -> f64 {
+    let (mut x, mut y) = (0.0, 0.0);
+    for &k in live {
+        let run = &runs[k];
+        let (Some(&a), Some(&b)) = (run.verts.first(), run.verts.last()) else { continue };
+        let (Some(p), Some(q)) = (nat.uv.get(a as usize), nat.uv.get(b as usize)) else { continue };
+        let d = [q[0] - p[0], q[1] - p[1]];
+        let len = d[0].hypot(d[1]);
+        let goal = if run.way == Way::U { 0.0 } else { 0.5 * PI };
+        let off = goal - d[1].atan2(d[0]);
+        if len.is_finite() && off.is_finite() {
+            x += len * (2.0 * off).cos();
+            y += len * (2.0 * off).sin();
+        }
+    }
+    if x.hypot(y) > 0.0 { 0.5 * y.atan2(x) } else { 0.0 }
+}
+
+/// An angle wrapped into (-pi, pi].
+fn wrapped(a: f64) -> f64 {
+    let w = a - TAU * ((a + PI) / TAU).floor();
+    if w <= -PI {
+        w + TAU
+    } else if w > PI {
+        w - TAU
+    } else {
+        w
+    }
+}
+
+/// The outer border laid with the guides `live` (step 2 of the module): each border vertex's parameters, NaN for the
+/// others. Each border vertex starts where the natural map turned by `turn` puts it (P); a guide crossing from border
+/// to border needs its chord horizontal (a U guide) or vertical (a V guide): both its ends (anchors) turned about the
+/// origin by δ, its chord's misalignment modulo pi, so the two stay where they were against each other. Every other
+/// border vertex is turned by δ interpolated by length between the anchors either side of it. With three or more
+/// crease corners the polygon's corners are those corners and the anchors so turned, the other vertices on its sides
+/// by their share of the border's length (no anchors: the natural polygon turned); with fewer, each vertex is turned
+/// (the circle's points move along it). `Err(k)`: guide run `k`'s ends would break the anchors' order round the border
+/// (two ends at one vertex, or a gap, as an angle about the origin, shrunk past GAP_FLOOR of its natural size).
+fn laid(
+    r: &Region,
+    s: &Shape,
+    nat: &Natural,
+    runs: &[Run],
+    live: &[usize],
+    turn: f64,
+    watch: &Watch,
+) -> Result<Result<Vec<[f64; 2]>, usize>, Refused> {
+    let nv = r.points.len();
+    let Some(outer) = s.loops.first() else { return Err(Refused::Closed) };
+    let m = outer.len();
+    let along = &nat.along;
+    let total = along.get(m).copied().unwrap_or(0.0);
+    if m == 0 || along.len() != m + 1 || !(total > 0.0 && total.is_finite()) {
+        return Err(Refused::Tangled);
+    }
+    let mut held = watch.charge("a patch's border laid");
+    let mut place = vec![NONE; nv];
+    for (i, &v) in watch.watched(outer.iter().enumerate()) {
+        if let Some(p) = place.get_mut(v as usize) {
+            *p = i as u32;
+        }
+    }
+    watch.check()?;
+    // the natural border turned: P, and its polar angle
+    let (sin, cos) = turn.sin_cos();
+    let natural: Vec<[f64; 2]> = watch.map(outer, |&v| {
+        let p = nat.uv.get(v as usize).copied().unwrap_or([f64::NAN; 2]);
+        [p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos]
+    });
+    if held.set(vec_bytes(&place) + 2 * vec_bytes(&natural) + 2 * m * 8) {
+        watch.check()?;
+    }
+    let polar: Vec<f64> = watch.map(&natural, |p| p[1].atan2(p[0]));
+    watch.check()?;
+    // the gap along the border from place a on to place b (the whole way round for b at a), and about the origin
+    let gap = |a: usize, b: usize| if b > a { along[b] - along[a] } else { total - along[a] + along[b] };
+    let swept = |a: usize, b: usize| {
+        let g = wrapped(polar[b] - polar[a]);
+        if g > 0.0 { g } else { g + TAU }
+    };
+    // the anchors, by place: (place, its δ)
+    let mut anchors: Vec<(usize, f64)> = Vec::new();
+    for &k in watch.watched(live) {
+        let run = &runs[k];
+        let (Some(&a), Some(&b)) = (run.verts.first(), run.verts.last()) else { continue };
+        let (pa, pb) = (place.get(a as usize).copied().unwrap_or(NONE), place.get(b as usize).copied().unwrap_or(NONE));
+        if pa == NONE || pb == NONE {
+            continue;
+        }
+        let (pa, pb) = (pa as usize, pb as usize);
+        let (p, q) = (natural[pa], natural[pb]);
+        let goal = if run.way == Way::U { 0.0 } else { 0.5 * PI };
+        // the chord's misalignment, modulo pi: within a quarter turn either way
+        let delta = 0.5 * wrapped(2.0 * (goal - (q[1] - p[1]).atan2(q[0] - p[0])));
+        let mut trial = anchors.clone();
+        trial.extend([(pa, delta), (pb, delta)]);
+        trial.sort_by_key(|x| x.0);
+        let n = trial.len();
+        let ordered = (0..n).all(|i| {
+            let (a, b) = (trial[i], trial[(i + 1) % n]);
+            let g = swept(a.0, b.0);
+            a.0 != b.0 && g + b.1 - a.1 >= GAP_FLOOR * g
+        });
+        if !ordered || !delta.is_finite() {
+            return Ok(Err(k));
+        }
+        anchors = trial;
+    }
+    // each border vertex's δ: interpolated by length between the anchors either side
+    let n = anchors.len();
+    let delta = |i: usize| -> f64 {
+        if n == 0 {
+            return 0.0;
+        }
+        let at = anchors.partition_point(|x| x.0 <= i);
+        let (a, b) = (anchors[(at + n - 1) % n], anchors[at % n]);
+        let span = gap(a.0, b.0);
+        let from = if i >= a.0 { along[i] - along[a.0] } else { total - along[a.0] + along[i] };
+        let t = if span > 0.0 { (from / span).clamp(0.0, 1.0) } else { 0.0 };
+        a.1 + t * (b.1 - a.1)
+    };
+    let moved: Vec<[f64; 2]> = watch.map_indices(m, |i| {
+        let (s, c) = delta(i).sin_cos();
+        let p = natural[i];
+        [p[0] * c - p[1] * s, p[0] * s + p[1] * c]
+    });
+    watch.check()?;
+    let mut uv = vec![[f64::NAN; 2]; nv];
+    if nat.corners.len() >= 3 {
+        // the polygon's corners: the crease corners and the anchors; the vertices between on its sides by length
+        let mut poly: Vec<usize> = nat.corners.iter().copied().chain(anchors.iter().map(|x| x.0)).filter(|&i| i < m).collect();
+        poly.sort_unstable();
+        poly.dedup();
+        let c = poly.len();
+        for k in watch.indices(c) {
+            let (i0, i1) = (poly[k], poly[(k + 1) % c]);
+            let (p0, p1) = (moved[i0], moved[i1]);
+            let side = [p1[0] - p0[0], p1[1] - p0[1]];
+            let len = gap(i0, i1);
+            let count = (i1 + m - i0) % m;
+            let count = if count == 0 { m } else { count };
+            for j in 0..count {
+                let i = (i0 + j) % m;
+                let si = if i >= i0 { along[i] - along[i0] } else { total - along[i0] + along[i] };
+                let f = if len > 0.0 { si / len } else { 0.0 };
+                if let Some(p) = uv.get_mut(outer[i] as usize) {
+                    *p = [p0[0] + f * side[0], p0[1] + f * side[1]];
+                }
+            }
+            if watch.ticks(count) {
+                break;
+            }
+        }
+    } else {
+        for i in watch.indices(m) {
+            if let Some(p) = uv.get_mut(outer[i] as usize) {
+                *p = moved[i];
+            }
+        }
+    }
+    watch.check()?;
+    Ok(Ok(uv))
+}
+
+/// The inner vertices' parameters, each coordinate its own mean-value system (step 3 of the module): in the system of
+/// the coordinate a guide holds, its vertices one unknown, or known at a border vertex's where it reaches the border.
+fn tied(r: &Region, s: &Shape, border: &[[f64; 2]], runs: &[Run], live: &[usize], steps: usize, watch: &Watch) -> Result<Vec<[f64; 2]>, Refused> {
+    let nv = r.points.len();
+    let mut uv = border.to_vec();
+    let outer = |v: u32| border.get(v as usize).is_some_and(|p| p[0].is_finite());
+    let mut held = watch.charge("a patch's guided classes");
+    for k in 0..2 {
+        let mut value: Vec<f64> = watch.map(border, |p| p[k]);
+        let mut class = vec![NONE; nv];
+        if held.set(vec_bytes(&value) + vec_bytes(&class) + vec_bytes(&uv)) {
+            watch.check()?;
+        }
+        let mut n = 0u32;
+        for &q in watch.watched(live) {
+            let run = &runs[q];
+            if run.way.held() != k {
+                continue;
+            }
+            match run.verts.iter().copied().find(|&v| outer(v)) {
+                Some(b) => {
+                    let level = value.get(b as usize).copied().unwrap_or(f64::NAN);
+                    for &v in watch.watched(&run.verts) {
+                        if let Some(x) = value.get_mut(v as usize) {
+                            *x = level;
+                        }
+                    }
+                }
+                None => {
+                    for &v in watch.watched(&run.verts) {
+                        if let Some(c) = class.get_mut(v as usize) {
+                            *c = n;
+                        }
+                    }
+                    n += 1;
+                }
+            }
+        }
+        watch.check()?;
+        for v in watch.indices(nv.min(value.len())) {
+            if value[v].is_nan() && class[v] == NONE {
+                class[v] = n;
+                n += 1;
+            }
+        }
+        watch.check()?;
+        let x = if n > 0 { solve_tied(s, &value, &class, n as usize, steps, watch)? } else { Vec::new() };
+        for v in watch.indices(nv) {
+            let (Some(&c), Some(&known), Some(p)) = (class.get(v), value.get(v), uv.get_mut(v)) else { continue };
+            p[k] = if c == NONE { known } else { x.get(c as usize).copied().unwrap_or(f64::NAN) };
+        }
+        watch.check()?;
+    }
+    if !watch.watched(&uv).all(|p| p[0].is_finite() && p[1].is_finite()) || watch.stopped() {
+        watch.check()?;
+        return Err(Refused::Unsolved);
+    }
+    Ok(uv)
+}
+
+/// One coordinate's mean-value system over the classes `class` (NONE: known at `value`): each class's row the sum of
+/// its vertices' normalised rows, its own members' terms left out, normalised again so the diagonal is one; solved by
+/// BiCGSTAB as the natural map is.
+fn solve_tied(s: &Shape, value: &[f64], class: &[u32], n: usize, steps: usize, watch: &Watch) -> Result<Vec<f64>, Refused> {
+    let mut held = watch.charge("a patch's guided parameterisation");
+    let w = &s.weights;
+    let mut entries: Vec<(u32, u32, f64)> = Vec::new();
+    let mut rhs = vec![0.0; n];
+    let mut total = vec![0.0; n];
+    let mut at = 0usize;
+    for span in watch.spans(w.len()) {
+        if held.set(vec_bytes(&entries) + 2 * n * 8) {
+            break;
+        }
+        // a span's start may fall inside a vertex's run: the runs are read whole from `at`
+        while at < span.end {
+            let i = w[at].0;
+            let end = at + w[at..].partition_point(|e| e.0 == i);
+            let row = class.get(i as usize).copied().unwrap_or(NONE);
+            if row != NONE {
+                let sum: f64 = w[at..end].iter().map(|e| e.2).sum();
+                if !(sum > 0.0 && sum.is_finite()) {
+                    return Err(Refused::Unsolved);
+                }
+                let r = row as usize;
+                let mut k = at;
+                while k < end {
+                    let j = w[k].1;
+                    let kend = k + w[k..end].partition_point(|e| e.1 == j);
+                    let wj: f64 = w[k..kend].iter().map(|e| e.2).sum::<f64>() / sum;
+                    match class.get(j as usize).copied().unwrap_or(NONE) {
+                        c if c == row => {}
+                        NONE => {
+                            total[r] += wj;
+                            rhs[r] += wj * value.get(j as usize).copied().unwrap_or(0.0);
+                        }
+                        c => {
+                            total[r] += wj;
+                            entries.push((row, c, wj));
+                        }
+                    }
+                    k = kend;
+                }
+            }
+            at = end;
+        }
+    }
+    watch.check()?;
+    if !watch.watched(&total).all(|&t| t > 0.0 && t.is_finite()) {
+        watch.check()?;
+        return Err(Refused::Unsolved);
+    }
+    entries.sort_by_key(|e| (e.0, e.1));
+    watch.check()?;
+    let mut rows = Rows { start: vec![0; n + 1], col: Vec::new(), val: Vec::new(), rhs: [Vec::new(), Vec::new()] };
+    let mut last: Option<(u32, u32)> = None;
+    for (i, &(row, col, v)) in watch.watched(entries.iter().enumerate()) {
+        if held.at(i, || vec_bytes(&entries) + vec_bytes(&rows.col) + vec_bytes(&rows.val) + (4 + 8 * 2) * n * 8) {
+            break;
+        }
+        let v = v / total[row as usize];
+        // one neighbour class met twice in a row (two members' neighbours, or one's on both sides): one entry
+        match rows.val.last_mut() {
+            Some(e) if last == Some((row, col)) => *e += v,
+            _ => {
+                rows.col.push(col);
+                rows.val.push(v);
+            }
+        }
+        last = Some((row, col));
+        rows.start[row as usize + 1] = rows.col.len();
+    }
+    watch.check()?;
+    // the rows' starts: a row with no unknown neighbours keeps the one before's end
+    for r in watch.indices(n) {
+        rows.start[r + 1] = rows.start[r + 1].max(rows.start[r]);
+    }
+    for r in watch.indices(n) {
+        rhs[r] /= total[r];
+    }
+    watch.check()?;
+    bicgstab(&rows, &rhs, steps, watch)
+}
+
+/// Whether the map `uv` folds anywhere (step 4 of the module's checks): a facet whose signed area, against the turn
+/// most facets have, is no more than FLAT of its longest side squared. A facet whose three corners follow each other
+/// along one guide lies along it at one level: its zero area is the guide's, not a fold.
+fn folds(r: &Region, uv: &[[f64; 2]], runs: &[Run], live: &[usize], watch: &Watch) -> Result<bool, Refused> {
+    let nv = r.points.len();
+    // each vertex's guide of each way and its place along it
+    let mut pos = [vec![(NONE, 0u32); nv], vec![(NONE, 0u32); nv]];
+    let mut held = watch.charge("a patch's fold check");
+    if held.set(2 * nv * 8 + r.tris.len() * 8) {
+        watch.check()?;
+    }
+    for &k in watch.watched(live) {
+        let run = &runs[k];
+        let w = run.way.slot();
+        for (i, &v) in watch.watched(run.verts.iter().enumerate()) {
+            if let Some(p) = pos[w].get_mut(v as usize) {
+                *p = (k as u32, i as u32);
+            }
+        }
+    }
+    let at = |v: u32| uv.get(v as usize).copied().unwrap_or([f64::NAN; 2]);
+    let area = |t: &[u32; 3]| {
+        let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
+        let (e1, e2, e3) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        let longest = [e1, e2, e3].iter().map(|e| e[0] * e[0] + e[1] * e[1]).fold(0.0, f64::max);
+        (e1[0] * e2[1] - e1[1] * e2[0], longest)
+    };
+    let areas: Vec<(f64, f64)> = watch.map(&r.tris, area);
+    watch.check()?;
+    let positive = watch.watched(&areas).filter(|a| a.0 > 0.0).count();
+    let turn = if 2 * positive >= areas.len() { 1.0 } else { -1.0 };
+    let along_one = |t: &[u32; 3]| {
+        (0..2).any(|w| {
+            let p = t.map(|v| pos[w].get(v as usize).copied().unwrap_or((NONE, 0)));
+            let (lo, hi) = (p.iter().map(|x| x.1).min().unwrap_or(0), p.iter().map(|x| x.1).max().unwrap_or(0));
+            p[0].0 != NONE && p.iter().all(|x| x.0 == p[0].0) && hi - lo <= 2
+        })
+    };
+    for (t, &(a, longest)) in watch.watched(areas.iter().enumerate()) {
+        if !(a * turn > FLAT * longest) && !r.tris.get(t).is_some_and(along_one) {
+            return Ok(true);
+        }
+    }
+    watch.check()?;
+    Ok(false)
+}
+
+/// The distance from `q` to the iso-parameter line of `s` through `f` (the parameter `f` holds finite; both: that one
+/// point), and the point's parameters: Newton along the line from `start`'s free parameter, each step halved until it
+/// comes nearer, within the domain. Bounded, so it needs no watch.
+pub(super) fn on_line(s: &Nurbs, q: V3, start: [f64; 2], f: [f64; 2]) -> (f64, [f64; 2]) {
+    let dist2 = |p: V3| {
+        let d = sub(p, q);
+        dot(d, d)
+    };
+    if f[0].is_finite() && f[1].is_finite() {
+        return (dist2(s.point(f)).sqrt(), f);
+    }
+    let dom = s.domain();
+    let k = if f[0].is_finite() { 1 } else { 0 };
+    let [lo, hi] = dom[k];
+    let mut at = f;
+    at[k] = if start[k].is_finite() { start[k].clamp(lo, hi) } else { 0.5 * (lo + hi) };
+    let mut d = s.derivs(at);
+    let mut best = dist2(d.point);
+    for _ in 0..LINE_STEPS {
+        let r = sub(d.point, q);
+        let (t, tt) = if k == 0 { (d.du, d.duu) } else { (d.dv, d.dvv) };
+        let (g, j) = (dot(t, r), dot(t, t));
+        let h = j + dot(tt, r);
+        let step = if h > 0.0 {
+            g / h
+        } else if j > 0.0 {
+            g / j
+        } else {
+            break;
+        };
+        if !step.is_finite() {
+            break;
+        }
+        let mut a = 1.0;
+        let mut next = None;
+        for _ in 0..LINE_HALVINGS {
+            let mut to = at;
+            to[k] = (at[k] - a * step).clamp(lo, hi);
+            let fp = dist2(s.point(to));
+            if fp < best {
+                next = Some((to, fp));
+                break;
+            }
+            a *= 0.5;
+        }
+        let Some((to, fp)) = next else { break };
+        let small = (to[k] - at[k]).abs() <= 1e-14 * (hi - lo);
+        at = to;
+        best = fp;
+        d = s.derivs(at);
+        if small || fp == 0.0 {
+            break;
+        }
+    }
+    (best.sqrt(), at)
+}
+
+/// Where a span from `a` to `b` along way `k` is cut when it is halved: at the level (`levels`, as `lines` holds them)
+/// of a guide holding that way's parameter that lies nearest its middle and at least CUT_INSIDE of its width inside
+/// it, and that guide's level is from then on that knot ([`Line`]); with none, at its middle. So knot lines run along
+/// the guides where the net is made finer across them, and the net is no finer than the fit needs.
+pub(super) fn cut(lines: &mut [Line], levels: &[f64], k: usize, a: f64, b: f64, watch: &Watch) -> f64 {
+    let mid = 0.5 * (a + b);
+    let inside = CUT_INSIDE * (b - a);
+    let mut best: Option<(usize, f64)> = None;
+    for (l, line) in watch.watched(lines.iter().enumerate()) {
+        let Some(&x) = levels.get(l) else { continue };
+        if line.held != k || line.knot.is_some() || !(x >= a + inside && x <= b - inside) {
+            continue;
+        }
+        if best.is_none_or(|(_, y)| (x - mid).abs() < (y - mid).abs()) {
+            best = Some((l, x));
+        }
+    }
+    match best {
+        Some((l, x)) => {
+            if let Some(line) = lines.get_mut(l) {
+                line.knot = Some(x);
+            }
+            x
+        }
+        None => mid,
+    }
+}

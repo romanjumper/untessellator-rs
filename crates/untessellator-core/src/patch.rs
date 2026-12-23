@@ -10,7 +10,7 @@ use super::hashing::HashMap;
 use super::mesh::{Mesh, welded_held};
 use super::nurbs::{Nurbs, basis, ders};
 use super::painting::{BEND_MAX, Barriers};
-use super::watch::{ASK_EVERY, Error, Watch, map_bytes, vec_bytes};
+use super::watch::{ASK_EVERY, Charge, Error, Watch, map_bytes, vec_bytes};
 
 /// The degree of a fitted patch each way: a cubic, continuous in its curvature across its knots.
 const DEGREE: usize = 3;
@@ -419,10 +419,37 @@ fn shape(r: &Region, watch: &Watch) -> Result<Shape, Refused> {
     Ok(Shape { loops, angles, weights })
 }
 
+/// The natural map, before its turn: each vertex's parameters, the turn that lays the polygon's longest side along u
+/// (0 with no polygon), the outer border's length up to each of its vertices (its last the whole), and its corners
+/// (their places along it).
+struct Natural {
+    uv: Vec<[f64; 2]>,
+    turn: f64,
+    along: Vec<f64>,
+    corners: Vec<usize>,
+}
+
 /// The vertices' parameters: the outer border on a convex polygon (its corners, where it turns by the crease angle or
 /// more within the surface, on the unit circle at their share of its length; with fewer than three, the circle
 /// itself), the others by the mean-value map; turned so the polygon's longest side lies along u.
 fn parameters(r: &Region, s: &Shape, steps: usize, watch: &Watch) -> Result<Vec<[f64; 2]>, Refused> {
+    let n = natural(r, s, steps, watch)?;
+    turned(&n.uv, n.turn, watch)
+}
+
+/// `uv` turned by `turn` (radians, about the origin). Refused (Unsolved) where a number is not finite.
+fn turned(uv: &[[f64; 2]], turn: f64, watch: &Watch) -> Result<Vec<[f64; 2]>, Refused> {
+    let (sin, cos) = turn.sin_cos();
+    let turned: Vec<[f64; 2]> = watch.map(uv, |p| [p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos]);
+    watch.check()?;
+    if !watch.watched(&turned).all(|p| p[0].is_finite() && p[1].is_finite()) || watch.stopped() {
+        return Err(Refused::Unsolved);
+    }
+    Ok(turned)
+}
+
+/// The natural map ([`parameters`] before its turn).
+fn natural(r: &Region, s: &Shape, steps: usize, watch: &Watch) -> Result<Natural, Refused> {
     use std::f64::consts::{PI, TAU};
     let nv = r.points.len();
     let Some(outer) = s.loops.first() else { return Err(Refused::Closed) };
@@ -488,13 +515,7 @@ fn parameters(r: &Region, s: &Shape, steps: usize, watch: &Watch) -> Result<Vec<
         }
         watch.check()?;
     }
-    let (sin, cos) = turn.sin_cos();
-    let turned: Vec<[f64; 2]> = watch.map(&uv, |p| [p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos]);
-    watch.check()?;
-    if !watch.watched(&turned).all(|p| p[0].is_finite() && p[1].is_finite()) || watch.stopped() {
-        return Err(Refused::Unsolved);
-    }
-    Ok(turned)
+    Ok(Natural { uv, turn, along, corners })
 }
 
 /// The rows of the mean-value system over the unknowns: x_i less the weighted mean of its unknown neighbours, on
@@ -883,8 +904,9 @@ fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: &[V3], watch: &Watch) -> R
 }
 
 /// Each vertex's foot on the surface from its parameters: the distances and the feet's parameters (held within the
-/// domain).
-fn measure(s: &Nurbs, x: &[V3], uv: &[[f64; 2]], watch: &Watch) -> Result<(Vec<f64>, Vec<[f64; 2]>), Refused> {
+/// domain). With guides (`lines`; none: none), each guide's level is then set ([`guides::held_on`]) and its vertices'
+/// feet are on its iso-parameter line at that level: the levels too.
+fn measure(s: &Nurbs, x: &[V3], uv: &[[f64; 2]], lines: &[guides::Line], watch: &Watch) -> Result<(Vec<f64>, Vec<[f64; 2]>, Vec<f64>), Refused> {
     let dom = s.domain();
     let mut d = Vec::with_capacity(x.len());
     let mut feet = Vec::with_capacity(x.len());
@@ -895,7 +917,11 @@ fn measure(s: &Nurbs, x: &[V3], uv: &[[f64; 2]], watch: &Watch) -> Result<(Vec<f
         feet.push([at[0].clamp(dom[0][0], dom[0][1]), at[1].clamp(dom[1][0], dom[1][1])]);
     }
     watch.check()?;
-    Ok((d, feet))
+    if lines.is_empty() {
+        return Ok((d, feet, Vec::new()));
+    }
+    let levels = guides::held_on(s, x, lines, &mut d, &mut feet, watch)?;
+    Ok((d, feet, levels))
 }
 
 fn worst_of(d: &[f64], watch: &Watch) -> (f64, usize) {
@@ -903,8 +929,9 @@ fn worst_of(d: &[f64], watch: &Watch) -> (f64, usize) {
 }
 
 /// The surface on `knots` fitted to the points at `uv`, then its parameters corrected (each moved to its foot and
-/// fitted again) while the worst distance falls and is past `tol`: the surface, the distances and the parameters.
-fn fit_corrected(knots: &[Vec<f64>; 2], x: &[V3], uv: &[[f64; 2]], tol: f64, watch: &Watch) -> Result<(Nurbs, Vec<f64>, Vec<[f64; 2]>), Refused> {
+/// fitted again, the guides `lines` held as [`measure`] holds them) while the worst distance falls and is past `tol`:
+/// the surface, the distances, the parameters and the guides' levels.
+fn fit_corrected(knots: &[Vec<f64>; 2], x: &[V3], uv: &[[f64; 2]], lines: &[guides::Line], tol: f64, watch: &Watch) -> Result<Corrected, Refused> {
     let count = [knots[0].len() - DEGREE - 1, knots[1].len() - DEGREE - 1];
     let make = |uv: &[[f64; 2]]| -> Result<Nurbs, Refused> {
         let control = fit_net(knots, uv, x, watch)?;
@@ -914,7 +941,7 @@ fn fit_corrected(knots: &[Vec<f64>; 2], x: &[V3], uv: &[[f64; 2]], tol: f64, wat
         })
     };
     let mut s = make(uv)?;
-    let (mut d, mut feet) = measure(&s, x, uv, watch)?;
+    let (mut d, mut feet, mut levels) = measure(&s, x, uv, lines, watch)?;
     for _ in 0..CORRECTIONS {
         let worst = worst_of(&d, watch).0;
         if worst.is_nan() {
@@ -924,14 +951,17 @@ fn fit_corrected(knots: &[Vec<f64>; 2], x: &[V3], uv: &[[f64; 2]], tol: f64, wat
             break;
         }
         let s2 = make(&feet)?;
-        let (d2, feet2) = measure(&s2, x, &feet, watch)?;
+        let (d2, feet2, levels2) = measure(&s2, x, &feet, lines, watch)?;
         if !(worst_of(&d2, watch).0 < worst) {
             break;
         }
-        (s, d, feet) = (s2, d2, feet2);
+        (s, d, feet, levels) = (s2, d2, feet2, levels2);
     }
-    Ok((s, d, feet))
+    Ok((s, d, feet, levels))
 }
+
+/// A surface corrected: it, each vertex's distance and parameters, and each guide's level.
+type Corrected = (Nurbs, Vec<f64>, Vec<[f64; 2]>, Vec<f64>);
 
 /// One surface fitted to the facets `facets` of `mesh` (section 5 of RFC 0005): their corners welded, laid flat by
 /// the mean-value map, and the coarsest bicubic net found that holds every vertex within `tol` (from one span each
@@ -950,28 +980,48 @@ fn cap(vertices: usize, most: usize) -> (usize, bool) {
     if own > most { (most, true) } else { (own, false) }
 }
 
+/// The region and its shape counted while they are fitted, with the parameters, their feet and the distances (two of
+/// each kept at once while corrected).
+fn region_held<'w, 'a>(r: &Region, s: &Shape, watch: &'w Watch<'a>) -> Result<Charge<'w, 'a>, Refused> {
+    let mut kept = watch.charge("a patch's region");
+    let loops: usize = watch.watched(&s.loops).map(vec_bytes).sum();
+    let per_vertex = 2 * (2 * size_of::<[f64; 2]>() + size_of::<f64>());
+    if kept.set(vec_bytes(&r.points) + vec_bytes(&r.tris) + loops + vec_bytes(&s.angles) + vec_bytes(&s.weights) + per_vertex * r.points.len()) {
+        watch.check()?;
+    }
+    Ok(kept)
+}
+
 fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, steps: usize, most: usize, watch: &Watch) -> Result<Patch, Refused> {
     if !(tol > 0.0 && tol.is_finite()) {
         return Err(Refused::NoTolerance);
     }
     let r = region(mesh, facets, watch)?;
     let s = shape(&r, watch)?;
-    // the region and its shape, held while it is fitted
-    let mut kept = watch.charge("a patch's region");
-    let loops: usize = watch.watched(&s.loops).map(vec_bytes).sum();
-    // with the parameters, their feet and the distances (two of each kept at once while corrected)
-    let per_vertex = 2 * (2 * size_of::<[f64; 2]>() + size_of::<f64>());
-    if kept.set(vec_bytes(&r.points) + vec_bytes(&r.tris) + loops + vec_bytes(&s.angles) + vec_bytes(&s.weights) + per_vertex * r.points.len()) {
-        watch.check()?;
-    }
-    let mut uv = parameters(&r, &s, steps, watch)?;
-    let x = &r.points;
-    let nv = x.len();
-    let (cap, whole) = cap(nv, most);
-    // the domain: the parameters' box and a margin each way
+    let _kept = region_held(&r, &s, watch)?;
+    let uv = parameters(&r, &s, steps, watch)?;
+    let (cap, whole) = cap(r.points.len(), most);
+    let f = halved(&r.points, uv, &mut [], tol, cap, whole, watch)?;
+    finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch).map(|(p, _)| p)
+}
+
+/// What the fit's halvings end with: the surface, each vertex's distance and parameters, the worst and its vertex, the
+/// guides' levels.
+struct Fitted {
+    surface: Nurbs,
+    d: Vec<f64>,
+    uv: Vec<[f64; 2]>,
+    worst: f64,
+    at: usize,
+    /// Each guide's level (none without guides).
+    levels: Vec<f64>,
+}
+
+/// The domain: the parameters' box and a margin each way. Refused (Unsolved) for a box of no width.
+fn domain_of(uv: &[[f64; 2]], watch: &Watch) -> Result<([f64; 2], [f64; 2]), Refused> {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
-    for p in watch.watched(&uv) {
+    for p in watch.watched(uv) {
         for k in 0..2 {
             lo[k] = lo[k].min(p[k]);
             hi[k] = hi[k].max(p[k]);
@@ -986,15 +1036,23 @@ fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, steps: usize, most: usiz
         lo[k] -= m;
         hi[k] += m;
     }
+    Ok((lo, hi))
+}
+
+/// The coarsest net that holds the points `x` within `tol` at parameters `uv` (corrected as it goes, the guides
+/// `lines` held: none, none), from one span each way, the spans holding a point farther out halved each time (a span
+/// holding a guide's level cut there: [`guides::cut`]), under the cap.
+fn halved(x: &[V3], mut uv: Vec<[f64; 2]>, lines: &mut [guides::Line], tol: f64, cap: usize, whole: bool, watch: &Watch) -> Result<Fitted, Refused> {
+    let (lo, hi) = domain_of(&uv, watch)?;
     let mut inner: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
     for _ in 0..=MAX_HALVINGS {
         let knots = [clamped(lo[0], hi[0], &inner[0]), clamped(lo[1], hi[1], &inner[1])];
         let net = [inner[0].len() + DEGREE + 1, inner[1].len() + DEGREE + 1];
-        let (surface, d, feet) = fit_corrected(&knots, x, &uv, tol, watch)?;
+        let (surface, d, feet, levels) = fit_corrected(&knots, x, &uv, lines, tol, watch)?;
         uv = feet;
         let (worst, at) = worst_of(&d, watch);
         if worst <= tol {
-            return finished(surface, &r, &d, &uv, worst, at, watch);
+            return Ok(Fitted { surface, d, uv, worst, at, levels });
         }
         // the spans holding a vertex farther than the tolerance, halved along the way the surface bends most there
         // (its second derivative along each way times the span's width squared: how far a span's chord leaves it);
@@ -1022,7 +1080,7 @@ fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, steps: usize, most: usiz
         let mut halved = [inner[0].clone(), inner[1].clone()];
         for k in 0..2 {
             for (s, _) in watch.watched(marked[k].iter().enumerate()).filter(|(_, m)| **m) {
-                halved[k].push(0.5 * (breaks[k][s] + breaks[k][s + 1]));
+                halved[k].push(guides::cut(lines, &levels, k, breaks[k][s], breaks[k][s + 1], watch));
             }
             halved[k].sort_unstable_by(|a, b| cmp_f64(*a, *b));
         }
@@ -1037,8 +1095,8 @@ fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, steps: usize, most: usiz
 }
 
 /// The surface turned the way the facets face (their normals at their corners against its normal at those corners'
-/// feet, summed), and its numbers.
-fn finished(surface: Nurbs, r: &Region, d: &[f64], uv: &[[f64; 2]], worst: f64, at: usize, watch: &Watch) -> Result<Patch, Refused> {
+/// feet, summed), and its numbers; and whether it was turned over (its v run backwards: `Nurbs::flipped`).
+fn finished(surface: Nurbs, r: &Region, d: &[f64], uv: &[[f64; 2]], worst: f64, at: usize, watch: &Watch) -> Result<(Patch, bool), Refused> {
     let mut facing = 0.0;
     for tri in watch.watched(&r.tris) {
         let p = tri.map(|v| r.points.get(v as usize).copied().unwrap_or_default());
@@ -1050,11 +1108,15 @@ fn finished(surface: Nurbs, r: &Region, d: &[f64], uv: &[[f64; 2]], worst: f64, 
         }
     }
     watch.check()?;
-    let surface = if facing < 0.0 { surface.flipped(watch).ok_or_else(|| stopped(watch))? } else { surface };
+    let flip = facing < 0.0;
+    let surface = if flip { surface.flipped(watch).ok_or_else(|| stopped(watch))? } else { surface };
     let rms = (watch.watched(d).map(|v| v * v).sum::<f64>() / d.len().max(1) as f64).sqrt();
     watch.check()?;
-    Ok(Patch { surface, worst, at: r.points.get(at).copied().unwrap_or_default(), rms, vertices: r.points.len() })
+    Ok((Patch { surface, worst, at: r.points.get(at).copied().unwrap_or_default(), rms, vertices: r.points.len() }, flip))
 }
+
+mod guides;
+pub use guides::{Guide, Guided, Use, Way, fit_guided};
 
 #[cfg(test)]
 mod tests;
