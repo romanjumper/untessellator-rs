@@ -492,6 +492,18 @@ fn a_patch_stops_when_told() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => Err(Error::from(e.why())),
     });
+    // laid by the guides alone: three walls, and a V guide across from one U wall to the other
+    let walls = [
+        patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| at(i, 0)).collect(), jump: false },
+        patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(n, j)).collect(), jump: false },
+        patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| at(i, n)).collect(), jump: false },
+        patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(30, j)).collect(), jump: false },
+    ];
+    stops_at_any_ask("a patch's fit laid by hand", 10, &|w| match patch::fit_drawn(&m, &all, m.exact(), &walls, w) {
+        Ok(p) => Ok(p.patch.surface.control().len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => Err(Error::from(e.why())),
+    });
     // a painting with the patch, and its measurement against it
     let fitted = patch::fit(&m, &all, m.exact(), &Watch::none()).unwrap();
     let given = [untessellator::painting::Patched { surface: fitted.surface, facets: all.clone(), tol: m.exact() }];

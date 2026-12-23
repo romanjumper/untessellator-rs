@@ -438,7 +438,7 @@ struct Natural {
 /// more within the surface, on the unit circle at their share of its length; with fewer than three, the circle
 /// itself), the others by the mean-value map; turned so the polygon's longest side lies along u.
 fn parameters(r: &Region, s: &Shape, steps: usize, watch: &Watch) -> Result<Vec<[f64; 2]>, Refused> {
-    let n = natural(r, s, steps, watch)?;
+    let n = natural(r, s, true, steps, watch)?;
     turned(&n.uv, n.turn, watch)
 }
 
@@ -453,8 +453,9 @@ fn turned(uv: &[[f64; 2]], turn: f64, watch: &Watch) -> Result<Vec<[f64; 2]>, Re
     Ok(turned)
 }
 
-/// The natural map ([`parameters`] before its turn).
-fn natural(r: &Region, s: &Shape, steps: usize, watch: &Watch) -> Result<Natural, Refused> {
+/// The natural map ([`parameters`] before its turn). `found` false: the border's corners are not looked for, so it lies
+/// on the circle by its length alone, whatever its shape, and is not turned.
+fn natural(r: &Region, s: &Shape, found: bool, steps: usize, watch: &Watch) -> Result<Natural, Refused> {
     use std::f64::consts::{PI, TAU};
     let nv = r.points.len();
     let Some(outer) = s.loops.first() else { return Err(Refused::Closed) };
@@ -470,7 +471,7 @@ fn natural(r: &Region, s: &Shape, steps: usize, watch: &Watch) -> Result<Natural
     if !(total > 0.0 && total.is_finite()) {
         return Err(Refused::Tangled);
     }
-    let corners: Vec<usize> = watch.indices(m).filter(|&i| PI - s.angles[outer[i] as usize] >= crease).collect();
+    let corners: Vec<usize> = watch.indices(m).filter(|&i| found && PI - s.angles[outer[i] as usize] >= crease).collect();
     let mut uv = vec![[f64::NAN; 2]; nv];
     let on_circle = |a: f64| [(TAU * a).cos(), (TAU * a).sin()];
     let mut turn = 0.0;
@@ -1225,7 +1226,8 @@ fn finished(surface: Nurbs, r: &Region, d: &[f64], uv: &[[f64; 2]], worst: f64, 
 }
 
 mod guides;
-pub use guides::{Guide, Guided, Use, Way, fit_guided};
+mod walls;
+pub use guides::{Guide, Guided, Use, Way, fit_drawn, fit_guided};
 
 #[cfg(test)]
 mod shapes;

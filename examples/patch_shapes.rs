@@ -108,7 +108,15 @@ fn main() {
     std::fs::create_dir_all(&dir).expect("target/patch-shapes made");
     let mut said = String::from("Freeform faces for Edit's Patch mode (the core's patch/shapes.rs). Each file: the face is the top of a plate;\n");
     said.push_str("Edit, Add patch on the face, then Edit patch and draw the guides named (a U curve is a line of one v).\n\n");
-    for s in shapes::all() {
+    // the faces with their walls marked: new ones, and more sets of the others'
+    let mut all = shapes::all();
+    for w in shapes::walled() {
+        match all.iter_mut().find(|s| s.file == w.file) {
+            Some(s) => s.sets.extend(w.sets),
+            None => all.push(w),
+        }
+    }
+    for s in all {
         let solid = plate(&s.tris);
         std::fs::write(dir.join(s.file), stl(&solid)).expect("file written");
         let _ = writeln!(said, "{}: {} ({} facets on the face, {} in all)", s.file, s.name, s.tris.len(), solid.len());
