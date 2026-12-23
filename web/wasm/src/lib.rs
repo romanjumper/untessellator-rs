@@ -106,7 +106,8 @@
 //! the space round a facet, which `edit_patch_space` gives without changing anything; the facets each changed in
 //! `edit_ptr`/`edit_len`, the distances a patch's facets are coloured by in `edit_dist_ptr`/`edit_dist_len`; and a
 //! patch region's guides, its U and V curves, set by `edit_patch_guides` from `edit_guides`'s buffer, the patch fitted
-//! again to follow them, and drawn by `edit_patch_drawn` as `patch(group)` draws a group's), then
+//! again to follow them, laid by them alone or not as `edit_patch_auto` says, and drawn by `edit_patch_drawn` as
+//! `patch(group)` draws a group's), then
 //! `edit_apply()`: the regions made a painting, its outputs set as
 //! `paint` sets them and kept for its solid in place of the painting kept (`edit_close()`: nothing applied).
 //!

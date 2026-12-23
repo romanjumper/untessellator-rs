@@ -31,6 +31,14 @@
 //! ([`Use`]), never followed into a bad fit. So is one no surface under the net's cap follows within the tolerance
 //! (the fit refused as loose with it): the last such first, the fit made again without it.
 //!
+//! A guide along the outer border is a wall ([`Run::wall`]): the border is then laid by the walls instead of steps 1 and
+//! 2, each wall a straight side of the domain along its axis (patch/walls.rs), and a wall is held through the fit as
+//! any guide is.
+//!
+//! What the map lays by itself (the border's corners it finds, their polygon, and with no guide used the turn by its
+//! longest side) can be left out ([`fit_drawn`]): the border then lies on the circle by its length, but for what the
+//! guides lay.
+//!
 //! What guides cost: a guide turns the map's axes, and a region whose sides lay along the natural axes then sits skew
 //! in the domain's box (the parameters' box: the net's), the box's corners holding no vertex and the fairing deciding
 //! the surface there; the net then comes out finer, not coarser. Guides pay where the region fills its box either way
@@ -41,17 +49,18 @@ use super::super::geom::*;
 use super::super::hashing::HashMap;
 use super::super::mesh::Mesh;
 use super::super::nurbs::Nurbs;
+use super::super::painting::BEND_MAX;
 use super::super::watch::{Watch, map_bytes, vec_bytes};
 use super::{
     MAX_UNKNOWNS, NONE, Natural, Patch, Refused, Region, Rows, SOLVER_STEPS, Shape, bicgstab, cap, finished, fit, halved, key, natural, region,
-    region_held, shape, stopped, turned,
+    region_held, shape, stopped, turned, walls,
 };
 use std::f64::consts::{PI, TAU};
 
 /// The least share of its natural gap (along the border, as an angle) a gap between two guides' ends on the border
 /// keeps once they are moved to their levels: closer, the border between them is crowded into a sliver of the
 /// polygon and its vertices' map all but folds; such a guide is not used (`Use::Unordered`).
-const GAP_FLOOR: f64 = 0.25;
+pub(super) const GAP_FLOOR: f64 = 0.25;
 
 /// A facet folds where its signed area in the map, against the majority's turn, is no more than this share of its
 /// longest side (in the map) squared: rounding in numbers near 1 is about 1e-16, so a facet flatter than this is
@@ -72,7 +81,7 @@ pub enum Way {
 
 impl Way {
     /// The parameter a guide of this way holds: 1 (v) for a U guide, 0 (u) for a V guide.
-    fn held(self) -> usize {
+    pub(super) fn held(self) -> usize {
         match self {
             Way::U => 1,
             Way::V => 0,
@@ -97,8 +106,17 @@ pub struct Guide {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Use {
     Used,
-    /// It runs along no edge between two of the patch's facets.
+    /// It runs along no edge of the patch.
     Outside,
+    /// It runs along a hole's border (a wall is a stretch of the outer border).
+    Hole,
+    /// It is a wall marked a curvature break: the patch ends there.
+    Edge,
+    /// It is a wall going round a corner of the border, where no smooth line of the surface goes.
+    Corner,
+    /// It is a third wall of its way, or out of turn round the border: beside a wall of its own way, or on the side of
+    /// one of the other.
+    Sides,
     /// It meets an earlier guide of its own way at a vertex (two lines of one parameter never meet).
     SameWay,
     /// It meets an earlier guide of the other way at more than one vertex (two such lines cross once).
@@ -118,10 +136,16 @@ impl Use {
     pub fn why(&self) -> String {
         String::from(match self {
             Use::Used => "used",
-            Use::Outside => "it runs along no edge inside the patch",
+            Use::Outside => "it runs along no edge of the patch",
+            Use::Hole => "it runs along a hole's border: a wall is a stretch of the patch's outer border",
+            Use::Edge => "it is a wall marked a curvature break, and the patch ends at its walls: mark it smooth",
+            Use::Corner => "it is a wall that goes round a corner of the border: a wall is one side, from corner to corner at most",
+            Use::Sides => {
+                "the patch has two sides along U and two along V, in turn round its border: this wall is a third of its way, or out of turn (beside a wall of its own way, or on the side of one of the other)"
+            }
             Use::SameWay => "it meets an earlier curve of its own way, and two curves of one way never meet",
             Use::Overlaps => "it meets an earlier curve of the other way more than once, and two such curves cross once",
-            Use::Unordered => "its ends on the border cannot be put at one level without crowding past another curve's ends",
+            Use::Unordered => "its ends on the border cannot be put at one level without crowding past another curve's ends or a corner",
             Use::Folds => "with it the parameters fold: a curve that turns back on itself, or curves too close together",
             Use::Unsolved => "with it the parameters could not be solved",
             Use::Loose => "no surface within the tolerance follows it: the patch is fitted without it",
@@ -148,13 +172,27 @@ pub fn fit_guided(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], wat
     if guides.is_empty() {
         return Ok(Guided { patch: fit(mesh, facets, tol, watch)?, uses: Vec::new(), levels: Vec::new() });
     }
-    guided_stepped(mesh, facets, tol, guides, SOLVER_STEPS, MAX_UNKNOWNS, watch)
+    guided_stepped(mesh, facets, tol, guides, true, SOLVER_STEPS, MAX_UNKNOWNS, watch)
 }
 
-/// A guide on the region: its way, its vertices (the region's, in order) and its place among the guides given.
+/// As [`fit_guided`], but laid by the guides alone: no corners of the border found, no side of them laid along u. The
+/// border lies on the unit circle by its length, but for the walls among the guides (their sides straight along their
+/// axes) and the guides crossing from border to border (their ends at one level); the map is turned by the walls, else
+/// by the guides' chords. No guides, or none used: the plain map, the circle by length, its first border vertex at u's
+/// end, not turned.
+///
+/// # Errors
+/// As [`fit_guided`].
+pub fn fit_drawn(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], watch: &Watch) -> Result<Guided, Refused> {
+    guided_stepped(mesh, facets, tol, guides, false, SOLVER_STEPS, MAX_UNKNOWNS, watch)
+}
+
+/// A guide on the region: its way, its vertices (the region's, in order), whether it is a wall (its edges the outer
+/// border's, not inner ones) and its place among the guides given.
 pub(super) struct Run {
-    way: Way,
-    verts: Vec<u32>,
+    pub(super) way: Way,
+    pub(super) verts: Vec<u32>,
+    pub(super) wall: bool,
     guide: usize,
 }
 
@@ -173,11 +211,15 @@ impl Line {
     }
 }
 
+/// [`fit_guided`] (`found`: the map lays the border's corners it finds) or [`fit_drawn`] (it does not), its solver's
+/// steps and its cap given.
+#[allow(clippy::too_many_arguments, reason = "the two fits' arguments and the solver's bounds, for the tests to set")]
 pub(super) fn guided_stepped(
     mesh: &Mesh,
     facets: &[usize],
     tol: f64,
     guides: &[Guide],
+    found: bool,
     steps: usize,
     most: usize,
     watch: &Watch,
@@ -190,16 +232,22 @@ pub(super) fn guided_stepped(
     let _kept = region_held(&r, &s, watch)?;
     let mut uses = vec![Use::Used; guides.len()];
     let runs = runs_of(mesh, &r, &s, guides, &mut uses, watch)?;
-    let nat = natural(&r, &s, steps, watch)?;
+    let nat = natural(&r, &s, found, steps, watch)?;
     let (cap, whole) = cap(r.points.len(), most);
     // each round fits with the guides still used; one the surface cannot follow within the tolerance (the fit refused
     // as loose) is let go, the last first as a fold's is, and the fit made again without it: at most once a guide
+    // laid by the guides alone, a refusal in the end says how far off the fit with the most of them was, not the plain
+    // circle's with none
+    let mut nearest: Option<Refused> = None;
     loop {
         watch.check()?;
         let Some(uv) = guided_map(&r, &s, &nat, &runs, &mut uses, steps, watch)? else {
             // none used: the natural map turned as ever, the fit as `fit` makes it
             let uv = turned(&nat.uv, nat.turn, watch)?;
-            let f = halved(&r.points, &r.tris, uv, &[], tol, cap, whole, watch)?;
+            let f = match halved(&r.points, &r.tris, uv, &[], tol, cap, whole, watch) {
+                Err(e @ Refused::Loose { .. }) => return Err(nearest.unwrap_or(e)),
+                f => f?,
+            };
             let (patch, _) = finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch)?;
             return Ok(Guided { patch, uses, levels: vec![None; guides.len()] });
         };
@@ -214,7 +262,10 @@ pub(super) fn guided_stepped(
         watch.check()?;
         let f = match halved(&r.points, &r.tris, uv, &lines, tol, cap, whole, watch) {
             Ok(f) => f,
-            Err(Refused::Loose { .. }) => {
+            Err(e @ Refused::Loose { .. }) => {
+                if !found {
+                    nearest.get_or_insert(e);
+                }
                 let last = used.iter().map(|run| run.guide).max();
                 match last.and_then(|g| uses.get_mut(g)) {
                     Some(u) => *u = Use::Loose,
@@ -282,10 +333,46 @@ pub(super) fn held_on(s: &Nurbs, x: &[V3], lines: &[Line], d: &mut [f64], feet: 
     Ok(levels)
 }
 
+/// The longest run of consecutive edges `takes` along the chain `verts` (vertices NONE where it left the region), a run
+/// ending before it would visit a vertex again and at a vertex that `ends` it: its first vertex's place and its edges.
+/// `stamp`: a number a vertex, `id` the last given.
+fn longest(
+    verts: &[u32],
+    takes: &dyn Fn(u32, u32) -> bool,
+    ends: &dyn Fn(u32) -> bool,
+    stamp: &mut [usize],
+    id: &mut usize,
+    watch: &Watch,
+) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize)> = None;
+    let (mut start, mut len) = (0usize, 0usize);
+    for i in watch.indices(verts.len().saturating_sub(1)) {
+        let (a, b) = (verts[i], verts[i + 1]);
+        if a == NONE || b == NONE || a == b || !takes(a, b) {
+            len = 0;
+            continue;
+        }
+        let goes_on = len > 0 && !ends(a) && stamp[b as usize] != *id;
+        if !goes_on {
+            *id += 1;
+            start = i;
+            len = 0;
+            stamp[a as usize] = *id;
+        }
+        stamp[b as usize] = *id;
+        len += 1;
+        if best.is_none_or(|(_, l)| len > l) {
+            best = Some((start, len));
+        }
+    }
+    best
+}
+
 /// Each guide on the region (see the module's first step): its points matched to the region's vertices (welded as
 /// `region` welds them), and its longest run of consecutive edges between two of the region's facets, a run ending
 /// where the chain leaves the region or reaches the outer border (a border vertex is a run's end, never inside one)
-/// and before it would visit a vertex again. None: `Outside`. A run meeting an earlier one of its own way at a vertex
+/// and before it would visit a vertex again; or, where that is longer, its longest run of the outer border's edges: a
+/// wall (one marked a curvature break: `Edge`; one round a corner of the border: `Corner`). Neither: `Outside`, or `Hole` where it runs along a hole's border. A run meeting an earlier one of its own way at a vertex
 /// is not used (`SameWay`), nor one meeting an earlier one of the other way at more than one (`Overlaps`).
 fn runs_of(mesh: &Mesh, r: &Region, s: &Shape, guides: &[Guide], uses: &mut [Use], watch: &Watch) -> Result<Vec<Run>, Refused> {
     let nv = r.points.len();
@@ -330,34 +417,28 @@ fn runs_of(mesh: &Mesh, r: &Region, s: &Shape, guides: &[Guide], uses: &mut [Use
         if held.set(fixed_bytes + map_bytes(&on[0]) + map_bytes(&on[1]) + vec_bytes(&verts) + taken) {
             break;
         }
-        // the longest run: (its first point's place, its edges)
-        let mut best: Option<(usize, usize)> = None;
-        let (mut start, mut len) = (0usize, 0usize);
-        for i in watch.indices(verts.len().saturating_sub(1)) {
-            let (a, b) = (verts[i], verts[i + 1]);
-            if a == NONE || b == NONE || a == b || edges.get(&key(a, b)) != Some(&2) {
-                len = 0;
-                continue;
-            }
-            let goes_on = len > 0 && !outer[a as usize] && stamp[b as usize] != run_id;
-            if !goes_on {
-                run_id += 1;
-                start = i;
-                len = 0;
-                stamp[a as usize] = run_id;
-            }
-            stamp[b as usize] = run_id;
-            len += 1;
-            if best.is_none_or(|(_, l)| len > l) {
-                best = Some((start, len));
-            }
-        }
+        let count = |a: u32, b: u32| edges.get(&key(a, b)).copied().unwrap_or(0);
+        let on_outer = |v: u32| outer.get(v as usize) == Some(&true);
+        let inner = longest(&verts, &|a, b| count(a, b) == 2, &on_outer, &mut stamp, &mut run_id, watch);
+        // an edge of one facet with an end on the outer border is that border's: two loops share no vertex
+        let border = longest(&verts, &|a, b| count(a, b) == 1 && on_outer(a), &|_| false, &mut stamp, &mut run_id, watch);
         watch.check()?;
-        let Some((from, edges_in)) = best else {
-            uses[g] = Use::Outside;
+        let wall = border.map_or(0, |b| b.1) > inner.map_or(0, |b| b.1);
+        let Some((from, edges_in)) = (if wall { border } else { inner }) else {
+            let hole = watch.watched(verts.windows(2)).any(|w| w[0] != NONE && w[1] != NONE && count(w[0], w[1]) == 1);
+            uses[g] = if hole { Use::Hole } else { Use::Outside };
             continue;
         };
         let run: Vec<u32> = verts[from..=from + edges_in].to_vec();
+        if wall {
+            // a line of one parameter is smooth: at a corner of the border (convex or not) it could only stand still
+            let turns = |&v: &u32| (PI - s.angles.get(v as usize).copied().unwrap_or(PI)).abs() >= BEND_MAX.to_radians();
+            let round = watch.watched(run.get(1..run.len() - 1).unwrap_or(&[])).any(turns);
+            if guide.jump || round {
+                uses[g] = if guide.jump { Use::Edge } else { Use::Corner };
+                continue;
+            }
+        }
         let w = guide.way.slot();
         if watch.watched(&run).any(|v| on[w].contains_key(v)) {
             uses[g] = Use::SameWay;
@@ -377,7 +458,7 @@ fn runs_of(mesh: &Mesh, r: &Region, s: &Shape, guides: &[Guide], uses: &mut [Use
         for &v in watch.watched(&run) {
             on[w].insert(v, g);
         }
-        out.push(Run { way: guide.way, verts: run, guide: g });
+        out.push(Run { way: guide.way, verts: run, wall, guide: g });
     }
     watch.check()?;
     Ok(out)
@@ -400,11 +481,15 @@ fn guided_map(
         }
         let live: Vec<usize> = (0..runs.len()).filter(|&k| uses.get(runs[k].guide) == Some(&Use::Used)).collect();
         let Some(&last) = live.last() else { return Ok(None) };
-        let turn = turn_of(nat, runs, &live);
-        let border = match laid(r, s, nat, runs, &live, turn, watch)? {
+        let border = if live.iter().any(|&k| runs[k].wall) {
+            walls::walled(r, s, nat, runs, &live, watch)?
+        } else {
+            laid(r, s, nat, runs, &live, turn_of(nat, runs, &live), watch)?.map_err(|k| (k, Use::Unordered))
+        };
+        let border = match border {
             Ok(b) => b,
-            Err(k) => {
-                uses[runs[k].guide] = Use::Unordered;
+            Err((k, why)) => {
+                uses[runs[k].guide] = why;
                 continue;
             }
         };

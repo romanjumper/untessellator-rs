@@ -416,3 +416,125 @@ pub fn all() -> Vec<Shape> {
     }
     out
 }
+
+/// The face's outer border (the longest of its loops) split at its corners, where it turns by 30 degrees or more within
+/// the face: its sides, each a chain of vertices from one corner to the next the way the facets turn, the first from the
+/// corner nearest `start`.
+fn sides(tris: &[[P3; 3]], start: P3) -> Vec<Vec<P3>> {
+    let key = |p: P3| p.map(f64::to_bits);
+    let sub = |a: P3, b: P3| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: P3, b: P3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let dist = |a: P3, b: P3| dot(sub(a, b), sub(a, b)).sqrt();
+    let mut edges = std::collections::BTreeSet::new();
+    let mut angle = std::collections::BTreeMap::new();
+    for t in tris {
+        for k in 0..3 {
+            let (p, q, r) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+            edges.insert((key(p), key(q)));
+            *angle.entry(key(p)).or_insert(0.0) += (dot(sub(q, p), sub(r, p)) / (dist(p, q) * dist(p, r))).clamp(-1.0, 1.0).acos();
+        }
+    }
+    let border: Vec<(P3, P3)> =
+        tris.iter().flat_map(|t| (0..3).map(|k| (t[k], t[(k + 1) % 3]))).filter(|&(p, q)| !edges.contains(&(key(q), key(p)))).collect();
+    let next: std::collections::BTreeMap<_, _> = border.iter().map(|&(p, q)| (key(p), q)).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut outer: (f64, Vec<P3>) = (0.0, Vec::new());
+    for &(p, _) in &border {
+        let (mut at, mut long, mut around) = (p, 0.0, Vec::new());
+        while seen.insert(key(at)) {
+            around.push(at);
+            let to = next[&key(at)];
+            long += dist(at, to);
+            at = to;
+        }
+        if long > outer.0 {
+            outer = (long, around);
+        }
+    }
+    let around = outer.1;
+    let n = around.len();
+    let corner = |i: &usize| PI - angle[&key(around[*i])] >= PI / 6.0;
+    let mut corners: Vec<usize> = (0..n).filter(corner).collect();
+    let first = (0..corners.len()).min_by(|&a, &b| dist(around[corners[a]], start).total_cmp(&dist(around[corners[b]], start))).unwrap_or(0);
+    corners.rotate_left(first);
+    let c = corners.len();
+    (0..c)
+        .map(|k| {
+            let (a, b) = (corners[k], corners[(k + 1) % c]);
+            (0..=(b + n - a) % n).map(|d| around[(a + d) % n]).collect()
+        })
+        .collect()
+}
+
+/// Faces whose walls are marked (guides along the border): four-sided freeform faces, one with its sides about as long
+/// as those across from them, one skew (each side longer or shorter than the one across), one with a side bulging in an
+/// arc; and faces of [`all`] with their walls marked: three-sided, with a hole, and four-sided ones. Sides alternate
+/// U and V from the first.
+pub fn walled() -> Vec<Shape> {
+    let mut out = Vec::new();
+    let line = |u: bool, points: &[P3]| Line { u, points: points.to_vec(), jump: false };
+    // the walls of the sides `of`, U for the even ones
+    let walls = |s: &[Vec<P3>], of: &[usize]| of.iter().map(|&k| line(k % 2 == 0, &s[k])).collect::<Vec<Line>>();
+    let quads = [
+        ("a four-sided face", "quad.stl", [[0.0, 0.0], [13.0, 1.0], [12.0, 9.0], [1.0, 8.0]], 0.0),
+        ("a skew four-sided face", "quad-skew.stl", [[0.0, 0.0], [14.0, 1.0], [9.0, 9.0], [2.0, 5.0]], 0.0),
+        ("a four-sided face with a curved side", "quad-curved.stl", [[0.0, 0.0], [13.0, 0.0], [12.0, 9.0], [1.0, 8.0]], 3.0),
+    ];
+    for (q, (name, file, c, bulge)) in quads.into_iter().enumerate() {
+        let at = move |fi: f64, fj: f64| {
+            let (s, t) = (fi / 26.0, fj / 18.0);
+            let p = [0, 1].map(|k| (1.0 - t) * ((1.0 - s) * c[0][k] + s * c[1][k]) + t * ((1.0 - s) * c[3][k] + s * c[2][k]));
+            let (x, y) = (p[0], p[1] - bulge * 4.0 * s * (1.0 - s) * (1.0 - t));
+            [x, y, 1.5 * (x / 4.0).sin() * (y / 5.0).cos() + 0.02 * x * y]
+        };
+        let m = Grid::new([26, 18], &at, [&[13], &[9]], &|_, _| true, 0x6a09_e667_f3bc_c908 + q as u64);
+        let s = sides(&m.tris, at(0.0, 0.0));
+        let mut crossed = walls(&s, &[0, 1, 2, 3]);
+        crossed.extend([m.row(true, 9, 0, 26), m.column(false, 13, 0, 18)]);
+        let mut sets = vec![("all four walls", walls(&s, &[0, 1, 2, 3])), ("all four walls and the middle lines", crossed)];
+        if file == "quad-skew.stl" {
+            sets.push(("one wall", walls(&s, &[0])));
+            sets.push(("two adjacent walls", walls(&s, &[0, 1])));
+            sets.push(("two opposite walls", walls(&s, &[0, 2])));
+            sets.push(("three walls", walls(&s, &[0, 1, 2])));
+            sets.push(("one wall and the middle line across it", vec![line(true, &s[0]), m.column(false, 13, 0, 18)]));
+        }
+        if file == "quad-curved.stl" {
+            sets.push(("its curved wall", walls(&s, &[0])));
+        }
+        out.push(Shape { name, file, sets, tris: m.tris, between: m.between });
+    }
+    for shape in all() {
+        let mut sets = Vec::new();
+        match shape.file {
+            "three-sided.stl" => {
+                let s = sides(&shape.tris, [0.0, 0.0, 0.0]);
+                sets.push(("two of its walls", walls(&s, &[0, 1])));
+                sets.push(("all three walls", walls(&s, &[0, 1, 2])));
+            }
+            "ellipsoid-hole.stl" => {
+                let s = sides(&shape.tris, [-5.0, -5.5, 0.0]);
+                sets.push(("all four walls", walls(&s, &[0, 1, 2, 3])));
+                let mut both = walls(&s, &[0, 1, 2, 3]);
+                both.extend(shape.sets.into_iter().flat_map(|(_, l)| l));
+                sets.push(("all four walls and the lines through the hole", both));
+            }
+            "blend-skew.stl" | "helicoid.stl" | "loft.stl" | "strip.stl" => {
+                let s = sides(&shape.tris, shape.tris[0][0]);
+                sets.push(("all four walls", walls(&s, &[0, 1, 2, 3])));
+            }
+            _ => continue,
+        }
+        out.push(Shape { sets, ..shape });
+    }
+    out
+}
+
+/// The six-sided piece of [`all`], every other of its sides marked a U wall: one more than a face has.
+#[allow(dead_code, reason = "for the tests, not the example's files")]
+pub fn six_walls() -> Shape {
+    let shape = all().into_iter().find(|s| s.file == "ellipsoid-six.stl").expect("the six-sided piece");
+    let s = sides(&shape.tris, [0.0; 3]);
+    let set = [0, 2, 4].iter().filter_map(|&k| s.get(k)).map(|p| Line { u: true, points: p.clone(), jump: false }).collect();
+    Shape { sets: vec![("every other wall along U", set)], ..shape }
+}

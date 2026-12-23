@@ -430,8 +430,8 @@ fn saddle(n: usize) -> Mesh {
     Mesh::new(flat).unwrap()
 }
 
-/// A patch's space (patch::space), its fit (patch::fit) and its fit with two guides (patch::fit_guided) on a saddle of
-/// 7200 facets: each one's ledger follows the heap (the mesh, made before, aside), at its peak it gives what it gives
+/// A patch's space (patch::space), its fit (patch::fit), its fit with two guides (patch::fit_guided) and its fit laid by
+/// three walls and a guide across (patch::fit_drawn) on a saddle of 7200 facets: each one's ledger follows the heap (the mesh, made before, aside), at its peak it gives what it gives
 /// with no quota, and below it it stops over the quota.
 #[test]
 fn a_patch_is_counted() {
@@ -459,8 +459,23 @@ fn a_patch_is_counted() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => panic!("refused: {}", e.why()),
     };
-    let runs: [(&str, Run); 3] =
-        [("space", Box::new(|w: &Watch| patch::space(&m, 0, None, w).map(|s| s.len()))), ("fit", Box::new(fitted)), ("guided fit", Box::new(guided))];
+    let walls = [
+        patch::Guide { way: patch::Way::U, points: (0..=60).map(|i| at(i, 0)).collect(), jump: false },
+        patch::Guide { way: patch::Way::V, points: (0..=60).map(|j| at(60, j)).collect(), jump: false },
+        patch::Guide { way: patch::Way::U, points: (0..=60).map(|i| at(i, 60)).collect(), jump: false },
+        patch::Guide { way: patch::Way::V, points: (0..=60).map(|j| at(30, j)).collect(), jump: false },
+    ];
+    let drawn = |w: &Watch| match patch::fit_drawn(&m, &all, m.exact(), &walls, w) {
+        Ok(p) => Ok(p.patch.surface.control().len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => panic!("refused: {}", e.why()),
+    };
+    let runs: [(&str, Run); 4] = [
+        ("space", Box::new(|w: &Watch| patch::space(&m, 0, None, w).map(|s| s.len()))),
+        ("fit", Box::new(fitted)),
+        ("guided fit", Box::new(guided)),
+        ("fit laid by hand", Box::new(drawn)),
+    ];
     for (name, run) in &runs {
         let start = NOW.load(Relaxed);
         PEAK.store(start, Relaxed);

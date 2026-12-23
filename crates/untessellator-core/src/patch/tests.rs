@@ -937,3 +937,249 @@ fn narrow_faces_and_slivers_stay_on_their_facets() {
     }
     assert!(seen.next().is_none() && guided_seen.next().is_none());
 }
+
+// ── walls ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// A fit as a row of RFC 0006's table says it: its net, or its refusal.
+fn said(p: Result<&Patch, &Refused>, tol: f64) -> String {
+    match p {
+        Ok(p) => {
+            let [a, b] = p.surface.count();
+            format!("{a}x{b} ({}), w {:.2}, r {:.2}", a * b, p.worst / tol, p.rms / tol)
+        }
+        Err(Refused::Loose { worst, net, .. }) => format!("refused: {:.2} at {}x{}", worst / tol, net[0], net[1]),
+        Err(e) => format!("refused: {}", e.why()),
+    }
+}
+
+/// The faces of shapes.rs with their walls marked (guides along their border), each fitted without guides, with them,
+/// and with them alone laying the map (fit_drawn), at the mesh's own tolerance and at 1e-4 of its diagonal. Each row:
+/// the face, its set (shapes.rs's order), the tolerance; the three nets' control points (none: refused); each guide's
+/// use, alike in both fits. All four walls marked leave the map nothing to find, so both fits are then one. Each fit
+/// lies within FACETS_BETWEEN of the true surface between the vertices, each guide used on its line. The nets'
+/// numbers and deviations are RFC 0006's section 8.4: smaller for the helicoid, the strip, the loft, the curved side at
+/// the coarser tolerance; larger for that side at the mesh's own, and for a skew face with only some walls marked.
+#[test]
+fn walls_on_freeform_faces() {
+    #[allow(clippy::type_complexity, reason = "a table of rows as seen")]
+    const SEEN: &[(&str, usize, usize, Option<usize>, Option<usize>, Option<usize>, &[Use])] = &[
+        ("quad", 0, 0, Some(88), Some(77), Some(77), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("quad", 0, 1, Some(48), Some(35), Some(35), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("quad", 1, 0, Some(88), Some(99), Some(99), &[Use::Used, Use::Used, Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("quad", 1, 1, Some(48), Some(35), Some(35), &[Use::Used, Use::Used, Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("quad-skew", 0, 0, Some(121), Some(110), Some(110), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("quad-skew", 0, 1, Some(54), Some(49), Some(49), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("quad-skew", 1, 0, Some(121), Some(110), Some(110), &[Use::Used, Use::Used, Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("quad-skew", 1, 1, Some(54), Some(49), Some(49), &[Use::Used, Use::Used, Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("quad-skew", 2, 0, Some(121), Some(176), Some(234), &[Use::Used]),
+        ("quad-skew", 2, 1, Some(54), Some(49), Some(64), &[Use::Used]),
+        ("quad-skew", 3, 0, Some(121), Some(132), Some(120), &[Use::Used, Use::Used]),
+        ("quad-skew", 3, 1, Some(54), Some(49), Some(49), &[Use::Used, Use::Used]),
+        ("quad-skew", 4, 0, Some(121), Some(154), Some(224), &[Use::Used, Use::Used]),
+        ("quad-skew", 4, 1, Some(54), Some(49), Some(72), &[Use::Used, Use::Used]),
+        ("quad-skew", 5, 0, Some(121), Some(120), Some(121), &[Use::Used, Use::Used, Use::Used]),
+        ("quad-skew", 5, 1, Some(54), Some(49), Some(56), &[Use::Used, Use::Used, Use::Used]),
+        ("quad-skew", 6, 0, Some(121), Some(216), Some(221), &[Use::Used, Use::Used]),
+        ("quad-skew", 6, 1, Some(54), Some(56), Some(99), &[Use::Used, Use::Used]),
+        ("quad-curved", 0, 0, Some(168), Some(204), Some(204), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("quad-curved", 0, 1, Some(81), Some(49), Some(49), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("quad-curved", 1, 0, Some(168), Some(247), Some(247), &[Use::Used, Use::Used, Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("quad-curved", 1, 1, Some(81), Some(88), Some(88), &[Use::Used, Use::Used, Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("quad-curved", 2, 0, Some(168), Some(221), None, &[Use::Used]),
+        ("quad-curved", 2, 1, Some(81), Some(49), Some(99), &[Use::Used]),
+        ("blend-skew", 0, 0, None, None, None, &[]),
+        ("blend-skew", 0, 1, Some(297), Some(275), Some(275), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("ellipsoid-hole", 0, 0, None, None, None, &[]),
+        ("ellipsoid-hole", 0, 1, Some(132), Some(121), Some(121), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("ellipsoid-hole", 1, 0, None, None, None, &[]),
+        (
+            "ellipsoid-hole",
+            1,
+            1,
+            Some(132),
+            Some(121),
+            Some(121),
+            &[Use::Used, Use::Used, Use::Used, Use::Used, Use::Used, Use::Used, Use::Used, Use::Used],
+        ),
+        ("helicoid", 0, 0, Some(228), Some(91), Some(91), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("helicoid", 0, 1, Some(66), Some(35), Some(35), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("loft", 0, 0, None, Some(228), Some(228), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("loft", 0, 1, Some(99), Some(63), Some(63), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("strip", 0, 0, Some(133), Some(133), Some(133), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("strip", 0, 1, Some(91), Some(55), Some(55), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("three-sided", 0, 0, Some(121), Some(121), Some(49), &[Use::Used, Use::Used]),
+        ("three-sided", 0, 1, Some(25), Some(49), Some(25), &[Use::Used, Use::Used]),
+        ("three-sided", 1, 0, Some(121), Some(121), Some(49), &[Use::Used, Use::Used, Use::SameWay]),
+        ("three-sided", 1, 1, Some(25), Some(49), Some(25), &[Use::Used, Use::Used, Use::SameWay]),
+    ];
+    let w = Watch::none();
+    let mut seen = SEEN.iter();
+    for shape in super::shapes::walled() {
+        let mesh = Mesh::new(shape.tris.iter().flatten().flatten().copied().collect()).unwrap();
+        let s = Sheet { mesh, between: shape.between.clone(), sag: 0.0 };
+        let every = all(&s.mesh);
+        let file = shape.file.trim_end_matches(".stl");
+        let tols = [s.mesh.exact(), 1e-4 * s.mesh.diagonal];
+        let plains = tols.map(|tol| fit(&s.mesh, &every, tol, &w));
+        for (k, (set, lines)) in shape.sets.iter().enumerate() {
+            let guides: Vec<Guide> =
+                lines.iter().map(|l| Guide { way: if l.u { Way::U } else { Way::V }, points: l.points.clone(), jump: l.jump }).collect();
+            for (t, (tol, plain)) in tols.into_iter().zip(&plains).enumerate() {
+                let found = fit_guided(&s.mesh, &every, tol, &guides, &w);
+                let drawn = fit_drawn(&s.mesh, &every, tol, &guides, &w);
+                let row = [plain.as_ref(), found.as_ref().map(|g| &g.patch), drawn.as_ref().map(|g| &g.patch)];
+                let uses = found.as_ref().or(drawn.as_ref()).map_or(Vec::new(), |g| g.uses.clone());
+                println!("| {file} | {set} | {tol:.3e} | {} | {uses:?} |", row.map(|p| said(p, tol)).join(" | "));
+                for g in [&found, &drawn].into_iter().flatten() {
+                    assert!(g.patch.worst <= tol && g.uses == uses, "{file}, {set}: {:?}", g.uses);
+                    on_facets(file, &s, &g.patch, tol);
+                    guides_followed(file, g, &guides, tol);
+                }
+                if set.starts_with("all four") && found.is_ok() {
+                    assert_eq!(found, drawn, "{file}, {set}");
+                }
+                let nets = row.map(|p| p.ok().map(|p| p.surface.control().len()));
+                let &(f, k0, t0, a, b, c, was) = seen.next().unwrap();
+                assert_eq!((file, k, t), (f, k0, t0));
+                let (as_seen, now) = ([a, b, c], nets);
+                assert_eq!(now.map(|n| n.is_some()), as_seen.map(|n| n.is_some()), "{file}, {set}: refused");
+                for i in 1..3 {
+                    assert_eq!(now[i].cmp(&now[0]), as_seen[i].cmp(&as_seen[0]), "{file}, {set}: {now:?}, seen {as_seen:?}");
+                }
+                assert_eq!(uses, was, "{file}, {set}");
+            }
+        }
+    }
+    assert!(seen.next().is_none());
+}
+
+/// Walls that cannot be laid say why, and the rest are laid without them: round a corner of the border, marked a
+/// curvature break, on a hole's border, a wall beside one of its own way, a wall on a side with one of the other way,
+/// an inner guide reaching a wall of its way; a third wall of one way on a six-sided face. A wall drawn backwards, or in
+/// two pieces of its side, lays the same map.
+#[test]
+fn walls_that_cannot_be_laid_say_why() {
+    let w = Watch::none();
+    let g = |x: f64, y: f64| [x, y, 0.03 * (x * x - y * y)];
+    let n = [20, 20];
+    let s = sheet(&g, SQ, SQ, n, &|a, b| a.abs() > 1.5 || b.abs() > 1.5);
+    let tol = 1e-3 * s.mesh.diagonal;
+    let side = |way: Way, cells: &[(usize, usize)]| guide_on(&g, SQ, SQ, n, way, cells);
+    let u = side(Way::U, &walk(0, 0, 1, 0, 20));
+    let mut round = walk(10, 20, 1, 0, 10);
+    round.extend(walk(20, 19, 0, -1, 9));
+    let cases = [
+        (side(Way::U, &round), Use::Corner),
+        (Guide { jump: true, ..side(Way::V, &walk(20, 0, 0, 1, 20)) }, Use::Edge),
+        (side(Way::V, &walk(7, 7, 1, 0, 6)), Use::Hole),
+        (side(Way::U, &walk(20, 3, 0, 1, 10)), Use::Sides),
+        (side(Way::U, &walk(20, 0, 0, 1, 10)), Use::SameWay),
+        (side(Way::U, &walk(4, 0, 0, 1, 20)), Use::SameWay),
+        (side(Way::V, &walk(20, 0, 0, 1, 20)), Use::Used),
+    ];
+    let fitted = |found: bool, guides: &[Guide]| {
+        let fit = if found { fit_guided } else { fit_drawn };
+        fit(&s.mesh, &all(&s.mesh), tol, guides, &w).unwrap()
+    };
+    for found in [true, false] {
+        let alone = fitted(found, std::slice::from_ref(&u));
+        assert_eq!(alone.uses, vec![Use::Used]);
+        for (c, why) in &cases {
+            // two walls that do not touch lie beside each other only where the corners between them are looked for
+            if *why == Use::Sides && !found {
+                continue;
+            }
+            let got = fitted(found, &[u.clone(), c.clone()]);
+            assert_eq!(got.uses, vec![Use::Used, why.clone()]);
+            assert!(!why.why().is_empty() && (*why == Use::Used || got.patch == alone.patch), "{why:?}");
+        }
+        let back = Guide { points: u.points.iter().rev().copied().collect(), ..u.clone() };
+        let back = fitted(found, &[back]);
+        assert!(back.uses == alone.uses && back.patch.surface.count() == alone.patch.surface.count());
+        let control = |g: &Guided| g.patch.surface.control().to_vec();
+        assert!(control(&back).iter().zip(control(&alone)).all(|(&p, q)| norm(sub(p, q)) < 1e-6 * s.mesh.diagonal));
+    }
+    let halves = [side(Way::U, &walk(0, 0, 1, 0, 8)), side(Way::U, &walk(12, 0, 1, 0, 8)), side(Way::V, &walk(9, 0, 1, 0, 2))];
+    assert_eq!(fitted(true, &halves).uses, vec![Use::Used, Use::Used, Use::Sides]);
+    // three walls of one way, none beside another
+    let six = super::shapes::six_walls();
+    let mesh = Mesh::new(six.tris.iter().flatten().flatten().copied().collect()).unwrap();
+    let guides: Vec<Guide> = six.sets[0].1.iter().map(|l| Guide { way: Way::U, points: l.points.clone(), jump: false }).collect();
+    for fit in [fit_guided, fit_drawn] {
+        let got = fit(&mesh, &all(&mesh), 1e-3 * mesh.diagonal, &guides, &w).unwrap();
+        assert_eq!(got.uses, vec![Use::Used, Use::Used, Use::Sides]);
+    }
+}
+
+/// Laid by the guides alone: with none (or none used) a square's border lies on the unit circle by its length, its
+/// corners not found; a U guide drawn inside turns it, and one across is a line of one v; the fits hold their vertices.
+#[test]
+fn a_map_laid_by_hand_finds_nothing_itself() {
+    let w = Watch::none();
+    let s = sheet(&saddle_z, SQ, SQ, N40, &|_, _| true);
+    let r = region(&s.mesh, &all(&s.mesh), &w).unwrap();
+    let sh = shape(&r, &w).unwrap();
+    let nat = natural(&r, &sh, false, SOLVER_STEPS, &w).unwrap();
+    assert!(nat.corners.is_empty() && nat.turn == 0.0);
+    assert!(sh.loops[0].iter().all(|&v| (nat.uv[v as usize][0].hypot(nat.uv[v as usize][1]) - 1.0).abs() < 1e-12));
+    let tol = 1e-3 * s.mesh.diagonal;
+    let every = all(&s.mesh);
+    let plain = fit_drawn(&s.mesh, &every, tol, &[], &w).unwrap();
+    assert!(plain.uses.is_empty() && plain.patch.worst <= tol && plain.patch != fit(&s.mesh, &every, tol, &w).unwrap());
+    let off = Guide { way: Way::U, points: vec![[90.0; 3], [91.0; 3]], jump: false };
+    let none = fit_drawn(&s.mesh, &every, tol, &[off], &w).unwrap();
+    assert!(none.uses == vec![Use::Outside] && none.patch == plain.patch);
+    for cells in [walk(8, 28, 1, 0, 24), walk(0, 13, 1, 0, 40)] {
+        let g = [guide_on(&saddle_z, SQ, SQ, N40, Way::U, &cells)];
+        let got = fit_drawn(&s.mesh, &every, tol, &g, &w).unwrap();
+        assert!(got.uses == vec![Use::Used] && got.patch.worst <= tol);
+        guides_followed("by hand", &got, &g, tol);
+    }
+}
+
+/// Stretches of the border picked at random as walls, U and V, one to five, on a disc and the five surfaces: whatever is
+/// marked, a fit or a refusal, every vertex held, every wall used on its line, and every fit within FACETS_BETWEEN of the
+/// true surface between the vertices, laid with the corners found or by hand alone.
+#[test]
+fn walls_anywhere_on_the_border() {
+    let w = Watch::none();
+    let mut seed = 0x1357_9bdf_u64;
+    let mut pick = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 20) as usize % n
+    };
+    let dome = |x: f64, y: f64| [x, y, 0.02 * (x * x + 2.0 * y * y) + (x / 4.0).sin()];
+    let mut round = disc(&dome, 6.0, 10, 40);
+    round.between = round.mesh.centroids.iter().map(|c| dome(c[0], c[1])).collect();
+    let mut faces = vec![("a disc", round)];
+    faces.extend(five());
+    let mut fits = 0;
+    for (name, s) in &faces {
+        let r = region(&s.mesh, &all(&s.mesh), &w).unwrap();
+        let sh = shape(&r, &w).unwrap();
+        let border: Vec<V3> = sh.loops[0].iter().map(|&v| r.points[v as usize]).collect();
+        let m = border.len();
+        let tol = 1e-3 * s.mesh.diagonal;
+        for _ in 0..15 {
+            let guides: Vec<Guide> = (0..1 + pick(5))
+                .map(|_| {
+                    let (a, n) = (pick(m), 1 + pick(m / 2));
+                    let points = (0..=n).map(|d| border[(a + d) % m]).collect();
+                    Guide { way: if pick(2) == 0 { Way::U } else { Way::V }, points, jump: pick(12) == 0 }
+                })
+                .collect();
+            let both = [fit_guided(&s.mesh, &all(&s.mesh), tol, &guides, &w), fit_drawn(&s.mesh, &all(&s.mesh), tol, &guides, &w)];
+            for (k, got) in both.into_iter().enumerate() {
+                let Ok(g) = got else { continue };
+                fits += 1;
+                assert!(g.patch.worst <= tol, "{name}");
+                guides_followed(name, &g, &guides, tol);
+                let off = distances(s, &g.patch).1 / tol;
+                assert!(off <= FACETS_BETWEEN, "{name}, {}: {off:.2} tolerances off between the vertices; {:?}", ["found", "by hand"][k], g.uses);
+            }
+        }
+    }
+    assert!(fits > 150, "{fits} fits");
+}
