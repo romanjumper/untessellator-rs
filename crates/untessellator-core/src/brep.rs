@@ -16,10 +16,12 @@ use super::painting::Painted;
 use super::surface::{Kind, Surface};
 use super::watch::{Charge, Error, Stage, Watch, map_bytes, vec_bytes};
 
+mod away;
 mod contacts;
 mod faults;
 mod merge;
 mod surfaces;
+pub use away::{Away, Far, away};
 pub use faults::Fault;
 pub use surfaces::{CornerMade, EdgeMade, How, Made, PLACED_BY_POINTS, Refusal, build_from_surfaces};
 
