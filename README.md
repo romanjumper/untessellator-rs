@@ -48,9 +48,9 @@ This writes two files to `out/` (the web page, `web/`, shows a part painted):
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`) and memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle). Of bodies painted apart (`--bodies`): each body (`bodies`: its triangles, its own `diagonal`, its `tolerance`, its bars, its groups' place and kinds, its own `deviation`) and each group's body (`body`). |
 
 Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`, `--allow-invalid`,
-`--no-brep-check`, `--brep-check-budget <percent>`, `--bodies`, `--classic`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 4 the STEP
-file no valid solid and not written (`--solid` without `--allow-invalid`), 130 cancelled (the first Ctrl-C stops the
-painting, a second ends the program).
+`--no-brep-check`, `--brep-check-budget <percent>`, `--from-surfaces`, `--bodies`, `--classic`, `-q`. Exit codes: 0
+done, 1 failed, 2 bad arguments, 3 over the memory quota, 4 the STEP file no valid solid and not written (`--solid`
+without `--allow-invalid`), 130 cancelled (the first Ctrl-C stops the painting, a second ends the program).
 
 `--bodies` paints a solid of several bodies body by body (`pipeline::Options::bodies`; by default the mesh is
 painted whole). The mesh's bodies are the ones the solid has (`brep::bodies`); each body's facets are painted as a
@@ -89,6 +89,11 @@ solid is checked as it is built (step 8, the B-rep check; see [Solid output](#so
 are given up to facets and it is built again. `--no-brep-check` (with `--solid` only) builds it once, as before.
 `--brep-check-budget <percent>` (with `--solid`, not with `--no-brep-check`; 0 to 100, default 15) is the share of the
 mesh's area the check may give up; 0 judges the solid and gives nothing up.
+`--from-surfaces` (with `--solid`; experimental, RFC 0006) builds the solid from the groups' surfaces alone
+(`brep::build_from_surfaces`), with no B-rep check: the mesh is not checked as a solid first, so damage inside and
+along faces (holes, facets given twice or turned over, T-junctions) need not stop it, and a refusal says where; it
+adds the volumes (the facets' as given where the mesh is no solid) and the edges and corners away from the mesh past
+their tolerance (`brep::away`).
 
 The CLI and the web page paint by the NG pipeline (experimental): see [The NG pipeline](#the-ng-pipeline). `--classic`
 (on the web page, the list beside Paint) paints by the classic one, which the CI gate and the tests run; `--passes`,
@@ -397,6 +402,7 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `nurbs.rs`: a B-spline surface (`Nurbs`: clamped, non-rational): its points and derivatives, the nearest point (hence distance and normal), its lines and grid to draw; the B-spline basis | (not in the studio; see RFC 0005) |
 | `patch.rs`: a patch painted by hand: the space a seam or crease closes (`space`), and one B-spline surface fitted to its facets within the tolerance (`fit`: mean-value parameters, least squares, spans halved) | (not in the studio; see RFC 0005) |
 | `brep.rs`: the painted part as a B-rep solid (`--solid`) | (not in the studio) |
+| `brep/surfaces.rs`, `brep/contacts.rs`: the solid from the groups' surfaces alone, the mesh read as each face's border points (`--from-surfaces`); `brep/away.rs`: how far a solid's edges and corners run from the mesh | (not in the studio; see RFC 0006) |
 | `step.rs` (untessellator-export): the solid as STEP AP214 | (not in the studio) |
 | `step/read.rs`, `step/measure.rs` (untessellator-export): a STEP read, and measured from its faces | (not in the studio) |
 | `src/main.rs`, `src/bin/validate.rs` (untessellator, the root): the two command-line tools | |
