@@ -44,12 +44,14 @@ A workspace (see README, Crates); keep each to its part:
   crate call `pipeline::solid`): the builder (`brep::build_checked`, `build_apart_checked`) judges each round's solid
   through the caller's `brep::Check` (a judge, `&Brep` to `brep::Judged`: blames of tiers of face indices, kind,
   place, and a line; the budget; `step::StepJudge` is the STEP one), gives up the weakest candidate at each blame
-  (`at`, else `near`) with `Reason::Check(kind)`, and lays out again, its welded facets, candidates and `snapped`
-  kept. Sub-steps `8.1`.. are its rounds. It ends clean, with nothing to give up, refused (the round before kept),
-  stopped, or at the budget (`CHECK_BUDGET`, the given-up mesh area over the mesh's, per body built apart): the
-  give-up that would pass it is not made, those of its round before it are, and the solid is judged once more.
-  `brep::Checked` says rounds, faces given up, area share and why it ended (`Ended`). Its arrays are counted as
-  "the solid's check" (the round before kept beside the next).
+  (`at`, else `near`; doubtful first, then least mesh area; a blame at a face the round gives up already passed
+  over) with `Reason::Check(kind)`, and lays out again, its welded facets, candidates and `snapped` kept. Sub-steps
+  `8.1`.. are its rounds. It ends clean, with nothing to give up, refused, stopped, or at the budget
+  (`CHECK_BUDGET`, the given-up mesh area over the mesh's, per body built apart; the give-up that would pass it not
+  made). All or nothing: unless clean, the solid returned is the first round's (`Checked::kept` false), byte for
+  byte the unchecked build's; bodies built apart are built again unchecked unless all are clean. `brep::Checked`
+  says rounds, faces given up, area share, why it ended (`Ended`) and whether they are kept. Its arrays are counted
+  as "the solid's check" (the first round's solid kept beside the rounds after).
 - The solid's builder (`brep.rs`, `build_stepped`) reshapes only its own welded copy of the facets (`tv`, with `src`
   back to the mesh's facets): slivers split (`split_slivers`), and, round by round with the layout, vertices of facet
   faces within the solid's tolerance merged (`brep/merge.rs`: an edge collapsed or the two facets across one edge

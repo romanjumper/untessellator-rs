@@ -404,7 +404,7 @@ fn run(
     let mut blockers: Vec<String> = Vec::new();
     if solid {
         // bodies painted apart are built apart, each at its own tolerance, unless one alone is refused; checked
-        // (step 8), the file the check judged last is the solid's where it was built whole
+        // (step 8), the file the check judged of the solid it returns is the solid's where it was built whole
         let judge = untessellator::step::StepJudge::new(stem);
         let judged = |b: &untessellator::brep::Brep| judge.judge(b);
         let solid_built = if brep_check {
@@ -416,7 +416,7 @@ fn run(
         match solid_built {
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Ok((b, whole, done)) => {
-                let last = done.filter(|d| d.judged_whole).and_then(|_| judge.take());
+                let last = done.filter(|d| d.judged_whole).and_then(|d| judge.take(d.checked.kept));
                 let (text, seams, omitted, verdict) = match last {
                     Some((w, v)) => (w.text, w.seams, w.omitted, Some(v)),
                     None => {
@@ -530,7 +530,7 @@ fn run(
                 if b.bodies == 1 { "1 body".to_string() } else { format!("{} bodies", b.bodies) },
                 b.surface_faces(),
                 b.facet_faces(),
-                as_facets(&b.demotions, check.map(|c| c.share())),
+                as_facets(&b.demotions, check),
                 b.edges.len(),
                 curves[0],
                 curves[1],
@@ -601,7 +601,7 @@ fn run(
 /// The faces left as facets, by why (`brep::Reason`), for the solid's line: " (3 faces as facets: their neighbours'
 /// surfaces miss their corners or edges; 1 faces as facets: the checks find faces-cross at them; 0.12% of the area
 /// given up by the check)"; empty for none. `check`: the share of the area the check gave up, where it ran.
-fn as_facets(demotions: &[untessellator::brep::Demotion], check: Option<f64>) -> String {
+fn as_facets(demotions: &[untessellator::brep::Demotion], check: Option<untessellator::brep::Checked>) -> String {
     let mut by: Vec<(&untessellator::brep::Reason, usize)> = Vec::new();
     for d in demotions {
         match by.iter_mut().find(|(r, _)| *r == &d.reason) {
@@ -609,13 +609,19 @@ fn as_facets(demotions: &[untessellator::brep::Demotion], check: Option<f64>) ->
             None => by.push((&d.reason, 1)),
         }
     }
-    if by.is_empty() {
-        return String::new();
-    }
     let mut parts: Vec<String> = by.iter().map(|(r, n)| format!("{n} faces as facets: {}", r.says())).collect();
     let by_check: usize = by.iter().filter(|(r, _)| matches!(r, untessellator::brep::Reason::Check(_))).map(|(_, n)| n).sum();
-    if let (Some(share), true) = (check, by_check > 0) {
-        parts.push(format!("{by_check} given up by the check, {:.2}% of the area", 100.0 * share));
+    match check {
+        Some(c) if c.kept && by_check > 0 => parts.push(format!("{by_check} given up by the check, {:.2}% of the area", 100.0 * c.share())),
+        Some(c) if !c.kept && c.given_up > 0 => parts.push(format!(
+            "the check gave up {} faces, {:.2}% of the area, and did not repair the file: nothing kept",
+            c.given_up,
+            100.0 * c.share()
+        )),
+        _ => {}
+    }
+    if parts.is_empty() {
+        return String::new();
     }
     format!(" ({})", parts.join("; "))
 }

@@ -17,17 +17,18 @@ use std::collections::BTreeSet;
 use untessellator_core::brep::{Blame, Brep, Judged};
 
 /// The judge a builder's check takes (`brep::Check`): each solid written ([`write_mapped`], its product named as
-/// given), judged as its file reads back ([`judge`]) and blamed ([`blame`]); the last file and verdict kept, for the
-/// caller to write and report without judging it again.
+/// given), judged as its file reads back ([`judge`]) and blamed ([`blame`]); the first and the last file and verdict
+/// kept, for the caller to write and report the solid the check returns without judging it again.
 pub struct StepJudge {
     name: String,
+    first: RefCell<Option<(Written, Verdict)>>,
     last: RefCell<Option<(Written, Verdict)>>,
 }
 
 impl StepJudge {
     /// A judge of files whose product is named `name`.
     pub fn new(name: &str) -> Self {
-        StepJudge { name: name.to_string(), last: RefCell::new(None) }
+        StepJudge { name: name.to_string(), first: RefCell::new(None), last: RefCell::new(None) }
     }
 
     /// The solid judged: what it blames, and a line saying what the verdict found ("valid", or its reasons).
@@ -40,13 +41,21 @@ impl StepJudge {
         } else {
             format!("{}; {} {} blamed", v.blockers.join("; "), blames.len(), if blames.len() == 1 { "defect" } else { "defects" })
         };
-        *self.last.borrow_mut() = Some((w, v));
+        let mut first = self.first.borrow_mut();
+        if first.is_none() {
+            *first = Some((w, v));
+        } else {
+            *self.last.borrow_mut() = Some((w, v));
+        }
         Judged { blames, line }
     }
 
-    /// The last solid's file and verdict, taken.
-    pub fn take(&self) -> Option<(Written, Verdict)> {
-        self.last.borrow_mut().take()
+    /// The file and verdict of the solid the check returned, taken: the last judged where it kept what it gave up
+    /// (`kept`, `brep::Checked::kept`), else the first.
+    pub fn take(&self, kept: bool) -> Option<(Written, Verdict)> {
+        let last = self.last.borrow_mut().take();
+        let first = self.first.borrow_mut().take();
+        if kept { last.or(first) } else { first }
     }
 }
 

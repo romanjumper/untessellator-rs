@@ -123,7 +123,7 @@ pub enum Ended {
     Clean,
     /// No face it blamed had a face on a surface left to give up.
     NothingToGiveUp,
-    /// A round's layout was refused: the solid is the round's before.
+    /// A round's layout was refused.
     Refused,
     /// The next face to give up would pass the budget.
     Budget,
@@ -136,14 +136,16 @@ impl Ended {
             Ended::NotChecked => "not checked",
             Ended::Clean => "the checks blame nothing",
             Ended::NothingToGiveUp => "no face blamed is left to give up",
-            Ended::Refused => "a round was refused, the one before kept",
+            Ended::Refused => "a round was refused",
             Ended::Budget => "the next face would pass the area it may give up",
         }
     }
 }
 
 /// What a check did ([`build_checked`]): the rounds it judged, the faces it gave up and their mesh area, the mesh's
-/// area, and why it ended (over bodies built apart: the sums, and the last of the reasons in [`Ended`]'s order).
+/// area, why it ended (over bodies built apart: the sums, and the last of the reasons in [`Ended`]'s order), and
+/// whether the faces given up are kept: only where it ended [`Ended::Clean`]; otherwise the solid is the one first
+/// built, and `given_up` and `area` say what the check gave up and went back on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Checked {
     pub rounds: usize,
@@ -151,12 +153,13 @@ pub struct Checked {
     pub area: f64,
     pub mesh_area: f64,
     pub ended: Ended,
+    pub kept: bool,
 }
 
 impl Checked {
     /// None of it done, for a mesh of `mesh_area`.
     fn none(mesh_area: f64) -> Self {
-        Checked { rounds: 0, given_up: 0, area: 0.0, mesh_area, ended: Ended::NotChecked }
+        Checked { rounds: 0, given_up: 0, area: 0.0, mesh_area, ended: Ended::NotChecked, kept: false }
     }
 
     /// The share of the mesh's area given up (0 for a mesh of none).
@@ -172,6 +175,7 @@ impl Checked {
             area: self.area + o.area,
             mesh_area: self.mesh_area + o.mesh_area,
             ended: self.ended.max(o.ended),
+            kept: self.kept || o.kept,
         }
     }
 }
@@ -429,14 +433,16 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
 
 /// [`build_watched`], checked: once built, the solid is judged by `check`'s judge, and the faces on surfaces it
 /// blames are given up (left as facets) and the solid built again, round by round, until the judge blames nothing,
-/// no face it blames is left to give up, or the next would pass the share of the mesh's area the check may give up.
-/// Each round gives up, for each blame in the judge's order, the weakest face on a surface among those it lies at
-/// (doubtful first, then the fewest facets), else among those beside it, a face once a round; the faces' other
-/// rounds' work (the facets welded and merged, the vertices moved onto the surfaces that stay) is kept. Each round
-/// is told as a sub-step of the check's step. With the solid, what the check did.
+/// no face it blames is left to give up, or the next would pass the share of the mesh's area the check may give up
+/// (that one not given up). Each round gives up, for each blame in the judge's order, the weakest face on a surface
+/// among those it lies at (doubtful first, then the least mesh area), else among those beside it, a face once a
+/// round; the faces' other rounds' work (the facets welded and merged, the vertices moved onto the surfaces that
+/// stay) is kept. All or nothing: unless the judge ends blaming nothing, the solid is the one first built, none of
+/// the check's give-ups kept. Each round is told as a sub-step of the check's step. With the solid, what the check
+/// did.
 ///
 /// # Errors
-/// As [`build_watched`]; a round after the first that is refused leaves the solid as the round before built it.
+/// As [`build_watched`]; a round after the first that is refused leaves the solid as first built.
 pub fn build_checked(mesh: &Mesh, painted: &Painted, check: &Check, watch: &Watch) -> Result<(Brep, Checked), Error> {
     let step = |k: usize| -> Result<(), Error> {
         watch.check()?;
@@ -574,6 +580,12 @@ fn built_apart(painted: &Painted, bodies: &[Apart], check: Option<&Check>, watch
             }
         }
         watch.check()?;
+    }
+    // all or nothing: a body repaired while another is not, the bodies are built again unchecked
+    if checked.kept && checked.ended != Ended::Clean {
+        drop(all);
+        let (all, _) = built_apart(painted, bodies, None, watch)?;
+        return Ok((all, Checked { kept: false, ..checked }));
     }
     Ok((all, checked))
 }
@@ -719,11 +731,8 @@ fn faces_of(
     let mut checked = Checked::none(mesh_area);
     let mut picked = vec![false; if check.is_some() { cands.len() } else { 0 }];
     let mut held_check = watch.charge("the solid's check");
-    // the solid the round before built, kept where a round is refused
-    let mut before: Option<Brep> = None;
-    // set once a give-up would pass the budget: the round's give-ups within it are made, the solid laid out and
-    // judged once more, and the check ends
-    let mut closing = false;
+    // the solid as first built, with none of the check's give-ups: the one returned unless the check repairs it
+    let mut first: Option<Brep> = None;
     loop {
         let round = check.map(|c| {
             c.told.set(c.told.get() + 1);
@@ -838,9 +847,10 @@ fn faces_of(
         let (brep, cand_of) = match built {
             Ok(x) => x,
             Err(Error::Refused(why)) => {
-                let Some(b) = before.take() else { return Err(Error::Refused(why)) };
+                // not repaired: the solid as first built, with none of the check's give-ups
+                let Some(b) = first.take() else { return Err(Error::Refused(why)) };
                 if let Some(r) = round {
-                    r.done(|| format!("refused ({why}): the round before kept"));
+                    r.done(|| format!("refused ({why}); nothing kept"));
                 }
                 checked.ended = Ended::Refused;
                 return Ok((b, checked));
@@ -851,23 +861,30 @@ fn faces_of(
         checked.rounds += 1;
         let judged = (check.judge)(&brep);
         watch.check()?;
-        // each blame's weakest face left on a surface, where it lies, else beside it; a face once a round
+        // each blame's weakest face left on a surface, where it lies, else beside it; a face once a round, and a blame
+        // at a face the round gives up already passed over. Weakest:
+        // doubtful first, then the least mesh area (not the fewest facets: those count the tessellation, and a large
+        // flat face has few), then the first candidate
         let area_of = |c: usize| -> f64 {
             watch.watched(&cands[c].tris).filter_map(|&t| Some(mesh.areas.get(*f.src.get(t)?)? / at.get(*f.src.get(t)?)?.len().max(1) as f64)).sum()
         };
-        let weakest = |c: &usize| (!cands[*c].doubtful, cands[*c].tris.len(), *c);
         let mut chosen: Vec<(usize, usize)> = Vec::new();
-        let (mut area, mut over) = (checked.area, closing);
-        for (k, blame) in watch.watched(judged.blames.iter().enumerate()).take_while(|_| !closing) {
+        let (mut area, mut over) = (checked.area, false);
+        for (k, blame) in watch.watched(judged.blames.iter().enumerate()) {
             let pick = |faces: &[usize]| {
                 watch
                     .watched(faces)
                     .filter_map(|&face| cand_of.get(face).copied())
                     .filter(|&c| c != NONE && keep[c] && !picked[c])
-                    .min_by_key(weakest)
+                    .map(|c| (!cands[c].doubtful, area_of(c), c))
+                    .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)))
             };
-            let Some(c) = pick(&blame.at).or_else(|| pick(&blame.near)) else { continue };
-            let a = area_of(c);
+            // a defect at a face this round gives up already is left to it: that face's going may take it away
+            let served = |faces: &[usize]| watch.watched(faces).any(|&face| cand_of.get(face).is_some_and(|&c| c != NONE && picked[c]));
+            if served(&blame.at) || served(&blame.near) {
+                continue;
+            }
+            let Some((_, a, c)) = pick(&blame.at).or_else(|| pick(&blame.near)) else { continue };
             if area + a > check.budget * mesh_area {
                 over = true;
                 break;
@@ -876,25 +893,27 @@ fn faces_of(
             picked[c] = true;
             chosen.push((c, k));
         }
-        if held_check.set(vec_bytes(&picked) + vec_bytes(&chosen) + before.as_ref().map_or(0, brep_bytes)) {
+        if held_check.set(vec_bytes(&picked) + vec_bytes(&chosen) + first.as_ref().map_or(0, brep_bytes)) {
             watch.check()?;
         }
         watch.check()?;
         let ended = match (over, chosen.is_empty()) {
             _ if judged.blames.is_empty() => Some(Ended::Clean),
-            (true, true) => Some(Ended::Budget),
-            (true, false) => {
-                closing = true;
-                None
-            }
+            (true, _) => Some(Ended::Budget),
             (false, true) => Some(Ended::NothingToGiveUp),
             (false, false) => None,
         };
         if let Some(ended) = ended {
-            // nothing more given up: the solid as this round built it
-            round.done(|| format!("{}; {}", judged.line, ended.says()));
             checked.ended = ended;
-            return Ok((brep, checked));
+            // repaired, or nothing given up yet: the solid as this round built it
+            let Some(first) = first.take().filter(|_| ended != Ended::Clean) else {
+                checked.kept = checked.given_up > 0;
+                round.done(|| format!("{}; {}", judged.line, ended.says()));
+                return Ok((brep, checked));
+            };
+            // not repaired: the solid as first built, with none of the check's give-ups
+            round.done(|| format!("{}; {}; nothing kept", judged.line, ended.says()));
+            return Ok((first, checked));
         }
         round.done(|| format!("{}; {} faces given up", judged.line, chosen.len()));
         for &(c, k) in watch.watched(&chosen) {
@@ -913,8 +932,10 @@ fn faces_of(
         }
         checked.given_up += chosen.len();
         checked.area = area;
-        before = Some(brep);
-        if held_check.set(vec_bytes(&picked) + before.as_ref().map_or(0, brep_bytes)) {
+        if first.is_none() {
+            first = Some(brep);
+        }
+        if held_check.set(vec_bytes(&picked) + first.as_ref().map_or(0, brep_bytes)) {
             watch.check()?;
         }
     }

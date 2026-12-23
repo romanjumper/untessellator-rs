@@ -255,7 +255,7 @@ kinds only noted, a volume not measured and loops not judged are said as before 
 
 ```
 $ untessellator testdata/obj_1_Galaxy_Watch_Stand.step.stl --solid -q -o out
-error: out/obj_1_Galaxy_Watch_Stand.step.step not written: the checks find 17 defects of 4 kinds; --allow-invalid writes it anyway
+error: out/obj_1_Galaxy_Watch_Stand.step.step not written: the checks find 36 defects of 5 kinds; --allow-invalid writes it anyway
 ```
 
 What a file's failing defects are laid at (`step::blame`): the writer maps each face, edge and vertex record of the
@@ -270,19 +270,24 @@ leaves it out; the web page builds unchecked) builds the solid, judges it as its
 the faces the failing defects are blamed on, round by round (8.1, 8.2, ...), inside the builder
 (`brep::build_checked`: the welded facets, the candidates and the merges are the build's own). The judge is the
 caller's (`brep::Check`: a `&Brep` to its blames and a line; `step::StepJudge` writes, reads back, checks and
-blames, and keeps the last round's file and verdict, so the final solid is not written or checked again). Each
-round gives up, for each blame, the weakest face left on a surface among those at the defect (doubtful first, then
-fewest facets), else among those near it; a demotion's reason is the defect's kind (`brep::Reason::Check`), its
-place the defect's. It ends when nothing is blamed, when no blamed face has a surface left to give up, when the
-watch stops it, or at the budget: the mesh area the check gives up stays within `brep::CHECK_BUDGET` (5%) of the
-mesh's (each body's, built apart). A give-up that would pass it is not made: the round's give-ups before it are, the
-solid is built and judged once more, and the check ends. A round the builder refuses leaves the round before. The
-solid's line names the faces given up by the check apart from the builder's own, with their share of the area:
+blames, and keeps the first and the last round's file and verdict, so the solid returned is not written or checked
+again). Each round gives up, for each blame, the weakest face left on a surface among those at the defect (doubtful
+first, then the least mesh area: facets count the tessellation, not the face), else among those near it, passing
+over a blame at a face the round gives up already; a demotion's reason is the defect's kind
+(`brep::Reason::Check`), its place the defect's. It ends when nothing is blamed, when no blamed face has a surface
+left to give up, when a round is refused, when the watch stops it, or at the budget: the mesh area the check gives
+up stays within `brep::CHECK_BUDGET` (5%) of the mesh's (each body's, built apart), and a give-up that would pass
+it is not made. All or nothing: unless it ends with nothing blamed, the solid is the one first built, none of the
+check's give-ups kept (`brep::Checked::kept`), byte for byte what `--no-brep-check` gives; bodies built apart are
+all repaired or all built again unchecked. The solid's line names the faces given up by the check apart from the
+builder's own, with their share of the area, or what the check gave up and went back on ("nothing kept"):
 
 ```
-step 8.1 round (0.63 s): the checks find 36 defects of 5 kinds; 36 defects blamed; 15 faces given up
-step 8.2 round (0.62 s): the checks find 17 defects of 4 kinds; 17 defects blamed; the next face would pass the area it may give up
-step 8 B-rep check (1.27 s): 2 rounds, 15 faces given up by the check (2.18% of the area): the next face would pass the area it may give up
+step 8.1 round (0.55 s): the checks find 36 defects of 5 kinds; 36 defects blamed; 13 faces given up
+step 8.2 round (0.58 s): the checks find 16 defects of 3 kinds; 16 defects blamed; 7 faces given up
+step 8.3 round (0.58 s): the checks find 10 defects of 2 kinds; 10 defects blamed; 4 faces given up
+step 8.4 round (0.58 s): the checks find 6 defects of 1 kind; 6 defects blamed; the next face would pass the area it may give up; nothing kept
+step 8 B-rep check (2.29 s): 4 rounds, 24 faces given up by the check (4.11% of the area): the next face would pass the area it may give up; nothing kept, the solid as first built
 ```
 
 The volume and areas come without tessellating: each face's share of the volume is a third of ∬ p·n dA, taken
