@@ -4221,3 +4221,30 @@ fn a_strip_narrower_than_the_tolerance_given_up_stays_refused() {
     assert!(!verdict.valid());
     assert_eq!(written.text, plain);
 }
+
+/// A box whose top is unpainted facets, with a patch of them finer than the solid's tolerance (a grid of cells
+/// 0.4 x the tolerance): merged as the solid is built, no two of its vertices end within the tolerance of each
+/// other, each stays where it was in the mesh, and every mesh vertex of the top has one within the tolerance.
+#[test]
+fn a_patch_of_facets_finer_than_the_tolerance_is_merged_to_vertices_apart() {
+    let plain = Mesh::new(gridded_box([&lines(4, &[]), &lines(4, &[]), &lines(4, &[])])).unwrap();
+    let tol = brep::build(&plain, &common::gridded::all_but_the_top(&plain)).unwrap().tolerance;
+    let dense: Vec<f64> = (1..12).map(|i| 2.0 + 0.4 * tol * i as f64).collect();
+    let mesh = Mesh::new(gridded_box([&lines(4, &dense), &lines(4, &dense), &lines(4, &[])])).unwrap();
+    let painted = common::gridded::all_but_the_top(&mesh);
+    let b = brep::build(&mesh, &painted).unwrap();
+    assert_eq!(b.tolerance, tol);
+    let top: Vec<V3> = b.vertices.iter().copied().filter(|v| v[2] == 4.0).collect();
+    let corners: Vec<V3> =
+        (0..mesh.count).flat_map(|t| (0..3).map(move |c| (t, c))).map(|(t, c)| mesh.corner(t, c)).filter(|v| v[2] == 4.0).collect();
+    for (i, p) in top.iter().enumerate() {
+        for q in &top[i + 1..] {
+            assert!(norm(sub(*p, *q)) > tol, "{p:?} and {q:?} within the tolerance {tol}");
+        }
+        assert!(corners.iter().any(|c| norm(sub(*c, *p)) < 1e-12), "{p:?} moved");
+    }
+    for c in &corners {
+        assert!(top.iter().any(|p| norm(sub(*c, *p)) <= tol), "{c:?} has no vertex within the tolerance");
+    }
+    close_solid(b);
+}
