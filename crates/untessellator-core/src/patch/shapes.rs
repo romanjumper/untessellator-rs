@@ -1,0 +1,369 @@
+//! Freeform faces for the guided fit (`patch::fit_guided`), nearer the faces a person draws guides on than the plain
+//! sheets of the tests: a blend (two flats and a fillet between, the curvature jumping along two lines), the same with
+//! its border cut skew to the fillet, doubly curved pieces with an L-shaped and a six-sided border and with a hole, two
+//! twisted ruled faces (a helicoid's piece and a loft between differently curved rails), an S-shaped sweep, a local
+//! bump on a flat, a long narrow strip and a three-sided face. Each is a triangulated face and the sets of guides a
+//! person would draw on it, each guide a chain of the mesh's edges (a CAD tessellation has its feature lines as such
+//! chains: the meshes here are built so).
+//!
+//! The meshes are no regular grids aligned to the guides: a structured mesh's inner nodes are jittered by up to
+//! JITTER of a cell, except along the lines the guides follow (and the border), and each cell is split along a diagonal
+//! picked at random; the six-sided and three-sided faces are fans of subdivided triangles, the face with a hole rings
+//! round it out to a square.
+//!
+//! Only `std`, and neither `super::` nor `crate::`: the core's tests include it as a module, and the root crate's
+//! example `patch_shapes` includes it by path, to write each face as the top of a solid for the page.
+
+use std::f64::consts::PI;
+
+pub type P3 = [f64; 3];
+
+/// A guide drawn on a face: `u` a U guide (a line of one v, running along u), else a V guide (a line of one u); its
+/// points in order, vertices of the face's mesh.
+pub struct Line {
+    pub u: bool,
+    pub points: Vec<P3>,
+}
+
+/// A face: its facets, and the guide sets a person would draw on it (what each set is, its guides).
+pub struct Shape {
+    pub name: &'static str,
+    pub file: &'static str,
+    pub tris: Vec<[P3; 3]>,
+    pub sets: Vec<(&'static str, Vec<Line>)>,
+}
+
+/// The most a structured mesh's inner node is moved, in cells, each way: enough that no row or column of the grid is a
+/// straight chain of edges, little enough that no cell folds (each node stays inside the square its neighbours span).
+const JITTER: f64 = 0.3;
+
+/// A small deterministic generator (xorshift64), so the faces are the same on every run.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// A structured mesh of n[0] x n[1] cells: node (i, j) at `at(fi, fj)`, (fi, fj) its index point jittered by up to
+/// JITTER of a cell each way, except along the columns `fixed[0]`, the rows `fixed[1]` and the border (where it moves
+/// along the line only), each cell kept where `keep(i, j)` says and split along a random diagonal. Its facets, and its
+/// nodes (node (i, j) at i x (n[1] + 1) + j).
+struct Grid {
+    n: [usize; 2],
+    tris: Vec<[P3; 3]>,
+    nodes: Vec<P3>,
+}
+
+impl Grid {
+    fn new(n: [usize; 2], at: &dyn Fn(f64, f64) -> P3, fixed: [&[usize]; 2], keep: &dyn Fn(usize, usize) -> bool, seed: u64) -> Grid {
+        let mut rng = Rng(seed);
+        let mut nodes = Vec::with_capacity((n[0] + 1) * (n[1] + 1));
+        for i in 0..=n[0] {
+            for j in 0..=n[1] {
+                let (a, b) = (rng.next(), rng.next());
+                let di = if i == 0 || i == n[0] || fixed[0].contains(&i) { 0.0 } else { JITTER * (2.0 * a - 1.0) };
+                let dj = if j == 0 || j == n[1] || fixed[1].contains(&j) { 0.0 } else { JITTER * (2.0 * b - 1.0) };
+                nodes.push(at(i as f64 + di, j as f64 + dj));
+            }
+        }
+        let id = |i: usize, j: usize| i * (n[1] + 1) + j;
+        let mut tris = Vec::new();
+        for i in 0..n[0] {
+            for j in 0..n[1] {
+                let flip = rng.next() < 0.5;
+                if !keep(i, j) {
+                    continue;
+                }
+                let [a, b, c, d] = [nodes[id(i, j)], nodes[id(i + 1, j)], nodes[id(i + 1, j + 1)], nodes[id(i, j + 1)]];
+                if flip {
+                    tris.extend([[a, b, c], [a, c, d]]);
+                } else {
+                    tris.extend([[a, b, d], [b, c, d]]);
+                }
+            }
+        }
+        Grid { n, tris, nodes }
+    }
+    fn node(&self, i: usize, j: usize) -> P3 {
+        self.nodes[i * (self.n[1] + 1) + j]
+    }
+    /// The guide along column i, rows j0 to j1.
+    fn column(&self, u: bool, i: usize, j0: usize, j1: usize) -> Line {
+        Line { u, points: (j0..=j1).map(|j| self.node(i, j)).collect() }
+    }
+    /// The guide along row j, columns i0 to i1.
+    fn row(&self, u: bool, j: usize, i0: usize, i1: usize) -> Line {
+        Line { u, points: (i0..=i1).map(|i| self.node(i, j)).collect() }
+    }
+}
+
+/// The point of triangle `p` (in the plane) at node (i, j) of its subdivision in n: p0 + (p1 - p0) i / n + (p2 - p0) j / n.
+fn bary(p: [[f64; 2]; 3], n: usize, i: usize, j: usize) -> [f64; 2] {
+    let (s, t) = (i as f64 / n as f64, j as f64 / n as f64);
+    [p[0][0] + (p[1][0] - p[0][0]) * s + (p[2][0] - p[0][0]) * t, p[0][1] + (p[1][1] - p[0][1]) * s + (p[2][1] - p[0][1]) * t]
+}
+
+/// Triangle `p` (counter-clockwise in the plane) subdivided n times along each side, lifted by `g`: n^2 facets.
+fn subdivided(p: [[f64; 2]; 3], n: usize, g: &dyn Fn(f64, f64) -> P3, tris: &mut Vec<[P3; 3]>) {
+    let at = |i: usize, j: usize| {
+        let q = bary(p, n, i, j);
+        g(q[0], q[1])
+    };
+    for i in 0..n {
+        for j in 0..n - i {
+            tris.push([at(i, j), at(i + 1, j), at(i, j + 1)]);
+            if i + j + 2 <= n {
+                tris.push([at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
+            }
+        }
+    }
+}
+
+/// The blend's cross-section at arc length s: a flat of length FLAT, a quarter of a circle of radius FILLET tangent to
+/// it, then another flat of length FLAT tangent to that: (x, z). Its curvature jumps at s = FLAT and at the arc's end.
+const FLAT: f64 = 6.0;
+const FILLET: f64 = 4.0;
+fn blend_section(s: f64) -> (f64, f64) {
+    let arc = FILLET * PI / 2.0;
+    if s <= FLAT {
+        (s, 0.0)
+    } else if s <= FLAT + arc {
+        let th = (s - FLAT) / FILLET;
+        (FLAT + FILLET * th.sin(), FILLET * (1.0 - th.cos()))
+    } else {
+        (FLAT + FILLET, FILLET + (s - FLAT - arc))
+    }
+}
+
+/// Arc length along the blend's section at column fi of 30: columns 0 to 9 on the first flat, 9 to 21 on the fillet,
+/// 21 to 30 on the second (the jump lines on columns 9 and 21).
+fn blend_s(fi: f64) -> f64 {
+    let arc = FILLET * PI / 2.0;
+    if fi <= 9.0 {
+        FLAT * fi / 9.0
+    } else if fi <= 21.0 {
+        FLAT + arc * (fi - 9.0) / 12.0
+    } else {
+        FLAT + arc + FLAT * (fi - 21.0) / 9.0
+    }
+}
+
+fn blend(skew: f64) -> Grid {
+    let at = move |fi: f64, fj: f64| {
+        let s = blend_s(fi);
+        let (x, z) = blend_section(s);
+        [x, 12.0 * fj / 20.0 + skew * s, z]
+    };
+    Grid::new([30, 20], &at, [&[9, 21], &[10]], &|_, _| true, 0x9e37_79b9_7f4a_7c15)
+}
+
+/// An ellipsoid's top, z = 6 sqrt(1 - x^2 / 14^2 - y^2 / 9^2): doubly curved, its lines of curvature through the top
+/// along x = 0 and y = 0.
+fn ellipsoid(x: f64, y: f64) -> P3 {
+    [x, y, 6.0 * (1.0 - x * x / 196.0 - y * y / 81.0).max(0.0).sqrt()]
+}
+
+/// A torus of radii 20 and 8 at angles (theta about its axis, phi about its tube): its outer side, doubly curved.
+fn torus(th: f64, ph: f64) -> P3 {
+    let r = 20.0 + 8.0 * ph.cos();
+    [r * th.cos(), r * th.sin(), 8.0 * ph.sin()]
+}
+
+/// Every face, with its guide sets.
+pub fn all() -> Vec<Shape> {
+    let mut out = Vec::new();
+
+    // a blend: the jump lines are columns 9 and 21 (lines of one arc length, running along the fillet's axis)
+    for (name, file, skew) in [("a blend", "blend.stl", 0.0), ("a blend cut skew", "blend-skew.stl", 0.5)] {
+        let m = blend(skew);
+        let jumps = || vec![m.column(false, 9, 0, 20), m.column(false, 21, 0, 20)];
+        let mut across = jumps();
+        across.push(m.row(true, 10, 0, 30));
+        out.push(Shape { name, file, sets: vec![("the jump lines", jumps()), ("the jump lines and one across", across)], tris: m.tris });
+    }
+
+    // a torus piece cut by an L: theta over 1.2, phi from -0.5 to 1.3, the cells past column 18 and row 18 left out
+    {
+        let at = |fi: f64, fj: f64| torus(1.2 * fi / 30.0, -0.5 + 1.8 * fj / 30.0);
+        let m = Grid::new([30, 30], &at, [&[9, 18], &[9, 18]], &|i, j| i < 18 || j < 18, 0x2545_f491_4f6c_dd1d);
+        let set = vec![m.column(false, 9, 0, 30), m.row(true, 9, 0, 30)];
+        out.push(Shape { name: "an L of a torus", file: "torus-l.stl", sets: vec![("a meridian and a parallel", set)], tris: m.tris });
+    }
+
+    // an ellipsoid's piece within a six-sided border: a fan of six subdivided triangles from the top, the lines x = 0
+    // and y = 0 its spokes
+    {
+        let corners = [(0.0_f64, 8.0_f64), (50.0, 6.5), (90.0, 6.0), (150.0, 7.0), (180.0, 8.5), (270.0, 6.5)];
+        let v: Vec<[f64; 2]> = corners.iter().map(|&(a, r)| [r * a.to_radians().cos(), r * a.to_radians().sin()]).collect();
+        let n = 12;
+        let mut tris = Vec::new();
+        let fan = |k: usize| [[0.0, 0.0], v[k], v[(k + 1) % 6]];
+        for k in 0..v.len() {
+            subdivided(fan(k), n, &ellipsoid, &mut tris);
+        }
+        // the spoke to corner k: nodes (m, 0) of triangle k, as subdivided puts them
+        let spoke = |k: usize, m: usize| {
+            let q = bary(fan(k), n, m, 0);
+            ellipsoid(q[0], q[1])
+        };
+        let through =
+            |a: usize, b: usize, u: bool| Line { u, points: (0..=n).rev().map(|m| spoke(a, m)).chain((1..=n).map(|m| spoke(b, m))).collect() };
+        out.push(Shape {
+            name: "a six-sided ellipsoid piece",
+            file: "ellipsoid-six.stl",
+            sets: vec![("its two lines of curvature through the top", vec![through(4, 0, true), through(5, 2, false)])],
+            tris,
+        });
+    }
+
+    // an ellipsoid's piece with a round hole: rings from the hole (radius 2 about (1, 0.5)) out to a square of half
+    // side 6 about it, 48 spokes (every 7.5 degrees, so the square's corners are spokes' ends); the lines through the
+    // hole's centre along x and y are spokes 0 and 24, 12 and 36, each in two pieces
+    {
+        let (c, h, r0, rings, spokes) = ([1.0, 0.5], 6.0, 2.0, 10usize, 48usize);
+        let at = |k: usize, j: usize| {
+            let a = 2.0 * PI * j as f64 / spokes as f64;
+            let (ca, sa) = (a.cos(), a.sin());
+            let edge = h / ca.abs().max(sa.abs());
+            let r = r0 + (edge - r0) * k as f64 / rings as f64;
+            ellipsoid(c[0] + r * ca, c[1] + r * sa)
+        };
+        let mut rng = Rng(0x1234_5678_9abc_def1);
+        let mut tris = Vec::new();
+        for k in 0..rings {
+            for j in 0..spokes {
+                let [a, b, cc, d] = [at(k, j), at(k + 1, j), at(k + 1, (j + 1) % spokes), at(k, (j + 1) % spokes)];
+                if rng.next() < 0.5 {
+                    tris.extend([[a, b, cc], [a, cc, d]]);
+                } else {
+                    tris.extend([[a, b, d], [b, cc, d]]);
+                }
+            }
+        }
+        let spoke = |j: usize, inward: bool, u: bool| {
+            let mut points: Vec<P3> = (0..=rings).map(|k| at(k, j)).collect();
+            if inward {
+                points.reverse();
+            }
+            Line { u, points }
+        };
+        let set = vec![spoke(24, false, true), spoke(0, true, true), spoke(12, false, false), spoke(36, true, false)];
+        out.push(Shape {
+            name: "an ellipsoid piece with a hole",
+            file: "ellipsoid-hole.stl",
+            sets: vec![("the lines through the hole, in two pieces each", set)],
+            tris,
+        });
+    }
+
+    // a helicoid's piece: radius 3 to 9 (columns), angle 0 to 1.5 (rows), rising 3 a radian; the rulings are rows,
+    // the rails (helices) columns
+    {
+        let at = |fi: f64, fj: f64| {
+            let (r, th) = (3.0 + 6.0 * fi / 24.0, 1.5 * fj / 30.0);
+            [r * th.cos(), r * th.sin(), 3.0 * th]
+        };
+        let m = Grid::new([24, 30], &at, [&[12], &[15]], &|_, _| true, 0x0bad_5eed_dead_beef);
+        let set = vec![m.row(false, 15, 0, 24), m.column(true, 12, 0, 30)];
+        out.push(Shape { name: "a helicoid piece", file: "helicoid.stl", sets: vec![("a ruling and a rail", set)], tris: m.tris });
+    }
+
+    // a loft between two differently curved rails: A(s) = (s, 0, 2 sin(s / 3)), B(s) = (s, 8 + 1.2 sin(s / 4),
+    // 0.12 (s - 6)^2), s over 12 (columns), the rulings straight across (rows from A to B)
+    {
+        let at = |fi: f64, fj: f64| {
+            let (s, t) = (12.0 * fi / 30.0, fj / 16.0);
+            let a = [s, 0.0, 2.0 * (s / 3.0).sin()];
+            let b = [s, 8.0 + 1.2 * (s / 4.0).sin(), 0.12 * (s - 6.0) * (s - 6.0)];
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+        };
+        let m = Grid::new([30, 16], &at, [&[15], &[8]], &|_, _| true, 0x5151_7a7a_0f0f_3c3c);
+        let set = vec![m.column(false, 15, 0, 16), m.row(true, 8, 0, 30)];
+        out.push(Shape {
+            name: "a loft between two rails",
+            file: "loft.stl",
+            sets: vec![("a ruling and the curve midway between the rails", set)],
+            tris: m.tris,
+        });
+    }
+
+    // an S-shaped sweep: a cap-shaped profile z = 1.2 cos(pi w / 6), w from -3 to 3 (rows), swept along the path
+    // (s, 4 sin(pi s / 20)), s over 40 (columns), w along the path's normal in the plane: the path's centre line is row
+    // 6, the cross-sections at its bends columns 12 and 36
+    {
+        let at = |fi: f64, fj: f64| {
+            let (s, w) = (40.0 * fi / 48.0, -3.0 + 6.0 * fj / 12.0);
+            let om = PI / 20.0;
+            let (tx, ty) = (1.0, 4.0 * om * (om * s).cos());
+            let l = (tx * tx + ty * ty).sqrt();
+            let (nx, ny) = (-ty / l, tx / l);
+            [s + w * nx, 4.0 * (om * s).sin() + w * ny, 1.2 * (PI * w / 6.0).cos()]
+        };
+        let m = Grid::new([48, 12], &at, [&[12, 36], &[6]], &|_, _| true, 0x7777_1111_3333_9999);
+        let along = || vec![m.row(true, 6, 0, 48)];
+        let mut both = along();
+        both.extend([m.column(false, 12, 0, 12), m.column(false, 36, 0, 12)]);
+        out.push(Shape {
+            name: "an S-shaped sweep",
+            file: "s-sweep.stl",
+            sets: vec![("the path", along()), ("the path and two across at its bends", both)],
+            tris: m.tris,
+        });
+    }
+
+    // a bump on a flat: z = 1.2 exp(-((x - 1.2)^2 + (y + 0.4)^2) / 4) over [-6, 6]^2, its top at node (18, 14)
+    {
+        let at = |fi: f64, fj: f64| {
+            let (x, y) = (-6.0 + 12.0 * fi / 30.0, -6.0 + 12.0 * fj / 30.0);
+            [x, y, 1.2 * (-((x - 1.2) * (x - 1.2) + (y + 0.4) * (y + 0.4)) / 4.0).exp()]
+        };
+        let m = Grid::new([30, 30], &at, [&[18], &[14]], &|_, _| true, 0x0123_4567_89ab_cdef);
+        let set = vec![m.row(true, 14, 0, 30), m.column(false, 18, 0, 30)];
+        out.push(Shape { name: "a bump on a flat", file: "bump.stl", sets: vec![("both ways through the bump's top", set)], tris: m.tris });
+    }
+
+    // a long narrow strip: along an arc of radius 40 over 1.4 radians (56 long), 5 across (rows), waving along its
+    // length and curved a little across: aspect 11; its centre line row 4, its middle across column 45
+    {
+        let at = |fi: f64, fj: f64| {
+            let (a, w) = (1.4 * fi / 90.0, -2.5 + 5.0 * fj / 8.0);
+            let r = 40.0 + w;
+            [r * a.cos(), r * a.sin(), 0.8 * (40.0 * a / 6.0).sin() + 0.1 * w * w]
+        };
+        let m = Grid::new([90, 8], &at, [&[45], &[4]], &|_, _| true, 0x4242_4242_1717_1717);
+        let along = || vec![m.row(true, 4, 0, 90)];
+        let mut both = along();
+        both.push(m.column(false, 45, 0, 8));
+        out.push(Shape {
+            name: "a long narrow strip",
+            file: "strip.stl",
+            sets: vec![("its centre line", along()), ("its centre line and one across", both)],
+            tris: m.tris,
+        });
+    }
+
+    // a three-sided face: the triangle (0, 0), (12, 0), (4, 10) subdivided in 24, on a sphere's cap of radius 15;
+    // the guides lines parallel to two of its sides (chains of the subdivision's edges)
+    {
+        let cap = |x: f64, y: f64| [x, y, (225.0 - (x - 5.0) * (x - 5.0) - (y - 3.0) * (y - 3.0)).max(0.0).sqrt() - 13.5];
+        let p = [[0.0, 0.0], [12.0, 0.0], [4.0, 10.0]];
+        let n = 24;
+        let mut tris = Vec::new();
+        subdivided(p, n, &cap, &mut tris);
+        let lift = |q: [f64; 2]| cap(q[0], q[1]);
+        let u = Line { u: true, points: (0..=n - 12).map(|i| lift(bary(p, n, i, 12))).collect() };
+        let v = Line { u: false, points: (0..=n - 8).map(|j| lift(bary(p, n, 8, j))).collect() };
+        out.push(Shape {
+            name: "a three-sided face",
+            file: "three-sided.stl",
+            sets: vec![("a line parallel to each of two sides", vec![u, v])],
+            tris,
+        });
+    }
+    out
+}
