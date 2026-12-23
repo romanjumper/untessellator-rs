@@ -1,7 +1,9 @@
 # RFC 0006: Patch guides: U and V curves drawn on a patch, which its surface follows as iso-parameter lines
 
-- Status: implemented 2026-12-23 on branch `patch-guides`, in three stages (core, module, page). Section 9 says what
-  it leaves, and section 8 where guides make a patch's net larger rather than smaller.
+- Status: implemented 2026-12-23 on branch `patch-guides`, in three stages (core, module, page), then revised the
+  same day after measuring how guides are held (section 8.2) and adding curvature breaks (a curve marked so is a
+  double knot). Section 9 says what it leaves, and section 8 where guides make a patch's net larger rather than
+  smaller.
 - Depends on: patches (RFC 0005: `patch.rs`, `nurbs.rs`, the Edit state's Add patch) and the seam tracker of the
   Barriers state (`web/seam.js`, `web/barriers.js`).
 - Touches: new `patch/guides.rs` in the core, `patch.rs` (the map split from its turn, the fit's halvings shared);
@@ -32,13 +34,16 @@ both ways. A person sees the surface's own lines. Drawn as guides, they lay the 
 4. The dashboard shows the patch's numbers (degrees, net, inner knots, facets, vertices, worst and RMS distance,
    tolerance), and the boxes **Surface**, **Control net** and **Knot lines** draw it over the part as Surfaces draws
    a patch. **Done** or Escape goes back to Edit (Escape first lets go of Add, then of the curve chosen).
-5. The curves stay with the patch: through its refits (a stroke's end, a retype back to a patch), through Apply and
+5. A curve's right-click menu has **Curvature breaks here** (and back, **Smooth here**): the surface's curvature may
+   jump across that curve, as where a flat runs tangent into a fillet. The fit then gives its level a double knot (the
+   patch C1 there, its curvature free to jump). Such a curve is edged white, its row says "a curvature break".
+6. The curves stay with the patch: through its refits (a stroke's end, a retype back to a patch), through Apply and
    Edit opened again from that painting.
 
 ## 3. The core: `patch::fit_guided`
 
       pub enum Way { U, V }
-      pub struct Guide { pub way: Way, pub points: Vec<V3> }
+      pub struct Guide { pub way: Way, pub points: Vec<V3>, pub jump: bool }   // jump: a curvature break
       pub enum Use { Used, Outside, SameWay, Overlaps, Unordered, Folds, Unsolved, Loose }   // Use::why(): a sentence
       pub struct Guided { pub patch: Patch, pub uses: Vec<Use>, pub levels: Vec<Option<f64>> }
       pub fn fit_guided(mesh, facets, tol, guides: &[Guide], watch) -> Result<Guided, Refused>
@@ -73,14 +78,22 @@ fit of RFC 0005.
    and the fit's first knots at the levels. Measured, that made nets larger (a saddle with one U guide 19 x 22 where
    the plain fit takes 15 x 13) and refused grids of guides (a vertex where two cross pinned at both levels while the
    corrections move its neighbours); with free corrections the guides drifted far off their lines (up to a thousand
-   tolerances). As built:
+   tolerances). As built (section 8.2 measures the choices):
    - each guide is a line: after each fit its level is the mean of its vertices' feet along the parameter it holds,
      and each of its vertices is measured from, and corrected to, its foot on the iso-parameter line at that level
      (Newton along the free parameter, `on_line`; at a crossing, the point at both levels). So the distances the fit
      holds within the tolerance are the guide vertices' distances from their lines;
-   - a span the halvings cut is cut at a guide's level where one lies at least CUT_INSIDE (a quarter) of its width
-     inside it (the nearest the middle), and that guide's level is from then on that knot: a guide lies along a knot
-     line wherever the net was made finer across it. No guide's level there: the middle, as ever;
+   - the corrections run while the worst distance falls, up to GUIDED_CORRECTIONS (30) rounds where the fit without
+     guides takes CORRECTIONS (3): a guide holds its vertices' parameters on its line, and the vertices about it settle
+     more slowly (RFC 0005 measured the corrections' slow tangential convergence);
+   - the spans are halved at their middles, as without guides. *Revised:* the first build cut a span at a guide's
+     level where one lay well inside it, freezing that level as a knot; measured, it saved nothing and pinned knot
+     lines where the fit's own halvings would not put them, so it is gone, and a guide's level is no knot (but a
+     break's);
+   - a curvature break (`jump`): its level is the map's (step 5: one value for its vertices, or the border's where it
+     reaches the border), fixed, and a knot twice from the first fit on (`halved`: breaks at one level make one double
+     knot, so no knot is more than twice). A cubic's double knot is C1: the curvature free to jump there, the spans
+     either side need not be fine to follow the jump;
    - the levels are given back (`levels`), v mirrored where the surface was turned over to face the facets' way.
 8. **Loose.** A fit with guides that no net under the cap holds within the tolerance: the last guide used is let go
    (`Loose`) and the fit made again, at most once a guide; none left, the fit is `fit`'s.
@@ -93,11 +106,12 @@ guided fit at any ask, `tests/memory.rs` holds its ledger to its heap.
 ## 4. The module (`web/wasm`)
 
 - A region (`edit.rs`'s `Region`) keeps its guides, `Curve { way, bases: [(facet, facet, stop)], edges: [(facet,
-  facet)] }` (each edge as the two facets it lies between: the painting's numbers, which do not change), and what its
-  last fit made of each (`uses`). Its info lists them (`guides`: way, bases, edge count, `use`, `why`). A curve's
+  facet)], jump }` (each edge as the two facets it lies between: the painting's numbers, which do not change; `jump`:
+  marked a curvature break), and what its last fit made of each (`uses`). Its info lists them (`guides`: way, jump,
+  bases, edge count, `use`, `why`). A curve's
   points are its edges' shared corners, in order.
 - `edit_guides(words)` gives a buffer; `edit_patch_guides(region)` reads it (u32 words: the curves' count, then each
-  curve's way, base edge count b, edge count e, its b base edges as facet, facet, stop, its e edges as facet, facet),
+  curve's way (0 U, 1 V, plus 2 for a curvature break), base edge count b, edge count e, its b base edges as facet, facet, stop, its e edges as facet, facet),
   replaces the region's guides and fits it again with `fit_guided` at its tolerance: one step to undo. A malformed
   buffer is an error; a region that is no patch, or a fit refused, changes nothing and says why.
 - A stroke's end and a retype to a patch fit a patch region again with its guides.
@@ -118,27 +132,42 @@ guided fit at any ask, `tests/memory.rs` holds its ledger to its heap.
   it draws the curves again from the region's info, its facets read again if they changed; the region no longer a
   patch, the mode is left.
 - `app.js`: `drawPatch` takes what to draw and where, so the Patch mode draws its patch as Surfaces does.
+- The break: `lines.js`'s tools take more menu items from their caller (`menu`, `menuAct`) and a line's own fields
+  changed (`change`), and a look's halo colour (`edge`); the Patch mode adds **Curvature breaks here** / **Smooth
+  here**, edges a break white and names it in its row; `curveWords` and `curvesModel` carry `jump`.
 
 ## 6. Tests
 
 - Core (`patch/tests.rs`): no guides is `fit`, and so is a guide off the mesh (`Outside`); guides as iso-parameter
   lines on a saddle (a U across, a U and a V crossing, a U with free ends, a V from the border): at the sag each used,
-  each vertex of it within the tolerance of its line, its level a knot; at the mesh's own tolerance the U across too,
+  each vertex of it within the tolerance of its line; at the mesh's own tolerance the U across too,
   a guide no net under the cap follows let go as `Loose` and the patch then the one fitted with the rest; guides
   that cannot be followed, each with its reason (`Outside`, `SameWay`, `Overlaps`, a hairpin `Folds`); a guided fit
-  stopped; the evidence of section 8; the freeform faces of section 8.1 (`guided_fits_of_freeform_faces`, about 5 s
-  in release), each fitted without and with each guide set, asserted as seen: which fits are refused, whether the
-  guided net is smaller, the same or larger, each guide's use, every vertex held and each guide used on its line.
+  stopped; the evidence of section 8 (the discs asserted smaller but the wave at the coarser tolerance, asserted
+  larger as seen); the freeform faces of section 8.1 (`guided_fits_of_freeform_faces`, about 30 s in release), each
+  fitted without and with each guide set, asserted as seen: which fits are refused, whether the guided net is
+  smaller, the same or larger, each guide's use, every vertex held, each guide used on its line and each break's
+  level a double knot.
+- Core (`nurbs.rs`): a surface with an inner double knot is formed (four times, past the degree, is not), its basis
+  sums to one at the knot and either side, it and its first derivatives are continuous across it and its second
+  jumps, its breaks are the distinct values, and flipped it is the same surface with its knot mirrored.
+- `tests/brep.rs` (`a_patch_with_a_curvature_break_is_a_solid`): a box whose top is flat on one half and rises from
+  it tangent on the other (the curvature jumping at the seam), its top one patch: unguided, and guided by the seam
+  unmarked, no patch holds it at the mesh's tolerance; the seam marked a break, the patch fits (15 x 11, the seam's
+  level a double knot), the solid is built and valid and its STEP read back passes the checks with one B-spline
+  surface. Its volume is not measured yet (section 9), as asserted.
 - `patch/shapes.rs` (test-only, `std` alone): those faces and their guide sets; `examples/patch_shapes.rs` includes
   it by path and writes each face as the top of a plate (its border a crease all round) into `target/patch-shapes/`,
   with `shapes.txt` (the guides to draw on each) and `<face>.guides.json` (their points).
 - `tests/watch.rs`, `tests/memory.rs`: a guided fit with a U and a V guide on the saddle of 7200 facets.
-- Module (`edit.rs`): guides set and undone exactly, none again giving the patch back; refusals change nothing (a
+- Module (`edit.rs`): a curve marked a break read from the buffer marked, the info saying so, the patch's knots
+  doubled at its level, a way word past 3 refused; guides set and undone exactly, none again giving the patch back; refusals change nothing (a
   malformed buffer, a region that is no patch, a tolerance no surface holds); a brushed patch and a retype keep the
   guides; applied and opened again, the guides and their uses kept; `edit_patch_drawn`'s buffers and numbers are
   `patch(group)`'s of the group applied.
 - Page (`lines.test.mjs`, run by the gate): a region read alone stops a curve at its border; curves to the module's
-  words and back give the same lines, solved the same; a curve whose base edges left the region is dropped.
+  words and back give the same lines, solved the same, a break's flag kept; a curve whose base edges left the region
+  is dropped.
 
 ## 7. Verified in a browser
 
@@ -150,32 +179,40 @@ Apply, Edit again (the curves and their uses kept); then Barriers: a seam from a
 Screenshots were looked at; no person has used the mode with a mouse. Then six of the faces of section 8.1 (a scratch
 script over the page served from the clone): each opened and painted, its face made a patch with Add patch, the
 guides of its last set drawn as a person would (Add, a click on the guide's middle edge; the view turned with the
-navigation cube where the guide was hidden), the numbers before and after (section 8.1, the page's rows).
+navigation cube where the guide was hidden), the numbers before and after (section 8.1, the page's rows). After the
+revision, the same script on seven faces, and on the blends and the bump each guide marked a break as a person
+would: Add let go, the curve chosen from its row, a right click on its line, **Curvature breaks here** in its menu
+(screenshots looked at: the menu, the white-edged lines, the rows saying "a curvature break").
 
 ## 8. What guides do to the net
 
-The tolerances are the mesh's own and a coarser one; nets as control points u x v.
+The tolerances are the mesh's own and a coarser one; nets as control points u x v. As built after the revision
+(section 3, step 7).
 
 | surface | tolerance | unguided | guided |
 |---|---|---|---|
-| a disc of a cylinder, axis at 45° to the natural u | 2.032e-4 | 23 x 23 (529) | 27 x 9 (243) |
-| | 2.032e-3 | 11 x 11 (121) | 11 x 5 (55) |
-| a disc of a straight wave, crests at 45° | 2.266e-4 | 27 x 27 (729) | 13 x 35 (455) |
-| | 2.266e-3 | 11 x 11 (121) | 7 x 17 (119) |
-| a diagonal wave over a square | 1.419e-4 | 19 x 19 (361) | 19 x 19 (361): all three `Loose` |
-| | 1.171e-3 | 11 x 11 (121) | 17 x 25 (425) |
-| a sheared half cylinder over a square | 1.740e-4 | 13 x 13 (169) | 42 x 13 (546) |
-| | 1.227e-3 | 7 x 7 (49) | 24 x 8 (192) |
-| a saddle with one U guide | 1.508e-4 | 15 x 13 | 33 x 20 |
-| the top of a waved box (the page, section 7), one U curve across | 4.825e-3 | 7 x 7 (49) | 11 x 11 (121) |
+| a disc of a cylinder, axis at 45° to the natural u | 2.032e-4 | 23 x 23 (529) | 25 x 9 (225) |
+| | 2.032e-3 | 11 x 11 (121) | 9 x 4 (36) |
+| a disc of a straight wave, crests at 45° | 2.266e-4 | 27 x 27 (729) | 17 x 39 (663) |
+| | 2.266e-3 | 11 x 11 (121) | 11 x 21 (231) |
+| a diagonal wave over a square | 1.419e-4 | 19 x 19 (361) | 23 x 32 (736) |
+| | 1.171e-3 | 11 x 11 (121) | 15 x 19 (285) |
+| a sheared half cylinder over a square | 1.740e-4 | 13 x 13 (169) | 27 x 9 (243) |
+| | 1.227e-3 | 7 x 7 (49) | 18 x 7 (126) |
+| a saddle with one U guide across | 1.508e-4 | 15 x 13 | 14 x 13 |
+| | 2.148e-3 | 9 x 9 | 7 x 7 |
+| a saddle, a U guide with free ends | 1.508e-4 | 15 x 13 | 23 x 16 |
+| a saddle, a V guide from the border | 1.508e-4 | 15 x 13 | 20 x 22 |
 
 Guides pay where the region fills its parameter box whichever way it is turned (a disc) and the natural axes lie
-skew to the way the surface bends: the test asserts the guided net smaller there. Where the region is a square whose
-sides the natural map lays along the axes, the guides turn it by 45° or so in the box, the box's corners hold no
-vertex, the fairing decides the surface there, and the net comes out larger; the test of those cases asserts only
-that the patch holds and the guides lie on their lines, and says the cost. On a square, guides drawn parallel to its
-sides (the natural axes already) also cost a larger net (the saddle row): the levels pin knot lines where the fit's
-own halvings would not put them.
+skew to the way the surface bends: the cylinder's disc four times smaller at both tolerances, the wave's at its own;
+the wave at the coarser one comes out larger (11 x 21 against 11 x 11; more corrections bring it down, to 77 control
+points at a thousand, so its vertices have not settled: section 8.2). Where the region is a square whose sides the natural map
+lays along the axes, the guides turn it by 45° or so in the box, the box's corners hold no vertex, the fairing decides
+the surface there, and the net comes out two or more times larger; the test of those cases asserts only that the
+patch holds and the guides lie on their lines. A guide across a square, parallel to its sides, now costs nothing (it
+did: 33 x 20 for the saddle's before the revision); one that ends inside (free ends, or from the border to inside)
+still does.
 
 ### 8.1 Freeform faces
 
@@ -189,78 +226,203 @@ of its diagonal.
 
 | face (file) | guides | tolerance | unguided | guided | uses |
 |---|---|---|---|---|---|
-| a blend: a flat, a quarter fillet of radius 4, a flat (`blend`, 1200 facets) | the two jump lines | 1.855e-4 | refused: 7.15 at 33x7 | refused (the same) | |
-| | | 1.855e-3 | 29x7 (203), w 0.72, r 0.12 | 33x8 (264), w 0.95, r 0.11 | Used, Used |
-| | the jump lines and one across | 1.855e-3 | 29x7 (203) | 33x8 (264), w 0.95, r 0.11 | all Used |
+| a blend: a flat, a quarter fillet of radius 4, a flat (`blend`, 1200 facets) | the two jump lines | 1.855e-4 | refused: 7.15 at 33x7 | 37x7 (259), w 0.75, r 0.10 | Used, Used |
+| | | 1.855e-3 | 29x7 (203), w 0.72, r 0.12 | 25x5 (125), w 0.18, r 0.05 | Used, Used |
+| | the jump lines and one across | 1.855e-4 | refused | 37x7 (259) | all Used |
+| | | 1.855e-3 | 29x7 (203) | 25x5 (125) | all Used |
+| | the jump lines as breaks | 1.855e-4 | refused | **14x4 (56)**, w 0.86, r 0.29 | Used, Used |
+| | | 1.855e-3 | 29x7 (203) | **8x4 (32)**, w 0.98, r 0.42 | Used, Used |
 | the blend cut skew, a parallelogram (`blend-skew`, 1200) | the two jump lines | 2.544e-4 | refused: 33.98 at 19x7 | refused (the same) | |
-| | | 2.544e-3 | 28x11 (308), w 0.49, r 0.07 | 26x11 (286), w 0.90, r 0.21 | Used, Loose |
-| | the jump lines and one across | 2.544e-3 | 28x11 (308) | 26x11 (286) | Used, Loose, Loose |
+| | | 2.544e-3 | 28x11 (308), w 0.49, r 0.07 | 25x7 (175), w 0.15, r 0.05 | Used, Used |
+| | the jump lines and one across | 2.544e-4 | refused | refused | |
+| | | 2.544e-3 | 28x11 (308) | 25x11 (275), w 0.14, r 0.03 | all Used |
+| | the jump lines as breaks | 2.544e-4 | refused | **13x4 (52)**, w 0.77, r 0.24 | Used, Used |
+| | | 2.544e-3 | 28x11 (308) | **8x4 (32)**, w 0.98, r 0.44 | Used, Used |
 | an L of a torus, radii 20 and 8 (`torus-l`, 1512) | a meridian and a parallel | 3.392e-4 | refused: 1.29 at 20x19 | refused (the same) | |
-| | | 3.392e-3 | 11x11 (121), w 0.57, r 0.12 | 20x19 (380), w 0.91, r 0.11 | Used, Used |
-| a six-sided piece of an ellipsoid (`ellipsoid-six`, 864) | its two lines of curvature through the top | 2.078e-4 | 13x13 (169), w 0.50, r 0.11 | 13x13 (169), the same | Loose, Loose |
-| | | 2.078e-3 | 7x7 (49), w 0.39, r 0.08 | 9x8 (72), w 0.96, r 0.16 | Used, Used |
+| | | 3.392e-3 | 11x11 (121), w 0.57, r 0.12 | 11x11 (121), w 0.97, r 0.15 | Used, Used |
+| a six-sided piece of an ellipsoid (`ellipsoid-six`, 864) | its two lines of curvature through the top | 2.078e-4 | 13x13 (169), w 0.50, r 0.11 | 16x14 (224), w 0.57, r 0.11 | Used, Used |
+| | | 2.078e-3 | 7x7 (49), w 0.39, r 0.08 | 7x7 (49), w 0.67, r 0.14 | Used, Used |
 | an ellipsoid's piece with a round hole (`ellipsoid-hole`, 960) | the lines through the hole both ways, two pieces each | 1.725e-4 | refused: 10.16 at 11x11 | refused (the same) | |
-| | | 1.725e-3 | 12x11 (132), w 0.82, r 0.26 | 12x12 (144), w 0.91, r 0.27 | all four Used |
-| a helicoid's piece (`helicoid`, 1440) | a ruling and a rail | 1.334e-4 | 19x12 (228), w 0.65, r 0.10 | 28x13 (364), w 0.92, r 0.08 | Used, Used |
-| | | 1.334e-3 | 11x6 (66), w 0.32, r 0.07 | 22x9 (198), w 0.78, r 0.08 | Used, Used |
-| a loft between two differently curved rails (`loft`, 960) | a ruling and the curve midway | 1.621e-4 | refused: 2.78 at 11x9 | refused (the same) | |
-| | | 1.621e-3 | 11x9 (99), w 0.35, r 0.13 | 12x9 (108), w 0.87, r 0.12 | Used, Used |
+| | | 1.725e-3 | 12x11 (132), w 0.82, r 0.26 | 11x11 (121), w 0.81, r 0.29 | all four Used |
+| a helicoid's piece (`helicoid`, 1440) | a ruling and a rail | 1.334e-4 | 19x12 (228), w 0.65, r 0.10 | 19x12 (228), w 0.68, r 0.08 | Used, Used |
+| | | 1.334e-3 | 11x6 (66), w 0.32, r 0.07 | 9x7 (63), w 0.92, r 0.10 | Used, Used |
+| a loft between two differently curved rails (`loft`, 960) | a ruling and the curve midway | 1.621e-4 | refused: 2.78 at 11x9 | 19x11 (209), w 0.99, r 0.16 | Used, Used |
+| | | 1.621e-3 | 11x9 (99), w 0.35, r 0.13 | 10x7 (70), w 0.90, r 0.17 | Used, Used |
 | an S-shaped sweep of a cap profile (`s-sweep`, 1152) | the path | 4.542e-4 | refused: 20.83 at 11x11 | refused (the same) | |
-| | | 4.542e-3 | 19x11 (209), w 0.21, r 0.06 | 20x13 (260), w 0.99, r 0.19 | Used |
-| | the path and two across at its bends | 4.542e-3 | 19x11 (209) | 20x13 (260) | Used, Unordered, Unordered |
+| | | 4.542e-3 | 19x11 (209), w 0.21, r 0.06 | 11x10 (110), w 1.00, r 0.23 | Used |
+| | the path and two across at its bends | 4.542e-3 | 19x11 (209) | 11x10 (110) | Used, Unordered, Unordered |
 | a Gaussian bump on a flat (`bump`, 1800) | both ways through its top | 1.701e-4 | refused: 13.03 at 19x19 | refused (the same) | |
-| | | 1.701e-3 | 20x21 (420), w 0.30, r 0.07 | 21x20 (420), w 0.46, r 0.08 | Used, Used |
-| a strip of aspect 11 along an arc (`strip`, 1440) | its centre line | 5.535e-4 | 19x7 (133), w 0.99, r 0.30 | 28x10 (280), w 0.53, r 0.17 | Used |
-| | | 5.535e-3 | 13x7 (91), w 0.97, r 0.34 | 16x7 (112), w 0.99, r 0.23 | Used |
-| | its centre line and one across | 5.535e-4 | 19x7 (133) | 28x11 (308), w 0.92, r 0.16 | Used, Used |
-| | | 5.535e-3 | 13x7 (91) | 16x7 (112) | Used, Used |
-| a three-sided face on a sphere's cap (`three-sided`, 576) | a line parallel to each of two sides | 1.576e-4 | 11x11 (121), w 0.79, r 0.17 | 11x11 (121), the same | Loose, Loose |
-| | | 1.576e-3 | 5x5 (25), w 0.81, r 0.23 | 9x8 (72), w 0.85, r 0.09 | Used, Loose |
+| | | 1.701e-3 | 20x21 (420), w 0.30, r 0.07 | 21x18 (378), w 0.32, r 0.06 | Used, Used |
+| | the same, wrongly marked as breaks | 1.701e-3 | 20x21 (420) | 20x19 (380), w 0.45, r 0.08 | Used, Used |
+| a strip of aspect 11 along an arc (`strip`, 1440) | its centre line | 5.535e-4 | 19x7 (133), w 0.99, r 0.30 | 20x11 (220), w 0.83, r 0.23 | Used |
+| | | 5.535e-3 | 13x7 (91), w 0.97, r 0.34 | 17x8 (136), w 0.53, r 0.15 | Used |
+| | its centre line and one across | 5.535e-4 | 19x7 (133) | 20x11 (220) | Used, Used |
+| | | 5.535e-3 | 13x7 (91) | 17x8 (136) | Used, Used |
+| a three-sided face on a sphere's cap (`three-sided`, 576) | a line parallel to each of two sides | 1.576e-4 | 11x11 (121), w 0.79, r 0.17 | 11x11 (121), w 0.78, r 0.19 | Used, Loose |
+| | | 1.576e-3 | 5x5 (25), w 0.81, r 0.23 | 8x8 (64), w 0.98, r 0.18 | Used, Used |
 
 The same faces in the page (the files of `target/patch-shapes/`, the page's own tolerance: the Point field's,
 found from the mesh; the torus with Point 0.0034, at its own the unguided Add patch is refused, 4.375e-4 at 20x19).
 Each guide was tracked from one click on its middle edge, exactly along its chain (none of its edges missed, none
 off it, one base edge each): the meshes keep the guides' lines the only straight chains, so this says the tracker
-follows a feature line drawn as a CAD tessellation draws it, not that it would on any mesh.
+follows a feature line drawn as a CAD tessellation draws it, not that it would on any mesh. The guides drawn are each
+face's last set; the breaks marked through the menu, one after the other (the net with the first marked in brackets).
 
-| face | tolerance | Add patch | the guides drawn | after | uses |
+| face | tolerance | Add patch | the guides drawn | after | marked breaks |
 |---|---|---|---|---|---|
-| `blend` | 7.834e-3 | 19x7 (133), w 0.22, r 0.04 | the jump lines and one across | 21x6 (126), w 0.81, r 0.24 | all Used |
-| `s-sweep` | 1.033e-2 | 11x10 (110), w 0.95, r 0.33 | the path and two across | 17x11 (187), w 0.93, r 0.26 | Used, Unordered, Unordered |
-| `torus-l` | 3.4e-3 | 11x11 (121), w 0.57, r 0.12 | a meridian and a parallel | 20x19 (380), w 0.57, r 0.10 | Used, Used |
-| `ellipsoid-six` | 7.233e-3 | 5x5 (25), w 1.00, r 0.12 | its two lines of curvature | 6x7 (42), w 0.97, r 0.12 | Used, Used |
-| `bump` | 4.657e-3 | 17x17 (289), w 0.46, r 0.05 | both ways through its top | 18x19 (342), w 0.46, r 0.05 | Used, Used |
-| `helicoid` | 3.506e-3 | 7x5 (35), w 0.76, r 0.15 | a ruling and a rail | 16x8 (128), w 0.33, r 0.04 | Used, Used |
+| `blend` | 7.834e-3 | 19x7 (133), w 0.22, r 0.04 | the jump lines | 17x5 (85), w 0.69, r 0.23 | (18x5) **8x4 (32)**, w 0.90, r 0.40 |
+| `blend-skew` | 8.088e-3 | 19x10 (190), w 0.23, r 0.04 | the jump lines | 17x7 (119), w 0.69, r 0.23 | (18x5) **8x4 (32)**, w 1.00, r 0.45 |
+| `bump` | 4.657e-3 | 17x17 (289), w 0.46, r 0.05 | both ways through its top | 18x15 (270), w 0.59, r 0.10 | (18x20) 16x17 (272), w 0.33, r 0.07: a wrong mark |
+| `s-sweep` | 1.033e-2 | 11x10 (110), w 0.95, r 0.33 | the path and two across | 11x9 (99), w 0.87, r 0.18 | |
+| `helicoid` | 3.506e-3 | 7x5 (35), w 0.76, r 0.15 | a ruling and a rail | 9x6 (54), w 0.28, r 0.05 | |
+| `ellipsoid-six` | 7.233e-3 | 5x5 (25), w 1.00, r 0.12 | its two lines of curvature | 5x5 (25), w 0.98, r 0.15 | |
+| `torus-l` | 3.4e-3 | 11x11 (121), w 0.57, r 0.12 | a meridian and a parallel | 11x11 (121), w 0.62, r 0.12 | |
 
 What these say:
-- **Guides do not make these nets smaller.** Of the 20 rows of the test where both fits are made, the guided net is
-  smaller in 2 (the blend cut skew, both sets: 308 to 286, one jump line let go), the same in 3 (twice every guide
-  let go, and the bump: 420 both) and larger in 15, up to three times (the helicoid at the coarse tolerance, 66 to
-  198; the torus, 121 to 380). In the page: smaller once (the blend, 133 to 126), larger in the other five.
-- **Why.** Each of these faces has four sides or corners the natural map already lays along its features (the
-  blends, the sweep, the strip, the ruled faces, the bump), or no axis a guide improves on (the ellipsoid's top, the
-  three-sided face): the guides then turn nothing worth turning, and their levels pin knot lines where the fit's own
-  halvings would not put them, so the net grows. The disc cases of section 8 remain the only ones where guides pay.
-- **A jump in curvature is not what a knot line buys.** The blend's jump lines are followed and their levels are
-  knots, but a cubic's simple knot keeps the curvature continuous, so the fit still needs fine spans either side of
-  each jump. A double knot at a jump line (the curvature free to jump there) would; that is not built.
-- **The mesh's own tolerance is past the parametric fit** for six of the eleven faces, with or without guides (the
-  cap: no more unknowns than half the vertices), as RFC 0005's section 11 says of the parametric fit.
+- **Guides along the features now make the net smaller or leave it alone on most of these faces.** Of the 20 rows of
+  the test where both fits are made (the sets of breaks apart), the guided net is smaller in 10 (the blends, the loft,
+  the sweep, the ellipsoid with a hole, the helicoid at the coarser tolerance, the bump), the same in 4 and larger in
+  6:
+  the strip (its centre line: 133 to 220, 91 to 136), the ellipsoid's lines of curvature at its own tolerance (169
+  to 224) and the three-sided face at the coarser one (25 to 64). Before the revision 2 were smaller and 15 larger,
+  up to three times. In the page: smaller in four of seven, the same in two, larger once (the helicoid, 35 to 54).
+- **Fitted where the unguided fit is refused.** The blend and the loft at the mesh's own tolerance (259 and 209
+  control points), and with the jump lines marked as breaks both blends.
+- **A curvature break is what a jump in curvature wants.** The blends' jump lines marked as breaks: 8 x 4 at the
+  coarser tolerance (against 29 x 7 and 28 x 11 unguided, a sixth and a tenth), 14 x 4 and 13 x 4 at the mesh's own
+  where the unguided fit is refused, and the same 8 x 4 in the page. A wrong mark costs little where the surface is
+  smooth (the bump: 380 against 378 unmarked, 272 against 270 in the page); at four times the bump's own tolerance
+  (not in the table) it refused the fit where the unmarked guides gave 24 x 19, one let go.
+- **Where guides still cost**: a guide that is no line of the face's own axes on a face the natural map already
+  suits (the strip's centre line runs along its length, as the map's u does: the guided fit pins it, the unguided
+  places the vertices more freely), a guide ending inside the face (section 8's saddles), and turned squares.
+- **The mesh's own tolerance is past the parametric fit** for six of the eleven faces without guides, five with them
+  (the cap: no more unknowns than half the vertices), as RFC 0005's section 11 says of the parametric fit.
 - **Across curves on a long face are not followed** (`Unordered`: the S-sweep's two across its bends): laying their
   ends at one level crowds the border past the path's ends.
+
+### 8.2 How guides are held: the experiments behind the revision
+
+The first build held guides as section 3 says, but with three corrections and with spans cut at the guides' levels,
+and its nets came out up to three times larger (the helicoid at the coarser tolerance 66 to 198, the torus 121 to
+380). Variants were run on the whole table (the first-round surfaces of section 8 and the freeform faces of 8.1,
+both tolerances: 36 rows where every variant fits), each against the unguided fit:
+
+- A: the guided map only (turn, border, ties), the fit then free (no guide held);
+- B: feet held on the line, the distance judged the free one (the vertex's own nearest point);
+- C: feet held on the line, the distance to the line (the first build);
+- D after B or C: spans halved at their middles, no cut at a guide's level; a number after: the corrections' cap.
+
+| variant | geometric mean of net / unguided | smaller | 2x or more | worst | drift median | drift max |
+|---|---|---|---|---|---|---|
+| A | 1.07 | 9 | 3 | 2.67 | 72 tol | 1526 tol |
+| B | 1.30 | 9 | 9 | 3.98 | 3.4 tol | 40 tol |
+| BD | 1.32 | 7 | 9 | 4.40 | 2.5 tol | 43 tol |
+| C (the first build) | 1.56 | 6 | 14 | 4.49 | 0.7 tol | 1 tol |
+| CD | 1.60 | | 16 | 4.90 | 0.7 tol | 1 tol |
+| B, 10 corrections | 1.14 | 11 | 6 | 3.30 | 1.3 tol | 40 tol |
+| C, 10 | 1.33 | 10 | 9 | 4.40 | 1 tol | 1 tol |
+| B, 30 | 1.05 | 15 | 5 | 3.46 | 0.8 tol | 30 tol |
+| C, 30 | 1.16 | 13 | 7 | 3.24 | 0.8 tol | 1 tol |
+| **CD, 30 (kept)** | **1.04** | **17** | **5** | **2.57** | **0.7 tol** | **1 tol** |
+| CD, 100 | 0.98 | 18 | 5 | 2.67 | | 1 tol |
+| CD, 1000 | 0.85 | 22 | 4 | 2.67 | | 1 tol |
+
+(Drift: the farthest guide vertex from its iso-parameter line, in tolerances.) What they say:
+- **The map is not the cost.** A, the guided map with a free fit, is within 7% of the unguided fit on the whole, its
+  2x rows the turned squares (the diagonal wave 2.67x, as the map's turn alone gives: turning without the border or the
+  ties gave the same); but its guides drift up to 1500 tolerances off their lines: no person would call that the line
+  following the curve.
+- **Holding the guides is the cost, through the corrections.** A held guide pins its vertices' parameters, and the
+  vertices about it settle slowly (RFC 0005's slow tangential convergence): with three corrections the fit stops
+  before they settle and halves spans instead. Thirty corrections take C from 1.56 to 1.16; dropping the cut then to
+  1.04, its drift still within the tolerance. More corrections go on helping (0.85 at a thousand) but cost time: a
+  guided fit with thirty takes a few times as long as one with three (the freeform test from 5 s to 26 s), with a
+  thousand up to a hundred times (2 to 50 s a fit on these faces). Thirty was kept: the fit stops as soon as the worst distance stops
+  falling, so it costs only where it helps.
+- **B's free distance** shrinks nets a little more at three corrections but lets the guides drift tens of tolerances
+  (40 at most); with thirty, C does as well (1.04 against 1.05) with the guides on their lines.
+- **The cut** saved nothing (C 1.56, CD 1.60 at three corrections) and cost once the corrections settle the vertices
+  (C30 1.16, CD30 1.04).
+- The turn: A without its turn on squares would save the turned squares' cost, but the turn is what lays the axes
+  along the guides (the discs' gain); no rule to skip it was found that the geometry justifies, so it stays.
+
+Per row (net as control points; in brackets the drift in tolerances; "refused": no patch). Kept: the last column.
+
+| face, guides | tol | none | none, 30 | A | B | BD | C (was) | CD | B30 | C30 | CD30 (kept) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| disc of a cylinder | 2.03e-4 | 529 | 529 | 243 (1.5) | 243 (0.6) | 243 (0.6) | 243 (0.6) | 243 (0.6) | 225 (0.8) | 225 (0.8) | 225 (0.8) |
+| disc of a cylinder | 2.03e-3 | 121 | 121 | 55 (0.5) | 55 (0.5) | 55 (0.5) | 55 (0.5) | 55 (0.5) | 36 (0.7) | 36 (0.7) | 36 (0.7) |
+| disc of a wave | 2.27e-4 | 729 | 529 | 527 (6.6) | 527 (0.7) | 527 (0.7) | 455 (0.5) | 455 (0.5) | 663 (0.4) | 663 (0.4) | 663 (0.4) |
+| disc of a wave | 2.27e-3 | 121 | 121 | 119 (1.0) | 119 (0.9) | 119 (0.9) | 119 (0.9) | 119 (0.9) | 231 (0.6) | 231 (0.6) | 231 (0.6) |
+| diagonal wave | 1.42e-4 | 361 | 361 | 544 (408.7) | 361 | 361 | 361 | 828 (0.8) | 361 | 782 (0.9) | 736 (1.0) |
+| diagonal wave | 1.17e-3 | 121 | 121 | 323 (49.5) | 323 (16.5) | 323 (19.7) | 425 (1.0) | 475 (1.0) | 323 (22.3) | 323 (0.9) | 285 (0.9) |
+| sheared half cylinder | 1.74e-4 | 169 | 195 | 403 (546.5) | 672 (3.0) | 559 (0.9) | 546 (0.8) | 418 (0.8) | 585 (6.0) | 403 (0.6) | 243 (0.5) |
+| sheared half cylinder | 1.23e-3 | 49 | 49 | 105 (77.3) | 133 (26.9) | 133 (28.0) | 192 (0.9) | 240 (0.8) | 105 (7.2) | 119 (1.0) | 126 (0.9) |
+| saddle, U across | 1.51e-4 | 195 | 169 | 182 (124.3) | 440 (13.4) | 225 (27.7) | 660 (0.7) | 680 (0.9) | 204 (0.5) | 204 (0.5) | 182 (0.5) |
+| saddle, U across | 2.15e-3 | 81 | 42 | 81 (8.7) | 100 (4.1) | 81 (3.0) | 176 (1.0) | 187 (0.9) | 42 (0.9) | 42 (0.9) | 49 (0.7) |
+| saddle, U and V crossing | 1.51e-4 | 195 | 169 | 195 (162.2) | 600 (18.9) | 648 (20.2) | 660 (0.7) | 680 (0.9) | 238 (0.6) | 342 (0.7) | 182 (0.6) |
+| saddle, U and V crossing | 2.15e-3 | 81 | 42 | 81 (11.4) | 121 (5.8) | 121 (4.9) | 256 (1.0) | 270 (0.8) | 36 (2.1) | 49 (0.8) | 42 (0.8) |
+| saddle, U free ends | 1.51e-4 | 195 | 169 | 169 (340.0) | 754 (39.7) | 837 (4.4) | 195 | 195 | 594 (9.7) | 391 (1.0) | 368 (0.9) |
+| saddle, U free ends | 2.15e-3 | 81 | 42 | 81 (23.9) | 100 (16.1) | 99 (18.2) | 280 (0.4) | 299 (0.6) | 42 (9.5) | 130 (1.0) | 99 (1.0) |
+| saddle, V from the border | 1.51e-4 | 195 | 169 | 208 (374.6) | 195 | 195 | 195 | 837 (0.1) | 440 (29.7) | 456 (0.8) | 440 (1.0) |
+| saddle, V from the border | 2.15e-3 | 81 | 42 | 99 (26.3) | 110 (16.1) | 110 (19.1) | 364 (0.4) | 315 (0.2) | 49 (9.2) | 120 (1.0) | 99 (1.0) |
+| blend / the jump lines | 1.85e-4 | refused | 296 | refused | refused | 322 (0.0) | refused | 322 (0.0) | refused | refused | 259 (0.0) |
+| blend / the jump lines | 1.85e-3 | 203 | 175 | 203 (6.1) | 264 (0.4) | 203 (0.1) | 264 (0.4) | 203 (0.1) | 203 (0.3) | 203 (0.3) | 125 (0.1) |
+| blend / the jump lines and one across | 1.85e-4 | refused | 296 | refused | refused | 322 (0.2) | refused | 322 (0.2) | refused | refused | 259 (0.2) |
+| blend / the jump lines and one across | 1.85e-3 | 203 | 175 | 203 (6.1) | 264 (0.4) | 203 (0.6) | 264 (0.4) | 203 (0.6) | 203 (0.3) | 203 (0.3) | 125 (0.2) |
+| blend-skew / the jump lines | 2.54e-4 | refused | refused | refused | refused | refused | refused | refused | refused | refused | refused |
+| blend-skew / the jump lines | 2.54e-3 | 308 | 275 | 308 (23.5) | 260 (0.9) | 252 (0.1) | 286 (0.3) | 252 (0.1) | 300 (0.1) | 300 (0.1) | 175 (0.1) |
+| blend-skew / the jump lines and one across | 2.54e-4 | refused | refused | refused | refused | refused | refused | refused | refused | refused | refused |
+| blend-skew / the jump lines and one across | 2.54e-3 | 308 | 275 | 308 (109.8) | 260 (0.9) | 308 (17.0) | 286 (0.3) | 252 (0.1) | 300 (0.1) | 300 (0.1) | 275 (0.1) |
+| torus-l / a meridian and a parallel | 3.39e-4 | refused | 400 | refused | refused | refused | refused | refused | 306 (0.5) | 361 (1.0) | refused |
+| torus-l / a meridian and a parallel | 3.39e-3 | 121 | 81 | 121 (147.1) | 336 (8.0) | 399 (8.0) | 380 (0.9) | 399 (1.0) | 121 (0.9) | 121 (1.0) | 121 (1.0) |
+| ellipsoid-six / its two lines of curvature through the top | 2.08e-4 | 169 | 156 | 225 (152.7) | 210 (4.4) | 225 (2.5) | 169 | 169 | 224 (0.3) | 224 (0.3) | 224 (0.4) |
+| ellipsoid-six / its two lines of curvature through the top | 2.08e-3 | 49 | 49 | 49 (15.3) | 49 (2.1) | 49 (1.6) | 72 (1.0) | 49 (1.0) | 49 (0.5) | 49 (0.5) | 49 (0.5) |
+| ellipsoid-hole / the lines through the hole, in two pieces each | 1.73e-4 | refused | refused | refused | refused | refused | refused | refused | refused | refused | refused |
+| ellipsoid-hole / the lines through the hole, in two pieces each | 1.73e-3 | 132 | 121 | 132 (20.4) | 132 (0.9) | 132 (0.9) | 144 (0.9) | 144 (0.9) | 121 (0.8) | 121 (0.8) | 121 (0.8) |
+| helicoid / a ruling and a rail | 1.33e-4 | 228 | 180 | 204 (722.2) | 209 (31.2) | 209 (43.1) | 364 (0.9) | 240 (0.7) | 165 (12.9) | 228 (0.9) | 228 (0.7) |
+| helicoid / a ruling and a rail | 1.33e-3 | 66 | 35 | 66 (72.1) | 66 (21.5) | 66 (24.7) | 198 (0.8) | 189 (0.7) | 35 (3.8) | 63 (1.0) | 63 (0.9) |
+| loft / a ruling and the curve midway between the rails | 1.62e-4 | refused | 260 | 247 (351.9) | refused | refused | refused | 260 (1.0) | 209 (1.7) | 198 (1.0) | 209 (0.6) |
+| loft / a ruling and the curve midway between the rails | 1.62e-3 | 99 | 63 | 99 (35.2) | 99 (3.4) | 99 (3.8) | 108 (0.9) | 108 (1.0) | 77 (1.1) | 70 (0.9) | 70 (0.9) |
+| s-sweep / the path | 4.54e-4 | refused | refused | refused | refused | refused | refused | refused | refused | refused | refused |
+| s-sweep / the path | 4.54e-3 | 209 | 204 | 228 (106.8) | 304 (0.3) | 304 (1.6) | 260 (0.6) | 266 (0.7) | 231 (0.9) | 110 (1.0) | 110 (1.0) |
+| s-sweep / the path and two across at its bends | 4.54e-4 | refused | refused | refused | refused | refused | refused | refused | refused | refused | refused |
+| s-sweep / the path and two across at its bends | 4.54e-3 | 209 | 204 | 228 (106.8) | 304 (0.3) | 304 (1.6) | 260 (0.6) | 266 (0.7) | 231 (0.9) | 110 (1.0) | 110 (1.0) |
+| bump / both ways through the bump's top | 1.70e-4 | refused | refused | refused | refused | refused | refused | refused | refused | refused | refused |
+| bump / both ways through the bump's top | 1.70e-3 | 420 | 437 | 420 (23.2) | 400 (1.3) | 440 (0.6) | 420 (0.5) | 440 (0.3) | 391 (0.2) | 400 (0.4) | 378 (0.3) |
+| strip / its centre line | 5.54e-4 | 133 | 220 | 133 (123.8) | 270 (1.0) | 270 (0.8) | 280 (0.5) | 290 (0.5) | 220 (0.5) | 220 (0.5) | 220 (0.5) |
+| strip / its centre line | 5.54e-3 | 91 | 153 | 84 (12.4) | 105 (0.6) | 105 (0.6) | 112 (0.6) | 112 (0.6) | 136 (0.3) | 136 (0.3) | 136 (0.3) |
+| strip / its centre line and one across | 5.54e-4 | 133 | 220 | 133 (124.9) | 270 (5.2) | 270 (3.0) | 308 (0.9) | 319 (0.9) | 220 (0.8) | 220 (0.8) | 220 (0.6) |
+| strip / its centre line and one across | 5.54e-3 | 91 | 153 | 84 (12.5) | 105 (0.7) | 105 (0.6) | 112 (0.9) | 112 (0.6) | 136 (0.3) | 136 (0.3) | 136 (0.3) |
+| three-sided / a line parallel to each of two sides | 1.58e-4 | 121 | 110 | 156 (1526.3) | 110 (29.1) | 110 (29.1) | 121 | 121 | 110 (10.2) | 121 (0.8) | 121 (0.8) |
+| three-sided / a line parallel to each of two sides | 1.58e-3 | 25 | 25 | 49 (152.6) | 25 (5.8) | 110 (38.6) | 72 (0.9) | 63 (0.9) | 25 (2.0) | 81 (1.0) | 64 (1.0) |
+
+### 8.3 Unguided with thirty corrections
+
+The fit without guides with thirty corrections: nets a tenth smaller on the whole (geometric mean 0.90, from 0.52 to
+1.68), and it fits four refused rows (the blend's two sets, the torus and the loft at their own tolerances). That is RFC 0005's own finding, not taken here: the fit without guides keeps
+three (`fit` unchanged, and so the painting and the gate's work); against it, the guided fit's 1.04 above is 1.13.
 
 ## 9. Not in this round
 
 - The domain stays the parameters' box. A guided map turned skew in its box (section 8) would want the domain fitted
   to the region (a trimmed or a turned box); that is the next step if guides are to help on squares.
-- A guide's level is a knot only where the net was cut across it; a guide on a coarse net lies on its iso-parameter
-  line within the tolerance but between knot lines.
+- A guide's level is no knot (but a break's): a guide lies on its iso-parameter line within the tolerance, between
+  knot lines.
 - No guide crossing itself or closing into a loop; no guide on a hole's border.
 - The pipeline and the command line take no guides.
-- No knot of more than one multiplicity at a guide (section 8.1: a blend's curvature jump would want one).
+- **A solid with a curvature break is not measured from its STEP.** Its edges where the patch meets other faces cross
+  the jump; the cubic edge fit (brep.rs, `thinned`) cannot follow it, and they become polylines of 40 to 80 points,
+  more pieces than the reader's integrals take (step/measure.rs, FACE_PANELS_MAX): its volume reads "not measured"
+  though the solid is valid and its STEP passes the checks (`a_patch_with_a_curvature_break_is_a_solid`). An edge fit
+  with a knot where it crosses a break would end it.
+- A break whose curvature does not jump costs little in the table but can refuse a fit at a tight tolerance (the
+  bump at four times its own); the page says so only through the refusal.
 
 ## 10. Risks
 
-- **The cost on squares** (section 8): a user drawing curves on a four-sided patch may see the net grow. The rows
-  say each curve's fate, and Undo takes a curve back.
+- **The cost on squares and of guides ending inside** (section 8): a user drawing curves may see the net grow. The
+  rows say each curve's fate, and Undo takes a curve back.
+- **Time**: a guided fit corrects up to thirty times (section 8.2), a few times as long as one without guides.
 - **SolidCraft's copy of the core** (`mesh-fit`): `patch.rs` gains a module (`patch/guides.rs`) at the next copy.
