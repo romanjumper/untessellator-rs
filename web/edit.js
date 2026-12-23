@@ -468,6 +468,12 @@ export function editState(d) {
     newLine: () => ({ way: P.way }), over: true,
     commit: (model, said) => patchSend(model, said) });
   PT.listen(() => PHELP.none);
+  // for scripted checks (as Barriers' project): a point's client pixels and the facet of the part hit there (-1: none)
+  P.project = (p) => {
+    const q = new THREE.Vector3(...p).project(camera), r = renderer.domElement.getBoundingClientRect();
+    const x = (q.x + 1) / 2 * r.width + r.left, y = (1 - q.y) / 2 * r.height + r.top;
+    return [x, y, q.z <= 1 ? hitAt(x, y)?.facet ?? -1 : -1];
+  };
 
   // the mode entered on patch region `r` (its menu's Edit patch): its facets read alone, its curves the module's
   function patchEnter(r) {
