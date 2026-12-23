@@ -619,3 +619,157 @@ fn guides_that_turn_a_square_in_its_box_hold_still() {
         }
     }
 }
+
+/// How many of the guides used have a knot for their level, and the farthest any of their points lies from its
+/// iso-parameter line.
+fn on_lines(got: &Guided, guides: &[Guide]) -> (usize, f64) {
+    let s = &got.patch.surface;
+    let (mut knots, mut off) = (0, 0.0_f64);
+    for (k, g) in guides.iter().enumerate() {
+        let Some(level) = got.levels[k] else { continue };
+        knots += usize::from(s.breaks(if g.way == Way::U { 1 } else { 0 }, &Watch::none()).contains(&level));
+        off = g.points.iter().map(|&q| off_line(s, g.way, level, q)).fold(off, f64::max);
+    }
+    (knots, off)
+}
+
+/// A fit without and with guides on `s` at `tol`: each patch or refusal, printed as a row of RFC 0006's table.
+fn rowed(name: &str, s: &Sheet, guides: &[Guide], tol: f64) -> (Result<Patch, Refused>, Result<Guided, Refused>) {
+    let w = Watch::none();
+    let plain = fit(&s.mesh, &all(&s.mesh), tol, &w);
+    let got = fit_guided(&s.mesh, &all(&s.mesh), tol, guides, &w);
+    let say = |p: Option<&Patch>, e: Option<&Refused>| match (p, e) {
+        (Some(p), _) => {
+            let [a, b] = p.surface.count();
+            format!("{a}x{b} ({}), worst {:.2}, rms {:.2}", a * b, p.worst / tol, p.rms / tol)
+        }
+        (_, Some(e)) => match e {
+            Refused::Loose { worst, net, .. } => format!("refused: {:.2} at {}x{}", worst / tol, net[0], net[1]),
+            e => format!("refused: {}", e.why()),
+        },
+        _ => String::new(),
+    };
+    let uses = got.as_ref().map_or(String::new(), |g| format!("{:?}", g.uses));
+    println!(
+        "| {name} | {tol:.3e} | {} | {} | {uses} |",
+        say(plain.as_ref().ok(), plain.as_ref().err()),
+        say(got.as_ref().ok().map(|g| &g.patch), got.as_ref().err())
+    );
+    (plain, got)
+}
+
+/// The freeform faces of shapes.rs, each fitted without guides and with each of its guide sets, at the mesh's own
+/// tolerance and at 1e-4 of its diagonal. Each row: the face (its file), its set (shapes.rs's order), the tolerance;
+/// then unguided and guided: the net (control points u x v), worst (w) and RMS (r) deviation in tolerances, or the
+/// refusal (the farthest vertex in tolerances at the largest net tried: past the net's cap, no more unknowns than
+/// half the vertices); then what the guided fit made of each guide. Where the unguided fit is refused, so is the
+/// guided one: its guides let go one by one, it is the unguided fit at last.
+///
+/// What it says: on these faces the guides make the net no smaller, but for the blend cut skew (where one of the
+/// two jump lines is let go). The jump lines of a blend are followed, their levels knots, yet a cubic's simple knot
+/// keeps the curvature continuous, so the fit still needs fine spans either side of each jump. Where the face's sides
+/// already lay the natural axes along the features (the blends, the sweep, the strip, the ruled faces, the bump) the
+/// guides only pin knot lines where the fit's own halvings would not put them, and the net grows (as RFC 0006 says of
+/// squares). Lines of curvature through an ellipsoid's top, and lines parallel to a three-sided face's sides, are let
+/// go at the mesh's tolerance (no net under the cap follows them).
+///
+/// blend 0 1.855e-4: refused: 7.15 at 33x7; refused: 7.15 at 33x7
+/// blend 0 1.855e-3: 29x7 w 0.72 r 0.12; 33x8 w 0.95 r 0.11; [Used, Used]
+/// blend 1 1.855e-4: refused: 7.15 at 33x7; refused: 7.15 at 33x7
+/// blend 1 1.855e-3: 29x7 w 0.72 r 0.12; 33x8 w 0.95 r 0.11; [Used, Used, Used]
+/// blend-skew 0 2.544e-4: refused: 33.98 at 19x7; refused: 33.98 at 19x7
+/// blend-skew 0 2.544e-3: 28x11 w 0.49 r 0.07; 26x11 w 0.90 r 0.21; [Used, Loose]
+/// blend-skew 1 2.544e-4: refused: 33.98 at 19x7; refused: 33.98 at 19x7
+/// blend-skew 1 2.544e-3: 28x11 w 0.49 r 0.07; 26x11 w 0.90 r 0.21; [Used, Loose, Loose]
+/// torus-l 0 3.392e-4: refused: 1.29 at 20x19; refused: 1.29 at 20x19
+/// torus-l 0 3.392e-3: 11x11 w 0.57 r 0.12; 20x19 w 0.91 r 0.11; [Used, Used]
+/// ellipsoid-six 0 2.078e-4: 13x13 w 0.50 r 0.11; 13x13 w 0.50 r 0.11; [Loose, Loose]
+/// ellipsoid-six 0 2.078e-3: 7x7 w 0.39 r 0.08; 9x8 w 0.96 r 0.16; [Used, Used]
+/// ellipsoid-hole 0 1.725e-4: refused: 10.16 at 11x11; refused: 10.16 at 11x11
+/// ellipsoid-hole 0 1.725e-3: 12x11 w 0.82 r 0.26; 12x12 w 0.91 r 0.27; [Used, Used, Used, Used]
+/// helicoid 0 1.334e-4: 19x12 w 0.65 r 0.10; 28x13 w 0.92 r 0.08; [Used, Used]
+/// helicoid 0 1.334e-3: 11x6 w 0.32 r 0.07; 22x9 w 0.78 r 0.08; [Used, Used]
+/// loft 0 1.621e-4: refused: 2.78 at 11x9; refused: 2.78 at 11x9
+/// loft 0 1.621e-3: 11x9 w 0.35 r 0.13; 12x9 w 0.87 r 0.12; [Used, Used]
+/// s-sweep 0 4.542e-4: refused: 20.83 at 11x11; refused: 20.83 at 11x11
+/// s-sweep 0 4.542e-3: 19x11 w 0.21 r 0.06; 20x13 w 0.99 r 0.19; [Used]
+/// s-sweep 1 4.542e-4: refused: 20.83 at 11x11; refused: 20.83 at 11x11
+/// s-sweep 1 4.542e-3: 19x11 w 0.21 r 0.06; 20x13 w 0.99 r 0.19; [Used, Unordered, Unordered]
+/// bump 0 1.701e-4: refused: 13.03 at 19x19; refused: 13.03 at 19x19
+/// bump 0 1.701e-3: 20x21 w 0.30 r 0.07; 21x20 w 0.46 r 0.08; [Used, Used]
+/// strip 0 5.535e-4: 19x7 w 0.99 r 0.30; 28x10 w 0.53 r 0.17; [Used]
+/// strip 0 5.535e-3: 13x7 w 0.97 r 0.34; 16x7 w 0.99 r 0.23; [Used]
+/// strip 1 5.535e-4: 19x7 w 0.99 r 0.30; 28x11 w 0.92 r 0.16; [Used, Used]
+/// strip 1 5.535e-3: 13x7 w 0.97 r 0.34; 16x7 w 0.99 r 0.23; [Used, Used]
+/// three-sided 0 1.576e-4: 11x11 w 0.79 r 0.17; 11x11 w 0.79 r 0.17; [Loose, Loose]
+/// three-sided 0 1.576e-3: 5x5 w 0.81 r 0.23; 9x8 w 0.85 r 0.09; [Used, Loose]
+///
+/// Asserted as seen: which fits are refused, whether the guided net is smaller, the same or larger, and each guide's
+/// use; and that a guided fit holds every vertex and each guide used lies on its line within the tolerance.
+#[test]
+fn guided_fits_of_freeform_faces() {
+    #[allow(clippy::type_complexity, reason = "a table of rows as seen")]
+    const SEEN: &[(&str, usize, usize, Option<usize>, Option<usize>, &[Use])] = &[
+        ("blend", 0, 0, None, None, &[]),
+        ("blend", 0, 1, Some(203), Some(264), &[Use::Used, Use::Used]),
+        ("blend", 1, 0, None, None, &[]),
+        ("blend", 1, 1, Some(203), Some(264), &[Use::Used, Use::Used, Use::Used]),
+        ("blend-skew", 0, 0, None, None, &[]),
+        ("blend-skew", 0, 1, Some(308), Some(286), &[Use::Used, Use::Loose]),
+        ("blend-skew", 1, 0, None, None, &[]),
+        ("blend-skew", 1, 1, Some(308), Some(286), &[Use::Used, Use::Loose, Use::Loose]),
+        ("torus-l", 0, 0, None, None, &[]),
+        ("torus-l", 0, 1, Some(121), Some(380), &[Use::Used, Use::Used]),
+        ("ellipsoid-six", 0, 0, Some(169), Some(169), &[Use::Loose, Use::Loose]),
+        ("ellipsoid-six", 0, 1, Some(49), Some(72), &[Use::Used, Use::Used]),
+        ("ellipsoid-hole", 0, 0, None, None, &[]),
+        ("ellipsoid-hole", 0, 1, Some(132), Some(144), &[Use::Used, Use::Used, Use::Used, Use::Used]),
+        ("helicoid", 0, 0, Some(228), Some(364), &[Use::Used, Use::Used]),
+        ("helicoid", 0, 1, Some(66), Some(198), &[Use::Used, Use::Used]),
+        ("loft", 0, 0, None, None, &[]),
+        ("loft", 0, 1, Some(99), Some(108), &[Use::Used, Use::Used]),
+        ("s-sweep", 0, 0, None, None, &[]),
+        ("s-sweep", 0, 1, Some(209), Some(260), &[Use::Used]),
+        ("s-sweep", 1, 0, None, None, &[]),
+        ("s-sweep", 1, 1, Some(209), Some(260), &[Use::Used, Use::Unordered, Use::Unordered]),
+        ("bump", 0, 0, None, None, &[]),
+        ("bump", 0, 1, Some(420), Some(420), &[Use::Used, Use::Used]),
+        ("strip", 0, 0, Some(133), Some(280), &[Use::Used]),
+        ("strip", 0, 1, Some(91), Some(112), &[Use::Used]),
+        ("strip", 1, 0, Some(133), Some(308), &[Use::Used, Use::Used]),
+        ("strip", 1, 1, Some(91), Some(112), &[Use::Used, Use::Used]),
+        ("three-sided", 0, 0, Some(121), Some(121), &[Use::Loose, Use::Loose]),
+        ("three-sided", 0, 1, Some(25), Some(72), &[Use::Used, Use::Loose]),
+    ];
+    let mut rows = 0;
+    for shape in super::shapes::all() {
+        let mesh = Mesh::new(shape.tris.iter().flatten().flatten().copied().collect()).unwrap();
+        let s = Sheet { mesh, between: Vec::new(), sag: 0.0 };
+        let file = shape.file.trim_end_matches(".stl");
+        for (k, (set, lines)) in shape.sets.iter().enumerate() {
+            let guides: Vec<Guide> = lines.iter().map(|l| Guide { way: if l.u { Way::U } else { Way::V }, points: l.points.clone() }).collect();
+            for (t, tol) in [s.mesh.exact(), 1e-4 * s.mesh.diagonal].into_iter().enumerate() {
+                let (plain, got) = rowed(&format!("{} ({}, {} facets), {set}", shape.name, shape.file, s.mesh.count), &s, &guides, tol);
+                if let Ok(got) = &got {
+                    assert!(got.patch.worst <= tol);
+                    let (knots, off) = on_lines(got, &guides);
+                    println!("  levels that are knots: {knots}; guides off their lines {:.3} tol", off / tol);
+                    assert!(off <= tol * (1.0 + 1e-6), "{}: a guide lies {off} off its line", shape.name);
+                }
+                let count = |p: Option<&Patch>| p.map(|p| p.surface.control().len());
+                let (plain, guided) = (count(plain.as_ref().ok()), count(got.as_ref().ok().map(|g| &g.patch)));
+                let uses = got.as_ref().map_or(Vec::new(), |g| g.uses.clone());
+                let Some(&(_, _, _, was_plain, was_guided, was_uses)) = SEEN.iter().find(|r| r.0 == file && r.1 == k && r.2 == t) else {
+                    panic!("{file} {k} {t}: no row seen")
+                };
+                assert_eq!((plain.is_some(), guided.is_some()), (was_plain.is_some(), was_guided.is_some()), "{file} {k} {t}: refused");
+                if let (Some(p), Some(g), Some(wp), Some(wg)) = (plain, guided, was_plain, was_guided) {
+                    assert_eq!(g.cmp(&p), wg.cmp(&wp), "{file} {k} {t}: guided {g} against {p}, seen {wg} against {wp}");
+                }
+                assert_eq!(uses, was_uses, "{file} {k} {t}");
+                rows += 1;
+            }
+        }
+    }
+    assert_eq!(rows, SEEN.len());
+}

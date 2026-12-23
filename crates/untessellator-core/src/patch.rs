@@ -1119,4 +1119,6 @@ mod guides;
 pub use guides::{Guide, Guided, Use, Way, fit_guided};
 
 #[cfg(test)]
+mod shapes;
+#[cfg(test)]
 mod tests;
