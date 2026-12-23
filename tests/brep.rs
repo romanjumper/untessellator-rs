@@ -12,7 +12,7 @@ mod common;
 
 use common::gridded::{gridded_box, lines, unpainted};
 use common::testdata;
-use untessellator::{brep, geom::*, mesh::Mesh, nurbs::Nurbs, painting, step, stl, surface::Surface, watch::Watch};
+use untessellator::{brep, geom::*, mesh::Mesh, nurbs::Nurbs, painting, patch, step, stl, surface::Surface, watch::Watch};
 
 const EXACT: [&str; 5] = ["ball-seat", "cone-sweep", "countersunk-plate", "SampleBracket", "tangent-fillet"];
 
@@ -3660,6 +3660,46 @@ fn a_patch_tangent_to_a_plane_is_a_solid() {
             );
         }
     }
+}
+
+/// The same top as one patch, guided by the seam marked as a curvature break (patch::Guide's `jump`): unguided no
+/// patch holds the facets at the mesh's tolerance (the flat's curvature jumping to the rise's); with the break its
+/// level is a double knot (C1 there) and the patch fits. The solid is built, valid, and its STEP read back passes
+/// the checks with the patch a B-spline surface. Not yet measured: the edges where the patch meets the sides cross
+/// the jump, the cubic edge fit (brep.rs, `thinned`) cannot follow it and they are polylines of many points, more
+/// pieces than the reader's integrals take (FACE_PANELS_MAX in step/measure.rs): its volume is reported as not
+/// measured, as asserted here until the edges are fitted with a knot at the jump.
+#[test]
+fn a_patch_with_a_curvature_break_is_a_solid() {
+    let w = Watch::none();
+    let b = patched::waved(&patched::rising, 24);
+    let top = b.facets(Side::Top, |_| true);
+    let at = |j: usize| SIDE * j as f64 / 24.0;
+    let seam = |jump: bool| patch::Guide {
+        way: patch::Way::V,
+        points: (0..=24).map(|j| [0.5 * SIDE, at(j), patched::rising(0.5 * SIDE, at(j))]).collect(),
+        jump,
+    };
+    assert!(patch::fit(&b.mesh, &top, b.mesh.exact(), &w).is_err(), "unguided, a patch holds the top");
+    assert!(patch::fit_guided(&b.mesh, &top, b.mesh.exact(), &[seam(false)], &w).is_err(), "guided, unmarked, a patch holds the top");
+    let (painted, g) = patched::with_guided_top(&b, &[seam(true)]);
+    assert_eq!(g.uses, vec![patch::Use::Used]);
+    let level = g.levels[0].unwrap();
+    let knots = g.patch.surface.knots();
+    assert!(knots.iter().any(|k| k.iter().filter(|&&x| x == level).count() == 2), "the break's level {level} twice among the knots {knots:?}");
+    let solid = brep::build(&b.mesh, &painted).unwrap();
+    assert_eq!(solid.faults(&w).unwrap(), vec![]);
+    valid(&solid).unwrap();
+    let m = step::read(&step::write(&solid, "a break")).unwrap();
+    let checks = step::check(&m);
+    assert!(checks.valid(), "{}", checks.summary());
+    let measured = step::measure(&m);
+    assert_eq!(measured.bodies.len(), 1, "{}", measured.summary());
+    let body = &measured.bodies[0];
+    assert!(body.closed, "{}", measured.summary());
+    assert_eq!(body.faces.get("B-spline surface"), Some(&1), "{}", measured.summary());
+    println!("the break's net {:?}; the volume read back: {:?} (the mesh's {:.6})", g.patch.surface.count(), body.volume, solid.mesh_volume);
+    assert!(body.volume.as_ref().is_err_and(|e| e.contains("panels")), "measured now: {:?}; assert it with patched_solid", body.volume);
 }
 
 /// A patch beside unpainted facets. Where the top is flat beside the patch (the patch rising from it, tangent), the

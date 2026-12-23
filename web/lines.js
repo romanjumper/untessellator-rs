@@ -12,10 +12,11 @@
 // (seam.solve), chosen, arm, hover, menu, undo, redo, drawn: { lines: [], hover: [] } }) and the page's parts `o`:
 // { THREE, group (where the lines are drawn), camera, renderer, wideSegments, wideLines, DISC, seam, partSize, menuEl,
 // on() and busy() (whether clicks are taken), say(text, error), render(), name(id), word ('seam'), add() (the Add
-// button's name), look(r, active) (a line's look: { halo, core, color }; active: the one chosen), crease (said of a
-// click on an edge no line may take), newLine() (a new line's own fields), commit(model, said) (a change: by default
-// kept here, the model before it kept for Undo), over (the lines drawn over what is half transparent: a patch's
-// surface drawn over the part) }.
+// button's name), look(r, active) (a line's look: { halo, core, color, edge (the halo's colour, black by default) };
+// active: the one chosen), crease (said of a click on an edge no line may take), newLine() (a new line's own fields),
+// commit(model, said) (a change: by default kept here, the model before it kept for Undo), over (the lines drawn over
+// what is half transparent: a patch's surface drawn over the part), menu(l) (more of the right click's menu for line
+// `l`, of the model: [{ key, label, title }]) and menuAct(key, id) (one of them clicked on line `id`) }.
 export function lineTools(B, o) {
   const { THREE, group, camera, renderer, wideSegments, wideLines, DISC, seam, partSize, menuEl, say, name } = o;
   // the active line's base edges over it: white; one with a stop red; a stop with no effect grey; the edge a click
@@ -134,6 +135,13 @@ export function lineTools(B, o) {
     p.stop = !p.stop;
     commit(m, () => `${p.stop ? 'Stop set on' : 'Stop taken from'} base edge ${k + 1}. ${lineText(lineOf(id))}`);
   }
+  // line `id`'s own fields (those newLine gives) changed to `fields`
+  function change(id, fields, said) {
+    const m = copy(B.model), l = m.lines.find((x) => x.id === id);
+    if (!l) return;
+    Object.assign(l, fields);
+    commit(m, said);
+  }
   function removeLine(id, said = `${name(id)} removed.`) {
     const m = copy(B.model);
     m.lines = m.lines.filter((x) => x.id !== id);
@@ -173,7 +181,7 @@ export function lineTools(B, o) {
   // a set of lines on a halo, into `list`
   function wide(list, pos, look, order) {
     if (!pos.length) return;
-    const halo = wideSegments(pos, new THREE.Color(0x000000), look.halo, order), core = wideSegments(pos, new THREE.Color(look.color), look.core, order + 1);
+    const halo = wideSegments(pos, new THREE.Color(look.edge ?? 0x000000), look.halo, order), core = wideSegments(pos, new THREE.Color(look.color), look.core, order + 1);
     // drawn with what is half transparent (after what is not), so by their order after it, not dimmed under it
     if (o.over) halo.material.transparent = core.material.transparent = true;
     group.add(halo, core);
@@ -200,7 +208,7 @@ export function lineTools(B, o) {
     if (!B.M) return;
     const by = new Map();
     for (const r of B.res) {
-      const active = r.id === B.chosen, look = o.look(r, active), key = `${active}|${look.halo}|${look.core}|${look.color}`;
+      const active = r.id === B.chosen, look = o.look(r, active), key = `${active}|${look.halo}|${look.core}|${look.color}|${look.edge}`;
       if (!by.has(key)) by.set(key, { look, active, es: [] });
       for (const e of r.edges) if (e >= 0) by.get(key).es.push(e);
     }
@@ -309,15 +317,16 @@ export function lineTools(B, o) {
     B.menu = t;
     const l = modelOf(t.id), r = lineOf(t.id);
     if (!l || !r) return;
+    const more = (o.menu?.(l) ?? []).map((x) => `<button data-mx="${x.key}" title="${x.title}">${x.label}</button>`).join('');
     if (t.kind === 'base') {
       const p = l.bases[t.index], outer = t.index === 0 || t.index === l.bases.length - 1;
       const stop = p.stop ? '<button data-m="flag">Remove stop</button>' : outer ? '<button data-m="flag">Stop here</button>' : '<button disabled title="A base edge between two others is no end of the line: a stop there would do nothing">Stop here</button>';
       menuEl.innerHTML = `<div class="edit-menu-head"><b>${name(t.id)}</b>, base edge ${t.index + 1} of ${l.bases.length}${p.stop ? ' (stop)' : ''}</div>
-        ${stop}<button data-m="unbase">Remove base edge</button><button data-m="unline">Remove ${o.word}</button>`;
+        ${stop}<button data-m="unbase">Remove base edge</button>${more}<button data-m="unline">Remove ${o.word}</button>`;
     } else {
       const i = r.edges.indexOf(t.edge), tail = i < r.bases[0] || i > r.bases[r.bases.length - 1];
       menuEl.innerHTML = `<div class="edit-menu-head"><b>${name(t.id)}</b>, an edge of it</div>
-        <button data-m="stop"${tail ? '' : ' disabled title="Between two of its base edges: a stop there would do nothing (only a tracked end can stop)"'}>Add stop here</button><button data-m="base">Add base edge here</button><button data-m="unline">Remove ${o.word}</button>`;
+        <button data-m="stop"${tail ? '' : ' disabled title="Between two of its base edges: a stop there would do nothing (only a tracked end can stop)"'}>Add stop here</button><button data-m="base">Add base edge here</button>${more}<button data-m="unline">Remove ${o.word}</button>`;
     }
     const box = menuEl.parentElement.getBoundingClientRect();
     menuEl.hidden = false;
@@ -331,7 +340,8 @@ export function lineTools(B, o) {
     if (!b || !t) return;
     closeMenu();
     const what = b.dataset.m;
-    if (what === 'flag') flag(t.id, t.index);
+    if (b.dataset.mx !== undefined) o.menuAct?.(b.dataset.mx, t.id);
+    else if (what === 'flag') flag(t.id, t.index);
     else if (what === 'unbase') removeBase(t.id, t.index);
     else if (what === 'unline') removeLine(t.id);
     else if (what === 'stop' || what === 'base') addBase(t.id, t.edge, what === 'stop');
@@ -373,7 +383,7 @@ export function lineTools(B, o) {
     drawHover();
   }
 
-  return { copy, solve, commit, step, lineText, arm, next, armClick, addBase, removeBase, flag, removeLine, choose, done, drop3, segs, wide, draw, drawHover, hitAt, screen, nearLine, intent, menuTarget, act, openMenu, closeMenu, listen, hover, lineOf, modelOf };
+  return { copy, solve, commit, step, lineText, arm, next, armClick, addBase, removeBase, flag, change, removeLine, choose, done, drop3, segs, wide, draw, drawHover, hitAt, screen, nearLine, intent, menuTarget, act, openMenu, closeMenu, listen, hover, lineOf, modelOf };
 }
 
 // ── a patch's curves as the module takes them (edit.js's Patch mode; web/wasm/src/edit.rs, edit_patch_guides) ──
@@ -395,10 +405,10 @@ export function edgePair(M, of, seam, e) {
   const [a, b] = [of[f[0]], of[f[1]]];
   return a < b ? [a, b] : [b, a];
 }
-// the lines `model` (each { id, way: 'u' or 'v', bases }) as they run (`res`, seam.solve's) on `M`, as the module
-// reads them: the curves' count, then each one's way (0 U, 1 V), its base edges' count and its edges' count, its base
-// edges (each its two facets and its stop flag) and its edges in order (each its two facets); an edge of one facet
-// left out
+// the lines `model` (each { id, way: 'u' or 'v', jump, bases }) as they run (`res`, seam.solve's) on `M`, as the
+// module reads them: the curves' count, then each one's way (0 U, 1 V; plus 2 for one marked a curvature break,
+// `jump`), its base edges' count and its edges' count, its base edges (each its two facets and its stop flag) and its
+// edges in order (each its two facets); an edge of one facet left out
 export function curveWords(M, of, seam, model, res) {
   const w = [0];
   for (const l of model.lines) {
@@ -408,15 +418,15 @@ export function curveWords(M, of, seam, model, res) {
     const edges = r.edges.filter((e) => e >= 0).map((e) => edgePair(M, of, seam, e)).filter(Boolean);
     if (!bases.length) continue;
     w[0]++;
-    w.push(l.way === 'v' ? 1 : 0, bases.length, edges.length);
+    w.push((l.way === 'v' ? 1 : 0) + (l.jump ? 2 : 0), bases.length, edges.length);
     for (const [[a, b], stop] of bases) w.push(a, b, stop ? 1 : 0);
     for (const [a, b] of edges) w.push(a, b);
   }
   return Uint32Array.from(w);
 }
-// the lines again from the module's `guides` (each { way, bases: [[a, b, stop]], use, why }, a region's info), on `M`
-// (`of` the facets' numbers in the painting): { lines: [{ id, way, bases, use, why }], next } (`use`, `why`: what the
-// fit made of it); a base edge no more between two of its facets left out, a curve with none left too
+// the lines again from the module's `guides` (each { way, jump, bases: [[a, b, stop]], use, why }, a region's info),
+// on `M` (`of` the facets' numbers in the painting): { lines: [{ id, way, jump, bases, use, why }], next } (`use`,
+// `why`: what the fit made of it); a base edge no more between two of its facets left out, a curve with none left too
 export function curvesModel(M, of, seam, guides) {
   const at = new Map();
   of.forEach((f, i) => at.set(f, i));
@@ -432,7 +442,7 @@ export function curvesModel(M, of, seam, guides) {
   const lines = [];
   for (const g of guides ?? []) {
     const bases = g.bases.map(([a, b, stop]) => ({ e: edgeOf(a, b), stop: !!stop })).filter((p) => p.e >= 0);
-    if (bases.length) lines.push({ id: lines.length + 1, way: g.way === 'v' ? 'v' : 'u', bases, use: g.use ?? null, why: g.why ?? null });
+    if (bases.length) lines.push({ id: lines.length + 1, way: g.way === 'v' ? 'v' : 'u', jump: !!g.jump, bases, use: g.use ?? null, why: g.why ?? null });
   }
   return { lines, next: lines.length + 1 };
 }

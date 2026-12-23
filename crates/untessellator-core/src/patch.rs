@@ -31,6 +31,11 @@ const MAX_HALVINGS: usize = 16;
 /// the surface fitted again, while the worst distance falls.
 const CORRECTIONS: usize = 3;
 
+/// The same with guides (patch/guides.rs): a guide holds its vertices' parameters on its iso-parameter line, so the
+/// vertices about it settle more slowly, and more rounds pay (RFC 0005 measured the corrections' slow tangential
+/// convergence: thirty took a saddle from 11 x 11 to 7 x 7). Still only while the worst distance falls.
+const GUIDED_CORRECTIONS: usize = 30;
+
 /// The most steps of the parameterisation's solver (BiCGSTAB): a system of a mean-value map converges in a few
 /// hundred on meshes of tens of thousands of vertices; one that has not in this many is refused.
 const SOLVER_STEPS: usize = 20_000;
@@ -942,7 +947,7 @@ fn fit_corrected(knots: &[Vec<f64>; 2], x: &[V3], uv: &[[f64; 2]], lines: &[guid
     };
     let mut s = make(uv)?;
     let (mut d, mut feet, mut levels) = measure(&s, x, uv, lines, watch)?;
-    for _ in 0..CORRECTIONS {
+    for _ in 0..if lines.is_empty() { CORRECTIONS } else { GUIDED_CORRECTIONS } {
         let worst = worst_of(&d, watch).0;
         if worst.is_nan() {
             return Err(Refused::Unsolved);
@@ -1001,7 +1006,7 @@ fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, steps: usize, most: usiz
     let _kept = region_held(&r, &s, watch)?;
     let uv = parameters(&r, &s, steps, watch)?;
     let (cap, whole) = cap(r.points.len(), most);
-    let f = halved(&r.points, uv, &mut [], tol, cap, whole, watch)?;
+    let f = halved(&r.points, uv, &[], tol, cap, whole, watch)?;
     finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch).map(|(p, _)| p)
 }
 
@@ -1040,11 +1045,23 @@ fn domain_of(uv: &[[f64; 2]], watch: &Watch) -> Result<([f64; 2], [f64; 2]), Ref
 }
 
 /// The coarsest net that holds the points `x` within `tol` at parameters `uv` (corrected as it goes, the guides
-/// `lines` held: none, none), from one span each way, the spans holding a point farther out halved each time (a span
-/// holding a guide's level cut there: [`guides::cut`]), under the cap.
-fn halved(x: &[V3], mut uv: Vec<[f64; 2]>, lines: &mut [guides::Line], tol: f64, cap: usize, whole: bool, watch: &Watch) -> Result<Fitted, Refused> {
+/// `lines` held: none, none), from one span each way (each curvature break's level a double knot from the start), the
+/// spans holding a point farther out halved each time, under the cap.
+fn halved(x: &[V3], mut uv: Vec<[f64; 2]>, lines: &[guides::Line], tol: f64, cap: usize, whole: bool, watch: &Watch) -> Result<Fitted, Refused> {
     let (lo, hi) = domain_of(&uv, watch)?;
-    let mut inner: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+    // a cubic's inner knot may repeat up to three times; twice is C1, the curvature free to jump (breaks at one
+    // level, as the two pieces of a line, make one double knot)
+    let mut levels: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+    for (k, level) in lines.iter().filter_map(|l| l.start()) {
+        if level > lo[k] && level < hi[k] {
+            levels[k].push(level);
+        }
+    }
+    let mut inner = levels.map(|mut l| {
+        l.sort_unstable_by(|a, b| cmp_f64(*a, *b));
+        l.dedup();
+        l.iter().flat_map(|&v| [v, v]).collect::<Vec<f64>>()
+    });
     for _ in 0..=MAX_HALVINGS {
         let knots = [clamped(lo[0], hi[0], &inner[0]), clamped(lo[1], hi[1], &inner[1])];
         let net = [inner[0].len() + DEGREE + 1, inner[1].len() + DEGREE + 1];
@@ -1080,7 +1097,7 @@ fn halved(x: &[V3], mut uv: Vec<[f64; 2]>, lines: &mut [guides::Line], tol: f64,
         let mut halved = [inner[0].clone(), inner[1].clone()];
         for k in 0..2 {
             for (s, _) in watch.watched(marked[k].iter().enumerate()).filter(|(_, m)| **m) {
-                halved[k].push(guides::cut(lines, &levels, k, breaks[k][s], breaks[k][s + 1], watch));
+                halved[k].push(0.5 * (breaks[k][s] + breaks[k][s + 1]));
             }
             halved[k].sort_unstable_by(|a, b| cmp_f64(*a, *b));
         }

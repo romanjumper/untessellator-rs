@@ -116,16 +116,17 @@ fn main() {
             for l in lines {
                 let at = |p: Option<&P3>| p.map_or(String::new(), |p| format!("({:.2}, {:.2}, {:.2})", p[0], p[1], p[2]));
                 let way = if l.u { "U" } else { "V" };
+                let jump = if l.jump { ", a curvature break" } else { "" };
                 let _ = writeln!(
                     said,
-                    "    a {way} curve, {} edges, from {} to {}",
+                    "    a {way} curve{jump}, {} edges, from {} to {}",
                     l.points.len().saturating_sub(1),
                     at(l.points.first()),
                     at(l.points.last())
                 );
             }
         }
-        // the guide sets as JSON, beside the file: { sets: [{ name, guides: [{ way, points: [[x, y, z]] }] }] }
+        // the guide sets as JSON, beside the file: { sets: [{ name, guides: [{ way, jump, points: [[x, y, z]] }] }] }
         let sets: Vec<String> = s
             .sets
             .iter()
@@ -134,7 +135,7 @@ fn main() {
                     .iter()
                     .map(|l| {
                         let points: Vec<String> = l.points.iter().map(|p| format!("[{},{},{}]", p[0], p[1], p[2])).collect();
-                        format!("{{\"way\":\"{}\",\"points\":[{}]}}", if l.u { "u" } else { "v" }, points.join(","))
+                        format!("{{\"way\":\"{}\",\"jump\":{},\"points\":[{}]}}", if l.u { "u" } else { "v" }, l.jump, points.join(","))
                     })
                     .collect();
                 format!("{{\"name\":\"{}\",\"guides\":[{}]}}", set.replace('"', "'"), guides.join(","))

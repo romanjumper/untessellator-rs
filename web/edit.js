@@ -450,11 +450,12 @@ export function editState(d) {
   const PHELP = {
     first: 'Click an edge inside the patch: the curve is tracked from it both ways, up to the patch\'s border (or a crease). A right click or Escape ends Add.',
     drawing: 'Click more edges the curve must run along; a click on one of them again takes it away. A right click: this curve done, the next click begins another.',
-    chosen: 'A click on an edge adds it to the active curve, which then runs along it (on one of its base edges again: takes it away); a right click on its line for the menu. Escape: no curve active.',
+    chosen: 'A click on an edge adds it to the active curve, which then runs along it (on one of its base edges again: takes it away); a right click on its line for the menu (a curvature break there too). Escape: no curve active.',
     none: 'Add U curve or Add V curve, then click an edge inside the patch: a U curve becomes a line of one v of the surface (running along u), a V curve a line of one u. Each change fits the patch again.',
   };
   // a curve's colour: its knot lines' (app.js's KNOT_COLOURS: those of one u red, of one v blue), so a U curve (one v)
-  // is blue and a V curve red; one the fit did not follow grey; the active one wider, the others thinner while one is
+  // is blue and a V curve red; one the fit did not follow grey; the active one wider, the others thinner while one is;
+  // one marked a curvature break edged white, not black
   const WAY_COLOUR = { u: `#${KNOT_COLOURS[1].getHexString()}`, v: `#${KNOT_COLOURS[0].getHexString()}` };
   const curveName = (id) => { const l = P.model.lines.find((x) => x.id === id); return `${(l?.way ?? P.way).toUpperCase()} curve ${id}`; };
   const PT = lines.lineTools(P, { THREE, group: P.group, camera, renderer, wideSegments, wideLines, DISC, seam, partSize, menuEl: $('patchMenu'), name: curveName, word: 'curve',
@@ -462,10 +463,20 @@ export function editState(d) {
     look: (r, active) => {
       const l = P.model.lines.find((x) => x.id === r.id), off = l?.use && l.use !== 'used';
       const color = off ? '#9a9aa4' : WAY_COLOUR[l?.way ?? 'u'];
-      return active ? { halo: 8, core: 5, color } : P.chosen === null ? { halo: 6, core: 3.4, color } : { halo: 4, core: 2.2, color };
+      const edge = l?.jump ? 0xffffff : 0x000000;
+      return active ? { halo: 8, core: 5, color, edge } : P.chosen === null ? { halo: 6, core: 3.4, color, edge } : { halo: 4, core: 2.2, color, edge };
     },
     crease: 'That edge is on the patch\'s border or on a crease: a curve runs inside the patch, and stops at its border.',
-    newLine: () => ({ way: P.way }), over: true,
+    newLine: () => ({ way: P.way, jump: false }), over: true,
+    // a curve marked a curvature break: the surface's curvature may jump across it (a flat running tangent into a
+    // fillet), its level a double knot of the patch (C1 there)
+    menu: (l) => [l.jump
+      ? { key: 'jump', label: 'Smooth here', title: 'The surface is smooth across this curve: its curvature does not jump here' }
+      : { key: 'jump', label: 'Curvature breaks here', title: 'The surface\'s curvature jumps across this curve (as where a flat runs tangent into a fillet): the patch is made to bend freely there, its knot doubled along it' }],
+    menuAct: (key, id) => {
+      const l = P.model.lines.find((x) => x.id === id);
+      if (key === 'jump' && l) PT.change(id, { jump: !l.jump }, () => `${curveName(id)} ${l.jump ? 'marked smooth' : 'marked a curvature break'}`);
+    },
     commit: (model, said) => patchSend(model, said) });
   PT.listen(() => PHELP.none);
   // for scripted checks (as Barriers' project): a point's client pixels and the facet of the part hit there (-1: none)
@@ -582,7 +593,7 @@ export function editState(d) {
       const l = P.model.lines.find((q) => q.id === x.id), edges = x.edges.filter((e) => e >= 0).length, way = l?.way ?? 'u';
       const used = l?.use == null ? 'not fitted yet' : l.use === 'used' ? 'followed' : `not followed: ${l.why}`;
       return `<div class="barp-line${x.id === P.chosen ? ' chosen' : ''}" data-curve="${x.id}" title="${escHtml(PT.lineText(x))}"><span class="chip" style="background:${l?.use && l.use !== 'used' ? '#9a9aa4' : WAY_COLOUR[way]}">${way.toUpperCase()}${x.id}</span>
-        <span class="txt"><span class="n">${x.length.toFixed(1)} mm, ${edges} edges (${l?.bases.length ?? 0} base)</span><br><span class="${l?.use && l.use !== 'used' ? 'note' : 'ends'}">${escHtml(used)}</span></span>
+        <span class="txt"><span class="n">${x.length.toFixed(1)} mm, ${edges} edges (${l?.bases.length ?? 0} base)${l?.jump ? ', <b title="Its curvature may jump across it: a double knot along it">a curvature break</b>' : ''}</span><br><span class="${l?.use && l.use !== 'used' ? 'note' : 'ends'}">${escHtml(used)}</span></span>
         <button data-unc="${x.id}" title="Remove ${curveName(x.id)}">×</button></div>`;
     }).join('');
     const box = (k, label, title) => `<label title="${title}"><input type="checkbox" data-pbox="${k}"${P.boxes[k] ? ' checked' : ''}> ${label}</label>`;

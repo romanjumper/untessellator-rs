@@ -91,11 +91,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     each fitted again as its kind, one left with none gone; the info's `patch`: `region`, `degree`, `net`, `worst` and
     `rms` in mm, `vertices`, `facets`; refused: why, `refused`, nothing changed), `edit_guides(words)` and
     `edit_patch_guides(region)` (a patch region's U and V guides, RFC 0006: the buffer `edit_guides` gives, u32
-    little-endian words: the curves' count, then for each its way (0 U, 1 V), its base edges' count b, its edges' count
+    little-endian words: the curves' count, then for each its way (0 U, 1 V, plus 2 for a curve marked a curvature
+    break: its level a double knot of the patch), its base edges' count b, its edges' count
     e, its b base edges as facet, facet, stop (1 a stop), its e edges as facet, facet, each edge the two facets it lies
     between; they replace the region's guides and it is fitted again with `patch::fit_guided` at its tolerance, one step
     to undo; the info's `patch` as `edit_patch`'s with `guides`; a malformed buffer an error; a region that is no patch
-    or a fit refused: why, nothing changed. A region's info lists its `guides`: `way`, `bases`, `edges` (their count),
+    or a fit refused: why, nothing changed. A region's info lists its `guides`: `way`, `jump`, `bases`, `edges` (their count),
     `use` and `why`, what its fit made of each. A stroke's end and a retype to a patch fit it again with them; applied,
     each group on a patch keeps them, for Edit opened again from that painting), `edit_patch_drawn(region)` (a patch
     region drawn as `patch(group)` draws a group's: the same info, `region` in place of `group`, and the same
@@ -271,7 +272,10 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     a click on an edge inside the patch, tracked both ways as Barriers tracks a seam (the same clicks, base edges, stop
     flags and menu, `lines.js`) on the patch's facets alone, so it stops at the patch's border; a U curve is to be a
     line of one v of the surface, a V curve one of one u (RFC 0006), drawn blue and red as those knot lines are, grey
-    one the fit did not follow, its row saying why. Each change sends the curves to the module (`edit_patch_guides`,
+    one the fit did not follow, its row saying why. A curve's right-click menu also has **Curvature breaks here** (and
+    back, **Smooth here**): the surface's curvature may jump across that curve, as where a flat runs tangent into a
+    fillet, and the fit gives its level a double knot (the patch C1 there); such a curve is edged white, its row says
+    "a curvature break". Each change sends the curves to the module (`edit_patch_guides`,
     one at a time), which fits the patch again: one step of Edit's to undo, the curves drawn again from what the module
     keeps after an undo or a redo. The boxes **Surface**, **Control net** and **Knot lines** draw the patch over the
     part as Surfaces draws one (`edit_patch_drawn`), with its numbers; **Done** or Escape (after letting go of Add, then

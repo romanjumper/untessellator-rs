@@ -451,8 +451,8 @@ fn a_patch_is_counted() {
         [a, b, (a * a - b * b) / 10.0]
     };
     let guides = [
-        patch::Guide { way: patch::Way::U, points: (0..=60).map(|i| at(i, 20)).collect() },
-        patch::Guide { way: patch::Way::V, points: (0..=60).map(|j| at(30, j)).collect() },
+        patch::Guide { way: patch::Way::U, points: (0..=60).map(|i| at(i, 20)).collect(), jump: false },
+        patch::Guide { way: patch::Way::V, points: (0..=60).map(|j| at(30, j)).collect(), jump: false },
     ];
     let guided = |w: &Watch| match patch::fit_guided(&m, &all, m.exact(), &guides, w) {
         Ok(p) => Ok(p.patch.surface.control().len()),

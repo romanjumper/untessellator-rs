@@ -878,4 +878,43 @@ mod tests {
         let f = s.nearest(q, None).unwrap();
         assert!(close(f.point, p, 1e-9) && (f.distance - 0.05).abs() < 1e-9, "{f:?}");
     }
+
+    /// An inner knot twice, as a curvature break makes it (patch/guides.rs): formed (and four times not, past the
+    /// degree), the basis summing to one at it and either side, the surface and its first derivatives continuous
+    /// across it and the second free to jump; its breaks the distinct values, and flipped, the same surface run the
+    /// other way along v, its double knot mirrored.
+    #[test]
+    fn a_double_knot_is_a_c1_knot_line() {
+        let w = Watch::none();
+        let ku = vec![0.0, 0.0, 0.0, 0.0, 0.4, 0.4, 1.0, 1.0, 1.0, 1.0];
+        let kv = vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 0.7, 1.0, 1.0, 1.0, 1.0];
+        let count = [6, 7];
+        let control: Vec<V3> = (0..6).flat_map(|i| (0..7).map(move |j| [i as f64, j as f64, ((i * 7 + j * 3) % 5) as f64 * 0.3])).collect();
+        let four = vec![0.0, 0.0, 0.0, 0.0, 0.4, 0.4, 0.4, 0.4, 1.0, 1.0, 1.0, 1.0];
+        assert!(!Nurbs::formed([3, 3], [8, 7], &vec![[0.0; 3]; 56], &[four, kv.clone()], &w));
+        let s = Nurbs::new([3, 3], count, control, [ku.clone(), kv.clone()], &w).unwrap();
+        assert_eq!(s.breaks(0, &w), vec![0.0, 0.4, 1.0]);
+        assert_eq!(s.breaks(1, &w), vec![0.0, 0.3, 0.7, 1.0]);
+        for u in [0.0, 0.2, 0.4 - 1e-9, 0.4, 0.4 + 1e-9, 0.7, 1.0] {
+            let (_, nb) = basis(&ku, 3, 6, u);
+            assert!((nb.iter().sum::<f64>() - 1.0).abs() < 1e-12, "u {u}: {nb:?}");
+        }
+        let e = 1e-7;
+        let mut jumps = 0;
+        for v in [0.1, 0.5, 0.9] {
+            let (a, b) = (s.derivs([0.4 - e, v]), s.derivs([0.4 + e, v]));
+            assert!(close(a.point, b.point, 1e-5) && close(a.du, b.du, 1e-4 * norm(a.du).max(1.0)), "v {v}: {a:?} against {b:?}");
+            jumps += usize::from(norm(sub(a.duu, b.duu)) > 1e-3 * norm(a.duu).max(1.0));
+        }
+        assert!(jumps > 0, "the second derivative never jumps across the double knot");
+        let f = s.flipped(&w).unwrap();
+        let want = [0.0, 0.0, 0.0, 0.0, 0.3, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0];
+        assert!(f.knots()[1].len() == want.len() && f.knots()[1].iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-12), "{:?}", f.knots()[1]);
+        assert_eq!(f.knots()[1][4], f.knots()[1][5], "the mirrored knot double");
+        for u in [0.0, 0.25, 0.4, 0.9] {
+            for v in [0.0, 0.3, 0.5, 0.7, 1.0] {
+                assert!(close(f.point([u, 1.0 - v]), s.point([u, v]), 1e-12), "({u}, {v})");
+            }
+        }
+    }
 }

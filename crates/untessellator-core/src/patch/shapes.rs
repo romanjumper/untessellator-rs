@@ -19,10 +19,16 @@ use std::f64::consts::PI;
 pub type P3 = [f64; 3];
 
 /// A guide drawn on a face: `u` a U guide (a line of one v, running along u), else a V guide (a line of one u); its
-/// points in order, vertices of the face's mesh.
+/// points in order, vertices of the face's mesh; `jump` marked a curvature break.
 pub struct Line {
     pub u: bool,
     pub points: Vec<P3>,
+    pub jump: bool,
+}
+
+/// The lines, each marked a curvature break.
+fn breaks(lines: Vec<Line>) -> Vec<Line> {
+    lines.into_iter().map(|l| Line { jump: true, ..l }).collect()
 }
 
 /// A face: its facets, and the guide sets a person would draw on it (what each set is, its guides).
@@ -94,11 +100,11 @@ impl Grid {
     }
     /// The guide along column i, rows j0 to j1.
     fn column(&self, u: bool, i: usize, j0: usize, j1: usize) -> Line {
-        Line { u, points: (j0..=j1).map(|j| self.node(i, j)).collect() }
+        Line { u, points: (j0..=j1).map(|j| self.node(i, j)).collect(), jump: false }
     }
     /// The guide along row j, columns i0 to i1.
     fn row(&self, u: bool, j: usize, i0: usize, i1: usize) -> Line {
-        Line { u, points: (i0..=i1).map(|i| self.node(i, j)).collect() }
+        Line { u, points: (i0..=i1).map(|i| self.node(i, j)).collect(), jump: false }
     }
 }
 
@@ -178,13 +184,15 @@ fn torus(th: f64, ph: f64) -> P3 {
 pub fn all() -> Vec<Shape> {
     let mut out = Vec::new();
 
-    // a blend: the jump lines are columns 9 and 21 (lines of one arc length, running along the fillet's axis)
+    // a blend: the jump lines are columns 9 and 21 (lines of one arc length, running along the fillet's axis), drawn
+    // as guides and marked as the curvature breaks they are
     for (name, file, skew) in [("a blend", "blend.stl", 0.0), ("a blend cut skew", "blend-skew.stl", 0.5)] {
         let m = blend(skew);
         let jumps = || vec![m.column(false, 9, 0, 20), m.column(false, 21, 0, 20)];
         let mut across = jumps();
         across.push(m.row(true, 10, 0, 30));
-        out.push(Shape { name, file, sets: vec![("the jump lines", jumps()), ("the jump lines and one across", across)], tris: m.tris });
+        let sets = vec![("the jump lines", jumps()), ("the jump lines and one across", across), ("the jump lines as breaks", breaks(jumps()))];
+        out.push(Shape { name, file, sets, tris: m.tris });
     }
 
     // a torus piece cut by an L: theta over 1.2, phi from -0.5 to 1.3, the cells past column 18 and row 18 left out
@@ -211,8 +219,11 @@ pub fn all() -> Vec<Shape> {
             let q = bary(fan(k), n, m, 0);
             ellipsoid(q[0], q[1])
         };
-        let through =
-            |a: usize, b: usize, u: bool| Line { u, points: (0..=n).rev().map(|m| spoke(a, m)).chain((1..=n).map(|m| spoke(b, m))).collect() };
+        let through = |a: usize, b: usize, u: bool| Line {
+            u,
+            points: (0..=n).rev().map(|m| spoke(a, m)).chain((1..=n).map(|m| spoke(b, m))).collect(),
+            jump: false,
+        };
         out.push(Shape {
             name: "a six-sided ellipsoid piece",
             file: "ellipsoid-six.stl",
@@ -250,7 +261,7 @@ pub fn all() -> Vec<Shape> {
             if inward {
                 points.reverse();
             }
-            Line { u, points }
+            Line { u, points, jump: false }
         };
         let set = vec![spoke(24, false, true), spoke(0, true, true), spoke(12, false, false), spoke(36, true, false)];
         out.push(Shape {
@@ -323,8 +334,10 @@ pub fn all() -> Vec<Shape> {
             [x, y, 1.2 * (-((x - 1.2) * (x - 1.2) + (y + 0.4) * (y + 0.4)) / 4.0).exp()]
         };
         let m = Grid::new([30, 30], &at, [&[18], &[14]], &|_, _| true, 0x0123_4567_89ab_cdef);
-        let set = vec![m.row(true, 14, 0, 30), m.column(false, 18, 0, 30)];
-        out.push(Shape { name: "a bump on a flat", file: "bump.stl", sets: vec![("both ways through the bump's top", set)], tris: m.tris });
+        // the lines marked breaks too: a wrong mark (the bump is smooth), to see what it costs
+        let set = || vec![m.row(true, 14, 0, 30), m.column(false, 18, 0, 30)];
+        let sets = vec![("both ways through the bump's top", set()), ("both ways, wrongly marked as breaks", breaks(set()))];
+        out.push(Shape { name: "a bump on a flat", file: "bump.stl", sets, tris: m.tris });
     }
 
     // a long narrow strip: along an arc of radius 40 over 1.4 radians (56 long), 5 across (rows), waving along its
@@ -356,8 +369,8 @@ pub fn all() -> Vec<Shape> {
         let mut tris = Vec::new();
         subdivided(p, n, &cap, &mut tris);
         let lift = |q: [f64; 2]| cap(q[0], q[1]);
-        let u = Line { u: true, points: (0..=n - 12).map(|i| lift(bary(p, n, i, 12))).collect() };
-        let v = Line { u: false, points: (0..=n - 8).map(|j| lift(bary(p, n, 8, j))).collect() };
+        let u = Line { u: true, points: (0..=n - 12).map(|i| lift(bary(p, n, i, 12))).collect(), jump: false };
+        let v = Line { u: false, points: (0..=n - 8).map(|j| lift(bary(p, n, 8, j))).collect(), jump: false };
         out.push(Shape {
             name: "a three-sided face",
             file: "three-sided.stl",

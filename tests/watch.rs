@@ -484,8 +484,8 @@ fn a_patch_stops_when_told() {
     });
     // with a U guide and a V guide crossing it, from border to border
     let guides = [
-        patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| at(i, 20)).collect() },
-        patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(30, j)).collect() },
+        patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| at(i, 20)).collect(), jump: false },
+        patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(30, j)).collect(), jump: false },
     ];
     stops_at_any_ask("a patch's guided fit", 10, &|w| match patch::fit_guided(&m, &all, m.exact(), &guides, w) {
         Ok(p) => Ok(p.patch.surface.control().len()),
