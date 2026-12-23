@@ -2,8 +2,8 @@
 """Import the STEP files `untessellator --solid` writes in SolidCraft, and tally its import warnings by kind.
 
 For each part (a mesh path, or a gallery id: gallery/parts/<id>/<id>.zip's input.stl, with its hint from
-ci/hints.tsv) it writes the STEP with --solid, then imports it with `solidcraft-cli run --in <part>.step --json-out`
-(solidcraft-cli, or $SOLIDCRAFT_CLI) and records what SolidCraft says: its import warnings (those
+ci/hints.tsv) it writes the STEP with --solid (and --allow-invalid: every file, valid or not), then imports it with
+`solidcraft-cli run --in <part>.step --json-out` (solidcraft-cli, or $SOLIDCRAFT_CLI) and records what SolidCraft says: its import warnings (those
 `--fail-on-import-warnings` fails on; each one's kind: its text with the solid's number and the counts taken out,
 and its count), and the bodies, whether each is closed, their volume and area, and how long the import took: its
 wall seconds and its CPU seconds (user and system, every thread of SolidCraft's, by /usr/bin/time), the CPU the
@@ -77,7 +77,8 @@ def run_part(part, hint, args):
                 mesh = os.path.join(work, "input.stl")
             else:
                 mesh = beside
-    cmd = [args.untess, mesh, "-o", work, "-q", "--solid"]
+    # every STEP file written, whatever its checks find: SolidCraft's import is what is tallied
+    cmd = [args.untess, mesh, "-o", work, "-q", "--solid", "--allow-invalid"]
     for h in hint.split():
         if h.startswith("tol="):
             cmd += ["--tol", h[4:]]

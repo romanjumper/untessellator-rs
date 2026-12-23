@@ -315,3 +315,11 @@ body.empty .navcube, .viewport:has(.dbg-bar) .navcube, .navcube.nc-narrow, .view
 .navcube button.nc-home { position: absolute; left: calc(100% + 2px); bottom: 4px; padding: 5px; border-radius: 6px; pointer-events: auto;
   background: var(--float); border: 1px solid var(--line); color: var(--soft); box-shadow: 0 2px 10px var(--shadow); }
 .navcube button.nc-home:hover { background: var(--hover); border-color: var(--line-hover); }
+/* asked before a STEP file that is no valid solid is downloaded: its reasons, its checks folded, two buttons */
+dialog.ask { max-width: min(560px, 92vw); padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); box-shadow: 0 8px 30px var(--shadow); }
+dialog.ask::backdrop { background: rgba(0, 0, 0, .35); }
+dialog.ask > b { display: block; font-size: 14px; overflow-wrap: anywhere; }
+dialog.ask p { margin: 8px 0 4px; color: var(--muted); }
+dialog.ask ul { margin: 0 0 8px; padding-left: 18px; overflow-wrap: anywhere; }
+dialog.ask pre { max-height: 240px; overflow: auto; margin: 4px 0 0; padding: 6px; font: 11px/1.35 ui-monospace, monospace; white-space: pre-wrap; background: var(--hover); border-radius: 4px; }
+dialog.ask .ask-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }

@@ -442,7 +442,7 @@ export function brepState(d) {
     const k = B.k, F = B.faults, Z = B.solid;
     const head = !k ? '' : k.building && !Z ? 'Building the solid…'
       : Z?.error ? `No solid: ${escHtml(Z.error)}`
-      : Z ? `${Z.info.demoted > 0 || Z.info.readBack == null || !Z.info.closed ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml((Z.info.readBack ?? `not read back (${Z.info.readBackError})`).replace(/\s*\n\s*/g, '; '))}`
+      : Z ? `${Z.info.demoted > 0 || Z.info.readBack == null || !Z.info.closed || Z.info.blockers?.length ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml((Z.info.readBack ?? `not read back (${Z.info.readBackError})`).replace(/\s*\n\s*/g, '; '))}`
       : 'Building the solid…';
     let html = `<div class="dash-title"><b>B-rep</b><span class="count"></span><button class="close" data-close title="Leave B-rep">×</button></div><div class="brep-verdict">${head}</div>`;
     const sections = ['borders', 'solid', 'volume', 'mesh'];

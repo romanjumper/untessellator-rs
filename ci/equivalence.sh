@@ -8,10 +8,12 @@
 #   ci/equivalence.sh HEAD          the working tree against the last commit
 #   ci/equivalence.sh 7a5ec66       ... against any commit
 #   EQUIV_ONLY=00000620,gear ci/equivalence.sh HEAD    only parts whose name contains one of these
-#   EQUIV_FLAGS=--ng ci/equivalence.sh HEAD            the CLI given these flags too (the NG pipeline; --solid)
+#   EQUIV_FLAGS=--ng ci/equivalence.sh HEAD            the CLI given these flags too (the NG pipeline; --solid:
+#                                                      --allow-invalid given to a build that knows it)
 #
 # Without --ng the classic pipeline runs: --classic given to each build that knows it (the CLI's default is NG since it
-# does; a build from before paints the classic one by default).
+# does; a build from before paints the classic one by default). With --solid, --allow-invalid is given to each build
+# that knows it, so that both write every STEP file (a build without it writes the file whatever its checks find).
 #
 # Ends with "Equivalent" when every file matches; exits 1 listing the parts that differ.
 set -euo pipefail
@@ -49,6 +51,9 @@ run() { # <binary name>
   mkdir -p "$dir"
   # the classic pipeline unless --ng is asked: --classic to a build that knows it
   if [[ " ${EQUIV_FLAGS:-} " != *" --ng "* ]] && "$out/bin/$1" --help | grep -q -- '--classic'; then flow="--classic"; fi
+  # with --solid, every STEP file written (unchecked under -q, as a build from before): --allow-invalid to a build
+  # that knows it
+  if [[ " ${EQUIV_FLAGS:-} " == *" --solid "* ]] && "$out/bin/$1" --help | grep -q -- '--allow-invalid'; then flow="$flow --allow-invalid"; fi
   # shellcheck disable=SC2016
   xargs -P "$(nproc)" -I{} sh -c 'IFS="|" read -r f n a <<EOF
 {}

@@ -93,7 +93,8 @@ builds, and for `--record`, when asked: it builds both alike (only the files the
 `${UNTESSELLATOR_CACHE:-~/.cache/untessellator}/perf`, so no path moves the layout, a doc edit or a stray file
 neither rebuilds nor enters `.git`, and clones share builds and runs), runs the CLI once per part under `perf stat`
 (`ci/equivalence.sh`'s parts and hints, the classic and the NG flow, `PERF_ONLY` to filter; with `--solid` in
-`PERF_FLAGS` SolidCraft is never started) and compares user-space instructions, branches and cycles, part by part
+`PERF_FLAGS` SolidCraft is never started, and a build that knows `--allow-invalid` is given it, so that both write
+every STEP file) and compares user-space instructions, branches and cycles, part by part
 and in total. Its reports go to `target/perf`.
 - **Noise floor**: the base runs twice, the work once. A part changed only beyond 3x the larger of its own two base
   runs' difference and the set's root mean square of them; the total by the same rule. Some parts' counts switch

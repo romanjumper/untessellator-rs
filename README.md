@@ -47,9 +47,10 @@ This writes two files to `out/` (the web page, `web/`, shows a part painted):
 | `SampleBracket.glb` | The part as glTF binary, one coloured node per face group, named by type and number from 1 (`Cylinder 3`). Its `extras` hold the group id (from 0, as in the JSON) and type, and each corner carries `_LEVEL`, its deviation level. Any glTF viewer opens it. |
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`) and memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle). Of bodies painted apart (`--bodies`): each body (`bodies`: its triangles, its own `diagonal`, its `tolerance`, its bars, its groups' place and kinds, its own `deviation`) and each group's body (`body`). |
 
-Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`, `--bodies`,
-`--classic`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled (the
-first Ctrl-C stops the painting, a second ends the program).
+Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`, `--allow-invalid`,
+`--bodies`, `--classic`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 4 the STEP
+file no valid solid and not written (`--solid` without `--allow-invalid`), 130 cancelled (the first Ctrl-C stops the
+painting, a second ends the program).
 
 `--bodies` paints a solid of several bodies body by body (`pipeline::Options::bodies`; by default the mesh is
 painted whole). The mesh's bodies are the ones the solid has (`brep::bodies`); each body's facets are painted as a
@@ -80,7 +81,10 @@ facets it was read on, up to 2.5 times this one, and its group is judged against
 
 `--solid` also writes `<name>.step`, the part as a closed solid, and reports it as read back from that file; see
 [Solid output](#solid-output). It checks the mesh first (`brep::check`) and refuses one that is no solid before
-painting it, writing nothing.
+painting it, writing nothing. A STEP file that is no valid solid (see [Solid output](#solid-output): its verdict) is
+not written: the report and the GLB are, the summary says why, and the run ends with an `error:` line naming the
+reasons and exit code 4. `--allow-invalid` (with `--solid` only) writes it anyway, the reasons said as a `warning:`
+line; with `-q` too its checks are not run at all, as before the gate (nothing is told).
 
 The CLI and the web page paint by the NG pipeline (experimental): see [The NG pipeline](#the-ng-pipeline). `--classic`
 (on the web page, the list beside Paint) paints by the classic one, which the CI gate and the tests run; `--passes`,
@@ -226,6 +230,18 @@ where they apply: the bodies and voids read back against those built, where they
 places where faces pass through each other the mesh passes through itself (`step::mesh_crosses`). `step::check_at`
 judges by another tolerance (1e-7 mm: what a modeller that holds the file to its own exactness finds before it mends
 anything).
+
+The verdict (`step::judge`, the command line's and the web page's both) holds the file back when it is no valid
+solid: it does not read back, or reads back with no body; a body is not closed; a vertex or an edge lies off its
+curve or face past the file's tolerance; the writer had to leave part of the solid out (`step::Omitted`); or the
+checks find a defect that fails a solid. Each is a line: the command line's `error:` (exit code 4, the file not
+written) or, with `--allow-invalid`, its `warning:`; the page asks before downloading. Faces demoted to facets, the
+kinds only noted, a volume not measured and loops not judged are said as before and hold nothing back:
+
+```
+$ untessellator testdata/obj_1_Galaxy_Watch_Stand.step.stl --solid -q -o out
+error: out/obj_1_Galaxy_Watch_Stand.step.step not written: the checks find 94 defects of 5 kinds; --allow-invalid writes it anyway
+```
 
 The volume and areas come without tessellating: each face's share of the volume is a third of ∬ p·n dA, taken
 with its area round its loops by its surface's own formula (the vector area ½∮ p × dp for any surface; distance
@@ -416,8 +432,9 @@ runner with `CI` set skips it too): there the budgets are CPU seconds and the wa
 Outside the gate:
 - `ci/region-check.sh`: the regions against the gallery's STEP faces.
 - `ci/equivalence.sh <commit>`: a change meant to change no output, checked. It paints every part as built from
-  that commit and from the working tree, and compares the files and the CPU each took.
-- `ci/step-import.py [part...] [--gallery]`: the STEP of `untessellator --solid` imported into SolidCraft
+  that commit and from the working tree, and compares the files and the CPU each took (with `--solid` in
+  `EQUIV_FLAGS`, `--allow-invalid` to a build that knows it, so that both write every STEP file).
+- `ci/step-import.py [part...] [--gallery]`: the STEP of `untessellator --solid --allow-invalid` imported into SolidCraft
   (`solidcraft-cli`, needs it installed): each part's import warnings (by kind), bodies, volume and import time
   (wall and CPU seconds, each import with a cache of its own), in `import.tsv`; `--against <import.tsv>` lists the
   parts that moved since an earlier run, and those whose import took over twice the CPU and over 10 s more.

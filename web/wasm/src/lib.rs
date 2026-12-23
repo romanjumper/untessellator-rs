@@ -25,7 +25,9 @@
 //! the command line's `--solid`), writes it as STEP (AP214: each group on its surface a face) and reads the text back
 //! for its summary: `step_ptr`/`step_len`, the STEP text (UTF-8), and the info (JSON: the solid's bodies, faces on
 //! surfaces and as facets, those demoted, edges and curves by kind, the command line's `solid:` line, and the read-back
-//! summary or its error; of bodies painted apart each body's solid is built on its own, at its own tolerance, and the
+//! summary or its error, `blockers` what makes the file no valid solid as the command line judges it (step::judge, a
+//! line each; the page asks before downloading such a file, the text given all the same) and `checks` the checks'
+//! summary (null where not read back); of bodies painted apart each body's solid is built on its own, at its own tolerance, and the
 //! solids put together, pipeline::solid: `apart` says so, and `whole` why not, where a body alone was refused and
 //! the mesh was built whole). The STEP's product name is passed through the input buffer: `input(len)`, the name's UTF-8
 //! bytes written there, then `solid()` (empty or not UTF-8: "part"). Nothing is painted again.
@@ -1232,7 +1234,9 @@ pub(crate) fn painting_output(
 /// named `name` (UTF-8; empty or not UTF-8: "part"), and read back from the text. The STEP text and the info (JSON: the
 /// bodies, the faces on surfaces (`patchFaces` those on patches) and as facets, those demoted (`demotions`: each one's
 /// group, kind and facets, [`demotions_json`]), the edges and their curves by kind, `solid` the command
-/// line's `solid:` line, `readBack` the read-back summary or `readBackError` why it could not be read, `closed`:
+/// line's `solid:` line, `readBack` the read-back summary or `readBackError` why it could not be read, `blockers` what
+/// makes the file no valid solid (a line each, as the command line refuses it: the page asks before downloading such
+/// a file; the text is given all the same), `checks` the checks' summary (null where not read back), `closed`:
 /// read back as bodies all closed, `apart`: each body built on its own, of bodies painted apart (pipeline::solid),
 /// `whole`: why the mesh was built whole instead, where a body alone was refused (else null), `meshVolume` the volume the mesh encloses as the builder closed it (the bodies' less
 /// their voids') and `volume` the solid's, read back from its faces (null where it could not be measured), both in the
@@ -1263,8 +1267,9 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         Err(e) => return Err(refused(e.to_string())),
     };
     let (text, _, omitted) = step::write_reported(&b, name);
-    // the solid as the file holds it, read back from the text written
-    let measured = step::read(&text).map(|m| step::measure(&m));
+    // the solid as the file holds it, read back from the text written, measured and checked: what makes it no valid
+    // solid, as the command line judges it (the page asks before downloading such a file)
+    let verdict = step::judge(&text, &omitted);
     let curves = b.curve_counts();
     let line = format!(
         "{}, {} faces on surfaces and {} facets{}, {} edges ({} lines, {} circles, {} B-splines)",
@@ -1285,21 +1290,16 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
     let line = if omitted.is_empty() { line } else { format!("{line}; the STEP file leaves out {omitted}") };
     let apart = !kept.bodies().is_empty() && whole.is_none();
     let whole = whole.map_or("null".to_string(), |why| format!("\"{}\"", esc(&why)));
-    let (closed, read_back) = match &measured {
-        Ok(m) => {
-            (!m.bodies.is_empty() && m.bodies.iter().all(|v| v.closed), format!("\"readBack\":\"{}\",\"readBackError\":null", esc(&m.summary())))
-        }
-        Err(e) => (false, format!("\"readBack\":null,\"readBackError\":\"{}\"", esc(e))),
-    };
+    let (closed, read_back) = verdict_json(&verdict);
     let mut solid = solid_drawn(&b, &watch);
     solid.gaps = gap::basis(&b, painted);
     solid.demoted = edit::Demoted::of(&b);
     // the volumes to compare: the mesh's as the builder closed it, the solid's as read back from its faces (null where
     // it was not read back or a body's volume could not be measured)
     let num = |x: f64| if x.is_finite() { format!("{x:e}") } else { "null".to_string() };
-    let volume = measured
+    let volume = verdict
+        .measure
         .as_ref()
-        .ok()
         .filter(|m| !m.bodies.is_empty())
         .and_then(|m| m.bodies.iter().map(|v| v.volume.as_ref().ok().copied()).sum::<Option<f64>>());
     let patch_faces = b.faces.iter().filter(|f| matches!(f.surface, brep::FaceSurface::BSpline { .. })).count();
@@ -1321,6 +1321,24 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
         volume.map_or("null".to_string(), num)
     );
     Ok(Built { text, info, solid })
+}
+
+/// The verdict on a STEP file as the info says it: whether it read back as bodies all closed, and its fields:
+/// `readBack` the read-back summary or `readBackError` why it could not be read (the other null), `blockers` what
+/// makes it no valid solid, a line each (none: a file to download), and `checks` the checks' summary (null where it
+/// was not read back).
+fn verdict_json(v: &step::Verdict) -> (bool, String) {
+    let quoted = |s: &str| format!("\"{}\"", esc(s));
+    let (closed, read_back) = match (&v.model, &v.measure) {
+        (Ok(_), Some(m)) => {
+            (!m.bodies.is_empty() && m.bodies.iter().all(|b| b.closed), format!("\"readBack\":{},\"readBackError\":null", quoted(&m.summary())))
+        }
+        (Err(e), _) => (false, format!("\"readBack\":null,\"readBackError\":{}", quoted(e))),
+        (Ok(_), None) => (false, "\"readBack\":null,\"readBackError\":\"not measured\"".to_string()),
+    };
+    let blockers = v.blockers.iter().map(|b| quoted(b)).collect::<Vec<_>>().join(",");
+    let checks = v.checks.as_ref().map_or("null".to_string(), |c| quoted(&c.summary()));
+    (closed, format!("{read_back},\"blockers\":[{blockers}],\"checks\":{checks}"))
 }
 
 /// The faces the solid `b` demoted to facets, in the order of its demotions (`solid_demotions`), as the info says
@@ -1884,6 +1902,15 @@ mod tests {
         assert_eq!(read.bodies[0].faces.values().sum::<usize>(), 24);
         assert!(info.contains("\"bodies\":1,") && info.contains("\"closed\":true") && info.contains("\"readBackError\":null"));
         assert!(info.contains("\"readBack\":\"1 body, closed, 24 faces"), "{info}");
+        // a valid solid: nothing against its download, its checks' summary given
+        assert!(info.contains("\"blockers\":[],\"checks\":\"valid (tolerance "), "{info}");
+        // the verdict as the info says it of a file that is no valid solid: part of the solid left out, and a text that
+        // does not read back at all
+        let (closed, said) = super::verdict_json(&super::step::judge(&text, &super::step::Omitted { faces: 1, ..Default::default() }));
+        assert!(closed && said.contains("\"blockers\":[\"the file leaves out 1 face\"],\"checks\":\"valid"), "{said}");
+        let (closed, said) = super::verdict_json(&super::step::judge("not a STEP file", &super::step::Omitted::default()));
+        assert!(!closed && said.starts_with("\"readBack\":null,\"readBackError\":\""), "{said}");
+        assert!(said.contains("\"blockers\":[\"not read back: ") && said.ends_with("],\"checks\":null"), "{said}");
         // the solid line as the command line prints it
         assert!(info.contains("\"solid\":\"1 body, "), "{info}");
         // what it is made of: every edge drawn (its segments' edges each one of them, every one there), every vertex

@@ -14,9 +14,12 @@ static SIGNALS: AtomicUsize = AtomicUsize::new(0);
 const CANCELLED: u8 = 130;
 /// The painting held more memory than its quota: try again with a larger --memory, or a mesh of fewer triangles.
 const OVER_QUOTA: u8 = 3;
+/// With --solid, the STEP file is no valid solid (its read-back, measure or checks say so) and was not written: try
+/// --allow-invalid to write it anyway.
+const INVALID_SOLID: u8 = 4;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--classic | --ng [--overlap] [--weak-open]] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid [--allow-invalid]] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--classic | --ng [--overlap] [--weak-open]] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol, by the NG
@@ -24,7 +27,8 @@ pipeline (--classic: the classic one), and writes:
   <dir>/<name>.glb    the part, one coloured node per face group (any glTF viewer)
   <dir>/<name>.json   every group's type, surface parameters and fit quality
 
-Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 130 cancelled.
+Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 4 the STEP file no valid solid (not
+written), 130 cancelled.
 
 Options:
   -o, --out <dir>   where to write (default: the input's directory)
@@ -39,8 +43,13 @@ Options:
   --solid           also write <dir>/<name>.step, the part as a solid: each group on its surface a face, its edges
                     where the surfaces meet (facets with no trusted surface stay planar facets), then read it back
                     and report the solid as the file holds it: bodies, closed, faces by kind, volume, and any gap
-                    past the file's tolerance. A mesh that is no solid (open, not manifold, a body enclosing no
-                    volume) is refused first, before painting, its defects counted, and nothing is written
+                    past the file's tolerance, and what its checks find. A file that is no valid solid (not read
+                    back, a body not closed, a gap past its tolerance, part of the solid left out, a defect its
+                    checks fail) is not written: the rest is, the reasons are said, and the exit code is 4. A mesh
+                    that is no solid (open, not manifold, a body enclosing no volume) is refused first, before
+                    painting, its defects counted, and nothing is written
+  --allow-invalid   with --solid: write the STEP file even when it is no valid solid, the reasons said as a
+                    warning (exit code 0); with -q too, its checks are not run (nothing is told)
   --bodies          a solid of several bodies is painted body by body: each body's facets with tolerances of its
                     own, read from its own size and bends (by default the mesh is painted whole, at one
                     tolerance); the paintings are joined into one, and a line a body says what it was painted at.
@@ -81,6 +90,7 @@ fn main() -> ExitCode {
         })
         .collect();
     let (mut input, mut out_dir, mut quiet, mut solid) = (None::<PathBuf>, None::<PathBuf>, false, false);
+    let mut allow_invalid = false;
     let mut bodies = false;
     let mut tol: Option<f64> = None;
     let mut memory: Option<usize> = None;
@@ -129,6 +139,7 @@ fn main() -> ExitCode {
                 }
             }
             "--solid" => solid = true,
+            "--allow-invalid" => allow_invalid = true,
             "--bodies" => bodies = true,
             "--no-planes" => settings.planes = false,
             "--ng" => flow = pipeline::Flow::Ng,
@@ -194,6 +205,10 @@ fn main() -> ExitCode {
         eprint!("{option} does nothing with --classic\n\n{USAGE}");
         return ExitCode::from(2);
     }
+    if allow_invalid && !solid {
+        eprint!("--allow-invalid needs --solid: no STEP file is written without it\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
     let Some(input) = input else {
         eprint!("{USAGE}");
         return ExitCode::from(2);
@@ -209,9 +224,13 @@ fn main() -> ExitCode {
         }
     });
     let options = pipeline::Options { tol, settings, solid, flow, barriers: None, bodies };
-    let result = run(&input, out_dir.as_deref(), memory, &options, quiet);
+    let result = run(&input, out_dir.as_deref(), memory, &options, quiet, allow_invalid);
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(Outcome::Done) => ExitCode::SUCCESS,
+        Ok(Outcome::Invalid(why)) => {
+            eprintln!("error: {why}; --allow-invalid writes it anyway");
+            ExitCode::from(INVALID_SOLID)
+        }
         Err(_) if SIGNALS.load(Ordering::SeqCst) > 0 => {
             eprintln!("cancelled");
             ExitCode::from(CANCELLED)
@@ -244,7 +263,21 @@ fn say_bends(b: &untessellator::bends::Bends) {
     eprintln!("bends: chord sag p95 from {} degrees on {:.3e}", untessellator::bends::CURVE_BEND, b.curve_chord_p95);
 }
 
-fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pipeline::Options, quiet: bool) -> Result<(), Error> {
+/// How a run that did not fail ended: everything written, or the STEP file left unwritten, no valid solid (why: the
+/// file and its verdict's reasons).
+enum Outcome {
+    Done,
+    Invalid(String),
+}
+
+fn run(
+    input: &Path,
+    out_dir: Option<&Path>,
+    memory: Option<usize>,
+    options: &pipeline::Options,
+    quiet: bool,
+    allow_invalid: bool,
+) -> Result<Outcome, Error> {
     let started = Instant::now();
     let positions = stl::load(input)?;
     if positions.is_empty() {
@@ -357,21 +390,38 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
     // the solid: an error (an open mesh) is reported after the rest is written, and fails the run
     let mut built = None;
     let mut failed = None;
+    // the STEP file's reasons to be no valid solid, where it has any: not written (unless allowed)
+    let mut blockers: Vec<String> = Vec::new();
     if solid {
         // bodies painted apart are built apart, each at its own tolerance, unless one alone is refused
         match pipeline::solid(&mesh, &painted, &bodies, &watch) {
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Ok((b, whole)) => {
                 let (text, seams, omitted) = untessellator::step::write_reported(&b, stem);
-                written.push(write("step", text.as_bytes())?);
-                // the solid as the file holds it, read back from the text written
-                let model = untessellator::step::read(&text);
-                let measured = model.as_ref().map(|m| untessellator::step::measure(m).summary()).map_err(Clone::clone);
-                // and what would stop a modeller taking it as a solid, with the bodies and voids it reads as (told
-                // on stderr only: not looked for where nothing is told)
-                let checked = model.as_ref().ok().filter(|_| !quiet).map(|m| {
+                // the solid as the file holds it, read back from the text, measured and checked before it is
+                // written; allowed whatever it is and told nothing, it is read back and measured alone, not checked
+                let (model, measured, checks) = if allow_invalid && quiet {
+                    let model = untessellator::step::read(&text);
+                    let measured = model.as_ref().map(untessellator::step::measure).map_err(Clone::clone);
+                    (model, measured, None)
+                } else {
+                    let v = untessellator::step::judge(&text, &omitted);
+                    blockers = v.blockers;
+                    let measured = match (&v.model, v.measure) {
+                        (Err(e), _) => Err(e.clone()),
+                        (Ok(_), Some(m)) => Ok(m),
+                        (Ok(_), None) => Err("not measured".to_string()),
+                    };
+                    (v.model, measured, v.checks)
+                };
+                if blockers.is_empty() || allow_invalid {
+                    written.push(write("step", text.as_bytes())?);
+                }
+                let measured = measured.map(|m| m.summary());
+                // what would stop a modeller taking it as a solid, with the bodies and voids it reads as
+                let checked = model.as_ref().ok().zip(checks).map(|(m, c)| {
                     let voids: usize = m.bodies.iter().map(|b| b.shells.iter().filter(|s| s.void).count()).sum();
-                    (untessellator::step::check(m), m.bodies.len(), voids)
+                    (c, m.bodies.len(), voids)
                 });
                 built = Some((b, seams, omitted, measured, checked, whole));
             }
@@ -509,9 +559,18 @@ fn run(input: &Path, out_dir: Option<&Path>, memory: Option<usize>, options: &pi
                 }
             }
         }
+        if allow_invalid && !blockers.is_empty() {
+            eprintln!("warning: {stem}.step is no valid solid: {}; written as --allow-invalid asks", blockers.join("; "));
+        }
         for p in written {
             eprintln!("wrote {}", p.display());
         }
     }
-    failed.map_or(Ok(()), |e| Err(Error::Refused(e)))
+    if let Some(e) = failed {
+        return Err(Error::Refused(e));
+    }
+    if !blockers.is_empty() && !allow_invalid {
+        return Ok(Outcome::Invalid(format!("{} not written: {}", dir.join(format!("{stem}.step")).display(), blockers.join("; "))));
+    }
+    Ok(Outcome::Done)
 }

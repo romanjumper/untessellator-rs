@@ -602,3 +602,87 @@ fn broken_models_are_checked_without_panic() {
         }
     }
 }
+
+/// The verdict on a file (`judge`): every blocker it names, a line each, and none for a sound solid or for what the
+/// checks only note.
+mod verdict {
+    use super::super::super::super::{Omitted, judge};
+    use super::*;
+
+    fn blockers(text: &str) -> Vec<String> {
+        judge(text, &Omitted::default()).blockers
+    }
+
+    #[test]
+    fn a_sound_solid_has_none() {
+        for (name, text) in [("cube", cube(&Odd::default())), ("pyramid", pyramid(0.0)), ("cone", cone(None))] {
+            let v = judge(&text, &Omitted::default());
+            assert!(v.valid() && v.model.is_ok() && v.measure.is_some() && v.checks.is_some(), "{name}: {:?}", v.blockers);
+        }
+    }
+
+    #[test]
+    fn noted_defects_block_nothing() {
+        // a cylinder's side in two faces tangent along their edges; a side round its surface with no seam
+        for (name, text) in [("halved", halved()), ("unseamed", cylinder(5.0, false))] {
+            let v = judge(&text, &Omitted::default());
+            let checks = v.checks.as_ref().unwrap();
+            assert!(!checks.defects.is_empty() && checks.valid(), "{name}: {}", checks.summary());
+            assert!(v.valid(), "{name}: {:?}", v.blockers);
+        }
+    }
+
+    #[test]
+    fn text_that_does_not_read_is_blocked() {
+        let v = judge("not a STEP file", &Omitted::default());
+        assert!(v.model.is_err() && v.measure.is_none() && v.checks.is_none(), "{:?}", v.blockers);
+        assert!(v.blockers.len() == 1 && v.blockers[0].starts_with("not read back: "), "{:?}", v.blockers);
+    }
+
+    #[test]
+    fn a_file_with_no_body_is_blocked() {
+        let empty = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n";
+        assert!(blockers(empty).contains(&"read back with no body".to_string()), "{:?}", blockers(empty));
+    }
+
+    #[test]
+    fn failing_defects_are_counted() {
+        // a corner moved off its three planes: one defect of one kind (and the gaps it opens)
+        let b = blockers(&cube(&Odd { moved: vec![(7, [10.1, 10.1, 10.1])], ..Odd::default() }));
+        assert!(b.iter().any(|l| l.starts_with("the checks find ") && l.contains(" defect") && l.contains(" of ")), "{b:?}");
+        let v = judge(&cube(&Odd { moved: vec![(7, [10.1, 10.1, 10.1])], ..Odd::default() }), &Omitted::default());
+        let (n, kinds) = v.checks.as_ref().unwrap().failing();
+        assert!(n > 0, "{:?}", v.blockers);
+        let said =
+            format!("the checks find {n} {} of {kinds} {}", if n == 1 { "defect" } else { "defects" }, if kinds == 1 { "kind" } else { "kinds" });
+        assert!(v.blockers.contains(&said), "{said}: {:?}", v.blockers);
+        assert!(v.checks.unwrap().summary().starts_with(&format!("NOT valid: {n} ")));
+    }
+
+    #[test]
+    fn a_body_not_closed_is_blocked() {
+        let b = blockers(&cube(&Odd { dropped: Some(1), ..Odd::default() }));
+        assert!(b.iter().any(|l| l == "the body is not closed (4 edges not used once each way)"), "{b:?}");
+    }
+
+    #[test]
+    fn gaps_past_the_tolerance_are_blocked() {
+        // the lower circle's curve 0.01 out from the cylinder its side lies on
+        let b = blockers(&cylinder(5.01, false));
+        assert!(b.iter().any(|l| l.starts_with("an edge ") && l.contains("from its face's surface, past the file's tolerance")), "{b:?}");
+        // the cube's first corner's vertex written 0.01 off the lines that start at it
+        let cube = cube(&Odd::default());
+        let first = cube.lines().find(|l| l.starts_with("#1=")).unwrap();
+        assert!(first.starts_with("#1=CARTESIAN_POINT"), "{first}");
+        let moved = cube.replacen(first, "#1=CARTESIAN_POINT('',(0.01,0.,0.));", 1);
+        let b = blockers(&moved);
+        assert!(b.iter().any(|l| l.starts_with("a vertex ") && l.contains("from its edge's end, past the file's tolerance")), "{b:?}");
+    }
+
+    #[test]
+    fn what_the_writer_left_out_is_blocked() {
+        let omitted = Omitted { faces: 2, ..Omitted::default() };
+        let v = judge(&cube(&Odd::default()), &omitted);
+        assert_eq!(v.blockers, vec!["the file leaves out 2 faces".to_string()]);
+    }
+}

@@ -56,7 +56,8 @@ A refactor across them changes no output: run every part through the CLI before 
 only the report's `seconds` may differ. `ci/equivalence.sh <commit>` does it (the working tree against that commit,
 every test, extended and gallery part, and the CPU each build took), and so checks a speed-up meant to change
 nothing. For a change to the NG pipeline give it `EQUIV_FLAGS=--ng` (without it only the classic flow runs: it gives `--classic`), for one
-to the solid `EQUIV_FLAGS=--solid` as well.
+to the solid `EQUIV_FLAGS=--solid` as well (a build that knows `--allow-invalid` is given it: both write every STEP
+file).
 
 ## Patches: B-spline faces made by hand
 
