@@ -4205,16 +4205,23 @@ fn a_solid_the_checks_refuse_is_repaired_by_giving_up_a_face() {
     assert_eq!(written.text, step::write(&b, "made"));
     assert_ne!(written.text, step::write(&plain, "made"));
     close_solid(b);
+    // with no budget the strip may not go: the solid as first built, refused
+    let j = step::StepJudge::new("made");
+    let judge = |b: &brep::Brep| j.judge(b);
+    let check = brep::Check::new(&judge, 0.0, "8");
+    let (b, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
+    assert_eq!((c.rounds, c.given_up, c.ended, c.kept), (1, 0, brep::Ended::Budget, false));
+    assert_eq!(step::write(&b, "made"), step::write(&plain, "made"));
 }
 
 /// A strip narrower than the tolerance given up is not repaired: its facets leave the file refused, and the check
-/// ends at the budget (a whole side would be next), the solid as first built.
+/// ends at a budget of 5% (a whole side, a sixth of the area, would be next), the solid as first built.
 #[test]
 fn a_strip_narrower_than_the_tolerance_given_up_stays_refused() {
     let (m, painted) = a_strip_on_the_top(0.6, 1e-3);
     let j = step::StepJudge::new("made");
     let judge = |b: &brep::Brep| j.judge(b);
-    let check = brep::Check::new(&judge, brep::CHECK_BUDGET, "8");
+    let check = brep::Check::new(&judge, 0.05, "8");
     let (b, c) = brep::build_checked(&m, &painted, &check, &Watch::none()).unwrap();
     assert_eq!((c.given_up, c.ended, c.kept), (1, brep::Ended::Budget, false));
     // not repaired: the solid and its file as first built, the unchecked ones

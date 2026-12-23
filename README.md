@@ -48,7 +48,7 @@ This writes two files to `out/` (the web page, `web/`, shows a part painted):
 | `SampleBracket.json` | Every group's type, triangle count, area, surface, fit residual (`rms`) and deviation; the part's deviation summary (`deviation`: area shares `on`, `maybe`, `off`, `none`), outline (`outline`) and memory (`memory`: the ledger's peak, the quota and the share of it used, the peak per triangle). Of bodies painted apart (`--bodies`): each body (`bodies`: its triangles, its own `diagonal`, its `tolerance`, its bars, its groups' place and kinds, its own `deviation`) and each group's body (`body`). |
 
 Options: `-o <dir>` (default: next to the input), `--tol <mm>`, `--memory <MB>`, `--solid`, `--allow-invalid`,
-`--no-brep-check`, `--bodies`, `--classic`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 4 the STEP
+`--no-brep-check`, `--brep-check-budget <percent>`, `--bodies`, `--classic`, `-q`. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 over the memory quota, 4 the STEP
 file no valid solid and not written (`--solid` without `--allow-invalid`), 130 cancelled (the first Ctrl-C stops the
 painting, a second ends the program).
 
@@ -87,6 +87,8 @@ reasons and exit code 4. `--allow-invalid` (with `--solid` only) writes it anywa
 line; with `-q` and `--no-brep-check` too its checks are not run at all, as before the gate (nothing is told). The
 solid is checked as it is built (step 8, the B-rep check; see [Solid output](#solid-output)): faces the checks blame
 are given up to facets and it is built again. `--no-brep-check` (with `--solid` only) builds it once, as before.
+`--brep-check-budget <percent>` (with `--solid`, not with `--no-brep-check`; 0 to 100, default 15) is the share of the
+mesh's area the check may give up; 0 judges the solid and gives nothing up.
 
 The CLI and the web page paint by the NG pipeline (experimental): see [The NG pipeline](#the-ng-pipeline). `--classic`
 (on the web page, the list beside Paint) paints by the classic one, which the CI gate and the tests run; `--passes`,
@@ -281,18 +283,20 @@ first, then the least mesh area: facets count the tessellation, not the face), e
 over a blame at a face the round gives up already; a demotion's reason is the defect's kind
 (`brep::Reason::Check`), its place the defect's. It ends when the file is valid, when nothing is left to give up (nothing
 blamed, as for a file not read back or not closed, or no blamed face left on a surface), when a round is refused, when the watch stops it, or at the budget: the mesh area the check gives
-up stays within `brep::CHECK_BUDGET` (5%) of the mesh's (each body's, built apart), and a give-up that would pass
+up stays within `brep::CHECK_BUDGET` (15%; `--brep-check-budget <percent>`) of the mesh's (each body's, built apart), and a give-up that would pass
 it is not made. All or nothing: unless it ends with the file valid, the solid is the one first built, none of the
 check's give-ups kept (`brep::Checked::kept`), byte for byte what `--no-brep-check` gives; bodies built apart are
 all repaired or all built again unchecked. The solid's line names the faces given up by the check apart from the
 builder's own, with their share of the area, or what the check gave up and went back on ("nothing kept"):
 
 ```
-step 8.1 round (0.55 s): the checks find 34 defects of 5 kinds; 34 defects blamed; 13 faces given up
+step 8.1 round (0.54 s): the checks find 34 defects of 5 kinds; 34 defects blamed; 13 faces given up
 step 8.2 round (0.54 s): the checks find 13 defects of 3 kinds; 13 defects blamed; 6 faces given up
-step 8.3 round (0.56 s): the checks find 6 defects of 2 kinds; 6 defects blamed; 4 faces given up
-step 8.4 round (0.56 s): the checks find 2 defects of 1 kind; 2 defects blamed; the next face would pass the area it may give up; nothing kept
-step 8 B-rep check (2.22 s): 4 rounds, 23 faces given up by the check (4.11% of the area): the next face would pass the area it may give up; nothing kept, the solid as first built
+step 8.3 round (0.55 s): the checks find 6 defects of 2 kinds; 6 defects blamed; 4 faces given up
+step 8.4 round (0.58 s): the checks find 2 defects of 1 kind; 2 defects blamed; 1 faces given up
+step 8.5 round (0.59 s): the checks find 2 defects of 1 kind; 2 defects blamed; 1 faces given up
+step 8.6 round (0.60 s): the checks find 2 defects of 1 kind; 2 defects blamed; no face blamed is left to give up; nothing kept
+step 8 B-rep check (3.42 s): 6 rounds, 25 faces given up by the check (12.64% of the area): no face blamed is left to give up; nothing kept, the solid as first built
 ```
 
 The volume and areas come without tessellating: each face's share of the volume is a third of ∬ p·n dA, taken

@@ -138,3 +138,42 @@ fn no_brep_check_needs_solid() {
     assert!(err.contains("--no-brep-check needs --solid"), "{err}");
     assert!(!written(&out, "SampleBracket", "glb"), "{err}");
 }
+
+#[test]
+fn the_check_budget_is_an_option_of_the_solid() {
+    let out = fresh("budget-bad");
+    for bad in [
+        &["--solid", "--brep-check-budget", "101"][..],
+        &["--solid", "--brep-check-budget", "-1"],
+        &["--solid", "--brep-check-budget", "NaN"],
+        &["--solid", "--brep-check-budget"],
+    ] {
+        let o = run("SampleBracket.stl", bad, &out);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{bad:?}: {err}");
+        assert!(err.contains("--brep-check-budget needs a share of the area in percent, 0 to 100"), "{err}");
+    }
+    let o = run("SampleBracket.stl", &["--brep-check-budget", "10", "-q"], &out);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    assert!(err.contains("--brep-check-budget needs --solid"), "{err}");
+    let o = run("SampleBracket.stl", &["--solid", "--no-brep-check", "--brep-check-budget", "10", "-q"], &out);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    assert!(err.contains("--brep-check-budget does nothing with --no-brep-check"), "{err}");
+    assert!(!written(&out, "SampleBracket", "glb"), "{err}");
+}
+
+#[test]
+fn a_check_with_no_budget_judges_and_gives_nothing_up() {
+    let (none, unchecked) = (fresh("budget-zero"), fresh("budget-zero-unchecked"));
+    let o = run(INVALID, &["--solid", "--allow-invalid", "--brep-check-budget", "0"], &none);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    let check = err.lines().find(|l| l.starts_with("step 8 B-rep check")).unwrap_or_else(|| panic!("{err}"));
+    assert!(check.contains("1 round, 0 faces given up by the check (0.00% of the area): the next face would pass"), "{check}");
+    let o = run(INVALID, &["--solid", "--allow-invalid", "--no-brep-check", "-q"], &unchecked);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let read = |d: &Path| std::fs::read(d.join(format!("{INVALID_STEM}.step"))).unwrap();
+    assert_eq!(read(&none), read(&unchecked));
+}

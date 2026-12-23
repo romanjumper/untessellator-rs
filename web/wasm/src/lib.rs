@@ -1249,6 +1249,11 @@ pub(crate) fn painting_output(
 /// where the mesh is no solid when the builder says it ([`Refused`]). The watch as a painting's: no quota, the page's
 /// clock.
 pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 + Sync)>) -> Result<Built, Refused> {
+    solid_with(kept, name, clock, brep::CHECK_BUDGET)
+}
+
+/// [`solid_of`], the B-rep check giving up at most `budget` of the mesh's area.
+fn solid_with(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f64 + Sync)>, budget: f64) -> Result<Built, Refused> {
     let refused = |why: String| Refused { why, defects: Vec::new() };
     let Some(kept) = kept else { return Err(refused("no painting kept: paint first".into())) };
     let Kept { mesh, painted, .. } = kept;
@@ -1265,7 +1270,7 @@ pub fn solid_of(kept: Option<&Kept>, name: &[u8], clock: Option<&(dyn Fn() -> f6
     // command line's --solid): each round written, read back and checked, the faces its defects are blamed on given up
     let judge = step::StepJudge::new(name);
     let judged = |b: &brep::Brep| judge.judge(b);
-    let (b, whole, done) = match pipeline::solid_checked(mesh, painted, kept.bodies(), (&judged, brep::CHECK_BUDGET), &watch) {
+    let (b, whole, done) = match pipeline::solid_checked(mesh, painted, kept.bodies(), (&judged, budget), &watch) {
         Ok(built) => built,
         Err(e @ untessellator_core::watch::Error::Refused(_)) => {
             // where the mesh is no solid, as far as its defects say (none for a refusal of another kind)
@@ -2280,8 +2285,9 @@ mod check_tests {
 
     #[test]
     fn a_solid_the_check_does_not_repair_is_the_one_first_built() {
+        // at 5%: a whole side, a sixth of the area, would be next
         let kept = strip_on_the_top(0.6, 1e-3);
-        let Built { text, info, .. } = solid_of(Some(&kept), b"strip", None).expect("a solid");
+        let Built { text, info, .. } = super::solid_with(Some(&kept), b"strip", None, 0.05).expect("a solid");
         assert!(info.contains("\"givenUp\":1,") && info.contains("\"ended\":\"budget\",\"kept\":false}"), "{info}");
         assert!(info.contains("and did not repair the file: nothing kept") && !info.contains("\"blockers\":[]"), "{info}");
         assert_eq!(text, unchecked(&kept, "strip"));

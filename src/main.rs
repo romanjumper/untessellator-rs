@@ -19,7 +19,7 @@ const OVER_QUOTA: u8 = 3;
 const INVALID_SOLID: u8 = 4;
 
 const USAGE: &str = "\
-Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid [--allow-invalid] [--no-brep-check]] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--classic | --ng [--overlap] [--weak-open]] [-q]
+Usage: untessellator <input.stl|.ctm> [-o <dir>] [--tol <mm>] [--memory <MB>] [--solid [--allow-invalid] [--no-brep-check | --brep-check-budget <percent>]] [--passes <n>] [--face-tol <mm>] [--tol-rounds <n>] [--no-planes] [--classic | --ng [--overlap] [--weak-open]] [-q]
 
 Paints the mesh into face groups by the surfaces its facets lie on (planes, cylinders, cones, spheres, tori;
 the rest no surface), each region holding its facets within a tolerance of its own, up to 2.5x --tol, by the NG
@@ -50,10 +50,14 @@ Options:
                     painting, its defects counted, and nothing is written. The solid is checked as it is built
                     (the B-rep check): its file is read back and checked, the faces on surfaces at its defects are
                     given up (left as facets) and it is built again, round by round, while the checks blame faces
-                    and those given up take at most 5% of the mesh's area
+                    and those given up take at most 15% of the mesh's area (--brep-check-budget); unless
+                    it ends valid, the solid is the one first built
   --allow-invalid   with --solid: write the STEP file even when it is no valid solid, the reasons said as a
                     warning (exit code 0); with -q and --no-brep-check too, its checks are not run (nothing is told)
   --no-brep-check   with --solid: build the solid once, as painted, with no B-rep check
+  --brep-check-budget <percent>
+                    with --solid: the share of the mesh's area the B-rep check may give up, 0 to 100
+                    (default 15; 0: it judges the solid but gives nothing up)
   --bodies          a solid of several bodies is painted body by body: each body's facets with tolerances of its
                     own, read from its own size and bends (by default the mesh is painted whole, at one
                     tolerance); the paintings are joined into one, and a line a body says what it was painted at.
@@ -96,6 +100,7 @@ fn main() -> ExitCode {
     let (mut input, mut out_dir, mut quiet, mut solid) = (None::<PathBuf>, None::<PathBuf>, false, false);
     let mut allow_invalid = false;
     let mut brep_check = true;
+    let mut budget: Option<f64> = None;
     let mut bodies = false;
     let mut tol: Option<f64> = None;
     let mut memory: Option<usize> = None;
@@ -146,6 +151,16 @@ fn main() -> ExitCode {
             "--solid" => solid = true,
             "--allow-invalid" => allow_invalid = true,
             "--no-brep-check" => brep_check = false,
+            "--brep-check-budget" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<f64>().ok()) {
+                    Some(v) if v.is_finite() && (0.0..=100.0).contains(&v) => budget = Some(v / 100.0),
+                    _ => {
+                        eprint!("--brep-check-budget needs a share of the area in percent, 0 to 100\n\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             "--bodies" => bodies = true,
             "--no-planes" => settings.planes = false,
             "--ng" => flow = pipeline::Flow::Ng,
@@ -219,6 +234,14 @@ fn main() -> ExitCode {
         eprint!("--no-brep-check needs --solid: there is no solid to check without it\n\n{USAGE}");
         return ExitCode::from(2);
     }
+    if budget.is_some() && !solid {
+        eprint!("--brep-check-budget needs --solid: there is no solid to check without it\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    if budget.is_some() && !brep_check {
+        eprint!("--brep-check-budget does nothing with --no-brep-check: the solid is not checked\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
     let Some(input) = input else {
         eprint!("{USAGE}");
         return ExitCode::from(2);
@@ -234,7 +257,14 @@ fn main() -> ExitCode {
         }
     });
     let options = pipeline::Options { tol, settings, solid, flow, barriers: None, bodies };
-    let result = run(&input, out_dir.as_deref(), memory, &options, quiet, (allow_invalid, brep_check));
+    let result = run(
+        &input,
+        out_dir.as_deref(),
+        memory,
+        &options,
+        quiet,
+        (allow_invalid, brep_check.then(|| budget.unwrap_or(untessellator::brep::CHECK_BUDGET))),
+    );
     match result {
         Ok(Outcome::Done) => ExitCode::SUCCESS,
         Ok(Outcome::Invalid(why)) => {
@@ -286,7 +316,7 @@ fn run(
     memory: Option<usize>,
     options: &pipeline::Options,
     quiet: bool,
-    (allow_invalid, brep_check): (bool, bool),
+    (allow_invalid, brep_check): (bool, Option<f64>),
 ) -> Result<Outcome, Error> {
     let started = Instant::now();
     let positions = stl::load(input)?;
@@ -407,9 +437,8 @@ fn run(
         // (step 8), the file the check judged of the solid it returns is the solid's where it was built whole
         let judge = untessellator::step::StepJudge::new(stem);
         let judged = |b: &untessellator::brep::Brep| judge.judge(b);
-        let solid_built = if brep_check {
-            pipeline::solid_checked(&mesh, &painted, &bodies, (&judged, untessellator::brep::CHECK_BUDGET), &watch)
-                .map(|(b, whole, done)| (b, whole, Some(done)))
+        let solid_built = if let Some(budget) = brep_check {
+            pipeline::solid_checked(&mesh, &painted, &bodies, (&judged, budget), &watch).map(|(b, whole, done)| (b, whole, Some(done)))
         } else {
             pipeline::solid(&mesh, &painted, &bodies, &watch).map(|(b, whole)| (b, whole, None))
         };

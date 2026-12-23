@@ -51,7 +51,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     volumes to compare: `meshVolume` (the mesh's, as the builder closed it) and `volume` (the solid's, read back; null
     where not measured), and `check`, what the B-rep check did (the solid is built as `--solid` builds it, checked:
     `pipeline::solid_checked`): `rounds`, `givenUp` the faces it gave up, `area` their share of the mesh's area,
-    `ended` ("clean": the file valid; "budget": the next face would pass the 5% it may give up; "nothing": no face
+    `ended` ("clean": the file valid; "budget": the next face would pass the 15% it may give up, `brep::CHECK_BUDGET`; "nothing": no face
     blamed left to give up; "refused": a round refused) and `kept` (what it gave up is in the solid; false, the solid
     is the one first built, as unchecked). Built whole, the file and verdict are the check's last; of bodies painted
     apart each body is checked on its own and the solid of them all written and judged once more.

@@ -95,8 +95,10 @@ pub struct Judged {
     pub line: String,
 }
 
-/// The share of the mesh's area (each body's, built apart) a check may give up by default ([`Check::budget`]).
-pub const CHECK_BUDGET: f64 = 0.05;
+/// The share of the mesh's area (each body's, built apart) a check may give up by default ([`Check::budget`]): the
+/// faces it gives up take at most this much of the area; the give-up that would pass it is not made, and the check
+/// goes back to the solid as first built.
+pub const CHECK_BUDGET: f64 = 0.15;
 
 /// A check of the solid as it is built ([`build_checked`]): the caller's judge (core writes and reads no files: the
 /// caller writes the solid, reads it back and checks it, and says what it blames), the share of the mesh's area the
