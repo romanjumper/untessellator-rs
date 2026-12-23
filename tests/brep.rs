@@ -4028,7 +4028,10 @@ fn checked_by(
     budget: f64,
     blames: &dyn Fn(&brep::Brep) -> Vec<brep::Blame>,
 ) -> (brep::Brep, brep::Checked) {
-    let judge = |b: &brep::Brep| brep::Judged { blames: blames(b), line: "made".into() };
+    let judge = |b: &brep::Brep| {
+        let blames = blames(b);
+        brep::Judged { valid: blames.is_empty(), blames, line: "made".into() }
+    };
     let check = brep::Check::new(&judge, budget, "8");
     brep::build_checked(mesh, painted, &check, &Watch::none()).unwrap()
 }
@@ -4247,4 +4250,20 @@ fn a_patch_of_facets_finer_than_the_tolerance_is_merged_to_vertices_apart() {
         assert!(top.iter().any(|p| norm(sub(*c, *p)) <= tol), "{c:?} has no vertex within the tolerance");
     }
     close_solid(b);
+}
+
+/// Clean means valid: faces given up in round 1, round 2 blames nothing yet the judge finds the solid no valid one
+/// (what it refuses names no face): nothing is left to give up, and the first solid comes back.
+#[test]
+fn a_solid_not_valid_with_nothing_blamed_is_not_kept() {
+    let (mesh, painted) = six_sides();
+    let plain = unchecked(&mesh, &painted);
+    let judge = |b: &brep::Brep| match side(b, 2, 4.0) {
+        Some(f) => brep::Judged { valid: false, blames: vec![blamed("loop-open", vec![f], vec![])], line: "made".into() },
+        None => brep::Judged { valid: false, blames: Vec::new(), line: "not closed".into() },
+    };
+    let check = brep::Check::new(&judge, 0.5, "8");
+    let (b, c) = brep::build_checked(&mesh, &painted, &check, &Watch::none()).unwrap();
+    assert_eq!((c.rounds, c.given_up, c.ended, c.kept, b.demoted), (2, 1, brep::Ended::NothingToGiveUp, false, 0));
+    assert_eq!(step::write(&b, "a"), plain);
 }

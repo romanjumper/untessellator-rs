@@ -46,9 +46,15 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     demotion, or its face); `solid_demotions_*` 16 bytes a face demoted (where its neighbours' surfaces missed, three
     f32, NaN when not known; u32 its facet faces). The info adds `patchFaces` (faces on patches, among the faces on
     surfaces), `demotedFacets`, `demotions` (each face demoted, in the records' order: `group`, the painting's group
-    it was, `kind`, its surface's, "patch" for a patch, and `facets`), `vertices`, and the
+    it was, `kind`, its surface's, "patch" for a patch, `facets`, and `reason`: "missed", its neighbours' surfaces
+    missed it, or the kind of the defect for which the B-rep check gave it up), `vertices`, the
     volumes to compare: `meshVolume` (the mesh's, as the builder closed it) and `volume` (the solid's, read back; null
-    where not measured).
+    where not measured), and `check`, what the B-rep check did (the solid is built as `--solid` builds it, checked:
+    `pipeline::solid_checked`): `rounds`, `givenUp` the faces it gave up, `area` their share of the mesh's area,
+    `ended` ("clean": the file valid; "budget": the next face would pass the 5% it may give up; "nothing": no face
+    blamed left to give up; "refused": a round refused) and `kept` (what it gave up is in the solid; false, the solid
+    is the one first built, as unchecked). Built whole, the file and verdict are the check's last; of bodies painted
+    apart each body is checked on its own and the solid of them all written and judged once more.
   - `solid()` refused: `defects_*` where the mesh is no solid (`brep::defects_located`), 40 bytes (u32 class: 0 an
     open edge, 1 an edge of more than two facets, 2 an edge two facets run the same way, 3 a facet lying on another, 4
     one lying on another the same way round; nine f32: an edge's ends and NaN, or a facet's corners); empty when the
@@ -119,9 +125,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 - `index.html`, `app.js`, `style.css`: the page: a bar on top (the name, the build its tooltip; Open, the tolerances,
   the pipeline (NG by default, or Classic), one button that reads Paint, Repaint when the fields differ from the painting
   shown, Paint + debug in debug mode, or Cancel while it runs; STEP, the painting shown as a STEP solid, AP214, built on the
-  first click and downloaded, again at once on the next, its summary in the status and in Details; a file that is no
-  valid solid (the info's `blockers`) is not downloaded at once: on every click a dialog says why, with the read-back
-  summary and the checks folded under it, and offers Download anyway or Cancel (Esc, a click beside it; the status says
+  first click and downloaded, again at once on the next, its summary in the status and in Details (the Solid row: the
+  command line's `solid:` line, with what the B-rep check did: "the B-rep check gave up N faces, X% of the area" where
+  it repaired the file, "the check gave up N faces, X% of the area, and did not repair the file: nothing kept" where
+  it went back; nothing for a solid valid at once); a file that is no
+  valid solid (the info's `blockers`) is not downloaded at once: on every click a dialog says why (and, where the
+  check tried and kept nothing, says so too), with the read-back summary and the checks folded under it, and offers Download anyway or Cancel (Esc, a click beside it; the status says
   the file was not saved and why); the theme), the status on a strip of its own under it, the
   side panel docked on the left (the view's name, its colour key, the group picked, the result, then Details: the
   tolerances used, outline, borders, neighbours, the steps) and the preview in the rest, with a bar over it. Before any
@@ -175,7 +184,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     not meet, the corners not closing, one face painted as two (the pair's border thick), the near-tangent vertices not
     judged; the solid's edges as lines, circles and B-splines (bright in front of the part, faint behind), its vertices,
     the faces demoted to facets (each named by its group, from the solid's `demotions`: a patch given up says so, "Patch
-    3 became 576 facets"; the solid's summary counts the faces on patches and names a patch given up) and the facets
+    3 became 576 facets"; one the B-rep check gave up names the defect, "given up by the B-rep check, left as 4
+    facets: the STEP file's checks find vertices-coincide at it"; the solid's summary counts the faces on patches,
+    names a patch given up, counts those the check gave up and says when it tried and kept nothing) and the facets
     with no surface; for a mesh that is no solid, its open edges, edges of more than two facets, edges two facets run
     the same way and facets lying on another. The faults' markers show through the part. A click on one says what it is,
     with a button that chooses its groups in Surfaces. Hidden in the experiments' views and the debugger. Under the

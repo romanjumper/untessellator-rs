@@ -281,7 +281,7 @@ export function editState(d) {
     b.disabled = why !== null || E.opening;
     b.textContent = n > 0 ? `Remove demoted faces (${n})` : 'Remove demoted faces';
     b.title = why !== null ? `Remove demoted faces: ${why}`
-      : `Unpaint the ${n > 0 ? `${n} ` : ''}faces the solid demoted to facets (${ROW}): faces on a surface whose neighbours' surfaces do not meet near the mesh. Each region that loses facets is fitted again, one left with none goes; a face whose region was changed since entering Edit is left. One step to undo; then repaint them with Bucket or Brush`
+      : `Unpaint the ${n > 0 ? `${n} ` : ''}faces the solid demoted to facets (${ROW}): faces on a surface whose neighbours' surfaces do not meet near the mesh, or that the B-rep check gave up for a defect the STEP file's checks found at them. Each region that loses facets is fitted again, one left with none goes; a face whose region was changed since entering Edit is left. One step to undo; then repaint them with Bucket or Brush`
         + (k.built ? '' : k.building ? '. The solid is being built: a click waits for it' : '. The solid is not built yet: a click builds it first (as STEP and B-rep do)');
   }
   panel.addEventListener('click', (e) => {

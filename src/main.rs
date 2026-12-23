@@ -530,7 +530,7 @@ fn run(
                 if b.bodies == 1 { "1 body".to_string() } else { format!("{} bodies", b.bodies) },
                 b.surface_faces(),
                 b.facet_faces(),
-                as_facets(&b.demotions, check),
+                untessellator::step::as_facets(&b.demotions, check),
                 b.edges.len(),
                 curves[0],
                 curves[1],
@@ -596,32 +596,4 @@ fn run(
         return Ok(Outcome::Invalid(format!("{} not written: {}", dir.join(format!("{stem}.step")).display(), blockers.join("; "))));
     }
     Ok(Outcome::Done)
-}
-
-/// The faces left as facets, by why (`brep::Reason`), for the solid's line: " (3 faces as facets: their neighbours'
-/// surfaces miss their corners or edges; 1 faces as facets: the checks find faces-cross at them; 0.12% of the area
-/// given up by the check)"; empty for none. `check`: the share of the area the check gave up, where it ran.
-fn as_facets(demotions: &[untessellator::brep::Demotion], check: Option<untessellator::brep::Checked>) -> String {
-    let mut by: Vec<(&untessellator::brep::Reason, usize)> = Vec::new();
-    for d in demotions {
-        match by.iter_mut().find(|(r, _)| *r == &d.reason) {
-            Some((_, n)) => *n += 1,
-            None => by.push((&d.reason, 1)),
-        }
-    }
-    let mut parts: Vec<String> = by.iter().map(|(r, n)| format!("{n} faces as facets: {}", r.says())).collect();
-    let by_check: usize = by.iter().filter(|(r, _)| matches!(r, untessellator::brep::Reason::Check(_))).map(|(_, n)| n).sum();
-    match check {
-        Some(c) if c.kept && by_check > 0 => parts.push(format!("{by_check} given up by the check, {:.2}% of the area", 100.0 * c.share())),
-        Some(c) if !c.kept && c.given_up > 0 => parts.push(format!(
-            "the check gave up {} faces, {:.2}% of the area, and did not repair the file: nothing kept",
-            c.given_up,
-            100.0 * c.share()
-        )),
-        _ => {}
-    }
-    if parts.is_empty() {
-        return String::new();
-    }
-    format!(" ({})", parts.join("; "))
 }

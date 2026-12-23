@@ -86,9 +86,11 @@ pub struct Blame {
     pub near: Vec<usize>,
 }
 
-/// What a judge of the solid ([`Check`]) found: the blames, and one line saying it, for the log.
+/// What a judge of the solid ([`Check`]) found: whether the solid is valid, the blames, and one line saying it, for
+/// the log. A solid may be no valid one with nothing blamed (what the judge refuses it for names no face).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Judged {
+    pub valid: bool,
     pub blames: Vec<Blame>,
     pub line: String,
 }
@@ -119,7 +121,7 @@ impl<'a> Check<'a> {
 pub enum Ended {
     /// No check asked for.
     NotChecked,
-    /// The judge blamed nothing.
+    /// The judge found the solid valid.
     Clean,
     /// No face it blamed had a face on a surface left to give up.
     NothingToGiveUp,
@@ -134,7 +136,7 @@ impl Ended {
     pub fn says(self) -> &'static str {
         match self {
             Ended::NotChecked => "not checked",
-            Ended::Clean => "the checks blame nothing",
+            Ended::Clean => "the solid is valid",
             Ended::NothingToGiveUp => "no face blamed is left to give up",
             Ended::Refused => "a round was refused",
             Ended::Budget => "the next face would pass the area it may give up",
@@ -432,12 +434,12 @@ pub fn build_watched(mesh: &Mesh, painted: &Painted, watch: &Watch) -> Result<Br
 }
 
 /// [`build_watched`], checked: once built, the solid is judged by `check`'s judge, and the faces on surfaces it
-/// blames are given up (left as facets) and the solid built again, round by round, until the judge blames nothing,
-/// no face it blames is left to give up, or the next would pass the share of the mesh's area the check may give up
+/// blames are given up (left as facets) and the solid built again, round by round, until the judge finds it valid,
+/// no face it blames is left to give up (nothing blamed, or no face on a surface at what it blames), or the next would pass the share of the mesh's area the check may give up
 /// (that one not given up). Each round gives up, for each blame in the judge's order, the weakest face on a surface
 /// among those it lies at (doubtful first, then the least mesh area), else among those beside it, a face once a
 /// round; the faces' other rounds' work (the facets welded and merged, the vertices moved onto the surfaces that
-/// stay) is kept. All or nothing: unless the judge ends blaming nothing, the solid is the one first built, none of
+/// stay) is kept. All or nothing: unless the judge ends finding it valid, the solid is the one first built, none of
 /// the check's give-ups kept. Each round is told as a sub-step of the check's step. With the solid, what the check
 /// did.
 ///
@@ -898,7 +900,7 @@ fn faces_of(
         }
         watch.check()?;
         let ended = match (over, chosen.is_empty()) {
-            _ if judged.blames.is_empty() => Some(Ended::Clean),
+            _ if judged.valid => Some(Ended::Clean),
             (true, _) => Some(Ended::Budget),
             (false, true) => Some(Ended::NothingToGiveUp),
             (false, false) => None,
