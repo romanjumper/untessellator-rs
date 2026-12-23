@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+pub mod gridded;
 pub mod groups;
 pub mod hints;
 pub mod patched;

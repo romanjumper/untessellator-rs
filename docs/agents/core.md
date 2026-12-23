@@ -40,6 +40,13 @@ A workspace (see README, Crates); keep each to its part:
   paint whole (`tests/common/hints.rs`). The solid of bodies painted apart is `pipeline::solid`: each body built on
   its own (`brep::build_apart`, of the body's own mesh kept in `BodyPainted::mesh`), the solids put together; a body
   refused alone, the whole mesh is built (`brep::build_watched`) and the refusal returned with it.
+- The solid's builder (`brep.rs`, `build_stepped`) reshapes only its own welded copy of the facets (`tv`, with `src`
+  back to the mesh's facets): slivers split (`split_slivers`), and, round by round with the layout, vertices of facet
+  faces within the solid's tolerance merged (`brep/merge.rs`: an edge collapsed or the two facets across one edge
+  removed, under the link condition, no facet turned over, a vertex merged into never going itself). Each round
+  merges, renumbers the facets and lays out again; the input mesh and painting are untouched, `mesh_volume` is the
+  mesh's, and a mesh facet merged away takes the face of one beside it in `facet_face`. If the merged facets give a
+  solid it refuses, it builds from the facets as welded.
 - The painter is `painting.rs` in the core, the only one: it reads surfaces straight from the facets (a patch
   round each facet no region holds yet, each kind fitted and grown, each region with a tolerance of its own up to 2.5x the
   mesh's, then the passes: filled, neighbours merged, facets claimed), and `painting::painted`

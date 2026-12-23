@@ -167,6 +167,16 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
 - **Demotion.** Where the surfaces do not meet near the mesh (a corner or an edge that will not land), the doubtful
   face, else the one with fewer facets, becomes planar facets and the faces are laid out again. The solid is
   therefore closed whenever the mesh is.
+- **Facet vertices merged.** Each vertex of a facet face is a vertex of the solid, and a fine mesh has edges shorter
+  than the solid's tolerance, which a reader takes as one vertex. Once laid out, two vertices of facet faces within
+  the tolerance (by the numbers the file writes), the ends of one edge or the apexes of the two facets either side of
+  one, are merged, the shortest pair first: the one that goes has only facet faces round it, in one fan, and no other
+  went into it; the other stays where it is (on its curves, if it is a corner of a face on a surface); the two facets
+  between them go. A merge that would fold facets onto each other (the link condition), turn one over or leave it
+  flat is not made, and pairs neither of which may go stay. The faces are laid out again after each round of merges
+  (which may demote a face, and so on). A mesh facet merged away lies in the face of one beside it, its own
+  demoted face's where it has one. Should the merged facets give a solid that is refused, the solid is built from
+  the facets as they were.
 - **Topology.**
   - The mesh's vertices are welded (to 1e-6 of the diagonal).
   - A sliver, a facet whose middle vertex lies on its long edge (an STL's way of filling a T-junction), is dropped,
