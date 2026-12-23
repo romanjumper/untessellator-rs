@@ -3,7 +3,8 @@
 //! shorter than the solid's tolerance, and two vertices that close are one vertex to any reader of the solid. Each
 //! such pair is merged where it can be without changing the shape beyond the tolerance or its topology: one vertex
 //! goes into the other, the two facets between them going with it, the rest of its facets turned to the vertex that
-//! stays. Only the builder's welded copy of the facets changes.
+//! stays. A vertex on the border of a face on a surface goes into the vertex beside it along that border, the face
+//! keeping its surface and its place. Only the builder's welded copy of the facets changes.
 
 use super::super::geom::{V3, cross, dot, norm, sub};
 use super::super::hashing::HashMap;
@@ -72,12 +73,18 @@ struct Plan {
 
 /// Pairs of vertices of facet faces within the tolerance of each other, where the layout `l` put them, merged: the
 /// shortest pair first (ties by the vertices' numbers). A pair is two ends of one edge or the two apexes of the
-/// facets either side of one edge, both those facets facet faces; they go, and one vertex (`b`) goes into the other
-/// (`a`), which stays where it is. Each merge is judged on the facets as the merges before it left them:
+/// facets either side of one edge, both those facets facet faces; or the two ends of an edge on the border of a face
+/// on a surface, a facet face on its other side. The two facets go, and one vertex (`b`) goes into the other (`a`),
+/// which stays where it is. Each merge is judged on the facets as the merges before it left them:
 /// - `b` is free: it has not had another merged into it, every facet round it is a facet face, they make one fan,
 ///   and every edge at it has two facets (they come round it in one cycle, each neighbour once); `a` may be any
 ///   vertex (a corner of a face on a surface keeps its place on its curves). Where both are free the higher
 ///   numbered goes first, and the other if that cannot.
+/// - Or `b` is on the border of one face on a surface, the rest of its facets facet faces in one fan as above: the
+///   pair is an edge's two ends, that face's facet on one side, a facet face on the other, and those two go (the
+///   face keeping a facet at least). `b` leaves no surface it was on, and `a`, on that face too, stays where the
+///   layout put it. Round `a` the face meets other faces across as many edges as before, so its facets there stay
+///   one run: the face is neither pinched to a point nor split there, and its loop does not come to touch itself.
 /// - The link condition, so the facets stay a closed, consistently oriented 2-manifold: the vertices joined to
 ///   both are exactly the two that close the facets between them (the apexes of an edge's two facets; the ends of
 ///   the edge between two apexes, which are not joined), and no facet of `b`'s with `a` for `b` has the same three
@@ -104,6 +111,7 @@ pub(super) fn merge_close(
 ) -> Result<Vec<usize>, Error> {
     let nt = f.tv.len();
     let flat = |t: usize| l.tri_face.get(t).and_then(|&g| l.surfaces.get(g)).is_some_and(Option::is_none);
+    let face = |t: usize| l.tri_face.get(t).copied().unwrap_or(NONE);
     let pos = |v: u32| l.pos.get(v as usize).copied().unwrap_or_default();
     let mut held = watch.charge("the solid's merges");
     // the pairs within the tolerance, each edge once (from its lower half-edge): its ends, and its facets' apexes
@@ -117,7 +125,7 @@ pub(super) fn merge_close(
         for k in 0..3 {
             let h = 3 * t + k;
             let g = f.twin.get(h).copied().unwrap_or(NONE);
-            if g < h || g / 3 >= nt || !flat(g / 3) {
+            if g / 3 >= nt {
                 continue;
             }
             let mut pair = |p: u32, q: u32| {
@@ -125,6 +133,14 @@ pub(super) fn merge_close(
                     pairs.push((norm(sub(pos(p), pos(q))), p.min(q), p.max(q)));
                 }
             };
+            if !flat(g / 3) {
+                // an edge of a face on a surface's border: its ends (seen from the facet face's side alone)
+                pair(v[k], v[(k + 1) % 3]);
+                continue;
+            }
+            if g < h {
+                continue;
+            }
             pair(v[k], v[(k + 1) % 3]);
             pair(v[(k + 2) % 3], f.tv[g / 3][(g % 3 + 2) % 3]);
         }
@@ -151,6 +167,8 @@ pub(super) fn merge_close(
         }
     }
     let mut alive = vec![true; nt];
+    // each candidate's facets gone this round
+    let mut lost: HashMap<usize, usize> = HashMap::default();
     // each vertex others went into this round, those vertices; each facet changed, its corners before
     let mut absorbed: HashMap<u32, Vec<u32>> = HashMap::default();
     let mut before: HashMap<usize, [u32; 3]> = HashMap::default();
@@ -171,8 +189,14 @@ pub(super) fn merge_close(
     }
     let mut merged = 0usize;
     for (i, &(_, p, q)) in watch.watched(pairs.iter().enumerate()) {
+        // a face on a surface keeps a facet at least
+        let keeps = |t: usize| {
+            let c = whose.get(t).copied().unwrap_or(NONE);
+            cands.get(c).is_some_and(|cand| cand.tris.len() > lost.get(&c).copied().unwrap_or(0) + 1)
+        };
         let plan = [(p, q), (q, p)].into_iter().find_map(|(a, b)| {
-            plan(a, b, &f.tv, &f.twin, around, (&alive, &absorbed, &before, &merges.state), &flat, &pos, watch).map(|plan| (a, b, plan))
+            let faces: (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> usize, &dyn Fn(usize) -> bool) = (&flat, &face, &keeps);
+            plan(a, b, &f.tv, &f.twin, around, (&alive, &absorbed, &before, &merges.state), faces, &pos, watch).map(|plan| (a, b, plan))
         });
         let Some((a, b, plan)) = plan else { continue };
         if original.is_none() {
@@ -185,27 +209,36 @@ pub(super) fn merge_close(
             f.twin[x] = y;
             f.twin[y] = x;
         }
+        // the vertices whose faces changed, to be moved again; not a, whose faces' surfaces are the same (b's were
+        // facet faces or a face a is on), so it stays where the layout put it
+        let mut mine: Vec<usize> = Vec::new();
         for &t in &plan.changed {
             before.entry(t).or_insert(f.tv[t]);
             for c in f.tv[t].iter_mut().filter(|c| **c == b) {
                 *c = a;
             }
-            touched.extend(f.tv[t].map(|c| c as usize));
+            mine.extend(f.tv[t].map(|c| c as usize));
         }
         for (k, &t) in plan.removed.iter().enumerate() {
             alive[t] = false;
-            touched.extend(f.tv[t].map(|c| c as usize));
+            if whose[t] != NONE {
+                *lost.entry(whose[t]).or_insert(0) += 1;
+            }
+            mine.extend(f.tv[t].map(|c| c as usize));
             touched_shells.push(f.shell[t]);
             // a mesh facet all of whose facets went: the face of a facet beside it, of its own candidate where one is
+            // (a facet of the face on a surface going from its border keeps that face, through any facet it keeps)
             let m = f.src[t];
             if at.get(m).is_some_and(|ts| ts.iter().all(|&u| !alive.get(u).copied().unwrap_or(false))) {
                 let side = plan.beside[k];
-                let heir = side.iter().copied().find(|&u| whose[u] == whose[t]).unwrap_or(side[0]);
+                let own = || watch.watched(&cands.get(whose[t])?.tris).copied().find(|&u| alive.get(u).copied().unwrap_or(false));
+                let heir = side.iter().copied().find(|&u| whose[u] == whose[t]).or_else(own).unwrap_or(side[0]);
                 if let Some(h) = merges.heir.get_mut(m) {
                     *h = f.src[heir];
                 }
             }
         }
+        touched.extend(mine.into_iter().filter(|&v| v != a as usize));
         touched.push(b as usize);
         merges.state[b as usize] = GONE;
         merges.state[a as usize] = STAYS;
@@ -305,7 +338,7 @@ fn plan(
     twin: &[usize],
     around: &Around,
     (alive, absorbed, before, state): (&[bool], &HashMap<u32, Vec<u32>>, &HashMap<usize, [u32; 3]>, &[u8]),
-    flat: &dyn Fn(usize) -> bool,
+    (flat, face, keeps): (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> usize, &dyn Fn(usize) -> bool),
     pos: &dyn Fn(u32) -> V3,
     watch: &Watch,
 ) -> Option<Plan> {
@@ -319,9 +352,18 @@ fn plan(
     let apex = |h: usize| tv[h / 3][(h % 3 + 2) % 3];
     let fb = facets_of(b, tv, around, alive, absorbed);
     let fa = facets_of(a, tv, around, alive, absorbed);
-    if watch.ticks(fa.len() + fb.len()) || fb.is_empty() || fa.is_empty() || !fb.iter().all(|&t| flat(t)) {
+    if watch.ticks(fa.len() + fb.len()) || fb.is_empty() || fa.is_empty() {
         return None;
     }
+    // the faces on surfaces round b: none (b is free), or one, whose border b is on (so b leaves no surface it was on)
+    let mut on: Vec<usize> = fb.iter().filter(|&&t| !flat(t)).map(|&t| face(t)).collect();
+    on.sort_unstable();
+    on.dedup();
+    let border = match on[..] {
+        [] => None,
+        [s] => Some(s),
+        _ => return None,
+    };
     // b's facets in one cycle round it, each neighbour once: one fan, every edge at it of two facets
     let k = tv[fb[0]].iter().position(|&c| c == b)?;
     let h0 = 3 * fb[0] + k;
@@ -357,7 +399,7 @@ fn plan(
         let [t1, t2] = both[..] else { return None };
         let third = |t: usize| tv[t].into_iter().find(|&c| c != a && c != b);
         ([t1, t2], [third(t1)?, third(t2)?])
-    } else {
+    } else if border.is_none() {
         // the apexes of the two facets either side of one edge, closed by its ends
         let (t1, t2, ends) = fa.iter().find_map(|&t| {
             let k = tv[t].iter().position(|&c| c == a)?;
@@ -366,8 +408,20 @@ fn plan(
             (live(g / 3) && apex(g) == b).then(|| (t, g / 3, [from(h), to(h)]))
         })?;
         ([t1, t2], ends)
+    } else {
+        // on a face's border, only an edge's two ends
+        return None;
     };
-    if removed[0] == removed[1] || link[0] == link[1] || !removed.iter().all(|&t| flat(t)) {
+    if removed[0] == removed[1] || link[0] == link[1] {
+        return None;
+    }
+    // the two that go: facet faces; on a face's border, one of its facets (which keeps facets after) and a facet face,
+    // so the edge is the border's and a lies on the face too
+    let goes = match border {
+        None => removed.iter().all(|&t| flat(t)),
+        Some(s) => removed.iter().filter(|&&t| flat(t)).count() == 1 && removed.iter().any(|&t| !flat(t) && face(t) == s && keeps(t)),
+    };
+    if !goes {
         return None;
     }
     // the link condition: joined to both are exactly the two that close them
@@ -441,6 +495,40 @@ fn plan(
     if !(r0.1 == r1.2 && r0.2 == r1.1) {
         return None;
     }
+    // on a face's border, the face is neither pinched nor split at a: round a it still meets other faces across as
+    // many edges as before (one run of its facets in the fan stays one), so its loop does not come to touch itself
+    if let Some(s) = border {
+        let mine = |t: usize| !flat(t) && face(t) == s;
+        let glued = |h: usize| {
+            [(s0.3, p0.3), (r0.3, r1.3)].iter().find_map(|&(x, y)| {
+                if h == x {
+                    Some(y)
+                } else if h == y {
+                    Some(x)
+                } else {
+                    None
+                }
+            })
+        };
+        let across = |facets: &mut dyn Iterator<Item = usize>, after: bool| -> usize {
+            let mut n = 0;
+            for t in facets {
+                for (k, &c) in tv[t].iter().enumerate() {
+                    if c == a || (after && c == b) {
+                        let h = 3 * t + k;
+                        let g = if after { glued(h).unwrap_or(twin[h]) } else { twin[h] };
+                        n += usize::from(mine(t) != mine(g / 3));
+                    }
+                }
+            }
+            n
+        };
+        let before_n = across(&mut fa.iter().copied(), false);
+        let after_n = across(&mut fa.iter().copied().filter(|t| !removed.contains(t)).chain(changed.iter().copied()), true);
+        if before_n != after_n {
+            return None;
+        }
+    }
     let beside = |k: usize| -> [usize; 2] {
         let mine: Vec<usize> = sides.iter().filter(|s| s.0 == k).map(|s| s.3 / 3).collect();
         [mine.first().copied().unwrap_or(NONE), mine.get(1).copied().unwrap_or(NONE)]
@@ -465,7 +553,8 @@ mod tests {
         let state = vec![0u8; verts.len()];
         let (absorbed, before) = (HashMap::default(), HashMap::default());
         let pos = |v: u32| verts[v as usize];
-        plan(a, b, tv, &twin, &around, (&alive, &absorbed, &before, &state), &|_| true, &pos, &Watch::none())
+        let faces: (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> usize, &dyn Fn(usize) -> bool) = (&|_| true, &|t| t, &|_| true);
+        plan(a, b, tv, &twin, &around, (&alive, &absorbed, &before, &state), faces, &pos, &Watch::none())
     }
 
     /// A tetrahedron's edge: the link condition's vertices hold (joined to both are only the edge's two apexes), but
@@ -554,5 +643,58 @@ mod tests {
         let far = 1e6;
         assert!(within([far, 0.0, 0.0], [far + tol + 1e-10, 0.0, 0.0], tol));
         assert!(!within([far, 0.0, 0.0], [far + tol + 1e-8, 0.0, 0.0], tol));
+    }
+}
+
+#[cfg(test)]
+mod border {
+    use super::super::twins;
+    use super::*;
+
+    /// A hexagon fan round `a` (0) closed by an apex below, its first rim vertex `b` (1) close to `a`; the facets on
+    /// the face on a surface given (face 1), every other facet a facet face of its own. The merge of b into a.
+    fn planned(on_surface: &[usize]) -> Option<Plan> {
+        let mut verts = vec![[0.0, 0.0, 0.0]];
+        for k in 0..6 {
+            let r = if k == 0 { 1.0 } else { 10.0 };
+            let t = std::f64::consts::TAU * k as f64 / 6.0;
+            verts.push([r * t.cos(), r * t.sin(), 0.0]);
+        }
+        verts.push([0.0, 0.0, -10.0]);
+        let ring = |k: u32| 1 + k % 6;
+        // top: 0..6 (a, r_k, r_k+1); bottom: 6..12 (r_k+1, r_k, apex)
+        let mut tv: Vec<[u32; 3]> = (0..6).map(|k| [0, ring(k), ring(k + 1)]).collect();
+        tv.extend((0..6).map(|k| [ring(k + 1), ring(k), 7]));
+        let twin = twins(&verts, &tv, 1e-9, &Watch::none()).expect("closed");
+        let around = Around::of(&tv, verts.len(), &Watch::none());
+        let alive = vec![true; tv.len()];
+        let state = vec![0u8; verts.len()];
+        let (absorbed, before) = (HashMap::default(), HashMap::default());
+        let pos = |v: u32| verts[v as usize];
+        let flat = |t: usize| !on_surface.contains(&t);
+        let face = |t: usize| if on_surface.contains(&t) { 1000 } else { t };
+        let faces: (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> usize, &dyn Fn(usize) -> bool) = (&flat, &face, &|_| true);
+        plan(0, 1, &tv, &twin, &around, (&alive, &absorbed, &before, &state), faces, &pos, &Watch::none())
+    }
+
+    /// b on the border between one face on a surface (the top's first three facets, a run round a) and facet faces:
+    /// the edge a b, that face's facet on one side and a facet face on the other, merges, those two going.
+    #[test]
+    fn a_border_pair_merges() {
+        let p = planned(&[0, 1, 2]).expect("the border pair merges");
+        let mut removed = p.removed;
+        removed.sort_unstable();
+        assert_eq!(removed, [0, 5]);
+    }
+
+    /// The same, but b's facet below on the face too: once b went into a, the face would reach a in two runs (its
+    /// own facets round a and b's below), pinched there; and b on two faces on surfaces, or the edge with the face on
+    /// neither side, does not merge on the border.
+    #[test]
+    fn a_border_pair_that_would_pinch_the_face_does_not_merge() {
+        // b's facets below: (r1, r0, apex) is 6, (r0, r5, apex) is 11
+        assert!(planned(&[0, 1, 2, 11]).is_none());
+        // the face on neither side of a b, b on it below only: a would not lie on it
+        assert!(planned(&[11]).is_none());
     }
 }

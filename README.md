@@ -175,8 +175,10 @@ their body's); for a mesh that is none, its pieces joined across edges, with the
   between them go. A merge that would fold facets onto each other (the link condition), turn one over or leave it
   flat is not made, and pairs neither of which may go stay. The faces are laid out again after each round of merges
   (which may demote a face, and so on). A mesh facet merged away lies in the face of one beside it, its own
-  demoted face's where it has one. Should the merged facets give a solid that is refused, the solid is built from
-  the facets as they were.
+  demoted face's where it has one. A vertex on the border of one face on a surface, facet faces round it otherwise,
+  goes into the next vertex along that border the same way, the face keeping its surface and at least a facet, and
+  not pinched or split there (it meets other faces round the vertex that stays across as many edges as before).
+  Should the merged facets give a solid that is refused, the solid is built from the facets as they were.
 - **Topology.**
   - The mesh's vertices are welded (to 1e-6 of the diagonal).
   - A sliver, a facet whose middle vertex lies on its long edge (an STL's way of filling a T-junction), is dropped,

@@ -3954,3 +3954,24 @@ fn the_facets_merged_away_keep_their_demoted_face() {
     assert!(closest(&b) > tol);
     assert_eq!(failing(&b), Default::default());
 }
+
+/// A box whose bottom is a face on its plane, the rest unpainted facets, two of the bottom's border vertices 0.5 x
+/// the tolerance apart along each of its sides across the strip: each pair merged along the border (the facet of
+/// the bottom's and the side's facet beside the short edge going), the bottom staying one face on its plane, the
+/// solid's vertices then farther apart than the tolerance and the file's checks finding nothing.
+#[test]
+fn a_pair_along_a_faces_border_is_merged() {
+    let tol = Mesh::new(gridded_box([&lines(4, &[]), &lines(4, &[]), &lines(4, &[])])).unwrap().exact();
+    let mesh = Mesh::new(gridded_box([&lines(4, &[1.0 + 0.5 * tol]), &lines(4, &[]), &lines(4, &[])])).unwrap();
+    let bottom: Vec<usize> = (0..mesh.count).filter(|&t| (0..3).all(|k| mesh.corner(t, k)[2] == 0.0)).collect();
+    let painted = one_group(&mesh, bottom.clone(), Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, -1.0] });
+    let b = merged_solid(&mesh, &painted);
+    assert_eq!((b.surface_faces(), b.demoted), (1, 0));
+    assert!(closest(&b) > tol, "vertices {:e} apart", closest(&b));
+    assert_eq!(failing(&b), Default::default());
+    none_moved_far(&mesh, &b);
+    assert_volume(&b, 64.0, 1e-9);
+    // the bottom's facets, those merged away too, in its face
+    let f = b.facet_face[bottom[0]];
+    assert!(b.faces[f].on_surface() && bottom.iter().all(|&t| b.facet_face[t] == f));
+}
