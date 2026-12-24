@@ -44,6 +44,16 @@ fn all(mesh: &Mesh) -> Vec<usize> {
     (0..mesh.count).collect()
 }
 
+/// Whether the long tests are left out: on GitHub's runners (GITHUB_ACTIONS set), where they alone take most of the
+/// CPU the gate's guard gives the unit tests (ci/guard.sh). They run wherever else the gate runs; said when skipped.
+fn long_tests_skipped(name: &str) -> bool {
+    let skipped = std::env::var_os("GITHUB_ACTIONS").is_some();
+    if skipped {
+        println!("{name}: skipped on GitHub's runners (GITHUB_ACTIONS set); it runs in the gate elsewhere");
+    }
+    skipped
+}
+
 /// How far `q` lies from the surface `n`: by its own search (Nurbs::distance), and where that says farther than
 /// `near`, also by a search started from the nearest point of a grid over the domain (GRID values each way), the
 /// nearer of the two. The surface's own search starts from a few seeds and may end on a point that is not the nearest
@@ -1169,6 +1179,9 @@ fn a_map_laid_by_hand_finds_nothing_itself() {
 /// true surface between the vertices, laid with the corners found or by hand alone.
 #[test]
 fn walls_anywhere_on_the_border() {
+    if long_tests_skipped("walls_anywhere_on_the_border") {
+        return;
+    }
     let w = Watch::none();
     let mut seed = 0x1357_9bdf_u64;
     let mut pick = |n: usize| {
@@ -1238,6 +1251,9 @@ fn ragged() -> Vec<(&'static str, Sheet)> {
 /// a bit a fit: none).
 #[test]
 fn guides_found_on_freeform_faces() {
+    if long_tests_skipped("guides_found_on_freeform_faces") {
+        return;
+    }
     const SEEN: &[(&str, usize, [Option<usize>; 4], usize)] = &[
         ("quad", 0, [Some(88), Some(77), Some(77), Some(88)], 0),
         ("quad", 1, [Some(48), Some(35), Some(35), Some(35)], 0),
