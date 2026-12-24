@@ -341,7 +341,7 @@ async function manualWith(module, bytes, a) {
 // last demoted to facets unpainted; `editPaintRest`, the facets no region holds painted by the NG loop, its walks
 // stopped at the seams drawn as the bucket's, the regions there kept; `editPatchSpace`, the space a patch would take round `facet`, nothing changed;
 // `editPatch`, that space made a patch at `tol` (mm; 0: the mesh's, as `editStrokeEnd`'s new patch); both bounded by
-// the seams drawn as the bucket is; `editPatchTol`, patch region `region` fitted again at `tol`; `editPatchAuto`, its automatic layout on or off (`auto`); `editPatchGuides`, patch region
+// the seams drawn as the bucket is; `editPatchTol`, patch region `region` fitted again at `tol`; `editPatchStep`, its net one step finer (`finer`) or coarser, its tolerance found; `editPatchAuto`, its automatic layout on or off (`auto`); `editPatchGuides`, patch region
 // `region`'s U and V curves set to `words` (a Uint32Array, as edit.rs's edit_patch_guides reads it) and its patch fitted
 // again to follow them):
 // { info, changes (two u32 a facet changed, or for editPatchSpace one of the space: its number and its region now;
@@ -403,6 +403,7 @@ async function editWith(a) {
       editPatchSpace: () => { seamsTo(w, a.seams); return w.edit_patch_space(a.facet); },
       editPatch: () => { seamsTo(w, a.seams); return w.edit_patch(a.facet, a.tol ?? 0); },
       editPatchTol: () => w.edit_patch_tol(a.region, a.tol ?? 0),
+      editPatchStep: () => w.edit_patch_step(a.region, a.finer ? 1 : 0),
       editPatchAuto: () => w.edit_patch_auto(a.region, a.auto ? 1 : 0),
       editPatchGuides: () => {
         const words = a.words ?? new Uint32Array(1), at = w.edit_guides(words.length);

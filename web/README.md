@@ -90,7 +90,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     fitted as a patch at `tol` mm, 0, less or not a number the mesh's, a new region holding its facets with that
     tolerance its own, taken from the regions that held them, each fitted again as its kind, one left with none gone;
     the info's `patch`: `region`, `degree`, `net`, `worst` and `rms` in mm, `vertices`, `facets`, `tol`; refused: why,
-    `refused` and `tol`, nothing changed), `edit_patch_tol(region, tol)` (a patch region fitted again at `tol`, read as
+    `refused` and `tol`, nothing changed), `edit_patch_step(region, finer)` (a patch region's net one step finer or coarser: fitted again at tolerances a
+    step apart until the net has more or fewer control points, its own tolerance from then on what that net holds;
+    one step to undo; no such net: why, nothing changed), `edit_patch_tol(region, tol)` (a patch region fitted again at `tol`, read as
     `edit_patch` reads it, with its guides, `tol` its own from then on, one step to undo; refused, at it already or no
     patch region: why, nothing changed; a patch region's own tolerance is what its refits use, a stroke's end, its
     guides set and a retype back to a patch, through undo and redo; applied, it is its group's tolerance, which the
@@ -259,9 +261,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     patch is fitted. A click fits one B-spline surface to that space within the patch tolerance (`edit_patch`): a new
     region, "Patch N", taking the facets other regions hold there, each of those fitted again, one left with none gone;
     one step to undo. Refused (a space all round a tube, past the net's cap, no surface within the tolerance, ...): why,
-    nothing changed). **Patch tolerance** (its own row, mm): how far a vertex may lie from a new patch, Add patch's or
-    a region brushed as a Patch; empty, the painting's (shown greyed in the field; **Painting's** empties it); zero,
-    less or not a number is refused, said, and the painting's taken. Each patch keeps the tolerance it was made at.
+    nothing changed). A new patch is fitted at the painting's tolerance; its resolution is steered in its Patch mode.
     Patch is a
     kind like the others: in the New region chooser (a brushed region fitted as a patch) and the menu's Change type; a
     patch that gains or loses facets is fitted again as a patch. Once a stroke ends, each region that gained or lost
@@ -298,10 +298,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     (on): off, the border's corners are not found and nothing turns the patch but its curves (`edit_patch_auto`), one
     step to undo; kept with the patch as its curves are. Each change sends the curves to the module (`edit_patch_guides`,
     one at a time), which fits the patch again: one step of Edit's to undo, the curves drawn again from what the module
-    keeps after an undo or a redo. **Tolerance** (mm): the patch's own; changed (Enter, or leaving the field), the patch
-    is fitted again at it with its curves (`edit_patch_tol`), one step of Edit's to undo; refused (no surface within
-    it), nothing changes and why is said; empty or **Painting's**, the painting's tolerance; zero, less or not a number
-    is refused. The boxes **Surface**, **Control net** and **Knot lines** draw the patch over the part as Surfaces draws
+    keeps after an undo or a redo. **Resolution**: **−** and **+** fit the patch again with the next net that has fewer or more control
+    points (`edit_patch_step`: its tolerance is found, not asked, what that net holds the vertices within), one step
+    of Edit's to undo; no such net (the coarsest a cubic has, or none the facets hold), nothing changes and why is said.
+    The badge beside them says how far the vertices lie from the patch against the painting's tolerance (`lines.js`,
+    `fitShade`): green within it, blue more than twice finer than it asks, yellow through orange to red past it (red
+    at four times it and beyond). **Reset** fits it again at the painting's tolerance (`edit_patch_tol`). The boxes **Surface**, **Control net** and **Knot lines** draw the patch over the part as Surfaces draws
     one (`edit_patch_drawn`), with its numbers (its tolerance the patch's own); **Done** or Escape (after letting go
     of Add, then of the curve chosen) goes back to Edit. Navigation while editing: the right button pans and the
     wheel zooms as ever; a left drag orbits, but pressed on the part with the Brush or the Eraser it paints (orbit then

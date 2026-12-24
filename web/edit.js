@@ -23,7 +23,13 @@ import * as THREE from 'three';
 const NONE = 0xffffffff;
 // the kinds by their numbers in the module's calls (0: Auto; 6 a patch, which Auto never chooses)
 const KINDS = ['auto', 'plane', 'cylinder', 'cone', 'sphere', 'torus', 'patch'];
-const PTOL_TITLE = 'How far a vertex may lie from a new patch (Add patch, a region brushed as a Patch, or a region made a Patch from its menu), mm. Empty: the painting\'s tolerance, shown. Each patch keeps the tolerance it was made at; change one patch\'s in its Patch mode (its menu, Edit patch)';
+// a patch's fit against the painting's tolerance (lines.js, fitShade): what the badge says, and its tooltip
+const SHADE_NAME = { fits: 'fits', below: 'finer than asked', above: 'past the tolerance' };
+const SHADE_TITLE = {
+  fits: 'Green: the patch holds its vertices within the painting\'s tolerance.',
+  below: 'Blue: the patch is more than twice finer than the painting\'s tolerance asks; a coarser net may do.',
+  above: 'Yellow to red: the vertices lie past the painting\'s tolerance, red at four times it or more.',
+};
 // the dashboard's icons: lines.js's, which the Barriers state draws with too
 const TOOLS = {
   select: 'Nothing is painted here: drag to orbit, click a region to read what it is. Right-click a region for its menu.',
@@ -263,7 +269,6 @@ export function editState(d) {
       <div class="edit-toolgrid" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click on a region says what it is')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${tool('patch', 'Add patch', 'Add patch: the space under the pointer, up to the creases and the seams drawn, is lit; a click fits a patch (a B-spline surface) to it')}</div>
       <div class="edit-hint">${TOOLS[E.tool]}</div>
       <div class="dash-row"><label title="A brushed new region's kind: Auto reads it from the facets (the NG walk on them alone); Patch fits a B-spline surface to them">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
-      <div class="dash-row"><label class="edit-ptol" title="${escHtml(PTOL_TITLE)}">Patch tolerance <input type="number" data-ptol min="0" step="any" placeholder="${E.tol == null ? 'painting\'s' : fmt(E.tol)}" value="${E.ptol ?? ''}"> mm</label><span class="grow"></span><button data-ptolback title="Back to the painting's tolerance for a new patch${E.tol == null ? '' : ` (${fmt(E.tol)} mm)`}"${E.ptol == null ? ' disabled' : ''}>Painting's</button></div>
       <div class="dash-row${E.tool === 'brush' || E.tool === 'eraser' ? '' : ' edit-idle'}"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>
       <div class="edit-actions"><button data-undo title="Undo (Ctrl+Z)"${E.undo ? '' : ' disabled'}>${icon('undo')}<span>Undo</span></button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>${icon('redo')}<span>Redo</span></button></div>
       <div class="edit-actions"><button data-rest>${icon('rest')}<span>Paint the rest</span></button><button data-demoted>${icon('demoted')}<span>Remove demoted faces</span></button><button class="danger" data-clear title="Unpaint every facet (undoable)"${E.count ? '' : ' disabled'}>${icon('clear')}<span>Clear all</span></button><button class="danger" data-discard title="Back to the painting as it was on entering Edit (undoable)"${E.changed ? '' : ' disabled'}>${icon('discard')}<span>Discard edits</span></button></div>
@@ -304,7 +309,6 @@ export function editState(d) {
     const v = b.dataset;
     if (v.close !== undefined) { leave(); return; }
     if (v.tool) { E.tool = v.tool; wiping = false; E.ring && (E.ring.visible = false); if (E.tool !== 'patch') unlight(); render(); return; }
-    if (v.ptolback !== undefined) { E.ptol = null; say(`A new patch is fitted at the painting's tolerance (${fmt(E.tol)} mm).`, false); return; }
     if (v.undo !== undefined) op({ kind: 'editUndo' });
     else if (v.redo !== undefined) op({ kind: 'editRedo' });
     else if (v.clear !== undefined) op({ kind: 'editClear' });
@@ -315,12 +319,6 @@ export function editState(d) {
   panel.addEventListener('change', (e) => {
     if (P.on) return;
     if (e.target.dataset.kind !== undefined) E.kind = +e.target.value;
-    if (e.target.dataset.ptol !== undefined) {
-      const t = lines.tolAsked(e.target.value);
-      E.ptol = t.tol;
-      say(t.bad ? `Patch tolerance: ${t.bad}; a new patch is fitted at the painting's (${fmt(E.tol)} mm).`
-        : t.tol == null ? `A new patch is fitted at the painting's tolerance (${fmt(E.tol)} mm).` : `A new patch is fitted at ${fmt(t.tol)} mm (Add patch, or a region brushed as a Patch).`, !!t.bad);
-    }
   });
   panel.addEventListener('input', (e) => {
     if (e.target.dataset.size === undefined) return;
@@ -606,6 +604,21 @@ export function editState(d) {
     take(out, true);
     say(`${out.info.said}.`.replace(/\.\.$/, '.'), out.info.refused != null);
   }
+  // the patch's net one step finer or coarser, its tolerance found by the module, one step; no such net, nothing changes
+  async function patchStep(finer) {
+    if (!P.on) return;
+    if (E.busy || P.sending) { say('Wait: the patch is being fitted.', true); return; }
+    const r = P.region, gen = E.gen;
+    P.sending = true;
+    say(`Looking for the next ${finer ? 'finer' : 'coarser'} net…`, false);
+    const out = await run({ kind: 'editPatchStep', region: r, finer });
+    if (E.gen !== gen) return;
+    P.sending = false;
+    if (!P.on || P.region !== r) return;
+    if (out.error) { say(out.error, true); return; }
+    take(out, true);
+    say(`${out.info.said}.`.replace(/\.\.$/, '.'), out.info.refused != null);
+  }
   // the automatic layout switched on or off, the patch fitted again so, one step; refused, nothing changes
   async function patchAuto(auto) {
     if (!P.on) return;
@@ -655,6 +668,7 @@ export function editState(d) {
   // the Patch mode's dashboard: the curves, what of the patch is drawn, its numbers
   function renderPatch() {
     const r = P.region, i = P.data?.info, n = P.model.lines.length, own = E.regions.get(r)?.tol ?? null;
+    const reg = E.regions.get(r), shade = lines.fitShade(reg?.worst, E.tol);
     const auto = E.regions.get(r)?.auto !== false, lost = (E.regions.get(r)?.guides?.length ?? 0) - n;
     const rows = P.res.map((x) => {
       const l = P.model.lines.find((q) => q.id === x.id), edges = x.edges.filter((e) => e >= 0).length, way = l?.way ?? 'u';
@@ -675,7 +689,7 @@ export function editState(d) {
       <div class="barp-lines">${rows || `<div class="edit-hint">${auto ? 'No curves yet: the patch is fitted as Add patch fits it.' : 'No curves yet, and the automatic layout is off: the border is laid evenly round a circle, its corners not found, and nothing turns it. Draw curves or mark walls to lay it.'}</div>`}${lost > 0 ? `<div class="edit-hint">${lost} curve${lost === 1 ? '' : 's'} no longer on the patch's facets: not followed, and dropped at the next change of the curves (Undo takes that back).</div>` : ''}</div>
       <div class="dash-row"><label title="On: what your curves do not lay, the patch lays itself: the corners of its border are found and joined by straight sides, and with no curve its longest side runs along u. Off: only your curves lay it (walls, and curves drawn inside); the rest of the border lies evenly round a circle. One step to undo"><input type="checkbox" data-pauto${auto ? ' checked' : ''}${P.sending ? ' disabled' : ''}> Automatic layout</label></div>
       <div class="dash-row">${box('surface', 'Surface', 'The patch\'s surface over the part')}${box('net', 'Control net', 'Its control points, joined along both ways')}${box('knots', 'Knot lines', 'Its knot lines, where one polynomial piece meets the next: red those of one u (running along v), blue those of one v')}</div>
-      <div class="dash-row"><label class="edit-ptol" title="How far a vertex may lie from this patch, mm: changed, the patch is fitted again at it (one step to undo; refused, nothing changes). Empty: the painting's tolerance">Tolerance <input type="number" data-pptol min="0" step="any" placeholder="${fmt(E.tol)}" value="${own ?? ''}"${P.sending ? ' disabled' : ''}> mm</label><span class="grow"></span><button data-pptolback title="This patch fitted again at the painting's tolerance (${fmt(E.tol)} mm)"${own == null || own === E.tol || P.sending ? ' disabled' : ''}>Painting's</button></div>
+      <div class="dash-row patch-res" title="The patch's resolution: how many control points its net has. Coarser and Finer fit it again with the next net that has fewer or more, and the tolerance is found, not asked: how far the vertices lie from that net (one step to undo; no such net, nothing changes)"><span>Resolution</span><button data-pstep="0" title="Coarser: the next net with fewer control points"${P.sending ? ' disabled' : ''}>−</button><button data-pstep="1" title="Finer: the next net with more control points"${P.sending ? ' disabled' : ''}>+</button>${shade ? `<span class="fit-shade" style="background:${shade.colour}" title="${escHtml(SHADE_TITLE[shade.band])} The vertices lie within ${fmt(reg?.worst)} mm of the patch; the painting's tolerance is ${fmt(E.tol)} mm (${shade.ratio.toFixed(2)} of it)">${fmt(reg?.worst)} mm · ${SHADE_NAME[shade.band]}</span>` : ''}<span class="grow"></span><button data-pptolback title="This patch fitted again at the painting's tolerance (${fmt(E.tol)} mm)"${own == null || own === E.tol || P.sending ? ' disabled' : ''}>Reset</button></div>
       <div class="patch-numbers">${nums}</div>
       <div class="edit-actions"><button data-undo title="Undo (Ctrl+Z): Edit's last step"${E.undo ? '' : ' disabled'}>${icon('undo')}<span>Undo</span></button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>${icon('redo')}<span>Redo</span></button><button data-pdone title="Back to Edit (Escape too)">${icon('done')}<span>Done</span></button></div>
       <div class="edit-said${P.error ? ' error' : ''}">${escHtml(P.sending ? 'Fitting the patch to the curves…' : P.said || PHELP.none)}</div>`;
@@ -687,6 +701,7 @@ export function editState(d) {
     const v = b?.dataset ?? {};
     if (v.pdone !== undefined) { patchLeave(); return; }
     if (v.pptolback !== undefined) { patchTol(0); return; }
+    if (v.pstep !== undefined) { patchStep(v.pstep === '1'); return; }
     // the curves are not touched while the patch is fitted to them (their numbers change with the answer)
     if ((v.padd !== undefined || v.unc !== undefined || (row && !b)) && (E.busy || P.sending)) { say('Wait: the patch is being fitted.', true); return; }
     if (v.padd !== undefined) { if (P.arm && P.way === v.padd) PT.arm(false); else { P.way = v.padd; PT.arm(true); } return; }
@@ -694,12 +709,6 @@ export function editState(d) {
     if (row && !b) PT.choose(+row.dataset.curve);
   });
   panel.addEventListener('change', (e) => {
-    if (P.on && e.target.dataset?.pptol !== undefined) {
-      const t = lines.tolAsked(e.target.value);
-      if (t.bad) { say(`Tolerance: ${t.bad}; the patch keeps ${fmt(E.regions.get(P.region)?.tol)} mm.`, true); return; }
-      patchTol(t.tol ?? 0);
-      return;
-    }
     if (P.on && e.target.dataset?.pauto !== undefined) { patchAuto(e.target.checked); return; }
     const k = e.target.dataset?.pbox;
     if (!P.on || k === undefined) return;
@@ -798,7 +807,7 @@ export function editState(d) {
     }
     if (!st.up) return;
     st.sent = true;
-    const out = await run({ kind: 'editStrokeEnd', type: E.kind, tol: E.ptol ?? 0 });
+    const out = await run({ kind: 'editStrokeEnd', type: E.kind });
     E.stroke = null;
     take(out);
   }
@@ -838,7 +847,7 @@ export function editState(d) {
       if (hit && !(E.opening || E.leaving || E.stroke || E.busy)) {
         unlight();
         say('Fitting a patch…', false);
-        op({ kind: 'editPatch', facet: hit.facet, seams: seamPairs(), tol: E.ptol ?? 0 });
+        op({ kind: 'editPatch', facet: hit.facet, seams: seamPairs() });
       }
       return;
     }
@@ -873,7 +882,7 @@ export function editState(d) {
     hideMenu();
     if (b.dataset.patchedit !== undefined) patchEnter(region);
     else if (b.dataset.remove !== undefined) op({ kind: 'editRemove', region });
-    else if (b.dataset.retype !== undefined) op({ kind: 'editRetype', region, type: +b.dataset.retype, facet, tol: E.ptol ?? 0 });
+    else if (b.dataset.retype !== undefined) op({ kind: 'editRetype', region, type: +b.dataset.retype, facet });
   });
   const canvas = renderer.domElement;
   canvas.addEventListener('pointerdown', pointerDown);
@@ -950,7 +959,7 @@ export function editState(d) {
     if (brep.on) brep.leave();
     E.from = S.report ? 'painting' : 'input';
     const gen = E.gen;
-    Object.assign(E, { on: true, opening: true, building: false, painting: false, said: '', error: false, changed: false, count: 0, unpainted: 0, undo: 0, redo: 0, stroke: null, times: [], tol: null, ptol: null });
+    Object.assign(E, { on: true, opening: true, building: false, painting: false, said: '', error: false, changed: false, count: 0, unpainted: 0, undo: 0, redo: 0, stroke: null, times: [], tol: null });
     $('edit').setAttribute('aria-pressed', 'true');
     build();
     root.visible = false;
