@@ -163,7 +163,7 @@ fn the_net_has_a_cap_whatever_the_vertices() {
     assert_eq!(cap(1000, MAX_UNKNOWNS), (500, false));
     assert_eq!(cap(50_000, MAX_UNKNOWNS), (MAX_UNKNOWNS, true));
     let s = sheet(&|a, b| [a, b, (a * a - b * b) / 10.0], [-5.0, 5.0], [-5.0, 5.0], [20, 20], &|_, _| true);
-    match fit_stepped(&s.mesh, &all(&s.mesh), s.mesh.exact(), SOLVER_STEPS, 25, &Watch::none()) {
+    match fit_stepped(&s.mesh, &all(&s.mesh), s.mesh.exact(), true, SOLVER_STEPS, 25, &Watch::none()) {
         Err(e @ Refused::Loose { whole: true, net, .. }) => {
             assert!(net[0] * net[1] <= 25, "{e:?}");
             assert!(e.why().contains("the most a patch may have"), "{}", e.why());
@@ -289,7 +289,7 @@ fn refusals_say_why() {
     let f = fin();
     assert_eq!(refused(&f, &all(&f), 1e-3), Some(Refused::Tangled));
     // the parameterisation not converged in its steps
-    assert_eq!(fit_stepped(&saddle.mesh, &all(&saddle.mesh), tol, 1, MAX_UNKNOWNS, &w).err(), Some(Refused::Unsolved));
+    assert_eq!(fit_stepped(&saddle.mesh, &all(&saddle.mesh), tol, true, 1, MAX_UNKNOWNS, &w).err(), Some(Refused::Unsolved));
     // a cap too small: 3 x 3 cells of a sphere (16 vertices: 4 x 4 control points at most) held to a nanometre
     let cap = sheet(&|a, b| [a, b, (144.0 - a * a - b * b).sqrt()], [0.0, 6.0], [0.0, 6.0], [3, 3], &|_, _| true);
     match refused(&cap.mesh, &all(&cap.mesh), 1e-9) {

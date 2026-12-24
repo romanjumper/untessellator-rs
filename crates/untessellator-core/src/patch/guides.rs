@@ -52,8 +52,8 @@ use super::super::nurbs::Nurbs;
 use super::super::painting::BEND_MAX;
 use super::super::watch::{Watch, map_bytes, vec_bytes};
 use super::{
-    MAX_UNKNOWNS, NONE, Natural, Patch, Refused, Region, Rows, SOLVER_STEPS, Shape, bicgstab, cap, finished, fit, halved, key, natural, region,
-    region_held, shape, stopped, turned, walls,
+    Fitted, MAX_UNKNOWNS, NONE, Natural, Patch, Refused, Region, Rows, SOLVER_STEPS, Shape, bicgstab, cap, finished, fit, halved, key, natural,
+    region, region_held, shape, stopped, tightened, turned, walls,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -172,7 +172,7 @@ pub fn fit_guided(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], wat
     if guides.is_empty() {
         return Ok(Guided { patch: fit(mesh, facets, tol, watch)?, uses: Vec::new(), levels: Vec::new() });
     }
-    guided_stepped(mesh, facets, tol, guides, Layout::Found, SOLVER_STEPS, MAX_UNKNOWNS, watch)
+    guided_stepped(mesh, facets, tol, guides, Layout::Found, true, SOLVER_STEPS, MAX_UNKNOWNS, watch)
 }
 
 /// As [`fit_guided`], but laid by the guides alone: no corners of the border found, no side of them laid along u. The
@@ -184,7 +184,7 @@ pub fn fit_guided(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], wat
 /// # Errors
 /// As [`fit_guided`].
 pub fn fit_drawn(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], watch: &Watch) -> Result<Guided, Refused> {
-    guided_stepped(mesh, facets, tol, guides, Layout::Drawn, SOLVER_STEPS, MAX_UNKNOWNS, watch)
+    guided_stepped(mesh, facets, tol, guides, Layout::Drawn, true, SOLVER_STEPS, MAX_UNKNOWNS, watch)
 }
 
 /// How the border is laid: with its corners found and a wall's side run on to them ([`fit_guided`]); by the guides
@@ -222,10 +222,78 @@ impl Line {
     }
 }
 
-/// [`fit_guided`], [`fit_drawn`] or the fit on a rectangle, by `layout` ([`Layout`]), its solver's
-/// steps and its cap given.
+/// A fit within its tolerance, not finished yet (`guided_loose`): its region, the fit as the halvings left it, the
+/// guides held through it (each line's place among the guides given), and what became of each guide.
+pub(super) struct Loose {
+    r: Region,
+    f: Fitted,
+    lines: Vec<Line>,
+    ids: Vec<usize>,
+    uses: Vec<Use>,
+}
+
+impl Loose {
+    /// Its net's control points.
+    pub(super) fn net(&self) -> usize {
+        self.f.surface.control().len()
+    }
+
+    /// Whether any guide is followed.
+    pub(super) fn followed(&self) -> bool {
+        self.uses.contains(&Use::Used)
+    }
+
+    /// What tells it from another fit of the same facets: its surface and what became of each guide.
+    pub(super) fn mark(&self) -> (Nurbs, Vec<Use>) {
+        (self.f.surface.clone(), self.uses.clone())
+    }
+
+    /// The bytes it holds of the region's size.
+    pub(super) fn bytes(&self) -> usize {
+        vec_bytes(&self.r.points) + vec_bytes(&self.r.tris) + vec_bytes(&self.f.d) + vec_bytes(&self.f.uv)
+    }
+
+    /// The fit finished: made as tight as its net holds the vertices (`tight`; `tightened`), turned the way the facets
+    /// face, each guide's level said.
+    pub(super) fn closed(self, tight: bool, watch: &Watch) -> Result<Guided, Refused> {
+        let Loose { r, f, lines, ids, uses } = self;
+        let f = if tight { tightened(&r.points, &r.tris, &lines, f, watch)? } else { f };
+        let (patch, flipped) = finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch)?;
+        // each guide's level, v mirrored where the surface was turned over (as `Nurbs::flipped` mirrors its knots)
+        let [lo, hi] = patch.surface.domain()[1];
+        let mut out = vec![None; uses.len()];
+        for (&guide, (line, &level)) in watch.watched(ids.iter().zip(lines.iter().zip(&f.levels))) {
+            let level = if flipped && line.held == 1 { lo + hi - level } else { level };
+            if let Some(o) = out.get_mut(guide) {
+                *o = Some(level);
+            }
+        }
+        watch.check()?;
+        Ok(Guided { patch, uses, levels: out })
+    }
+}
+
+/// [`fit_guided`], [`fit_drawn`] or the fit on a rectangle, by `layout` ([`Layout`]), made as tight as its net holds
+/// the vertices or not (`tight`), its solver's steps and its cap given.
 #[allow(clippy::too_many_arguments, reason = "the two fits' arguments and the solver's bounds, for the tests to set")]
 pub(super) fn guided_stepped(
+    mesh: &Mesh,
+    facets: &[usize],
+    tol: f64,
+    guides: &[Guide],
+    layout: Layout,
+    tight: bool,
+    steps: usize,
+    most: usize,
+    watch: &Watch,
+) -> Result<Guided, Refused> {
+    guided_loose(mesh, facets, tol, guides, layout, steps, most, watch)?.closed(tight, watch)
+}
+
+/// [`guided_stepped`]'s fit before it is finished ([`Loose::closed`]): several are compared by their nets before one
+/// is kept and made tight.
+#[allow(clippy::too_many_arguments, reason = "the two fits' arguments and the solver's bounds, for the tests to set")]
+pub(super) fn guided_loose(
     mesh: &Mesh,
     facets: &[usize],
     tol: f64,
@@ -234,7 +302,7 @@ pub(super) fn guided_stepped(
     steps: usize,
     most: usize,
     watch: &Watch,
-) -> Result<Guided, Refused> {
+) -> Result<Loose, Refused> {
     if !(tol > 0.0 && tol.is_finite()) {
         return Err(Refused::NoTolerance);
     }
@@ -273,8 +341,7 @@ pub(super) fn guided_stepped(
                 Err(e @ Refused::Loose { .. }) => return Err(nearest.unwrap_or(e)),
                 f => f?,
             };
-            let (patch, _) = finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch)?;
-            return Ok(Guided { patch, uses, levels: vec![None; guides.len()] });
+            return Ok(Loose { r, f, lines: Vec::new(), ids: Vec::new(), uses });
         };
         // the guides used, held through the fit
         let used: Vec<&Run> = watch.watched(&runs).filter(|run| uses.get(run.guide) == Some(&Use::Used)).collect();
@@ -300,18 +367,8 @@ pub(super) fn guided_stepped(
             }
             Err(e) => return Err(e),
         };
-        let (patch, flipped) = finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch)?;
-        // each guide's level, v mirrored where the surface was turned over (as `Nurbs::flipped` mirrors its knots)
-        let [lo, hi] = patch.surface.domain()[1];
-        let mut out = vec![None; guides.len()];
-        for (run, (line, &level)) in watch.watched(used.iter().zip(lines.iter().zip(&f.levels))) {
-            let level = if flipped && line.held == 1 { lo + hi - level } else { level };
-            if let Some(o) = out.get_mut(run.guide) {
-                *o = Some(level);
-            }
-        }
-        watch.check()?;
-        return Ok(Guided { patch, uses, levels: out });
+        let ids = used.iter().map(|run| run.guide).collect();
+        return Ok(Loose { r, f, lines, ids, uses });
     }
 }
 
