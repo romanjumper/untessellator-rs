@@ -53,6 +53,10 @@ const BOTH: f64 = 0.5;
 /// more is refused rather than solved at a cost that grows with the square of the band (a page in a browser must stay
 /// answering): it is split by a seam instead.
 const MAX_UNKNOWNS: usize = 4096;
+/// A fit within its tolerance is tightened on its net (`tightened`) this many times at the most, and no more once a
+/// time brings its farthest point nearer by less than this share of its distance.
+const TIGHTENINGS: usize = 4;
+const GAIN: f64 = 1.0 / 50.0;
 
 /// A vertex number not given.
 const NONE: u32 = u32::MAX;
@@ -1003,7 +1007,8 @@ type Corrected = (Nurbs, Vec<f64>, Vec<[f64; 2]>, Vec<f64>);
 
 /// One surface fitted to the facets `facets` of `mesh` (section 5 of RFC 0005): their corners welded, laid flat by
 /// the mean-value map, and the coarsest bicubic net found that holds every vertex within `tol` (from one span each
-/// way, the spans holding a vertex farther out halved each time), its normal turned the way the facets face.
+/// way, the spans holding a vertex farther out halved each time), then made as tight as that net holds the vertices
+/// (`tightened`), its normal turned the way the facets face.
 ///
 /// # Errors
 /// What [`Refused`] says, with `Refused::Stopped` once the watch stopped.
@@ -1107,6 +1112,65 @@ fn rows_of(uv: &[[f64; 2]], tris: &[[u32; 3]], watch: &Watch) -> Result<[f64; 2]
     Ok(out)
 }
 
+/// How far the surface `s` lies from the surface `base` between the facets' corners: for each facet of `tris`, the
+/// point of `base` under its middle (looked for from the mean of its corners' parameters `uv`), and that point's
+/// distance from `s`; the farthest.
+fn moved(base: &Nurbs, s: &Nurbs, x: &[V3], tris: &[[u32; 3]], uv: &[[f64; 2]], watch: &Watch) -> f64 {
+    let mut worst = 0.0_f64;
+    for t in watch.watched(tris) {
+        let c = t.map(|v| (x.get(v as usize).copied().unwrap_or_default(), uv.get(v as usize).copied().unwrap_or([0.0; 2])));
+        let q = scale(add(add(c[0].0, c[1].0), c[2].0), 1.0 / 3.0);
+        let at = [0, 1].map(|k| (c[0].1[k] + c[1].1[k] + c[2].1[k]) / 3.0);
+        let Some(foot) = base.nearest(q, Some(at)) else { return f64::INFINITY };
+        let on = base.point(foot.uv);
+        worst = worst.max(s.nearest(on, Some(foot.uv)).map_or(f64::INFINITY, |f| f.distance.abs()));
+    }
+    worst
+}
+
+/// The fit `f` on `knots` made as tight as its net holds the points: its parameters corrected on (each moved to its
+/// foot and fitted again, [`fit_corrected`] with no tolerance to stop at) while the worst distance falls by more than
+/// [`GAIN`] of itself, [`TIGHTENINGS`] times at the most. The net is the same. Between the vertices the surface may
+/// move no farther from the fit given than that fit's vertices lay from it ([`moved`], at the middles of the facets
+/// `tris`): nearer the vertices by waving between them is no gain. A correction that fails, brings no point nearer or
+/// moves the surface farther than that leaves the fit as it was before it.
+fn tightened(
+    knots: &[Vec<f64>; 2],
+    x: &[V3],
+    tris: &[[u32; 3]],
+    rows: [f64; 2],
+    lines: &[guides::Line],
+    mut f: Fitted,
+    watch: &Watch,
+) -> Result<Fitted, Refused> {
+    let first = f.worst;
+    let mut base: Option<Nurbs> = None;
+    for _ in 0..TIGHTENINGS {
+        let (surface, d, uv, levels) = match fit_corrected(knots, x, rows, &f.uv, lines, 0.0, watch) {
+            Ok(c) => c,
+            Err(Refused::Stopped(e)) => return Err(Refused::Stopped(e)),
+            Err(_) => break,
+        };
+        let (worst, at) = worst_of(&d, watch);
+        watch.check()?;
+        if !(worst < f.worst) {
+            break;
+        }
+        let from = base.get_or_insert_with(|| f.surface.clone());
+        let far = moved(from, &surface, x, tris, &uv, watch);
+        watch.check()?;
+        if !(far <= first) {
+            break;
+        }
+        let enough = worst > (1.0 - GAIN) * f.worst;
+        f = Fitted { surface, d, uv, worst, at, levels };
+        if enough {
+            break;
+        }
+    }
+    Ok(f)
+}
+
 /// The coarsest net that holds the points `x` within `tol` at parameters `uv` (corrected as it goes, the guides
 /// `lines` held: none, none), from one span each way (each curvature break's level a double knot from the start), the
 /// spans holding a point farther out halved each time, under the cap, and along each way under the rows of the
@@ -1144,7 +1208,7 @@ fn halved(
         uv = feet;
         let (worst, at) = worst_of(&d, watch);
         if worst <= tol {
-            return Ok(Fitted { surface, d, uv, worst, at, levels });
+            return tightened(&knots, x, tris, rows, lines, Fitted { surface, d, uv, worst, at, levels }, watch);
         }
         // the spans holding a vertex farther than the tolerance, halved along the way the surface bends most there
         // (its second derivative along each way times the span's width squared: how far a span's chord leaves it);

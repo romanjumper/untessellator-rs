@@ -44,11 +44,38 @@ fn all(mesh: &Mesh) -> Vec<usize> {
     (0..mesh.count).collect()
 }
 
-/// The farthest of the mesh's corners from the surface, and of the points between them.
+/// How far `q` lies from the surface `n`: by its own search (Nurbs::distance), and where that says farther than
+/// `near`, also by a search started from the nearest point of a grid over the domain (GRID values each way), the
+/// nearer of the two. The surface's own search starts from a few seeds and may end on a point that is not the nearest
+/// (seen along a double knot of a guided fit: 19 tolerances said for a point 0.6 of one from the surface); how far a
+/// fit lies from the true surface is not to be judged by that.
+fn distance_checked(n: &Nurbs, q: V3, near: f64) -> f64 {
+    const GRID: usize = 200;
+    let d = n.distance(q).abs();
+    if d <= near {
+        return d;
+    }
+    let dom = n.domain();
+    let at = |k: usize, i: usize| dom[k][0] + (dom[k][1] - dom[k][0]) * i as f64 / GRID as f64;
+    let mut best = (f64::INFINITY, [0.0; 2]);
+    for i in 0..=GRID {
+        for j in 0..=GRID {
+            let uv = [at(0, i), at(1, j)];
+            let e = norm(sub(n.point(uv), q));
+            if e < best.0 {
+                best = (e, uv);
+            }
+        }
+    }
+    n.nearest(q, Some(best.1)).map_or(d, |f| f.distance.abs().min(d))
+}
+
+/// The farthest of the mesh's corners from the surface, and of the points between them (the latter checked from a
+/// grid where they seem far: `distance_checked`, past three times the fit's own farthest vertex).
 fn distances(s: &Sheet, p: &Patch) -> (f64, f64) {
     let corners = (0..s.mesh.count * 3).map(|c| s.mesh.corner(c / 3, c % 3));
-    let on = corners.map(|q| p.surface.distance(q).abs()).fold(0.0, f64::max);
-    let off = s.between.iter().map(|&q| p.surface.distance(q).abs()).fold(0.0, f64::max);
+    let on = corners.map(|q| distance_checked(&p.surface, q, 3.0 * p.worst)).fold(0.0, f64::max);
+    let off = s.between.iter().map(|&q| distance_checked(&p.surface, q, 3.0 * p.worst)).fold(0.0, f64::max);
     (on, off)
 }
 
