@@ -106,6 +106,7 @@ pub(super) fn walled(
     nat: &Natural,
     runs: &[Run],
     live: &[usize],
+    squared: Option<f64>,
     watch: &Watch,
 ) -> Result<Result<Vec<[f64; 2]>, (usize, Use)>, Refused> {
     let Some(outer) = s.loops.first() else { return Err(Refused::Closed) };
@@ -134,7 +135,7 @@ pub(super) fn walled(
         TAU * (if b > a { d } else { total + d }) / total
     };
     // where the border turns at a corner, convex or not: a wall's side ends there (corners found)
-    let turns: Vec<usize> = if nat.corners.len() >= 3 {
+    let turns: Vec<usize> = if nat.corners.len() >= 3 && squared.is_none() {
         let crease = BEND_MAX.to_radians();
         watch.indices(m).filter(|&i| (PI - s.angles.get(outer[i] as usize).copied().unwrap_or(PI)).abs() >= crease).collect()
     } else {
@@ -145,12 +146,21 @@ pub(super) fn walled(
         Ok(sides) => sides,
         Err(refused) => return Ok(Err(refused)),
     };
+    let mut stretches: Vec<Stretch> = Vec::new();
+    if let Some(share) = squared {
+        match square(&sides, s, outer, along, share, watch)? {
+            Some(laid) => stretches = laid,
+            None => return Ok(Err((sides.first().map_or(0, |a| a.run), Use::Sides))),
+        }
+    }
     // the stretches round the border, from the first wall on: each wall, then the gap after it
     let ends = boxed(&sides, &long);
     let corners: &[usize] = if nat.corners.len() >= 3 { &nat.corners } else { &[] };
-    let mut stretches: Vec<Stretch> = Vec::new();
     let n = sides.len();
     for (i, (a, &[p, q])) in sides.iter().zip(&ends).enumerate() {
+        if squared.is_some() {
+            break;
+        }
         stretches.push(Stretch { from: a.from, to: a.to, on: Laid::Straight(p, q), slid: Vec::new() });
         let (b, next) = (&sides[(i + 1) % n], ends[(i + 1) % n][0]);
         if a.to == b.from {
@@ -402,4 +412,151 @@ fn slide(
     }
     watch.check()?;
     Ok(None)
+}
+
+/// What a border laid on a rectangle pays where it leaves a side for the next away from the even share of its gap, by
+/// its length: small beside an edge laid across its side, so it only settles what the edges' directions leave open
+/// (steps: half to each side).
+const EVEN: f64 = 1e-3;
+
+/// The border laid between a rectangle and its own shape about the walls, by `share` (0 the rectangle, 1 its own
+/// shape; `fit_found` goes from the one towards the other). The rectangle: each wall on its side and every other edge
+/// straight along the side it runs along, so nothing turns back and the map cannot twist, but a notch's or a step's
+/// corner lies flat on its side. Its own shape: each wall straight along its side's axis, and every
+/// other edge at the angle it runs at, its length kept. An edge's direction is how far the border has turned by it
+/// within the surface; from one wall to the next that turn is spread so the next wall comes out along its own side (a
+/// quarter turn on, or as many as lie between them), whatever the surface's curvature adds or takes. So what is left of
+/// a side past a notch runs straight on with its wall, the notch stays a notch inside the domain, a corner cut in
+/// stairs stays stairs and an arc an arc. The outline need not close: what runs to the right is scaled to match what
+/// runs back to the left (both to their mean), and so up and down, which keeps the walls on their axes. The domain is
+/// then no convex curve, and the map may fold where the border turns back far into the face: the fold check sees it.
+/// The stretches: one a wall, one each edge between; none where the border cannot be laid so.
+fn square(sides: &[Side], s: &Shape, outer: &[u32], along: &[f64], share: f64, watch: &Watch) -> Result<Option<Vec<Stretch>>, Refused> {
+    let m = outer.len();
+    let n = sides.len();
+    if n == 0 || along.len() != m + 1 || !(along[m] > 0.0) {
+        return Ok(None);
+    }
+    let mut held = watch.charge("a patch's border squared");
+    // each edge's direction (edge i from place i on), and the whole turn
+    let mut heading = vec![0.0; m + 1];
+    for i in watch.indices(m) {
+        heading[i + 1] = heading[i] + PI - s.angles.get(outer[(i + 1) % m] as usize).copied().unwrap_or(PI);
+    }
+    let whole = heading[m];
+    let length = |e: usize| TAU * (along[e + 1] - along[e]) / along[m];
+    // each edge's step in the plane
+    let mut step = vec![[0.0f64; 2]; m];
+    // a gap's choices: for each of its edges and each side it may lie on, the side the edge before lay on
+    let mut back: Vec<[u8; 5]> = Vec::new();
+    if held.set(vec_bytes(&heading) + 2 * vec_bytes(&step)) {
+        watch.check()?;
+    }
+    watch.check()?;
+    for (i, a) in sides.iter().enumerate() {
+        let b = &sides[(i + 1) % n];
+        // directions from wall a on, once round
+        let from_a = |e: usize| heading[e] + if e < a.from { whole } else { 0.0 };
+        let mut mean = |w: &Side| {
+            let count = (w.to + m - w.from) % m;
+            let (mut sum, mut long) = (0.0, 0.0);
+            let (sin, cos) = (w.side as f64 * FRAC_PI_2).sin_cos();
+            for k in watch.indices(count) {
+                let e = (w.from + k) % m;
+                sum += length(e) * from_a(e);
+                long += length(e);
+                // exactly along its axis: the other coordinate none
+                step[e] = if w.side.is_multiple_of(2) { [length(e) * cos.signum(), 0.0] } else { [0.0, length(e) * sin.signum()] };
+            }
+            if long > 0.0 { sum / long } else { from_a(w.from) }
+        };
+        let ha = mean(a);
+        let hb = if n == 1 { ha + whole } else { mean(b) };
+        let quarters = turn_between(sides, i) as f64;
+        if !(hb > ha) {
+            return Ok(None);
+        }
+        let count = if n == 1 { m - (a.to + m - a.from) % m } else { (b.from + m - a.to) % m };
+        // the rectangle's side each edge of the gap lies on: the first wall's, then the sides between, then the next
+        // wall's, each taking over where the least length of edges lies across its side
+        let d = turn_between(sides, i);
+        let angle = |e: usize| quarters * (from_a(e) - ha) / (hb - ha) * FRAC_PI_2;
+        let gap: f64 = watch.indices(count).map(|k| length((a.to + k) % m)).sum();
+        let leave = |j: usize, p: f64| EVEN * (p - gap * (j + 1) as f64 / (d + 1) as f64).abs();
+        let mut best = [f64::INFINITY; 5];
+        best[0] = 0.0;
+        back.clear();
+        let mut p = 0.0;
+        for k in watch.indices(count) {
+            let e = (a.to + k) % m;
+            let mut came = [0u8, 1, 2, 3, 4];
+            for j in 0..d {
+                if best[j] + leave(j, p) < best[j + 1] {
+                    best[j + 1] = best[j] + leave(j, p);
+                    came[j + 1] = came[j];
+                }
+            }
+            for (j, x) in best.iter_mut().enumerate().take(d + 1) {
+                *x += length(e) * (angle(e) - j as f64 * FRAC_PI_2).sin().abs();
+            }
+            back.push(came);
+            p += length(e);
+            if held.set(vec_bytes(&heading) + 2 * vec_bytes(&step) + vec_bytes(&back)) {
+                break;
+            }
+        }
+        watch.check()?;
+        let mut j = (0..=d).fold(d, |best_j, x| {
+            let rest = |from: usize| (from..d).map(|y| leave(y, gap)).sum::<f64>();
+            if best[x] + rest(x) < best[best_j] + rest(best_j) { x } else { best_j }
+        });
+        // each edge's step: between the rectangle's (along its side) and its own (at the angle it runs at), by `share`
+        for k in watch.watched((0..count).rev()) {
+            let e = (a.to + k) % m;
+            let (flat_sin, flat_cos) = ((a.side + j) as f64 * FRAC_PI_2).sin_cos();
+            let (sin, cos) = (a.side as f64 * FRAC_PI_2 + angle(e)).sin_cos();
+            step[e] = [length(e) * ((1.0 - share) * flat_cos + share * cos), length(e) * ((1.0 - share) * flat_sin + share * sin)];
+            j = back.get(k).map_or(j, |c| c[j] as usize);
+        }
+        watch.check()?;
+    }
+    // closed: each way's steps forward and back scaled to their mean
+    for k in 0..2 {
+        let (mut forward, mut back) = (0.0, 0.0);
+        for d in watch.watched(&step) {
+            if d[k] > 0.0 {
+                forward += d[k];
+            } else {
+                back -= d[k];
+            }
+        }
+        if !(forward > 0.0 && back > 0.0 && forward.is_finite() && back.is_finite()) {
+            return Ok(None);
+        }
+        let mid = 0.5 * (forward + back);
+        for d in watch.watched(step.iter_mut()) {
+            d[k] *= mid / if d[k] > 0.0 { forward } else { back };
+        }
+    }
+    watch.check()?;
+    let mut at = vec![[0.0f64; 2]; m + 1];
+    for e in watch.indices(m) {
+        at[e + 1] = [at[e][0] + step[e][0], at[e][1] + step[e][1]];
+    }
+    let wall_start: Vec<usize> = sides.iter().map(|a| a.from).collect();
+    let mut stretches: Vec<Stretch> = Vec::new();
+    for (i, a) in sides.iter().enumerate() {
+        stretches.push(Stretch { from: a.from, to: a.to, on: Laid::Straight(at[a.from], at[a.to % m]), slid: Vec::new() });
+        let end = if n == 1 { a.from } else { wall_start[(i + 1) % n] };
+        let count = if n == 1 { m - (a.to + m - a.from) % m } else { (end + m - a.to) % m };
+        for k in watch.indices(count) {
+            let e = (a.to + k) % m;
+            stretches.push(Stretch { from: e, to: (e + 1) % m, on: Laid::Straight(at[e], at[(e + 1) % m]), slid: Vec::new() });
+        }
+        if held.set(vec_bytes(&heading) + 2 * vec_bytes(&step) + vec_bytes(&stretches)) {
+            break;
+        }
+    }
+    watch.check()?;
+    Ok(Some(stretches))
 }

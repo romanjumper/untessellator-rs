@@ -1183,3 +1183,133 @@ fn walls_anywhere_on_the_border() {
     }
     assert!(fits > 150, "{fits} fits");
 }
+
+// ── guides found ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// Faces whose border is no four neat sides: a square with a notch in one side, a bite out of another and a corner cut
+/// in stairs; a half disc cut out of a square grid (its arc in stairs); a disc (no corner at all).
+fn ragged() -> Vec<(&'static str, Sheet)> {
+    let curved = |a: f64, b: f64| [a, b, 0.05 * (a * a + a * b) + (b / 3.0).sin()];
+    let notched = |a: f64, b: f64| !(a.abs() < 0.6 && b < -4.0) && !(a < -4.5 && b.abs() < 1.0) && a.floor() + b.floor() < 6.0;
+    vec![
+        ("notched", sheet(&curved, [-5.0, 5.0], [-5.0, 5.0], [40, 40], &notched)),
+        ("half-disc", sheet(&curved, [-5.0, 5.0], [0.0, 5.0], [40, 20], &|a, b| a * a + b * b < 25.0)),
+        ("disc", disc(&|a, b| [a, b, 0.05 * (a * a + a * b) + (b / 3.0).sin()], 5.0, 12, 48)),
+    ]
+}
+
+/// The faces of shapes.rs, the five and the ragged ones, at the mesh's own tolerance and at 1e-4 of its diagonal, each
+/// fitted four ways: without guides (fit); with the walls it finds (guides_found), the border's corners found and the
+/// rest of it on arcs (fit_guided); as fit_found fits it, the smallest net of three; and fit_found with an edge line of
+/// each way. Each row: the face, the tolerance, the four fits (net, worst and RMS in tolerances; for the three with
+/// guides: how far the surface lies from the true one between the vertices in tolerances (b), the guides' ways, none
+/// where the fit without guides was kept, and each one's use, + for used). The numbers are RFC 0006's section 8.5.
+///
+/// Asserted as seen: which fits are refused, whether each net with guides is smaller than, the same as or larger than
+/// the plain one (fit_found's never larger); that every fit made holds every vertex and each guide used lies on its
+/// line; and which lie more than FACETS_BETWEEN from the true surface between the vertices (the last number of a row,
+/// a bit a fit: none).
+#[test]
+fn guides_found_on_freeform_faces() {
+    const SEEN: &[(&str, usize, [Option<usize>; 4], usize)] = &[
+        ("quad", 0, [Some(88), Some(77), Some(77), Some(88)], 0),
+        ("quad", 1, [Some(48), Some(35), Some(35), Some(35)], 0),
+        ("quad-skew", 0, [Some(121), Some(110), Some(110), Some(110)], 0),
+        ("quad-skew", 1, [Some(54), Some(49), Some(49), Some(49)], 0),
+        ("quad-curved", 0, [Some(168), Some(204), Some(168), Some(168)], 0),
+        ("quad-curved", 1, [Some(81), Some(49), Some(49), Some(81)], 0),
+        ("blend", 0, [None, None, None, None], 0),
+        ("blend", 1, [Some(189), Some(175), Some(175), Some(175)], 0),
+        ("blend-skew", 0, [None, None, None, None], 0),
+        ("blend-skew", 1, [Some(297), Some(275), Some(275), Some(175)], 0),
+        ("torus-l", 0, [None, Some(378), Some(240), Some(240)], 0),
+        ("torus-l", 1, [Some(121), Some(90), Some(64), Some(64)], 0),
+        ("ellipsoid-six", 0, [Some(169), Some(169), Some(110), Some(110)], 0),
+        ("ellipsoid-six", 1, [Some(49), Some(49), Some(49), Some(49)], 0),
+        ("ellipsoid-hole", 0, [None, None, None, None], 0),
+        ("ellipsoid-hole", 1, [Some(132), Some(121), Some(121), Some(121)], 0),
+        ("helicoid", 0, [Some(228), Some(117), Some(117), Some(105)], 0),
+        ("helicoid", 1, [Some(66), Some(35), Some(35), Some(40)], 0),
+        ("loft", 0, [None, Some(228), Some(228), Some(170)], 0),
+        ("loft", 1, [Some(99), Some(63), Some(63), Some(70)], 0),
+        ("s-sweep", 0, [None, None, None, None], 0),
+        ("s-sweep", 1, [Some(209), Some(209), Some(209), Some(209)], 0),
+        ("bump", 0, [None, None, None, None], 0),
+        ("bump", 1, [Some(420), Some(342), Some(342), Some(342)], 0),
+        ("strip", 0, [Some(133), Some(133), Some(133), Some(133)], 0),
+        ("strip", 1, [Some(91), Some(55), Some(55), Some(55)], 0),
+        ("three-sided", 0, [Some(121), Some(121), Some(120), Some(120)], 0),
+        ("three-sided", 1, [Some(25), Some(36), Some(25), Some(25)], 0),
+        ("a saddle over a square", 0, [Some(121), Some(121), Some(121), Some(121)], 0),
+        ("a saddle over a square", 1, [Some(49), Some(49), Some(49), Some(49)], 0),
+        ("a half turn", 0, [Some(76), Some(76), Some(76), Some(72)], 0),
+        ("a half turn", 1, [Some(36), Some(36), Some(36), Some(36)], 0),
+        ("a plate with a hole", 0, [Some(552), Some(380), Some(380), Some(380)], 0),
+        ("a plate with a hole", 1, [Some(121), Some(121), Some(121), Some(121)], 0),
+        ("an L", 0, [Some(342), Some(380), Some(260), Some(260)], 0),
+        ("an L", 1, [Some(110), Some(320), Some(110), Some(108)], 0),
+        ("a three-sided cap", 0, [Some(150), Some(234), Some(143), Some(150)], 0),
+        ("a three-sided cap", 1, [Some(35), Some(42), Some(25), Some(35)], 0),
+        ("notched", 0, [Some(506), Some(702), Some(285), Some(352)], 0),
+        ("notched", 1, [Some(121), Some(224), Some(99), Some(100)], 0),
+        ("half-disc", 0, [Some(144), Some(288), Some(144), Some(144)], 0),
+        ("half-disc", 1, [Some(49), Some(120), Some(49), Some(49)], 0),
+        ("disc", 0, [Some(210), Some(272), Some(180), Some(180)], 0),
+        ("disc", 1, [Some(49), Some(49), Some(49), Some(49)], 0),
+    ];
+    let w = Watch::none();
+    let mut shapes = super::shapes::walled();
+    shapes.truncate(3);
+    shapes.extend(super::shapes::all());
+    let mut faces: Vec<(&str, Sheet)> = shapes
+        .into_iter()
+        .map(|shape| {
+            let mesh = Mesh::new(shape.tris.iter().flatten().flatten().copied().collect()).unwrap();
+            (shape.file.trim_end_matches(".stl"), Sheet { mesh, between: shape.between, sag: 0.0 })
+        })
+        .collect();
+    faces.extend(five());
+    faces.extend(ragged());
+    let mut seen = SEEN.iter();
+    for (file, s) in faces {
+        let every = all(&s.mesh);
+        for (t, tol) in [s.mesh.exact(), 1e-4 * s.mesh.diagonal].into_iter().enumerate() {
+            let plain = fit(&s.mesh, &every, tol, &w);
+            let mut row = vec![said(plain.as_ref(), tol)];
+            let mut nets = vec![plain.as_ref().ok().map(|p| p.surface.control().len())];
+            let mut waves = 0;
+            for (k, (minor, squared)) in [(0, false), (0, true), (1, true)].into_iter().enumerate() {
+                let mut guides = super::guides_found(&s.mesh, &every, minor, &w).unwrap();
+                let got = if squared {
+                    super::fit_found(&s.mesh, &every, tol, minor, &w).map(|(kept, g)| {
+                        guides = kept;
+                        g
+                    })
+                } else {
+                    fit_guided(&s.mesh, &every, tol, &guides, &w)
+                };
+                let ways: String = guides.iter().map(|g| if g.way == Way::U { 'U' } else { 'V' }).collect();
+                let uses = got
+                    .as_ref()
+                    .map_or(String::new(), |g| g.uses.iter().map(|u| if *u == Use::Used { String::from("+") } else { format!("({u:?})") }).collect());
+                let off = got.as_ref().map_or(0.0, |g| distances(&s, &g.patch).1 / tol);
+                row.push(format!("{} b {off:.1} [{ways} {uses}]", said(got.as_ref().map(|g| &g.patch), tol)));
+                nets.push(got.as_ref().ok().map(|g| g.patch.surface.control().len()));
+                if let Ok(g) = &got {
+                    assert!(g.patch.worst <= tol, "{file}: {minor}");
+                    guides_followed(file, g, &guides, tol);
+                    waves |= usize::from(off > FACETS_BETWEEN) << k;
+                }
+            }
+            println!("| {file} | {tol:.3e} | {} | {waves} |", row.join(" | "));
+            let Some(&(f, t0, was, waved)) = seen.next() else { continue };
+            assert_eq!((file, t, waves), (f, t0, waved));
+            for i in 0..4 {
+                assert_eq!(nets[i].is_some(), was[i].is_some(), "{file}, {t}: refused");
+                assert_eq!(nets[i].cmp(&nets[0]), was[i].cmp(&was[0]), "{file}, {t}: {nets:?}, seen {was:?}");
+                assert!(i < 2 || nets[0].is_none() || nets[i] <= nets[0], "{file}, {t}: the found fit's net is larger than the plain one");
+            }
+        }
+    }
+    assert!(seen.next().is_none());
+}

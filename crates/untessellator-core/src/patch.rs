@@ -1225,8 +1225,10 @@ fn finished(surface: Nurbs, r: &Region, d: &[f64], uv: &[[f64; 2]], worst: f64, 
     Ok((Patch { surface, worst, at: r.points.get(at).copied().unwrap_or_default(), rms, vertices: r.points.len() }, flip))
 }
 
+mod found;
 mod guides;
 mod walls;
+pub use found::{fit_found, guides_found};
 pub use guides::{Guide, Guided, Use, Way, fit_drawn, fit_guided};
 
 #[cfg(test)]

@@ -431,7 +431,7 @@ fn saddle(n: usize) -> Mesh {
 }
 
 /// A patch's space (patch::space), its fit (patch::fit), its fit with two guides (patch::fit_guided) and its fit laid by
-/// three walls and a guide across (patch::fit_drawn) on a saddle of 7200 facets: each one's ledger follows the heap (the mesh, made before, aside), at its peak it gives what it gives
+/// three walls and a guide across (patch::fit_drawn), and the guides it finds itself (patch::guides_found), on a saddle of 7200 facets: each one's ledger follows the heap (the mesh, made before, aside), at its peak it gives what it gives
 /// with no quota, and below it it stops over the quota.
 #[test]
 fn a_patch_is_counted() {
@@ -470,11 +470,23 @@ fn a_patch_is_counted() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => panic!("refused: {}", e.why()),
     };
-    let runs: [(&str, Run); 4] = [
+    let found = |w: &Watch| match patch::guides_found(&m, &all, 1, w) {
+        Ok(g) => Ok(g.len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => panic!("refused: {}", e.why()),
+    };
+    let fit_found = |w: &Watch| match patch::fit_found(&m, &all, m.exact(), 1, w) {
+        Ok(p) => Ok(p.1.patch.surface.control().len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => panic!("refused: {}", e.why()),
+    };
+    let runs: [(&str, Run); 6] = [
         ("space", Box::new(|w: &Watch| patch::space(&m, 0, None, w).map(|s| s.len()))),
         ("fit", Box::new(fitted)),
         ("guided fit", Box::new(guided)),
         ("fit laid by hand", Box::new(drawn)),
+        ("guides found", Box::new(found)),
+        ("fit with the guides found", Box::new(fit_found)),
     ];
     for (name, run) in &runs {
         let start = NOW.load(Relaxed);

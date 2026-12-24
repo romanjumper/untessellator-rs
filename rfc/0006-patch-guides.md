@@ -4,7 +4,7 @@
   same day after measuring how guides are held (section 8.2) and adding curvature breaks (a curve marked so is a
   double knot). Section 9 says what it leaves, and section 8 where guides make a patch's net larger rather than
   smaller. Walls (a stretch of the patch's border as a guide) and the automatic layout's switch were added after
-  that (sections 2.1, 3.1 and 8.4).
+  that (sections 2.1, 3.1 and 8.4). Section 8.5 tries guides the patch finds itself (2026-12-24, the core only).
 - Depends on: patches (RFC 0005: `patch.rs`, `nurbs.rs`, the Edit state's Add patch) and the seam tracker of the
   Barriers state (`web/seam.js`, `web/barriers.js`).
 - Touches: new `patch/guides.rs` and `patch/walls.rs` in the core, `nurbs.rs` (the nearest point, section 3.1), `patch.rs` (the map split from its turn, the fit's halvings shared);
@@ -554,6 +554,116 @@ the mesh's own tolerance and at 1e-4 of the diagonal. The last column: the guide
   again with the corners found (176 against 121), and twice as much by hand (234).
 - **By hand alone** is no way to a smaller net by itself: it is for borders whose corners mislead. The three-sided face
   is one: two walls by hand take 49 where the corners take 121.
+
+### 8.5 Guides found (`patch::guides_found`, `patch::fit_found`)
+
+A try: the patch finds its own guides (`patch/found.rs`). The core only: the module, the page, `fit` and the fits with
+guides given are as they were.
+
+- **The border's shape, the major guides.** A border may be shaped badly (notches, a corner cut in steps, no corner at
+  all), so the walls are the four biggest curves of it that lie about at right angles in turn. An edge's direction is
+  how far the border has turned by it within the surface, as a share of its whole turn. A curve has no corner inside
+  (a turn of 30 degrees or more either way) and runs within 30 degrees of one of four directions a quarter turn apart;
+  a stretch from corner to corner that turns by no more than a quarter turn is one curve by its mean direction, however
+  it bends, and one that turns farther is cut where its edges leave a direction. Of each direction the longest curve is
+  the wall (none under a fiftieth of the border), U and V in turn; the four directions are turned to where the walls
+  together are longest. Fewer than four such curves: as many as there are.
+- **The rest of the border, made up.** Two layouts, neither good everywhere:
+  - *on arcs*, with the border's corners found: `fit_guided`'s, section 3.1. Good on clean sides; on a notched side the
+    wall is only the longest piece of it and the rest of that side goes onto an arc (the notched square: 702 control
+    points for 506 without guides, the L 320 for 110);
+  - *by its own shape* (`walls.rs`, `square`): each wall straight along its axis, every other edge at the angle it runs
+    at with its length kept, the turn from one wall to the next spread so the next comes out along its own side; the
+    outline is closed by scaling what runs one way to match what runs back. A notch stays a notch inside the domain,
+    steps stay steps. The domain is then not convex and the map may fold (the fold check lets the guides go). Good on
+    the notched square (323 for 506, 100 for 121) and the L at its own tolerance (260 for 342); worse on long curved
+    sides and where a wall is missing (the helicoid 182 for 117 on arcs, the strip 91 for 55), and it folds on the
+    torus's L.
+  - *tried first and dropped*: every leftover edge straight on the rectangle's side it runs along. The facets in a
+    notch's or a step's corner then have their three vertices on one line: the map folds on every bad border.
+- **From a rectangle towards the region.** Neither end is good everywhere, and the net is often smallest between
+  them, so the border is laid between the two by a share (`square`'s `share`): at 0 a rectangle, each wall on its side
+  and every other edge straight along the side it runs along (nothing turns back, so the map cannot twist, but a
+  notch's or a step's corner lies flat and its facet folds); at 1 its own shape; between, each edge's step the mean of
+  the two by the share.
+- **`fit_found`** keeps the smallest net (of equal nets the first) of: the fit without guides; the walls on arcs; and
+  the walls at each quarter of the way from the rectangle to the border's own shape. A step where the map folds (its
+  walls let go) is passed over, at either end; a step that changes nothing (the walls are the whole border) ends the
+  walk. So its net is never larger than `fit`'s, at up to seven fits' work, two where the walls are the whole border.
+  Stopping at the first fold, or once the net grows, was tried and loses faces: the notched square folds at the
+  rectangle and a quarter on and is smallest at three quarters (285), the cap's nets go 240, 169, 143, 234.
+- **Edge lines beside the walls, the minor guides** (`minor` of each way). In the map the walls lay, a chain of edges is
+  followed from every vertex of a wall into the face, at each vertex on along the edge that turns least within the
+  surface. It is a line where it nowhere turns by more than 15 degrees, comes to the border again off its wall and off
+  the walls of its way, and keeps within a tenth of the map's extent of one level. Of each way the lines nearest the
+  levels that split the face evenly are taken.
+
+Each row: the net (its control points) and its farthest vertex in tolerances: without guides; with the walls found, on
+arcs; `fit_found`; `fit_found` with a line each way; and the walls `fit_found` kept, the longest first, with those the
+fit let go. The faces are those of 8.1 and 8.4, RFC 0005's five (a saddle, a half turn, a plate with a hole, an L, a
+three-sided cap), and three with bad borders: a square with a notch, a bite and a corner cut in steps (`notched`), a
+half disc with its arc in steps (`half-disc`) and a disc. The test is `guides_found_on_freeform_faces`.
+
+| face | tolerance | none | walls, on arcs | `fit_found` | and a line a way | walls kept |
+|---|---|---|---|---|---|---|
+| quad | 1.595e-4 | 11x8 (88), 0.93 | 11x7 (77), 0.98 | 11x7 (77), 0.98 | 11x8 (88), 0.93 | UUVV |
+| quad | 1.595e-3 | 8x6 (48), 0.89 | 7x5 (35), 0.58 | 7x5 (35), 0.58 | 7x5 (35), 0.83 | UUVV |
+| quad-skew | 1.675e-4 | 11x11 (121), 0.99 | 11x10 (110), 0.96 | 11x10 (110), 0.96 | 11x10 (110), 0.93 | UVUV |
+| quad-skew | 1.675e-3 | 9x6 (54), 0.35 | 7x7 (49), 0.57 | 7x7 (49), 0.57 | 7x7 (49), 0.83 | UVUV |
+| quad-curved | 1.784e-4 | 14x12 (168), 0.94 | 17x12 (204), 0.66 | 14x12 (168), 0.94 | 14x12 (168), 0.94 | none kept |
+| quad-curved | 1.784e-3 | 9x9 (81), 0.51 | 7x7 (49), 0.96 | 7x7 (49), 0.96 | 9x9 (81), 0.51 | UUVV |
+| blend | 1.855e-4 | refused: 7.16 at 27x10 | refused: 7.16 at 27x10 | refused: 7.16 at 27x10 | refused: 7.16 at 27x10 | UUVV |
+| blend | 1.855e-3 | 27x7 (189), 0.72 | 25x7 (175), 0.22 | 25x7 (175), 0.22 | 25x7 (175), 0.17 | UUVV |
+| blend-skew | 2.544e-4 | refused: 4.88 at 27x11 | refused: 4.88 at 27x11 | refused: 4.88 at 27x11 | refused: 4.88 at 27x11 | UUVV |
+| blend-skew | 2.544e-3 | 27x11 (297), 0.49 | 25x11 (275), 0.27 | 25x11 (275), 0.27 | 25x7 (175), 0.22 | UUVV |
+| torus-l | 3.392e-4 | refused: 1.29 at 20x19 | 18x21 (378), 0.51 | 16x15 (240), 0.74 | 16x15 (240), 0.74 | UUVV |
+| torus-l | 3.392e-3 | 11x11 (121), 0.57 | 9x10 (90), 0.59 | 8x8 (64), 0.93 | 8x8 (64), 0.93 | UUVV |
+| ellipsoid-six | 2.078e-4 | 13x13 (169), 0.50 | 13x13 (169), 0.86 | 10x11 (110), 0.55 | 10x11 (110), 0.55 | UVVU (`Loose`, `Loose`) |
+| ellipsoid-six | 2.078e-3 | 7x7 (49), 0.39 | 7x7 (49), 0.99 | 7x7 (49), 0.39 | 7x7 (49), 0.39 | none kept |
+| ellipsoid-hole | 1.725e-4 | refused: 10.16 at 11x11 | refused: 10.16 at 11x11 | refused: 10.16 at 11x11 | refused: 10.16 at 11x11 | UUVV |
+| ellipsoid-hole | 1.725e-3 | 12x11 (132), 0.82 | 11x11 (121), 0.73 | 11x11 (121), 0.73 | 11x11 (121), 0.73 | UUVV |
+| helicoid | 1.334e-4 | 19x12 (228), 0.65 | 9x13 (117), 0.62 | 9x13 (117), 0.62 | 7x15 (105), 0.89 | VVU |
+| helicoid | 1.334e-3 | 11x6 (66), 0.32 | 5x7 (35), 0.66 | 5x7 (35), 0.66 | 5x8 (40), 0.75 | VVU |
+| loft | 1.621e-4 | refused: 2.78 at 11x9 | 19x12 (228), 0.61 | 19x12 (228), 0.61 | 17x10 (170), 0.86 | UUVV |
+| loft | 1.621e-3 | 11x9 (99), 0.35 | 9x7 (63), 0.88 | 9x7 (63), 0.88 | 10x7 (70), 0.86 | UUVV |
+| s-sweep | 4.542e-4 | refused: 2.05 at 19x11 | refused: 2.05 at 19x11 | refused: 2.05 at 19x11 | refused: 2.05 at 19x11 | UUVV |
+| s-sweep | 4.542e-3 | 19x11 (209), 0.21 | 19x11 (209), 0.23 | 19x11 (209), 0.21 | 19x11 (209), 0.21 | none kept |
+| bump | 1.701e-4 | refused: 13.03 at 19x19 | refused: 13.03 at 19x19 | refused: 13.03 at 19x19 | refused: 13.03 at 19x19 | VUUV |
+| bump | 1.701e-3 | 20x21 (420), 0.30 | 19x18 (342), 1.00 | 19x18 (342), 1.00 | 19x18 (342), 1.00 | VUUV |
+| strip | 5.535e-4 | 19x7 (133), 0.99 | 7x19 (133), 0.54 | 19x7 (133), 0.99 | 19x7 (133), 0.99 | none kept |
+| strip | 5.535e-3 | 13x7 (91), 0.97 | 5x11 (55), 0.93 | 5x11 (55), 0.93 | 5x11 (55), 0.98 | VVU |
+| three-sided | 1.576e-4 | 11x11 (121), 0.79 | 11x11 (121), 0.89 | 10x12 (120), 0.77 | 10x12 (120), 0.77 | VVU (`SameWay`, `Loose`) |
+| three-sided | 1.576e-3 | 5x5 (25), 0.81 | 6x6 (36), 0.50 | 5x5 (25), 0.81 | 5x5 (25), 0.81 | none kept |
+| saddle | 1.500e-4 | 11x11 (121), 0.66 | 11x11 (121), 0.72 | 11x11 (121), 0.66 | 11x11 (121), 0.66 | none kept |
+| saddle | 1.500e-3 | 7x7 (49), 0.83 | 7x7 (49), 0.46 | 7x7 (49), 0.83 | 7x7 (49), 0.83 | none kept |
+| half-turn | 2.291e-4 | 4x19 (76), 0.34 | 19x4 (76), 0.42 | 4x19 (76), 0.34 | 18x4 (72), 0.44 | none kept |
+| half-turn | 2.291e-3 | 4x9 (36), 0.78 | 9x4 (36), 0.64 | 4x9 (36), 0.78 | 4x9 (36), 0.78 | none kept |
+| plate-hole | 1.494e-4 | 24x23 (552), 0.61 | 19x20 (380), 0.84 | 19x20 (380), 0.84 | 19x20 (380), 0.84 | VUUV |
+| plate-hole | 1.494e-3 | 11x11 (121), 0.94 | 11x11 (121), 0.95 | 11x11 (121), 0.94 | 11x11 (121), 0.94 | none kept |
+| L | 1.441e-4 | 19x18 (342), 0.70 | 20x19 (380), 1.00 | 13x20 (260), 0.88 | 13x20 (260), 0.96 | UVVU |
+| L | 1.441e-3 | 10x11 (110), 0.72 | 16x20 (320), 0.79 | 10x11 (110), 0.72 | 9x12 (108), 1.00 | none kept |
+| cap | 1.172e-4 | 15x10 (150), 0.62 | 13x18 (234), 0.69 | 11x13 (143), 0.84 | 15x10 (150), 0.62 | VUV (`SameWay`) |
+| cap | 1.172e-3 | 7x5 (35), 0.58 | 6x7 (42), 1.00 | 5x5 (25), 1.00 | 7x5 (35), 0.58 | VUV (`SameWay`) |
+| notched | 1.461e-4 | 22x23 (506), 0.78 | 26x27 (702), 0.74 | 19x15 (285), 0.46 | 22x16 (352), 0.86 | VUUV |
+| notched | 1.461e-3 | 11x11 (121), 0.60 | 14x16 (224), 0.95 | 11x9 (99), 0.99 | 10x10 (100), 0.70 | VUUV |
+| half-disc | 1.141e-4 | 12x12 (144), 0.50 | 18x16 (288), 0.37 | 12x12 (144), 0.50 | 12x12 (144), 0.50 | none kept |
+| half-disc | 1.141e-3 | 7x7 (49), 0.58 | 12x10 (120), 0.46 | 7x7 (49), 0.58 | 7x7 (49), 0.58 | none kept |
+| disc | 1.457e-4 | 14x15 (210), 0.75 | 16x17 (272), 0.43 | 12x15 (180), 0.55 | 12x15 (180), 0.55 | VUUV (`Loose`, `Loose`, `Loose`) |
+| disc | 1.457e-3 | 7x7 (49), 0.68 | 7x7 (49), 0.89 | 7x7 (49), 0.68 | 7x7 (49), 0.68 | none kept |
+
+- **`fit_found` against no guides**: of the 37 rows fitted both ways the net is smaller in 23, the same in 14 and larger
+  in none; two faces refused without guides are fitted (the torus's L, the loft). Over the rows all four fit, 4508
+  control points for 5580 (4678 with the two ends alone, before the steps between). None of its fits lies more than
+  five tolerances from the true surface between the vertices.
+- **What the steps between found**: the torus's L (240 for 378 on arcs at its own tolerance, 64 for 90), the six-sided
+  piece (110 for 169), the notched square (285 for 323 in its own shape, 506 without guides), the cap (143 for 150, 25
+  for 35) and a disc (180 for 210).
+- **The walls on arcs alone** (no choosing): smaller in 15, the same in 11, larger in 11, the bad borders and the
+  three-sided faces among the larger.
+- **Edge lines add nothing on the whole** (4530 control points for 4508 without them): they pay on the skew blend and
+  the loft, and cost on the four-sided faces, where a fit without them is then no longer made. Kept out of the default
+  (`minor` 0).
+- **Time**: the test's 44 rows take about four minutes, a fit with the guides found several times one without.
 
 ## 9. Not in this round
 

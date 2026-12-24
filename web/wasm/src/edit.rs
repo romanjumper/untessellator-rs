@@ -268,9 +268,14 @@ fn curves_read(words: &[u32]) -> Result<Vec<Curve>, String> {
 }
 
 /// The facets `tris` fitted as one patch at `tol` with the curves `curves`, its map laid by them alone (`by_hand`) or
-/// with what it finds itself.
+/// with what it finds itself (with no curve: its border's walls, RFC 0006, 8.5).
 fn patch_on(mesh: &Mesh, tris: &[usize], tol: f64, curves: &[Curve], by_hand: bool) -> Result<patch::Guided, patch::Refused> {
     let guides: Vec<patch::Guide> = curves.iter().map(|c| patch::Guide { way: c.way, points: c.points(mesh), jump: c.jump }).collect();
+    // no curve drawn and the layout its own: the patch finds its walls (patch::fit_found: the smallest net of the
+    // layouts, never larger than the fit without guides); the walls found are not the region's curves
+    if !by_hand && guides.is_empty() {
+        return patch::fit_found(mesh, tris, tol, 0, &Watch::none()).map(|(_, g)| patch::Guided { uses: Vec::new(), levels: Vec::new(), ..g });
+    }
     let fit = if by_hand { patch::fit_drawn } else { patch::fit_guided };
     fit(mesh, tris, tol, &guides, &Watch::none())
 }
@@ -565,7 +570,10 @@ type OnFitted = (Option<Surface>, Option<Arc<Nurbs>>, f64);
 /// (patch::fit), and their farthest corner from it. Refused: why.
 fn fitted(mesh: &Mesh, tris: &[usize], asked: Asked, seed: usize, tol: f64, face: FaceTol) -> Result<OnFitted, String> {
     match asked {
-        Asked::Patch => patch::fit(mesh, tris, tol, &Watch::none()).map(|p| (None, Some(Arc::new(p.surface)), p.worst)).map_err(|r| r.why()),
+        Asked::Patch => patch::fit_found(mesh, tris, tol, 0, &Watch::none())
+            .map(|g| g.1.patch)
+            .map(|p| (None, Some(Arc::new(p.surface)), p.worst))
+            .map_err(|r| r.why()),
         Asked::Kind(k) => fit_as(mesh, tris, Some(k), seed, tol, face).map(|s| (Some(s), None, worst_of(mesh, tris, &s))),
         Asked::Auto => fit_as(mesh, tris, None, seed, tol, face).map(|s| (Some(s), None, worst_of(mesh, tris, &s))),
     }
@@ -1092,7 +1100,7 @@ fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]
     no_stroke(ed)?;
     let space = space_of(mesh, facet, seams)?;
     let tol = asked_tol(mesh, tol);
-    let fit = match patch::fit(mesh, &space, tol, &Watch::none()) {
+    let fit = match patch::fit_found(mesh, &space, tol, 0, &Watch::none()).map(|g| g.1.patch) {
         Ok(p) => p,
         Err(why) => {
             let why = why.why();
