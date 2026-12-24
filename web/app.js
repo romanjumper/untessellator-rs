@@ -400,14 +400,27 @@ addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', (e) => { e.preventDefault(); opening(e.dataTransfer.files[0]); });
 
 // ── painting (in the worker) ────────────────────────────────────────────────
-// the running painting's worker ended, and the painting kept for its solid let go (stopWorker is called as a painting
-// starts, a file opens, a painting is cancelled or fails)
-function stopWorker() {
+// the running painting's worker ended, its clock with it; the painting shown and the instance that keeps it stay as
+// they are (a painting starts, is cancelled or fails: the one shown before is still the one shown)
+function stopPainting() {
   S.worker?.terminate();
   S.worker = null;
   S.running = false;
-  solidDrop();
+  clearInterval(live.tick); live.tick = null;
   paintButton();
+}
+// that, and the painting kept for its solid let go (a file opens, a painting runs on the page's own thread, or the
+// instance that keeps the painting was itself the one stopped)
+function stopWorker() {
+  stopPainting();
+  solidDrop();
+}
+// Paint asked for (the button, Enter in a field): an editing let go takes the instance it worked in with it
+function paintAsked() {
+  const editing = edit.on;
+  if (!edit.mayPaint()) return;
+  if (editing) solidDrop();
+  paint();
 }
 // the numbers in the tolerance fields (0: empty, automatic)
 const fieldNum = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v > 0 ? v : 0; };
@@ -435,13 +448,22 @@ function paintButton() {
 for (const id of ['tol', 'face']) {
   $(id).addEventListener('input', paintButton);
   // Enter in a tolerance field paints
-  $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter' && S.bytes && !S.running) { e.preventDefault(); if (edit.mayPaint()) paint(); } });
+  $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter' && S.bytes && !S.running) { e.preventDefault(); paintAsked(); } });
 }
 for (const id of ['flow', 'labOverlap', 'labWeakFence', 'labDebug']) $(id).addEventListener('change', paintButton);
 $('paint').addEventListener('click', () => {
-  if (S.running) { stopWorker(); liveEnd(true); status('Cancelled.'); return; }
+  if (S.running) {
+    // a painting of the whole part ran in a worker of its own: the painting shown before is still kept, and the page
+    // is as it was before Paint. One body's ran on the instance that keeps the painting: that goes with it
+    const whole = !!S.worker;
+    if (whole) stopPainting(); else stopWorker();
+    liveEnd(false);
+    status(!S.report ? 'Cancelled.' : whole ? 'Cancelled: the painting shown is as it was.'
+      : 'Cancelled: the painting shown is as it was, but no longer kept (its instance was painting the body): paint again for its STEP, its B-rep or a body alone.');
+    return;
+  }
   // a painting edited by hand (or being edited) is given up only when the user says so
-  if (edit.mayPaint()) paint();
+  paintAsked();
 });
 // the one-file page (web/build.sh's dist/untessellator.html) carries the module and the worker inside it
 // (window.UNTESSELLATOR: the module in base64, the worker's source); served, the worker is worker.js beside the page
@@ -468,13 +490,16 @@ async function paintHere(module, bytes, tol, face, flow, seams) {
   return self.untessellatorPaint(module, bytes, tol, face, flow, told, seams);
 }
 // ── what the painting is doing, as the module tells it (env.tell) ───────────
-const live = { name: '', running: [], started: 0, file: '' };
+const live = { name: '', running: [], started: 0, file: '', tick: null };
 function liveStart(file) {
   Object.assign(live, { running: [], started: performance.now(), file });
   $('live-log').innerHTML = ''; $('live-now').textContent = 'Starting…'; liveBar(null);
   $('live').hidden = false;
+  // the seconds told while it runs (ended with the painting: liveEnd, stopPainting)
+  clearInterval(live.tick);
+  live.tick = setInterval(liveNow, 1000);
 }
-function liveEnd(keep) { if (!keep) $('live').hidden = true; }
+function liveEnd(keep) { clearInterval(live.tick); live.tick = null; if (!keep) $('live').hidden = true; }
 // the bar: how far a stage that counts its work is (the facets explored), hidden when none is counting
 function liveBar(share) {
   $('live-bar').parentElement.hidden = share == null;
@@ -547,15 +572,16 @@ async function paint() {
   if (debugApplies()) { debug(); return; }
   const pairs = seamPairs();
   const asked = { tol: fieldNum('tol'), face: fieldNum('face'), flow: flowAsked(), seams: pairs.length / 2 }, { tol, face, flow } = asked;
-  stopWorker();
+  // the painting shown stays kept until this one is painted (cancelled or failed, it is as it was); one whose solid
+  // is being built is let go, the building with it
+  if (S.solid?.building) stopWorker(); else stopPainting();
   S.running = true;
   paintButton();
   status(`Painting ${S.file.name}…`, 'busy');
   liveStart(S.file.name);
   let module;
-  try { module = await wasmModule(); } catch (err) { stopWorker(); status(`The WebAssembly module did not load: ${err.message ?? err}`, 'error'); return; }
+  try { module = await wasmModule(); } catch (err) { stopPainting(); liveEnd(false); status(`The WebAssembly module did not load: ${err.message ?? err}`, 'error'); return; }
   const onThread = async () => {
-    clearInterval(tick);
     stopWorker();
     // no cancelling on the page's own thread: the button is still until it ends
     S.running = true;
@@ -575,16 +601,15 @@ async function paint() {
   let worker;
   try { worker = newWorker(); } catch { onThread(); return; }
   S.worker = worker;
-  var tick = setInterval(() => { if (S.worker === worker) liveNow(); }, 1000);
   let answered = false;
   worker.onmessage = async (e) => {
     answered = true;
     // what the painting is doing, while it runs
     if (e.data.event) { if (S.worker === worker) told(e.data.event); return; }
-    clearInterval(tick);
     if (S.worker !== worker) return;
-    // painted: the worker kept, idle, for the painting's solid; a failed painting's ended
-    if (e.data.error) stopWorker();
+    // painted: the worker kept, idle, for the painting's solid (the one shown before let go); a failed painting's
+    // ended, the painting shown before still kept
+    if (e.data.error) stopPainting();
     else {
       S.worker = null;
       S.running = false;
@@ -594,7 +619,7 @@ async function paint() {
     await finish(e.data, asked);
   };
   // a worker that fails before it answers (refused on a page opened from disk): the page's own thread instead
-  worker.onerror = (e) => { if (S.worker !== worker) return; if (!answered) { e.preventDefault?.(); onThread(); return; } clearInterval(tick); stopWorker(); liveEnd(true); failed(e.message); };
+  worker.onerror = (e) => { if (S.worker !== worker) return; if (!answered) { e.preventDefault?.(); onThread(); return; } stopPainting(); liveEnd(true); failed(e.message); };
   // a copy: the bytes stay here for the next painting
   worker.postMessage({ bytes: S.bytes.slice(), tol, face, flow, module, seams: pairs });
 }
@@ -630,7 +655,7 @@ function stepButton() {
   const why = S.running ? 'not while a painting runs'
     // while editing: a click leaves Edit, the edits applied, and goes on with the painting edited (edit.js)
     : edit?.on ? null
-    : !k ? (S.report ? 'paint again (the painting shown is no longer kept for its solid: another was started, or a file opened)' : 'once painted')
+    : !k ? (S.report ? 'paint again (the painting shown is no longer kept for its solid)' : 'once painted')
     : lab.view === 'debug' ? 'the debugger\'s recording is shown, not a painting (← Back to the painting)'
     : k.building ? 'the solid is being built…'
     : k.refused ? `no solid for this painting: ${k.refused}`
@@ -1671,9 +1696,7 @@ async function paintBody() {
   paintButton(); bodyButton();
   status(`Painting ${what}…`, 'busy');
   liveStart(what);
-  const tick = setInterval(liveNow, 1000);
   const out = await keptRun(k, { kind: 'body', body, tol, face, flow, seams: pairs }, told);
-  clearInterval(tick);
   // let go meanwhile (cancelled, another file): nothing to show
   if (S.solid !== k) return;
   S.running = false;
