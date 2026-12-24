@@ -284,7 +284,10 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     a click on an edge inside the patch (or on its border: a wall, below), tracked both ways as Barriers tracks a seam (the same clicks, base edges, stop
     flags and menu, `lines.js`) on the patch's facets alone, so it stops at the patch's border; a U curve is to be a
     line of one v of the surface, a V curve one of one u (RFC 0006), drawn blue and red as those knot lines are, grey
-    one the fit did not follow, its row saying why. A curve's right-click menu also has **Curvature breaks here** (and
+    one the fit did not follow, its row saying why. The right-click menu is Barriers' (Apply and Cancel for the curve
+    tracked, then what is under the pointer; **New U curve from this edge** and **New V curve from this edge** on an
+    edge on no curve, **Add U curve** and **Add V curve** with nothing tracked; a Cancel that puts a curve back fits
+    the patch again, one step). A curve's menu also has **Curvature breaks here** (and
     back, **Smooth here**): the surface's curvature may jump across that curve, as where a flat runs tangent into a
     fillet, and the fit gives its level a double knot (the patch C1 there); such a curve is edged white, its row says
     "a curvature break". A click on an edge of the patch's outer border makes that **wall** the curve: from corner to
@@ -311,9 +314,10 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     without exactly two facets: the painter sees those, and they are drawn, fixed (the Creases box hides them). A seam
     line is a border the painter cannot see, where two surfaces meet smoothly: a chain of mesh edges. **Add seam**,
     then a click on an edge of the mesh (the pointer lights the edge a click takes: the side of the facet under it
-    nearest it; a crease is refused). Add seam stays pressed, to draw seams one after the other: a right click (no
-    drag) ends the seam being drawn and the next click begins another; with no seam begun a right click lets Add seam
-    go, as Escape, Done or the button again do at any time (the seam drawn is kept). That edge is the seam's first base edge, and
+    nearest it; a crease is refused). Add seam stays pressed, to draw seams one after the other: the right-click
+    menu's **Apply** (below) ends the seam being drawn and the next click begins another, its **Cancel** drops that
+    seam, or with no seam begun lets Add seam go, as Escape, Done or the button again do at any time (the seam drawn
+    is kept). That edge is the seam's first base edge, and
     the line is tracked from it both ways, a vertex at a time: a curve (a straight line or a circle) fitted to
     the line's last vertices and extended, the edge ending nearest it taken, near ties to the edge folding most like
     the line. A base edge alone says nothing of the curve: the two edges either side of it that lie with it on one
@@ -334,11 +338,21 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     between the two it lies between); the line runs along each of its base edges, that very edge and not one beside
     it, in order, routed over the edges from the end of one to the start of the next (shortest, turning least,
     folding like the line, never across a crease or itself), and is tracked on past the outer ones only. A click never
-    makes another seam active while one is. With Add seam not pressed, a right click (no drag; a right drag pans) on
-    the active seam's line opens a menu: on a base edge, **Stop here** (its first or last one only: that end stops with it, untracked; a stop
-    between two others does nothing, and the row says so if one is left there) or **Remove stop**, **Remove base
-    edge** (a line left with none goes), **Remove seam**; on another edge of its line, **Add stop here** (on a tracked
-    end), **Add base edge here**, Remove seam. Escape closes the menu, cancels
+    makes another seam active while one is. A right click (no drag; a right drag pans) changes nothing by itself: it
+    opens a menu at the pointer, and the edge it is on stays lit while it is open. First, side by side, for the seam
+    being tracked: **Apply** (the seam is done and kept: while Add seam is pressed the next click begins another,
+    else no seam is active) and **Cancel** (a seam being drawn goes whole; one made active from its row, its line or
+    the menu is put back as it was then, its base edges and stops, one step to undo; with nothing of it changed it is
+    only let go; with Add seam pressed and no seam begun, Add seam is let go). Then what can be done with what is
+    under the pointer: on a base edge of the active seam, **Stop here** (its first or last one only: that end stops
+    with it, untracked; a stop between two others does nothing, and the row says so if one is left there) or **Remove
+    stop**, **Remove base edge** (a line left with none goes), **Remove seam**; on another edge of its line, **Add
+    stop here** (on a tracked end), **Add base edge here**, Remove seam; on a seam that is not active, **Make active**
+    (the active one, if any, done and kept) and Remove seam; on an edge of the mesh on no seam (the side of the facet
+    under the pointer nearest it), **Add base edge to** the active seam (as a click there) and **New seam from this
+    edge** (a crease: said on the button, which does nothing); with nothing tracked, **Add seam** too. A button that
+    cannot act is grey and says why. A press anywhere else closes the menu and takes no edge; a step of the history
+    closes it too. Escape closes the menu, cancels
     Add seam, lets the active seam go, and with nothing left frames the part as ever. Undo and redo (Ctrl+Z,
     Ctrl+Shift+Z, the buttons) step through every change; Delete removes the active seam; Clear all asks first. The
     lines are kept while the file stays open (leaving the state, a repaint) and dropped with another file.
@@ -358,7 +372,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
 - `barriers.js`: the Barriers state (above), imported alike; `seam.js`, the mesh read into vertices, edges and folds
   and the seam lines tracked and routed on it: no page and no three.js, so Node imports it too (app.js hands it to
   barriers.js). `lines.js`: the line tools Barriers and Edit's Patch mode share (the lines' model, their base edges
-  and stops, the menu, the pointer, the drawing, over the caller's state, words and looks), and a patch's facets read
+  and stops, the right click's menu (`menuPlan`: what it holds; its Apply and Cancel), the pointer, the drawing, over the caller's state, words and looks), and a patch's facets read
   alone and its curves to the module's words and back; no imports (three.js and seam.js handed to it), so Node tests
   it (`lines.test.mjs`, in the gate).
 - `debugger.js`: the step-by-step debugger (debug mode, below), loaded only when it is used; the one-file page has none.

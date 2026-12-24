@@ -1,9 +1,10 @@
 // A patch's curves as the Edit state's Patch mode hands them to the module (web/lines.js, with the seam tracker
-// web/seam.js): node --test web/lines.test.mjs (the gate's web step runs it). Synthetic meshes only, built here.
+// web/seam.js), and the lines' right-click menu (what it holds, its Apply and Cancel): node --test web/lines.test.mjs
+// (the gate's web step runs it). Synthetic meshes only, built here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as seam from './seam.js';
-import { regionFacets, edgePair, curveWords, curvesModel, curveRefuses, readBorder, solveCurves, tolAsked } from './lines.js';
+import { regionFacets, edgePair, curveWords, curvesModel, curveRefuses, readBorder, solveCurves, tolAsked, menuPlan, lineTools } from './lines.js';
 
 // a gently curved sheet of n x n cells, two facets a cell, in the painting's order (nine numbers a facet), and a
 // strip of walls round it (other facets, another region)
@@ -196,4 +197,166 @@ test('a patch tolerance typed: a positive number taken, empty the painting\'s, a
     assert.equal(t.tol, null);
     assert.match(t.bad, /is no positive number$/);
   }
+});
+
+// ── the right click's menu ─────────────────────────────────────────────────
+const KINDS = [{ key: '', label: 'seam', add: 'Add seam' }];
+const keys = (items) => items.map((x) => `${x.key}${x.disabled ? '-' : ''}`);
+
+test('the menu, nothing tracked: only what the pointer is on, or Add', () => {
+  const none = menuPlan({ word: 'seam', add: 'Add seam', arm: false, active: null, t: null, kinds: KINDS });
+  assert.equal(none.track, null);
+  assert.equal(none.here, null);
+  assert.deepEqual(keys(none.rest), ['arm:']);
+  const line = menuPlan({ word: 'seam', add: 'Add seam', arm: false, active: null, t: { kind: 'line', name: 'Seam 2' }, kinds: KINDS, more: [{ key: 'jump', label: 'J', title: '' }] });
+  assert.equal(line.track, null);
+  assert.deepEqual(keys(line.here.items), ['choose', 'mx:jump', 'unline']);
+  const free = menuPlan({ word: 'seam', add: 'Add seam', arm: false, active: null, t: { kind: 'free', why: null, whyBase: null }, kinds: KINDS });
+  assert.deepEqual(keys(free.here.items), ['new:']);
+  // an edge no line takes: said on the button, which does nothing
+  const crease = menuPlan({ word: 'seam', add: 'Add seam', arm: false, active: null, t: { kind: 'free', why: 'a crease', whyBase: null }, kinds: KINDS });
+  assert.deepEqual(keys(crease.here.items), ['new:-']);
+  assert.equal(crease.here.items[0].title, 'a crease');
+});
+
+test('the menu, Add pressed and no line begun: Apply has nothing to keep, Cancel ends Add', () => {
+  const p = menuPlan({ word: 'seam', add: 'Add seam', arm: true, active: null, t: null, kinds: KINDS });
+  assert.deepEqual(keys(p.track.items), ['apply-', 'cancel']);
+  assert.match(p.track.items[1].title, /Ends Add seam/);
+  assert.equal(p.here, null);
+  assert.deepEqual(p.rest, []);
+});
+
+test('the menu, a line tracked: Apply and Cancel first, then what the pointer is on', () => {
+  const active = { name: 'Seam 1', fresh: true, changed: false, back: true };
+  const base = menuPlan({ word: 'seam', add: 'Add seam', arm: true, active, kinds: KINDS, t: { kind: 'base', name: 'Seam 1', index: 1, count: 3, stop: false, outer: false } });
+  assert.deepEqual(keys(base.track.items), ['apply', 'cancel']);
+  assert.match(base.track.head, /being drawn/);
+  // a stop between two base edges does nothing: not offered
+  assert.deepEqual(keys(base.here.items), ['flag-', 'unbase', 'unline']);
+  const outer = menuPlan({ word: 'seam', add: 'Add seam', arm: false, active: { ...active, fresh: false }, kinds: KINDS, t: { kind: 'base', name: 'Seam 1', index: 0, count: 3, stop: true, outer: true } });
+  assert.match(outer.track.head, /active$/);
+  assert.equal(outer.here.items[0].label, 'Remove stop');
+  const edge = menuPlan({ word: 'seam', add: 'Add seam', arm: false, active, kinds: KINDS, t: { kind: 'edge', name: 'Seam 1', tail: false } });
+  assert.deepEqual(keys(edge.here.items), ['stop-', 'base', 'unline']);
+  // an edge on no line: one more base edge of the active line, or a line of each kind begun from it
+  const uv = [{ key: 'u', label: 'U curve', add: 'Add U curve' }, { key: 'v', label: 'V curve', add: 'Add V curve' }];
+  const free = menuPlan({ word: 'curve', add: 'Add U curve', arm: false, active, kinds: uv, t: { kind: 'free', why: null, whyBase: 'not on this wall' } });
+  assert.deepEqual(keys(free.here.items), ['base-', 'new:u', 'new:v']);
+  assert.deepEqual(free.rest, []);
+});
+
+// the tools over a state, with nothing of the page: what is drawn goes nowhere, the menu is driven by its buttons' keys
+function tools(M) {
+  const B = { M, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, hover: null, menu: null, since: null, undo: [], redo: [], drawn: { lines: [], hover: [] }, said: '' };
+  const Stub = class { constructor(g, m) { this.geometry = g; this.material = m ?? {}; this.userData = {}; } setAttribute() {} clone() { return this; } dispose() {} };
+  const THREE = { Vector3: Stub, Vector2: Stub, Raycaster: Stub, Color: Stub, BufferGeometry: Stub, BufferAttribute: Stub, Points: Stub, PointsMaterial: Stub };
+  let click = null;
+  const menuEl = { hidden: true, style: {}, innerHTML: '', offsetWidth: 0, offsetHeight: 0, parentElement: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }) },
+    addEventListener: (what, f) => { if (what === 'click') click = f; } };
+  const T = lineTools(B, { THREE, group: { add() {}, remove() {} }, camera: {}, renderer: { domElement: { style: {} } }, wideSegments: () => new Stub(new Stub(), new Stub()), wideLines: new Set(), DISC: null, seam, partSize: () => 1,
+    menuEl, on: () => true, busy: () => false, say: (text) => { B.said = text; }, render() {}, name: (id) => `Seam ${id}`, word: 'seam', add: () => 'Add seam', first: () => 'first', look: () => ({ halo: 1, core: 1, color: '#fff' }), crease: 'a crease' });
+  // the menu opened on `t` and its button `key` clicked (as the page: refused when it is not there or disabled)
+  const pick = (t, key) => {
+    T.openMenu(t, 10, 10);
+    const b = new RegExp(`<button data-m="${key}"( disabled)?`).exec(menuEl.innerHTML);
+    assert.ok(b, `no ${key} in the menu: ${menuEl.innerHTML}`);
+    click({ target: { closest: () => ({ dataset: { m: key }, disabled: !!b[1] }) } });
+    return !b[1];
+  };
+  return { B, T, pick, menuEl };
+}
+const basesOf = (B, id) => B.model.lines.find((l) => l.id === id)?.bases.map((p) => [p.e, p.stop]);
+
+test('the menu on a mesh: Apply keeps the line, Cancel drops one being drawn and puts one made active back', () => {
+  const S = sheet(8), R = regionFacets(S.pos, S.owner, 0), M = seam.readMesh(R.pos);
+  const { B, T, pick, menuEl } = tools(M);
+  const e = (c, j) => { const x = gridEdge(M, c, j); assert.ok(x >= 0); return x; };
+  // Add pressed, no line begun: Apply is not to be had, Cancel lets Add go
+  T.arm(true);
+  assert.equal(pick(null, 'apply'), false);
+  assert.equal(B.arm, true);
+  pick(null, 'cancel');
+  assert.equal(B.arm, false);
+  assert.equal(menuEl.hidden, true);
+  // a line begun from the menu on an edge on no line, then dropped by Cancel: nothing of it kept, Add still pressed
+  T.arm(true);
+  pick({ kind: 'free', edge: e(4, 3) }, 'new:');
+  assert.equal(B.model.lines.length, 1);
+  assert.equal(B.chosen, 1);
+  pick(null, 'cancel');
+  assert.equal(B.model.lines.length, 0);
+  assert.equal(B.chosen, null);
+  assert.equal(B.arm, true);
+  // begun again and applied: kept, let go, the next click begins another
+  T.armClick(e(4, 3));
+  const id = B.chosen;
+  pick(null, 'apply');
+  assert.equal(B.chosen, null);
+  assert.equal(B.arm, true);
+  assert.deepEqual(basesOf(B, id), [[e(4, 3), false]]);
+  T.arm(false);
+  // made active from the menu on its line, changed (a base edge more, a stop), cancelled: as it was, let go, one step
+  const r = T.lineOf(id), on = r.edges.find((x) => x >= 0 && x !== e(4, 3));
+  assert.deepEqual(T.plan({ kind: 'line', id, edge: on }).here.items.map((x) => x.key), ['choose', 'unline']);
+  pick({ kind: 'line', id, edge: on }, 'choose');
+  assert.equal(B.chosen, id);
+  assert.match(T.plan(null).track.items[1].title, /Nothing of Seam \d+ changed/);
+  pick({ kind: 'edge', id, edge: on }, 'base');
+  assert.equal(basesOf(B, id).length, 2);
+  T.flag(id, 0);
+  assert.match(T.plan(null).track.items[1].title, /put back as it was/);
+  const steps = B.undo.length;
+  pick(null, 'cancel');
+  assert.deepEqual(basesOf(B, id), [[e(4, 3), false]]);
+  assert.equal(B.chosen, null);
+  assert.equal(B.undo.length, steps + 1);
+  // Undo takes the Cancel back
+  T.step(B.undo, B.redo);
+  assert.equal(basesOf(B, id).length, 2);
+  // made active and applied with a change: the change stays
+  T.choose(id);
+  T.flag(id, 0);
+  const kept = basesOf(B, id);
+  pick(null, 'apply');
+  assert.deepEqual(basesOf(B, id), kept);
+  assert.equal(B.chosen, null);
+  // made active with nothing changed: Cancel only lets it go, no step
+  T.choose(id);
+  const n = B.undo.length;
+  pick(null, 'cancel');
+  assert.equal(B.undo.length, n);
+  assert.equal(B.chosen, null);
+  assert.deepEqual(basesOf(B, id), kept);
+});
+
+test('the menu goes with the lines it was opened on; what Cancel keeps is the active line\'s or nothing', () => {
+  const S = sheet(8), R = regionFacets(S.pos, S.owner, 0), M = seam.readMesh(R.pos);
+  const { B, T, menuEl } = tools(M);
+  const e = gridEdge(M, 4, 3);
+  T.armClick(e);
+  const id = B.chosen;
+  T.flag(id, 0);
+  // open on its base edge, then a step of the history: closed, so no button acts on a base edge that is no more
+  T.openMenu({ kind: 'base', id, index: 0, edge: e }, 10, 10);
+  assert.equal(menuEl.hidden, false);
+  T.step(B.undo, B.redo);
+  assert.equal(menuEl.hidden, true);
+  assert.equal(B.menu, null);
+  // a stop asked of a base edge that is not there: nothing, no throw
+  const n = B.undo.length;
+  T.flag(id, 7);
+  T.flag(99, 0);
+  assert.equal(B.undo.length, n);
+  // what is kept names another line (the caller numbered its lines again): Cancel changes nothing, the line is let go
+  T.arm(false);
+  T.choose(id);
+  T.flag(id, 0);
+  B.since.id = 99;
+  assert.match(T.plan(null).track.items[1].title, /cannot be put back/);
+  const kept = basesOf(B, id), steps = B.undo.length;
+  T.cancel();
+  assert.deepEqual(basesOf(B, id), kept);
+  assert.equal(B.undo.length, steps);
+  assert.equal(B.chosen, null);
 });

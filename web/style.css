@@ -284,6 +284,10 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .edit-menu button[aria-pressed="true"] { background: var(--hi); border-color: var(--hi); color: #fff; }
 .barp-menu { border-top-color: #0e7c86; }
 .barp-menu button { display: block; width: 100%; margin-top: 2px; text-align: left; }
+/* its Apply and Cancel, side by side where the pointer is; what is under the pointer below them */
+.barp-menu-row { display: flex; gap: 4px; margin-bottom: 6px; }
+.barp-menu-row button { flex: 1; text-align: center; font-weight: 600; }
+.barp-menu-row + .edit-menu-head { padding-top: 5px; border-top: 1px solid var(--line); }
 
 /* the navigation cube (navcube.js): bottom left of the preview, out of the layout; only its cells and its button take
    the pointer. Hidden with no file open, in the debugger's view (its timeline along the bottom), and where it would
