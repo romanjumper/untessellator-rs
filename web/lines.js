@@ -508,7 +508,7 @@ export function lineTools(B, o) {
   menuEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
   // ── the pointer ──────────────────────────────────────────────────────────
-  // only a press and release that moved 4 pixels or less acts: a left drag orbits, a right drag pans, as ever; a
+  // only a press and release that moved 4 pixels or less acts: a left or right drag orbits, a middle drag pans, as ever; a
   // right click opens the menu and changes nothing by itself. `none`: what a click on nothing says
   function listen(none) {
     let down = null, moved = null, frame = 0, shut = null;

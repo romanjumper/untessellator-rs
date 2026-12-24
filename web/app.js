@@ -118,9 +118,25 @@ addEventListener('keydown', (e) => {
 
 // ── navigation ──────────────────────────────────────────────────────────────
 // Orbit (free, trackball-like) about the point of the part under the cursor (the nearest one drawn there), or over
-// empty space about the part's middle (restPivot). OrbitControls keeps pan (the right button); its own rotation, always about its target, is off. Camera
-// and target turn together about the pivot, so the target stays in front of the camera and the view does not jump.
+// empty space about the part's middle (restPivot). OrbitControls keeps pan (the middle button; the left with Shift or
+// Ctrl); its own rotation, always about its target, is off. Camera and target turn together about the pivot, so the
+// target stays in front of the camera and the view does not jump.
+// The buttons, the same in every state of the page: a right drag orbits always (a right click that does not move
+// still opens a state's menu), a middle drag pans, the wheel zooms; a left drag is the tool's where one takes it (the
+// Edit state's brush and erasers on the part), and orbits otherwise. With Space held (the pointer over the view) the
+// left button is the view's too, no tool taking it: for a trackpad, or a mouse of one button.
 controls.enableRotate = false;
+controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: null };
+let spaceNav = false;
+addEventListener('keydown', (e) => {
+  if (e.code !== 'Space' || e.target.closest?.('input, textarea, select') || document.querySelector('dialog[open]')) return;
+  // only with the pointer over the view: elsewhere Space is the keyboard's (it presses the button focused)
+  if (!spaceNav && !renderer.domElement.matches(':hover')) return;
+  e.preventDefault();
+  spaceNav = true;
+});
+addEventListener('keyup', (e) => { if (e.code === 'Space' && spaceNav) { e.preventDefault(); spaceNav = false; } });
+addEventListener('blur', () => { spaceNav = false; });
 const pivotMark = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12),
   new THREE.MeshBasicMaterial({ color: 0xffc685, depthTest: false, transparent: true, opacity: 0.85 }));
 pivotMark.renderOrder = 999;
@@ -161,10 +177,12 @@ function restPivot() {
 renderer.domElement.addEventListener('pointerdown', (e) => {
   // a press on the view (orbit, pan, a pick, a stroke) ends the navigation cube's turn where it is
   nav?.stop();
-  // the Edit state's brush and eraser take a left press on the part (edit.js); while editing, the middle button orbits too
+  // the middle button pans (OrbitControls): not the browser's scrolling by it
+  if (e.button === 1) e.preventDefault();
+  // the Edit state's brush and erasers take a left press on the part (edit.js); the right button orbits always, the
+  // left one where no tool took it and no Shift or Ctrl makes it pan
   if (edit?.press(e)) return;
-  if (e.button === 1 && edit?.on) e.preventDefault();
-  if (!(e.button === 0 || (e.button === 1 && edit?.on)) || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (!(e.button === 2 || (e.button === 0 && !(e.ctrlKey || e.metaKey || e.shiftKey)))) return;
   pressed = [e.clientX, e.clientY];
   const pivot = pickPoint(e) ?? restPivot();
   orbit = { x: e.clientX, y: e.clientY, pivot };
@@ -2609,7 +2627,7 @@ brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegmen
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
 edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
   facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, edgeLook,
-  seam, lines, wideSegments, wideLines, DISC, partSize: () => partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS });
+  seam, lines, wideSegments, wideLines, DISC, navKey: () => spaceNav, partSize: () => partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS });
 // ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──
 barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, lines, meetLeave, brep, editOf: () => edit, partSize: () => partSize });
 stepButton();
