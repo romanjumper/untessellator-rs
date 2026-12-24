@@ -117,8 +117,8 @@ addEventListener('keydown', (e) => {
 });
 
 // ── navigation ──────────────────────────────────────────────────────────────
-// Orbit (free, trackball-like) about the point of the part under the cursor (the nearest one the ray meets), or about the view's centre over
-// empty space. OrbitControls keeps pan (the right button); its own rotation, always about its target, is off. Camera
+// Orbit (free, trackball-like) about the point of the part under the cursor (the nearest one drawn there), or over
+// empty space about the part's middle (restPivot). OrbitControls keeps pan (the right button); its own rotation, always about its target, is off. Camera
 // and target turn together about the pivot, so the target stays in front of the camera and the view does not jump.
 controls.enableRotate = false;
 const pivotMark = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12),
@@ -128,11 +128,35 @@ pivotMark.visible = false;
 scene.add(pivotMark);
 const navRay = new THREE.Raycaster(), navPtr = new THREE.Vector2();
 let orbit = null, pressed = null;
+// the meshes drawn: the painting's (in the experiments' views theirs), without a body hidden
+const shownMeshes = () => (lab.view ? labRoot : root).children.filter((o) => o.isMesh && o.visible);
+// the nearest point drawn under a place of the view (-1..1 both ways): only of the meshes shown, and only between the
+// camera's near and far planes (what the near plane cuts away is not drawn, and is not picked)
+function pickAt(x, y) {
+  navRay.setFromCamera(navPtr.set(x, y), camera);
+  const along = navRay.ray.direction.dot(camera.getWorldDirection(new THREE.Vector3())) || 1;
+  navRay.near = camera.near / along; navRay.far = camera.far / along;
+  return navRay.intersectObjects(shownMeshes(), false)[0]?.point;
+}
 function pickPoint(e) {
   const r = renderer.domElement.getBoundingClientRect();
-  navPtr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-  navRay.setFromCamera(navPtr, camera);
-  return navRay.intersectObject(root, true).find((h) => h.object.isMesh)?.point;
+  return pickAt(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+}
+// the pivot of a drag begun over empty space: the middle of what is shown (its box's centre) while that is in the
+// view, so the part turns in place; zoomed in past it, the point drawn at the view's centre, or with none there the
+// view's centre at that middle's depth, so what is looked at stays in the view. The target's own depth is the last
+// resort only: zooming about the cursor and panning leave it anywhere along the view.
+function restPivot() {
+  const box = new THREE.Box3();
+  for (const m of shownMeshes()) box.expandByObject(m);
+  const view = camera.getWorldDirection(new THREE.Vector3());
+  if (box.isEmpty()) return controls.target.clone();
+  const mid = box.getCenter(new THREE.Vector3()), depth = mid.clone().sub(camera.position).dot(view);
+  if (depth > 0) {
+    const at = mid.clone().project(camera);
+    if (Math.abs(at.x) <= 1 && Math.abs(at.y) <= 1) return mid;
+  }
+  return pickAt(0, 0) ?? (depth > 0 ? camera.position.clone().addScaledVector(view, depth) : controls.target.clone());
 }
 renderer.domElement.addEventListener('pointerdown', (e) => {
   // a press on the view (orbit, pan, a pick, a stroke) ends the navigation cube's turn where it is
@@ -142,7 +166,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   if (e.button === 1 && edit?.on) e.preventDefault();
   if (!(e.button === 0 || (e.button === 1 && edit?.on)) || e.ctrlKey || e.metaKey || e.shiftKey) return;
   pressed = [e.clientX, e.clientY];
-  const pivot = pickPoint(e) ?? controls.target.clone();
+  const pivot = pickPoint(e) ?? restPivot();
   orbit = { x: e.clientX, y: e.clientY, pivot };
   pivotMark.position.copy(pivot);
   pivotMark.scale.setScalar(camera.position.distanceTo(pivot) * 0.006);

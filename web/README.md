@@ -187,8 +187,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   - **View** (the bar): Edges, the mesh's edges over the part, a button of three states, one press to the next: off,
     dark lines (for a light painting), light lines (for a dark one), its icon the lines as drawn; Points, each region's sparse cloud (`cloud.rs`, from `clouds_ptr`/`clouds_len`),
     coloured by region.
-  - **Navigation** (the preview): a left drag orbits freely about the point of the part under the cursor (about the
-    view's centre over empty space), the wheel zooms about that point, the right button pans; Escape or Home frames
+  - **Navigation** (the preview): a left drag orbits freely about the point of the part under the cursor (only what is
+    drawn is picked: no body hidden, nothing the near plane cuts away; over empty space about the middle of what is
+    shown, or zoomed in past that, about the point at the view's centre), the wheel zooms about that point, the right button pans; Escape or Home frames
     the whole part again from where the camera is. The navigation cube (`navcube.js`), at the bottom left, turns with
     the camera and shows how the part lies (Z up: Front looks from -Y, Right from +X, Top from +Z; the axes X, Y, Z
     from its corner). Each face is a 3 x 3 grid: the middle is the face, the sides are edges, the corners are corners,
