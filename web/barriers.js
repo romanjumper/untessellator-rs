@@ -53,7 +53,7 @@ export function barrierState(d) {
   const B = { on: false, file: null, M: null, reading: false, readSecs: 0, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false,
     creases: true, undo: [], redo: [], said: '', error: false, hover: null, menu: null, since: null, drawn: { creases: [], lines: [], hover: [] } };
   window.untessellatorBarriers = B;
-  const panel = $('barriersPanel'), menuEl = $('barriersMenu');
+  const panel = $('barriersPanel'), menuEl = $('barriersMenu'), icon = lines.icon;
   const name = (id) => `Seam ${id}`;
   const canvas = renderer.domElement;
   // the lines' tools (lines.js), their seams pink, the active one yellow and wider, the others quieter while one is
@@ -104,17 +104,17 @@ export function barrierState(d) {
       const why = r.ends.map((e) => seam.REASONS[e.reason] ?? e.reason);
       return `<div class="barp-line${r.id === B.chosen ? ' chosen' : ''}" data-line="${r.id}" title="${escHtml(lineText(r))}"><span class="chip">${r.id}</span>
         <span class="txt"><span class="n">${r.length.toFixed(1)} mm, ${edges} edges (${n} base)</span><br><span class="ends">${r.ends.map((e, i) => `<span title="${escHtml(why[i])}">${escHtml(SHORT[e.reason] ?? why[i])}</span>`).join(' · ')}</span>${note ? `<br><span class="note">${escHtml(note)}</span>` : ''}</span>
-        <button data-remove="${r.id}" title="Remove ${name(r.id)}">×</button></div>`;
+        <button class="danger" data-remove="${r.id}" title="Remove ${name(r.id)}">${icon('clear')}</button></div>`;
     }).join('');
     const lines = B.model.lines.length;
     const help = B.arm ? (B.chosen === null ? HELP.first : HELP.drawing) : B.chosen !== null ? HELP.chosen : HELP.none;
     panel.innerHTML = `<div class="dash-title"><b>Barriers</b><span class="count">${B.reading ? '' : `${lines} seam${lines === 1 ? '' : 's'}`}</span><button class="close" data-close title="Leave Barriers (the lines are kept while the file is open)">×</button></div>
       <div class="dash-row"><label title="The mesh's edges folding ${seam.CREASE_DEG}° or more, or with not two facets: the painter sees them; seam lines stop at them"><input type="checkbox" data-creases${B.creases ? ' checked' : ''}> Creases</label><span class="n">${c ? `${c.creases} edges, ${seam.CREASE_DEG}° or more${more ? ` (${more})` : ''}` : B.reading ? 'reading…' : ''}</span></div>
-      <div class="dash-row edit-tools"><button data-arm aria-pressed="${!!B.arm}" title="Add seam: click an edge of the seam; the line is tracked both ways from it. More clicks add the edges it must run along, a click on one of them again takes it away. A right click opens the menu: Apply (the seam done, the next click begins another) and Cancel (the seam dropped; with no seam begun, Add seam ended, as Escape or the button again do)"${B.M ? '' : ' disabled'}>Add seam</button><button data-done title="Done: no seam active (Escape too)"${B.chosen === null ? ' disabled' : ''}>Done</button></div>
+      <div class="edit-actions edit-tools"><button data-arm aria-pressed="${!!B.arm}" title="Add seam: click an edge of the seam; the line is tracked both ways from it. More clicks add the edges it must run along, a click on one of them again takes it away. A right click opens the menu: Apply (the seam done, the next click begins another) and Cancel (the seam dropped; with no seam begun, Add seam ended, as Escape or the button again do)"${B.M ? '' : ' disabled'}>${icon('seam')}<span>Add seam</span></button><button data-done title="Done: no seam active (Escape too)"${B.chosen === null ? ' disabled' : ''}>${icon('done')}<span>Done</span></button></div>
       <div class="edit-hint">${help}</div>
       <div class="barp-lines">${rows || '<div class="edit-hint">No seam lines yet.</div>'}</div>
       <div class="edit-hint" data-use>${lines ? 'The NG pipeline\'s walks cross no seam: Paint again, or fill with the Edit state\'s bucket, to use them.' : 'Seams are barriers to the NG pipeline: Paint and the Edit state\'s bucket stop at them.'}</div>
-      <div class="dash-row"><button data-undo title="Undo (Ctrl+Z)"${B.undo.length ? '' : ' disabled'}>Undo</button><button data-redo title="Redo (Ctrl+Shift+Z)"${B.redo.length ? '' : ' disabled'}>Redo</button><span class="grow"></span><button data-clear title="Remove every seam line (undoable)"${lines ? '' : ' disabled'}>Clear all</button></div>
+      <div class="edit-actions"><button data-undo title="Undo (Ctrl+Z)"${B.undo.length ? '' : ' disabled'}>${icon('undo')}<span>Undo</span></button><button data-redo title="Redo (Ctrl+Shift+Z)"${B.redo.length ? '' : ' disabled'}>${icon('redo')}<span>Redo</span></button><button class="danger" data-clear title="Remove every seam line (undoable)"${lines ? '' : ' disabled'}>${icon('clear')}<span>Clear all</span></button></div>
       <div class="edit-said${B.error ? ' error' : ''}">${escHtml(B.reading ? 'Reading the mesh\'s edges…' : B.said || 'Nothing drawn yet.')}</div>`;
   }
   panel.addEventListener('click', (e) => {

@@ -254,24 +254,43 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .brep .n { font-variant-numeric: tabular-nums; }
 /* the Edit state's dashboard and its region menu */
 .edit-tools { margin: 6px 0 2px; }
-.edit-tools { flex-wrap: wrap; }
-.edit-tools button { flex: 1 1 30%; padding: 2px 6px; }
+.editp .edit-tools button svg, .barp .edit-tools button svg { width: 18px; height: 18px; }
+.edit-tools button { padding-top: 5px; padding-bottom: 5px; }
+/* its buttons: an icon each, tall enough to hit; the tools three to a row, the icon over the name */
+.editp button, .barp button, .edit-menu button { padding: 3px 8px; line-height: 18px; }
+.editp button svg, .barp button svg, .edit-menu button svg { width: 14px; height: 14px; }
+.editp button.close, .barp button.close { padding: 0 7px; line-height: 20px; }
+/* a row's remove: the icon alone */
+.barp-line button { padding: 3px 4px; border-color: transparent; background: transparent; color: var(--muted); }
+.edit-toolgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 8px 0 4px; }
+.edit-toolgrid button { flex-direction: column; justify-content: center; gap: 2px; padding: 6px 2px 4px; line-height: 1.25; border-radius: 6px; color: var(--soft); }
+.edit-toolgrid button svg { width: 20px; height: 20px; }
+.edit-toolgrid button:hover:not(:disabled) { background: var(--hover); }
+.edit-toolgrid button[aria-pressed="true"]:hover { background: var(--hi); }
+/* the actions: a row that wraps, each button as wide as its share */
+.edit-actions { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px 0; }
+.edit-actions button { flex: 1 1 auto; justify-content: center; white-space: nowrap; }
+.editp button.danger:hover:not(:disabled), .barp button.danger:hover:not(:disabled), .edit-menu button.danger:hover:not(:disabled) { border-color: var(--error); color: var(--error); }
+.editp button:focus-visible, .barp button:focus-visible, .edit-menu button:focus-visible { outline: 2px solid var(--hi); outline-offset: 1px; }
+/* the size greyed with a tool that has no ring */
+.edit-idle { opacity: .5; }
 .edit-hint { color: var(--muted); margin: 2px 0 4px; }
 .edit-size { display: flex; align-items: center; gap: 6px; flex: 1; }
 .edit-size input { flex: 1; min-width: 0; }
-.edit-ptol { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-.edit-ptol input { width: 76px; min-width: 0; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
+.edit-ptol { display: flex; align-items: center; gap: 6px; white-space: nowrap; min-width: 0; }
+.edit-ptol input { flex: 0 1 76px; width: 76px; min-width: 40px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; font: inherit; background: var(--field); color: var(--text); }
 .dash-row .grow { flex: 1; }
 .editp .n { font-variant-numeric: tabular-nums; }
 .edit-said { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--text); min-height: 2.6em; }
 .edit-said.error { color: var(--error); }
 /* the Barriers state's dashboard: a row a seam line (its number, length and edges, why each end stopped, ×) */
 .barp-lines { margin: 4px 0; }
-.barp-line { display: flex; align-items: flex-start; gap: 6px; padding: 3px 4px; border-radius: 4px; cursor: pointer; color: var(--text); }
+.barp-line { display: flex; align-items: flex-start; gap: 6px; padding: 4px 4px 4px 6px; border-left: 3px solid transparent; border-radius: 4px; cursor: pointer; color: var(--text); }
 .barp-line:hover { background: var(--field); }
-.barp-line.chosen { background: color-mix(in srgb, #ffe14d 30%, transparent); }
+.barp-line.chosen { background: color-mix(in srgb, #ffe14d 30%, transparent); border-left-color: #e0b800; }
 .barp-line .chip { flex: none; min-width: 18px; padding: 0 3px; border-radius: 3px; background: #ff3dbb; color: #fff; text-align: center; font-variant-numeric: tabular-nums; font-weight: 600; }
 .barp-line.chosen .chip { background: #e0b800; color: #000; }
+.barp-line.chosen .ends, .barp-line.chosen .note, .barp-line.chosen button { color: var(--text); }
 .barp-line .txt { flex: 1; min-width: 0; }
 .barp-line .ends, .barp-line .note { color: var(--muted); }
 .barp .n { font-variant-numeric: tabular-nums; }
@@ -280,13 +299,15 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .edit-menu-head { margin-bottom: 4px; }
 .edit-menu-sub { color: var(--muted); margin: 4px 0 2px; }
 .edit-menu-kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin-bottom: 6px; }
-.edit-menu button { padding: 1px 6px; font-size: 12px; line-height: 18px; }
+.edit-menu button { font-size: 12px; }
+.edit-menu > button { width: 100%; margin-top: 2px; }
+.edit-menu-kinds button { justify-content: center; }
 .edit-menu button[aria-pressed="true"] { background: var(--hi); border-color: var(--hi); color: #fff; }
 .barp-menu { border-top-color: #0e7c86; }
-.barp-menu button { display: block; width: 100%; margin-top: 2px; text-align: left; }
+.barp-menu button { display: flex; width: 100%; margin-top: 2px; text-align: left; }
 /* its Apply and Cancel, side by side where the pointer is; what is under the pointer below them */
 .barp-menu-row { display: flex; gap: 4px; margin-bottom: 6px; }
-.barp-menu-row button { flex: 1; text-align: center; font-weight: 600; }
+.barp-menu-row button { flex: 1; justify-content: center; font-weight: 600; }
 .barp-menu-row + .edit-menu-head { padding-top: 5px; border-top: 1px solid var(--line); }
 
 /* the navigation cube (navcube.js): bottom left of the preview, out of the layout; only its cells and its button take

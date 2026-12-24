@@ -24,6 +24,7 @@ const NONE = 0xffffffff;
 // the kinds by their numbers in the module's calls (0: Auto; 6 a patch, which Auto never chooses)
 const KINDS = ['auto', 'plane', 'cylinder', 'cone', 'sphere', 'torus', 'patch'];
 const PTOL_TITLE = 'How far a vertex may lie from a new patch (Add patch, a region brushed as a Patch, or a region made a Patch from its menu), mm. Empty: the painting\'s tolerance, shown. Each patch keeps the tolerance it was made at; change one patch\'s in its Patch mode (its menu, Edit patch)';
+// the dashboard's icons: lines.js's, which the Barriers state draws with too
 const TOOLS = {
   select: 'Nothing is painted here: drag to orbit, click a region to read what it is. Right-click a region for its menu.',
   bucket: 'Click an unpainted facet: one walk over the unpainted facets makes it a region. Right-click a region for its menu.',
@@ -138,7 +139,7 @@ export function editState(d) {
     said: '', error: false, building: false, painting: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [], dist: null, space: null, hover: { at: null, want: null, asking: false } };
   // the state, for the page's walk-throughs
   window.untessellatorEdit = E;
-  const panel = $('editPanel'), menu = $('editMenu');
+  const panel = $('editPanel'), menu = $('editMenu'), icon = lines.icon;
   const diag = () => E.geo?.boundingBox?.getSize(new THREE.Vector3()).length() || 1;
   const radius = () => diag() * Math.pow(10, SLIDE.from + (SLIDE.to - SLIDE.from) * E.slide / SLIDE.steps);
 
@@ -255,17 +256,17 @@ export function editState(d) {
     if (!E.on) { panel.hidden = true; return; }
     panel.hidden = false;
     if (P.on) { renderPatch(); return; }
-    const tool = (t, label, title) => `<button data-tool="${t}" aria-pressed="${E.tool === t}" title="${title}">${label}</button>`;
+    const tool = (t, label, title) => `<button data-tool="${t}" aria-pressed="${E.tool === t}" title="${title}">${icon(t)}<span>${label}</span></button>`;
     const r = radius();
     const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : E.building ? 'Building the solid, to find the faces it demotes…' : E.painting ? 'Painting the rest…' : '';
     panel.innerHTML = `<div class="dash-title"><b>Edit</b><span class="count">${E.opening ? '' : `${E.count} regions, ${E.unpainted} unpainted`}</span><button class="close" data-close title="Leave Edit: the edits applied, the painting edited shown">×</button></div>
-      <div class="dash-row edit-tools" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click on a region says what it is')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${tool('patch', 'Add patch', 'Add patch: the space under the pointer, up to the creases and the seams drawn, is lit; a click fits a patch (a B-spline surface) to it')}</div>
+      <div class="edit-toolgrid" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click on a region says what it is')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${tool('patch', 'Add patch', 'Add patch: the space under the pointer, up to the creases and the seams drawn, is lit; a click fits a patch (a B-spline surface) to it')}</div>
       <div class="edit-hint">${TOOLS[E.tool]}</div>
       <div class="dash-row"><label title="A brushed new region's kind: Auto reads it from the facets (the NG walk on them alone); Patch fits a B-spline surface to them">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
       <div class="dash-row"><label class="edit-ptol" title="${escHtml(PTOL_TITLE)}">Patch tolerance <input type="number" data-ptol min="0" step="any" placeholder="${E.tol == null ? 'painting\'s' : fmt(E.tol)}" value="${E.ptol ?? ''}"> mm</label><span class="grow"></span><button data-ptolback title="Back to the painting's tolerance for a new patch${E.tol == null ? '' : ` (${fmt(E.tol)} mm)`}"${E.ptol == null ? ' disabled' : ''}>Painting's</button></div>
-      <div class="dash-row"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>
-      <div class="dash-row"><button data-undo title="Undo (Ctrl+Z)"${E.undo ? '' : ' disabled'}>Undo</button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>Redo</button><span class="grow"></span><button data-clear title="Unpaint every facet (undoable)"${E.count ? '' : ' disabled'}>Clear all</button><button data-discard title="Back to the painting as it was on entering Edit (undoable)"${E.changed ? '' : ' disabled'}>Discard edits</button></div>
-      <div class="dash-row"><span class="grow"></span><button data-rest>Paint the rest</button><button data-demoted>Remove demoted faces</button></div>
+      <div class="dash-row${E.tool === 'brush' || E.tool === 'eraser' ? '' : ' edit-idle'}"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>
+      <div class="edit-actions"><button data-undo title="Undo (Ctrl+Z)"${E.undo ? '' : ' disabled'}>${icon('undo')}<span>Undo</span></button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>${icon('redo')}<span>Redo</span></button></div>
+      <div class="edit-actions"><button data-rest>${icon('rest')}<span>Paint the rest</span></button><button data-demoted>${icon('demoted')}<span>Remove demoted faces</span></button><button class="danger" data-clear title="Unpaint every facet (undoable)"${E.count ? '' : ' disabled'}>${icon('clear')}<span>Clear all</span></button><button class="danger" data-discard title="Back to the painting as it was on entering Edit (undoable)"${E.changed ? '' : ' disabled'}>${icon('discard')}<span>Discard edits</span></button></div>
       <div class="edit-said${E.error ? ' error' : ''}">${escHtml(wait || E.said || (E.changed ? 'Edited: leaving applies the edits.' : 'Nothing changed yet.'))}</div>`;
     demotedButton();
     restButton();
@@ -292,7 +293,7 @@ export function editState(d) {
       : E.building ? 'the solid is being built…'
       : null;
     b.disabled = why !== null || E.opening;
-    b.textContent = n > 0 ? `Remove demoted faces (${n})` : 'Remove demoted faces';
+    b.lastElementChild.textContent = n > 0 ? `Remove demoted faces (${n})` : 'Remove demoted faces';
     b.title = why !== null ? `Remove demoted faces: ${why}`
       : `Unpaint the ${n > 0 ? `${n} ` : ''}faces the solid demoted to facets (${ROW}): faces on a surface whose neighbours' surfaces do not meet near the mesh, or that the B-rep check gave up for a defect the STEP file's checks found at them. Each region that loses facets is fitted again, one left with none goes; a face whose region was changed since entering Edit is left. One step to undo; then repaint them with Bucket or Brush`
         + (k.built ? '' : k.building ? '. The solid is being built: a click waits for it' : '. The solid is not built yet: a click builds it first (as STEP and B-rep do)');
@@ -660,23 +661,23 @@ export function editState(d) {
       const used = l?.use == null ? 'not fitted yet' : l.use === 'used' ? 'followed' : `not followed: ${l.why}`;
       return `<div class="barp-line${x.id === P.chosen ? ' chosen' : ''}" data-curve="${x.id}" title="${escHtml(PT.lineText(x))}"><span class="chip" style="background:${l?.use && l.use !== 'used' ? '#9a9aa4' : WAY_COLOUR[way]}">${way.toUpperCase()}${x.id}</span>
         <span class="txt"><span class="n">${x.wall ? '<b title="Along the patch\'s border: that side of it is laid along one parameter">a wall</b>, ' : ''}${x.length.toFixed(1)} mm, ${edges} edges (${l?.bases.length ?? 0} base)${l?.jump ? ', <b title="Its curvature may jump across it: a double knot along it">a curvature break</b>' : ''}</span><br><span class="${l?.use && l.use !== 'used' ? 'note' : 'ends'}">${escHtml(used)}</span></span>
-        <button data-unc="${x.id}" title="Remove ${curveName(x.id)}">×</button></div>`;
+        <button class="danger" data-unc="${x.id}" title="Remove ${curveName(x.id)}">${icon('clear')}</button></div>`;
     }).join('');
     const box = (k, label, title) => `<label title="${title}"><input type="checkbox" data-pbox="${k}"${P.boxes[k] ? ' checked' : ''}> ${label}</label>`;
     const nums = !P.data ? '<div class="edit-hint">Drawing the patch…</div>' : P.data.error ? `<div class="error">${escHtml(P.data.error)}</div>`
       : `<div>B-spline, degree ${i.degree.join(' × ')}, a net of ${i.net.join(' × ')} control points (${i.breaks[0].length - 2} and ${i.breaks[1].length - 2} inner knots)</div>
         <div>${i.facets} facets, ${i.vertices} vertices: worst ${fmt(i.worst)} mm, RMS ${fmt(i.rms)} mm from it; tolerance ${fmt(i.tol)} mm</div>`;
     const help = P.arm ? (P.chosen === null ? PHELP.first : PHELP.drawing) : P.chosen !== null ? PHELP.chosen : PHELP.none;
-    const add = (w) => `<button data-padd="${w}" aria-pressed="${P.arm && P.way === w}" title="Add ${w.toUpperCase()} curve: click an edge inside the patch, and the curve is tracked both ways from it to the patch's border; or an edge of the border, and it is that wall. It becomes a line of one ${w === 'u' ? 'v (running along u)' : 'u (running along v)'} of the surface. More clicks add the edges it must run along; a right click opens the menu: Apply (the curve done), Cancel (the curve dropped)">Add ${w.toUpperCase()} curve</button>`;
+    const add = (w) => `<button data-padd="${w}" aria-pressed="${P.arm && P.way === w}" title="Add ${w.toUpperCase()} curve: click an edge inside the patch, and the curve is tracked both ways from it to the patch's border; or an edge of the border, and it is that wall. It becomes a line of one ${w === 'u' ? 'v (running along u)' : 'u (running along v)'} of the surface. More clicks add the edges it must run along; a right click opens the menu: Apply (the curve done), Cancel (the curve dropped)">${icon(w)}<span>Add ${w.toUpperCase()} curve</span></button>`;
     panel.innerHTML = `<div class="dash-title"><b>${escHtml(name(r))}</b><span class="count">${n} curve${n === 1 ? '' : 's'}</span><button class="close" data-pdone title="Done: back to Edit (Escape too)">×</button></div>
-      <div class="dash-row edit-tools" role="group" aria-label="Curves">${add('u')}${add('v')}</div>
+      <div class="edit-actions edit-tools" role="group" aria-label="Curves">${add('u')}${add('v')}</div>
       <div class="edit-hint">${help}</div>
       <div class="barp-lines">${rows || `<div class="edit-hint">${auto ? 'No curves yet: the patch is fitted as Add patch fits it.' : 'No curves yet, and the automatic layout is off: the border is laid evenly round a circle, its corners not found, and nothing turns it. Draw curves or mark walls to lay it.'}</div>`}${lost > 0 ? `<div class="edit-hint">${lost} curve${lost === 1 ? '' : 's'} no longer on the patch's facets: not followed, and dropped at the next change of the curves (Undo takes that back).</div>` : ''}</div>
       <div class="dash-row"><label title="On: what your curves do not lay, the patch lays itself: the corners of its border are found and joined by straight sides, and with no curve its longest side runs along u. Off: only your curves lay it (walls, and curves drawn inside); the rest of the border lies evenly round a circle. One step to undo"><input type="checkbox" data-pauto${auto ? ' checked' : ''}${P.sending ? ' disabled' : ''}> Automatic layout</label></div>
       <div class="dash-row">${box('surface', 'Surface', 'The patch\'s surface over the part')}${box('net', 'Control net', 'Its control points, joined along both ways')}${box('knots', 'Knot lines', 'Its knot lines, where one polynomial piece meets the next: red those of one u (running along v), blue those of one v')}</div>
       <div class="dash-row"><label class="edit-ptol" title="How far a vertex may lie from this patch, mm: changed, the patch is fitted again at it (one step to undo; refused, nothing changes). Empty: the painting's tolerance">Tolerance <input type="number" data-pptol min="0" step="any" placeholder="${fmt(E.tol)}" value="${own ?? ''}"${P.sending ? ' disabled' : ''}> mm</label><span class="grow"></span><button data-pptolback title="This patch fitted again at the painting's tolerance (${fmt(E.tol)} mm)"${own == null || own === E.tol || P.sending ? ' disabled' : ''}>Painting's</button></div>
       <div class="patch-numbers">${nums}</div>
-      <div class="dash-row"><button data-undo title="Undo (Ctrl+Z): Edit's last step"${E.undo ? '' : ' disabled'}>Undo</button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>Redo</button><span class="grow"></span><button data-pdone title="Back to Edit (Escape too)">Done</button></div>
+      <div class="edit-actions"><button data-undo title="Undo (Ctrl+Z): Edit's last step"${E.undo ? '' : ' disabled'}>${icon('undo')}<span>Undo</span></button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>${icon('redo')}<span>Redo</span></button><button data-pdone title="Back to Edit (Escape too)">${icon('done')}<span>Done</span></button></div>
       <div class="edit-said${P.error ? ' error' : ''}">${escHtml(P.sending ? 'Fitting the patch to the curves…' : P.said || PHELP.none)}</div>`;
   }
   panel.addEventListener('click', (e) => {
@@ -855,8 +856,8 @@ export function editState(d) {
     menu.innerHTML = `<div class="edit-menu-head"><b>${escHtml(name(r))}</b><br>${v.facets} facets, worst deviation ${fmt(v.worst)} mm</div>
       <div class="edit-menu-sub">Change type</div>
       <div class="edit-menu-kinds">${KINDS.slice(1).concat('auto').map((k) => `<button data-retype="${KINDS.indexOf(k)}"${k === v.kind ? ' aria-pressed="true"' : ''}>${k[0].toUpperCase()}${k.slice(1)}</button>`).join('')}</div>
-      ${v.kind === 'patch' ? `<button data-patchedit title="The Patch mode: draw U and V curves on the patch, which its surface then follows (each a line of one parameter); its surface, control net and knot lines drawn over the part">Edit patch${v.guides?.length ? ` (${v.guides.length} curve${v.guides.length === 1 ? '' : 's'})` : ''}</button>` : ''}
-      <button data-remove>Remove region</button>`;
+      ${v.kind === 'patch' ? `<button data-patchedit title="The Patch mode: draw U and V curves on the patch, which its surface then follows (each a line of one parameter); its surface, control net and knot lines drawn over the part">${icon('pencil')}<span>Edit patch${v.guides?.length ? ` (${v.guides.length} curve${v.guides.length === 1 ? '' : 's'})` : ''}</span></button>` : ''}
+      <button class="danger" data-remove>${icon('clear')}<span>Remove region</span></button>`;
     menu.dataset.region = r; menu.dataset.facet = hit.facet;
     const box = menu.parentElement.getBoundingClientRect();
     menu.hidden = false;
