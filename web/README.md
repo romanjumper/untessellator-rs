@@ -188,9 +188,10 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   - **View** (the bar): Edges, the mesh's edges over the part, a button of three states, one press to the next: off,
     dark lines (for a light painting), light lines (for a dark one), its icon the lines as drawn; Points, each region's sparse cloud (`cloud.rs`, from `clouds_ptr`/`clouds_len`),
     coloured by region.
-  - **Navigation** (the preview): a left drag orbits freely about the point of the part under the cursor (only what is
+  - **Navigation** (the preview): a right drag orbits always, and a left drag wherever no tool takes it (the Edit
+    state's Brush and erasers on the part; with Space held, the pointer over the view, no tool does), freely about the point of the part under the cursor (only what is
     drawn is picked: no body hidden, nothing the near plane cuts away; over empty space about the middle of what is
-    shown, or zoomed in past that, about the point at the view's centre), the wheel zooms about that point, the right button pans; Escape or Home frames
+    shown, or zoomed in past that, about the point at the view's centre), the wheel zooms about that point, the middle button pans (the left too, with Shift or Ctrl); Escape or Home frames
     the whole part again from where the camera is. The navigation cube (`navcube.js`), at the bottom left, turns with
     the camera and shows how the part lies (Z up: Front looks from -Y, Right from +X, Top from +Z; the axes X, Y, Z
     from its corner). Each face is a 3 x 3 grid: the middle is the face, the sides are edges, the corners are corners,
@@ -307,9 +308,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     `fitShade`): green within it, blue more than twice finer than it asks, yellow through orange to red past it (red
     at four times it and beyond). **Reset** fits it again at the painting's tolerance (`edit_patch_tol`). The boxes **Surface**, **Control net** and **Knot lines** draw the patch over the part as Surfaces draws
     one (`edit_patch_drawn`), with its numbers (its tolerance the patch's own); **Done** or Escape (after letting go
-    of Add, then of the curve chosen) goes back to Edit. Navigation while editing: the right button pans and the
-    wheel zooms as ever; a left drag orbits, but pressed on the part with the Brush or the Eraser it paints (orbit then
-    from empty space, with Alt, or with the middle button). Leaving (its ×, ← Back, Surfaces, B-rep or STEP) applies the
+    of Add, then of the curve chosen) goes back to Edit. Navigation while editing: a right drag orbits, the middle button pans and the
+    wheel zooms as ever; a left drag orbits too, but pressed on the part with the Brush or an eraser it paints (unless
+    Space or Alt is held: then it orbits, the ring hidden, and no click changes anything). Leaving (its ×, ← Back, Surfaces, B-rep or STEP) applies the
     edits: the painting edited becomes the painting shown and kept, as a painting does (its summary says how many
     regions changed and how many facets are unpainted), and Surfaces, B-rep and STEP take it, the solid built before
     dropped; left with no change, nothing is replaced. Paint on a painting edited by hand asks first.
@@ -344,7 +345,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     between the two it lies between); the line runs along each of its base edges, that very edge and not one beside
     it, in order, routed over the edges from the end of one to the start of the next (shortest, turning least,
     folding like the line, never across a crease or itself), and is tracked on past the outer ones only. A click never
-    makes another seam active while one is. A right click (no drag; a right drag pans) changes nothing by itself: it
+    makes another seam active while one is. A right click (no drag; a right drag orbits) changes nothing by itself: it
     opens a menu at the pointer, and the edge it is on stays lit while it is open. First, side by side, for the seam
     being tracked: **Apply** (the seam is done and kept: while Add seam is pressed the next click begins another,
     else no seam is active) and **Cancel** (a seam being drawn goes whole; one made active from its row, its line or

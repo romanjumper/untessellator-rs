@@ -34,9 +34,9 @@ const SHADE_TITLE = {
 const TOOLS = {
   select: 'Nothing is painted here: drag to orbit, click a region to read what it is. Right-click a region for its menu.',
   bucket: 'Click an unpainted facet: one walk over the unpainted facets makes it a region. Right-click a region for its menu.',
-  brush: 'Drag on the part to paint: pressed on a region it grows, on unpainted facets (or with Shift) a new region. [ and ] size the brush; Alt-drag or middle-drag orbits.',
-  eraser: 'Drag on the part to unpaint. [ and ] size the eraser; Alt-drag or middle-drag orbits.',
-  wipe: 'Click a region to remove it whole; drag on, and each region the pointer crosses goes. Alt-drag or middle-drag orbits.',
+  brush: 'Drag on the part to paint: pressed on a region it grows, on unpainted facets (or with Shift) a new region. [ and ] size the brush. Right-drag orbits, middle-drag pans; with Space held the left drag orbits.',
+  eraser: 'Drag on the part to unpaint. [ and ] size the eraser. Right-drag orbits, middle-drag pans; with Space held the left drag orbits.',
+  wipe: 'Click a region to remove it whole; drag on, and each region the pointer crosses goes. Right-drag orbits, middle-drag pans; with Space held the left drag orbits.',
   patch: 'Point at the part: the space a patch would take is lit, up to the creases and the seams drawn in Barriers. Click to fit a patch (a B-spline surface) to it: a new region, taking the facets other regions hold there. Right-click a region for its menu.',
 };
 // a patch's facets: the place of each of the page's twelve Face distance points (a, ab, ca, ab, b, bc, ca, bc, c, ab,
@@ -130,7 +130,9 @@ export function splitGeometry(pos) {
 export function editState(d) {
   const { $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
     facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, edgeLook,
-    seam, lines, wideSegments, wideLines, DISC, partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS } = d;
+    seam, lines, wideSegments, wideLines, DISC, navKey, partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS } = d;
+  // the left button given to the view (Alt, or Space held: app.js): no tool takes its press or its click
+  const navOn = (e) => e.altKey || navKey();
   const group = new THREE.Group();
   group.visible = false;
   scene.add(group);
@@ -382,7 +384,7 @@ export function editState(d) {
   // the brush's ring on the part at `hit`, its radius, facing the facet's normal
   function ringAt(hit) {
     if (!E.ring) return;
-    const show = !!hit && (E.tool === 'brush' || E.tool === 'eraser' || E.tool === 'wipe') && !E.leaving;
+    const show = !!hit && (E.tool === 'brush' || E.tool === 'eraser' || E.tool === 'wipe') && !E.leaving && !navKey();
     E.ring.visible = show;
     if (!show) return;
     const n = hit.normal.clone().normalize();
@@ -717,12 +719,12 @@ export function editState(d) {
   });
 
   // ── the brush ────────────────────────────────────────────────────────────
-  // a left press with the brush or the eraser on the part (no Alt): a stroke begins, the press taken from the orbit
+  // a left press with the brush or the eraser on the part (no Alt, no Space held): a stroke begins, the press taken from the orbit
   // (app.js asks here first); false: not ours
   function press(e) {
     if (P.on) return false;
-    if (E.on && e.button === 0 && !e.altKey && E.tool === 'wipe') return wipePress(e);
-    if (!E.on || e.button !== 0 || e.altKey || (E.tool !== 'brush' && E.tool !== 'eraser')) return false;
+    if (E.on && e.button === 0 && !navOn(e) && E.tool === 'wipe') return wipePress(e);
+    if (!E.on || e.button !== 0 || navOn(e) || (E.tool !== 'brush' && E.tool !== 'eraser')) return false;
     const hit = hitAt(e.clientX, e.clientY);
     if (!hit) return false;
     if (E.opening || E.leaving || E.stroke || E.busy) return true;
@@ -834,14 +836,14 @@ export function editState(d) {
     if (!was || was.button !== e.button || Math.hypot(e.clientX - was.x, e.clientY - was.y) > 4) return;
     if (e.button === 2) { openMenu(e); return; }
     // Select: nothing changes; the region clicked said
-    if (e.button === 0 && E.tool === 'select' && !e.altKey) {
+    if (e.button === 0 && E.tool === 'select' && !navOn(e)) {
       const hit = hitAt(e.clientX, e.clientY);
       if (!hit) return;
       const r = E.owner[hit.facet], v = E.regions.get(r);
       say(v ? `${name(r)}: ${v.facets} facets, worst deviation ${fmt(v.worst)} mm.` : `Facet ${hit.facet} is unpainted.`, false);
       return;
     }
-    if (e.button === 0 && E.tool === 'patch' && !e.altKey) {
+    if (e.button === 0 && E.tool === 'patch' && !navOn(e)) {
       const hit = hitAt(e.clientX, e.clientY);
       // the space under the pointer made a patch, bounded by the seams drawn as the bucket's walk is; nothing lit meanwhile
       if (hit && !(E.opening || E.leaving || E.stroke || E.busy)) {
@@ -851,7 +853,7 @@ export function editState(d) {
       }
       return;
     }
-    if (e.button === 0 && E.tool === 'bucket' && !e.altKey) {
+    if (e.button === 0 && E.tool === 'bucket' && !navOn(e)) {
       const hit = hitAt(e.clientX, e.clientY);
       // the seams drawn (the Barriers state): the bucket's walk crosses none
       if (hit) op({ kind: 'editBucket', facet: hit.facet, seams: seamPairs() });
@@ -895,6 +897,8 @@ export function editState(d) {
   addEventListener('keydown', (e) => {
     if (!E.on || e.target.closest?.('input, textarea, select')) return;
     const key = e.key.toLowerCase();
+    // Space held gives the left button to the view (app.js): the ring gone until the pointer moves with it let go
+    if (e.code === 'Space') { if (E.ring && !E.stroke) E.ring.visible = false; return; }
     if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'y')) {
       e.preventDefault();
       op({ kind: key === 'y' || e.shiftKey ? 'editRedo' : 'editUndo' });
