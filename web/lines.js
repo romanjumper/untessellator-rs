@@ -37,6 +37,35 @@
 // (a line not active), { kind: 'free', why, whyBase } (an edge on no line; why it may begin no line, why it may be no
 // base edge of the active one; null: it may), more (the caller's items for the line under the pointer),
 // kinds: [{ key, label, add }] }
+// the dashboards' and the menus' icons (24 × 24, drawn as the bar's: lines in the text's colour), by tool or action
+export const ICONS = {
+  select: '<path d="M5 4l5 15 2.5-6.5L19 10z"/>',
+  bucket: '<path d="M11 3l8 8-7 7a2 2 0 0 1-2.8 0L4 12.8a2 2 0 0 1 0-2.8z"/><path d="M4.5 11.5h14"/><path d="M20 15c1 1.5 1.5 2.4 1.5 3.2a1.5 1.5 0 0 1-3 0c0-.8.5-1.7 1.5-3.2z"/>',
+  brush: '<path d="M9 15l-2-2L18 3l3 3z"/><path d="M7 13c-2.2 0-3.5 1.6-3.5 3.5 0 1.4-.7 2.4-1.5 3 1 .9 2.4 1.5 4 1.5 2.5 0 4-2 4-4.2"/>',
+  eraser: '<path d="M8 20l-4.5-4.5a1.5 1.5 0 0 1 0-2.1L13 4l7 7-9 9z"/><path d="M8.5 8.5l7 7"/><path d="M11 20h9"/>',
+  wipe: '<path d="M4 7l7-3 8 4 1 8-7 4-8-3z" stroke-dasharray="3 2.6"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/>',
+  patch: '<path d="M3 9c4-3 8-3 12 0v10c-4-3-8-3-12 0z"/><path d="M9 6.8v10"/><path d="M19 2.5v6M16 5.5h6"/>',
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+  redo: '<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
+  clear: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  discard: '<path d="M4 12a8 8 0 1 0 2.3-5.6L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M12 8v4l2.5 2"/>',
+  rest: '<path d="M4 20L15 9"/><path d="M18 3v5M15.5 5.5h5M7 4v3M5.5 5.5h3M19 13v3M17.5 14.5h3"/>',
+  demoted: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M9 12h6"/>',
+  done: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  u: '<path d="M4 6h16v12H4z" opacity=".45"/><path d="M4 12c5-3.5 11 3.5 16 0"/>',
+  v: '<path d="M4 6h16v12H4z" opacity=".45"/><path d="M12 6c-3.5 4 3.5 8 0 12"/>',
+  pencil: '<path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 7l3 3"/>',
+  seam: '<path d="M4 18c4-1 6-4 8-8s4-6 8-6"/><circle cx="8.5" cy="15.6" r="1.7"/><circle cx="15.5" cy="7" r="1.7"/>',
+  cancel: '<path d="M6 6l12 12M18 6L6 18"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  minus: '<path d="M5 12h14"/>',
+  stop: '<path d="M4 12h9"/><path d="M17 5v14"/>',
+  unstop: '<path d="M4 12h9M17 12h4"/><path d="M17 5v14" stroke-dasharray="2.5 3"/>',
+};
+export const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>`;
+// a menu item's icon, by its key (menuPlan's)
+const MENU_ICON = { apply: 'done', cancel: 'cancel', unline: 'clear', unbase: 'minus', base: 'plus', stop: 'stop', choose: 'select', new: 'seam', arm: 'seam' };
+const menuIcon = (x) => { const k = x.key.split(':')[0]; return k === 'flag' ? (x.label === 'Remove stop' ? 'unstop' : 'stop') : MENU_ICON[k]; };
 export function menuPlan(s) {
   const { word, arm, active, t } = s, kinds = s.kinds ?? [], more = (s.more ?? []).map((x) => ({ key: `mx:${x.key}`, label: x.label, title: x.title }));
   let track = null, here = null;
@@ -433,7 +462,7 @@ export function lineTools(B, o) {
       active: cur ? { name: name(cur.id), fresh: known && !was, changed: !known || (!!was && !same(cur, was)), back: known } : null });
   }
   const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const buttons = (items) => items.map((x) => `<button data-m="${esc(x.key)}"${x.disabled ? ' disabled' : ''}${x.title ? ` title="${esc(x.title)}"` : ''}>${x.label}</button>`).join('');
+  const buttons = (items) => items.map((x) => `<button data-m="${esc(x.key)}"${x.key === 'unline' ? ' class="danger"' : ''}${x.disabled ? ' disabled' : ''}${x.title ? ` title="${esc(x.title)}"` : ''}>${menuIcon(x) ? icon(menuIcon(x)) : ''}<span>${x.label}</span></button>`).join('');
   // the menu at (x, y), on `t` (menuTarget's; null: on nothing): Apply and Cancel side by side first, where the
   // pointer is, then the rest; the edge it is on lit while it is open
   function openMenu(t, x, y) {

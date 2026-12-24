@@ -268,7 +268,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     facets is fitted again as its kind from its surface (refused: its surface kept, and said); a region left with none
     goes; a new region whose kind is refused undoes the stroke. A right click (no drag) on a region opens its menu: its
     name, facets and worst deviation; Change type (Plane to Torus, Patch, or Auto; refused: why, nothing changed) and
-    Remove region. The ring's size: a logarithmic slider, `[` and `]`. **Remove demoted faces** (under Clear all; with
+    Remove region. The ring's size: a logarithmic slider, `[` and `]` (greyed with a tool that has no ring).
+    Every tool and action button carries an icon (`ICONS` in `lines.js`; Barriers' and the menus' too), the tools three
+    to a row. **Remove demoted faces** (over Clear all; with
     the painting's solid known, its count in brackets) unpaints the faces the solid demoted to facets, B-rep's row
     "faces demoted to facets", to be painted again with Bucket or Brush: each region that loses facets is fitted again,
     one left with none goes; a face whose region was changed since entering Edit is left, and said. Not built yet, the
