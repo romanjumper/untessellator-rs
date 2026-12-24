@@ -172,7 +172,7 @@ pub fn fit_guided(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], wat
     if guides.is_empty() {
         return Ok(Guided { patch: fit(mesh, facets, tol, watch)?, uses: Vec::new(), levels: Vec::new() });
     }
-    guided_stepped(mesh, facets, tol, guides, true, SOLVER_STEPS, MAX_UNKNOWNS, watch)
+    guided_stepped(mesh, facets, tol, guides, Layout::Found, SOLVER_STEPS, MAX_UNKNOWNS, watch)
 }
 
 /// As [`fit_guided`], but laid by the guides alone: no corners of the border found, no side of them laid along u. The
@@ -184,7 +184,18 @@ pub fn fit_guided(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], wat
 /// # Errors
 /// As [`fit_guided`].
 pub fn fit_drawn(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], watch: &Watch) -> Result<Guided, Refused> {
-    guided_stepped(mesh, facets, tol, guides, false, SOLVER_STEPS, MAX_UNKNOWNS, watch)
+    guided_stepped(mesh, facets, tol, guides, Layout::Drawn, SOLVER_STEPS, MAX_UNKNOWNS, watch)
+}
+
+/// How the border is laid: with its corners found and a wall's side run on to them ([`fit_guided`]); by the guides
+/// alone, the rest on arcs ([`fit_drawn`]); or between a rectangle and the border's own shape about the walls
+/// (`fit_found`, patch/found.rs; patch/walls.rs, `square`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Layout {
+    Found,
+    Drawn,
+    /// Between a rectangle (0) and the border's own shape about the walls (4), in quarters.
+    Shaped(u8),
 }
 
 /// A guide on the region: its way, its vertices (the region's, in order), whether it is a wall (its edges the outer
@@ -211,7 +222,7 @@ impl Line {
     }
 }
 
-/// [`fit_guided`] (`found`: the map lays the border's corners it finds) or [`fit_drawn`] (it does not), its solver's
+/// [`fit_guided`], [`fit_drawn`] or the fit on a rectangle, by `layout` ([`Layout`]), its solver's
 /// steps and its cap given.
 #[allow(clippy::too_many_arguments, reason = "the two fits' arguments and the solver's bounds, for the tests to set")]
 pub(super) fn guided_stepped(
@@ -219,7 +230,7 @@ pub(super) fn guided_stepped(
     facets: &[usize],
     tol: f64,
     guides: &[Guide],
-    found: bool,
+    layout: Layout,
     steps: usize,
     most: usize,
     watch: &Watch,
@@ -232,6 +243,7 @@ pub(super) fn guided_stepped(
     let _kept = region_held(&r, &s, watch)?;
     let mut uses = vec![Use::Used; guides.len()];
     let runs = runs_of(mesh, &r, &s, guides, &mut uses, watch)?;
+    let found = layout != Layout::Drawn;
     let nat = natural(&r, &s, found, steps, watch)?;
     let (cap, whole) = cap(r.points.len(), most);
     // each round fits with the guides still used; one the surface cannot follow within the tolerance (the fit refused
@@ -241,7 +253,20 @@ pub(super) fn guided_stepped(
     let mut nearest: Option<Refused> = None;
     loop {
         watch.check()?;
-        let Some(uv) = guided_map(&r, &s, &nat, &runs, &mut uses, steps, watch)? else {
+        let Some(uv) = guided_map(
+            &r,
+            &s,
+            &nat,
+            &runs,
+            &mut uses,
+            match layout {
+                Layout::Shaped(q) => Some(0.25 * f64::from(q.min(4))),
+                _ => None,
+            },
+            steps,
+            watch,
+        )?
+        else {
             // none used: the natural map turned as ever, the fit as `fit` makes it
             let uv = turned(&nat.uv, nat.turn, watch)?;
             let f = match halved(&r.points, &r.tris, uv, &[], tol, cap, whole, watch) {
@@ -374,7 +399,7 @@ fn longest(
 /// and before it would visit a vertex again; or, where that is longer, its longest run of the outer border's edges: a
 /// wall (one marked a curvature break: `Edge`; one round a corner of the border: `Corner`). Neither: `Outside`, or `Hole` where it runs along a hole's border. A run meeting an earlier one of its own way at a vertex
 /// is not used (`SameWay`), nor one meeting an earlier one of the other way at more than one (`Overlaps`).
-fn runs_of(mesh: &Mesh, r: &Region, s: &Shape, guides: &[Guide], uses: &mut [Use], watch: &Watch) -> Result<Vec<Run>, Refused> {
+pub(super) fn runs_of(mesh: &Mesh, r: &Region, s: &Shape, guides: &[Guide], uses: &mut [Use], watch: &Watch) -> Result<Vec<Run>, Refused> {
     let nv = r.points.len();
     let quant = if mesh.diagonal > 0.0 && mesh.diagonal.is_finite() { 1e6 / mesh.diagonal } else { 1e4 };
     let weld = |p: V3| [0, 1, 2].map(|k| (p[k] * quant + 0.5).floor() as i64);
@@ -466,12 +491,13 @@ fn runs_of(mesh: &Mesh, r: &Region, s: &Shape, guides: &[Guide], uses: &mut [Use
 
 /// The map with the guides still used (steps 1 to 3 of the module; each round drops at most one guide, so there are
 /// at most as many rounds as guides): None once none is left.
-fn guided_map(
+pub(super) fn guided_map(
     r: &Region,
     s: &Shape,
     nat: &Natural,
     runs: &[Run],
     uses: &mut [Use],
+    squared: Option<f64>,
     steps: usize,
     watch: &Watch,
 ) -> Result<Option<Vec<[f64; 2]>>, Refused> {
@@ -482,7 +508,7 @@ fn guided_map(
         let live: Vec<usize> = (0..runs.len()).filter(|&k| uses.get(runs[k].guide) == Some(&Use::Used)).collect();
         let Some(&last) = live.last() else { return Ok(None) };
         let border = if live.iter().any(|&k| runs[k].wall) {
-            walls::walled(r, s, nat, runs, &live, watch)?
+            walls::walled(r, s, nat, runs, &live, squared, watch)?
         } else {
             laid(r, s, nat, runs, &live, turn_of(nat, runs, &live), watch)?.map_err(|k| (k, Use::Unordered))
         };

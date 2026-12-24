@@ -103,6 +103,8 @@ pipeline and no command-line flag makes one.
   (`Use`), as is one no net under the cap follows; no guide used is exactly `fit`.
   `fit_drawn`: the same with no corner found and no turn, the guides alone laying the map.
 - `patch/walls.rs`: the border laid by walls, guides along it: each a straight side of the domain along its axis.
+- `patch/found.rs`: guides a patch finds itself (`guides_found`: the four biggest curves of its border at right angles
+  in turn as walls, and edge lines beside them) and the fit with them (`fit_found`: the smallest net of the layouts tried, from a rectangle to the border's own shape).
 - A painting carries a patch beside `Surface`, not in it: `Group::patch` (its `surface` None, so what knows only the
   analytic kinds reads it as a freeform group; `kind()` None, `group_name` "Patch N"). `painting::painted` makes
   none; `painting::painted_with(mesh, regions, patches: &[Patched], watch)` takes them (a facet a patch names is the
