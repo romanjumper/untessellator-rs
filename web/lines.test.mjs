@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as seam from './seam.js';
-import { regionFacets, edgePair, curveWords, curvesModel, curveRefuses, readBorder, solveCurves, tolAsked, menuPlan, lineTools } from './lines.js';
+import { regionFacets, edgePair, curveWords, curvesModel, curveRefuses, readBorder, solveCurves, fitShade, menuPlan, lineTools } from './lines.js';
 
 // a gently curved sheet of n x n cells, two facets a cell, in the painting's order (nine numbers a facet), and a
 // strip of walls round it (other facets, another region)
@@ -187,16 +187,17 @@ test('a border with no corner: a wall runs between the changes of the face besid
   assert.deepEqual(r.ends.map((x) => x.reason), ['neighbour', 'neighbour']);
 });
 
-test('a patch tolerance typed: a positive number taken, empty the painting\'s, anything else refused with why', () => {
-  assert.deepEqual(tolAsked('0.012'), { tol: 0.012 });
-  assert.deepEqual(tolAsked(' 1e-3 '), { tol: 0.001 });
-  assert.deepEqual(tolAsked(''), { tol: null });
-  assert.deepEqual(tolAsked(undefined), { tol: null });
-  for (const bad of ['0', '-0.5', 'abc', 'Infinity', 'NaN']) {
-    const t = tolAsked(bad);
-    assert.equal(t.tol, null);
-    assert.match(t.bad, /is no positive number$/);
-  }
+test('a patch\'s fit against the painting\'s tolerance: green within it, blue more than twice finer, yellow to red past it', () => {
+  assert.equal(fitShade(0.01, 0.01).band, 'fits');
+  assert.equal(fitShade(0.005, 0.01).band, 'fits');
+  assert.equal(fitShade(0.0049, 0.01).band, 'below');
+  assert.equal(fitShade(0, 0.01).band, 'below');
+  const [near, far, beyond] = [0.0101, 0.04, 4].map((w) => fitShade(w, 0.01));
+  assert.deepEqual([near.band, far.band, beyond.band], ['above', 'above', 'above']);
+  assert.match(near.colour, /^hsl\(48 /);
+  assert.match(far.colour, /^hsl\(0 /);
+  assert.equal(far.colour, beyond.colour);
+  for (const [w, t] of [[NaN, 1], [1, 0], [1, -1], [-1, 1], [undefined, 1], [1, Infinity]]) assert.equal(fitShade(w, t), null);
 });
 
 // ── the right click's menu ─────────────────────────────────────────────────

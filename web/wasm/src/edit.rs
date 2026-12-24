@@ -27,6 +27,10 @@
 //!   mesh's), a new region on it holding its facets, its own tolerance `tol`, taken from the regions that held them
 //!   (each fitted again as its kind, one left with none gone); refused: why said (info `refused` and `tol`), nothing
 //!   changed. Info adds `patch`: `region`, `degree`, `net`, `worst` and `rms` (mm), `vertices`, `facets`, `tol`;
+//! - `edit_patch_step(region, finer)`: patch region `region`'s net one step finer (`finer` not 0) or coarser: fitted
+//!   again with its guides at tolerances a step apart until its net has more control points (fewer), its own tolerance
+//!   from then on what that net holds its vertices within (found, not asked); one step to undo; no such net: why said
+//!   (info `refused`), nothing changed. The info adds `patch` as `edit_patch_tol`'s.
 //! - `edit_patch_tol(region, tol)`: patch region `region` fitted again at `tol` (as `edit_patch` reads it), with its
 //!   guides (patch::fit_guided), `tol` its own tolerance from then on: one step to undo; refused (no patch fits at it,
 //!   or not a patch region, or at it already): why said (info `refused` when no patch fits), nothing changed. Info
@@ -1507,12 +1511,19 @@ fn patch_tol(mesh: &Mesh, ed: &mut Editor, region: f64, tol: f64) -> Result<Done
             return Ok(Done { step: Step::default(), said, extra, changed: true, listed: None });
         }
     };
+    let said = format!("{name} at {tol:.3e} mm");
+    Ok(retoled(ed, r, &said, tris.len(), v, tol, got))
+}
+
+/// Patch region `r` (of `facets` facets) set to `v` at the tolerance `tol` on the patch `got` fitted for it: one step,
+/// said after `head`, and what the info adds of it.
+fn retoled(ed: &mut Editor, r: usize, head: &str, facets: usize, v: Region, tol: f64, got: patch::Guided) -> Done {
     let p = got.patch;
     let (degree, net) = (p.surface.degree(), p.surface.count());
     let mut step = Step::default();
-    ed.set_region(r, Some(Region { patch: Some(Arc::new(p.surface)), worst: p.worst, uses: got.uses, tol, ..v.clone() }), &mut step);
-    let v = ed.regions[r].clone().unwrap_or(v);
-    let said = format!("{name} at {tol:.3e} mm: a {} x {} net, the vertices within {:.3e} mm", net[0], net[1], p.worst);
+    let v = Region { patch: Some(Arc::new(p.surface)), worst: p.worst, uses: got.uses, tol, ..v };
+    ed.set_region(r, Some(v.clone()), &mut step);
+    let said = format!("{head}: a {} x {} net, the vertices within {:.3e} mm", net[0], net[1], p.worst);
     let extra = format!(
         ",\"patch\":{{\"region\":{r},\"degree\":[{},{}],\"net\":[{},{}],\"worst\":{},\"rms\":{},\"vertices\":{},\"facets\":{},\"tol\":{},\"guides\":[{}]}}",
         degree[0],
@@ -1522,11 +1533,72 @@ fn patch_tol(mesh: &Mesh, ed: &mut Editor, region: f64, tol: f64) -> Result<Done
         num(p.worst),
         num(p.rms),
         p.vertices,
-        tris.len(),
+        facets,
         num(tol),
         guides_json(&v)
     );
-    Ok(Done { step: record(ed, step), said, extra, changed: true, listed: None })
+    Done { step: record(ed, step), said, extra, changed: true, listed: None }
+}
+
+/// How a patch's next net is looked for: the tolerance tried changes by this each try, for this many tries (a net
+/// some 650 times finer or coarser in tolerance at the most).
+const STEP_BY: f64 = 1.5;
+const STEP_TRIES: usize = 16;
+
+/// Patch region `region`'s net made one step finer (`finer` not 0) or coarser (0), its tolerance found, not asked (see
+/// [`patch_step`]).
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_patch_step(region: f64, finer: u32) -> u32 {
+    with_editor(|m, ed| patch_step(m, ed, region, finer != 0))
+}
+
+/// The next net of patch region `region`, finer or coarser: the patch is fitted again (with its guides) at tolerances
+/// a step apart, tighter from how far its vertices lie now or looser from its tolerance, the mesh's own tried on the
+/// way past it, until its net has more control points (fewer); its tolerance from then on is what that net holds its
+/// vertices within (the mesh's for the fit at the mesh's), so it is found, not asked. One step to undo. No such net
+/// (the facets hold no finer one, or it is the coarsest a cubic has, or none within the tries): why said, nothing
+/// changed.
+fn patch_step(mesh: &Mesh, ed: &mut Editor, region: f64, finer: bool) -> Result<Done, String> {
+    no_stroke(ed)?;
+    let r = region_at(ed, region)?;
+    let Some(v) = ed.regions[r].clone() else { return Err(format!("no region {region}")) };
+    let name = name_of(r, Some(&v));
+    let Some(now) = v.patch.as_deref().map(Nurbs::count) else {
+        return Ok(Done::said(format!("{name} is no patch: it has no net; nothing changed")));
+    };
+    let way = if finer { "finer" } else { "coarser" };
+    let kept = |why: &str| {
+        let extra = format!(",\"refused\":\"{}\"", esc(why));
+        Done { step: Step::default(), said: format!("{name} not made {way}: {why} Nothing changed."), extra, changed: true, listed: None }
+    };
+    if !finer && now == [4, 4] {
+        return Ok(kept("a 4 x 4 net is the coarsest a cubic surface has."));
+    }
+    let exact = mesh.exact();
+    let mut t = if finer { v.worst.min(v.tol) } else { v.tol };
+    if !(t > 0.0 && t.is_finite()) {
+        return Ok(kept("its vertices lie on it already."));
+    }
+    let tris = ed.facets_of(r);
+    for _ in 0..STEP_TRIES {
+        let next = if finer { t / STEP_BY } else { t * STEP_BY };
+        t = if (t > exact && next < exact) || (t < exact && next > exact) { exact } else { next };
+        match patch_on(mesh, &tris, t, &v.guides, v.by_hand) {
+            Ok(g) => {
+                let net = g.patch.surface.count();
+                if (net[0] * net[1]).cmp(&(now[0] * now[1])) == if finer { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less } {
+                    let tol = if g.patch.worst > 0.0 && t.total_cmp(&exact).is_ne() { g.patch.worst } else { t };
+                    let said = format!("{name} {way}, {} x {} before", now[0], now[1]);
+                    return Ok(retoled(ed, r, &said, tris.len(), v, tol, g));
+                }
+            }
+            // tighter still is refused the more; looser may yet be fitted
+            Err(why) if finer => return Ok(kept(&format!("no finer net holds its facets: {}", why.why()))),
+            Err(_) => {}
+        }
+    }
+    Ok(kept(&format!("no {way} net found {} {t:.3e} mm.", if finer { "down to" } else { "up to" })))
 }
 
 /// Patch region `region`'s patch drawn as `patch(group)` draws a group's (patches.rs; see the module): 0 when given,
@@ -3123,6 +3195,47 @@ mod tests {
         brush(&mesh, &mut ed, top[0] as f64, c[0], c[1], c[2], 2.0, -1.0).expect("brushed");
         stroke_end(&mesh, &mut ed, PATCH, 3.0 * mesh.exact()).expect("ended");
         assert_eq!(tol_of(&ed, ed.owner[top[0]]), Some(3.0 * mesh.exact()));
+    }
+
+    /// A patch's net stepped finer and coarser: each a step with a net of more (fewer) control points, its tolerance
+    /// what the net holds (the mesh's again on the way back), undone exactly; the coarsest net is said, nothing changed.
+    #[test]
+    fn a_patch_steps_finer_and_coarser() {
+        let (mesh, mut ed, r, _) = guided_top();
+        let exact = mesh.exact();
+        let size = |ed: &Editor| patch_of(ed, r).map(|n| n.count()[0] * n.count()[1]).expect("a patch");
+        let state = |ed: &Editor| ed.regions[r].as_ref().map(|v| (v.tol, v.worst)).expect("alive");
+        let (first, before, steps) = (size(&ed), snapshot(&ed), ed.undo.len());
+        let done = patch_step(&mesh, &mut ed, r as f64, true).expect("finer");
+        println!("{}", done.said);
+        let (tol, worst) = state(&ed);
+        assert!(size(&ed) > first && tol < exact && worst <= tol && ed.undo.len() == steps + 1, "{}", done.said);
+        assert!(done.extra.contains(&format!("\"tol\":{}", num(tol))), "{}", done.extra);
+        undoes(&mut ed, &before);
+        undo_redo(&mut ed, false).expect("done again");
+        // coarser and coarser: each a smaller net holding its vertices within its tolerance, the first net met again
+        // on the way, until none is found and nothing changes
+        let (mut last, mut met) = (size(&ed), false);
+        for _ in 0..40 {
+            let now = snapshot(&ed);
+            let done = patch_step(&mesh, &mut ed, r as f64, false).expect("said");
+            println!("{}", done.said);
+            if done.extra.contains("\"refused\":") {
+                assert!(snapshot(&ed) == now, "{}", done.said);
+                last = 0;
+                break;
+            }
+            let (tol, worst) = state(&ed);
+            assert!(size(&ed) < last && worst <= tol, "{}", done.said);
+            met |= size(&ed) == first;
+            last = size(&ed);
+        }
+        assert!(last == 0 && met, "no coarsest net said, or the first net not met again");
+        // no patch: said, nothing changed
+        retype(&mesh, &mut ed, r as f64, 1, -1.0, 0.0).expect("a plane");
+        let now = snapshot(&ed);
+        patch_step(&mesh, &mut ed, r as f64, true).expect("said");
+        assert!(snapshot(&ed) == now);
     }
 
     /// A patch beside unpainted facets of the waved top, which the solid gives up (their planes meet it away from

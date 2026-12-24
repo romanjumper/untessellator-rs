@@ -548,13 +548,19 @@ export function lineTools(B, o) {
   return { copy, solve, commit, step, lineText, arm, apply, cancel, armClick, addBase, removeBase, flag, change, removeLine, choose, done, drop3, segs, wide, draw, drawHover, hitAt, screen, nearLine, intent, menuTarget, plan, act, openMenu, closeMenu, listen, hover, lineOf, modelOf };
 }
 
-// a patch's tolerance as typed (mm): { tol } (null: left empty, the painting's), or { tol: null, bad: why } when it is
-// no positive number (zero, less, or not a number), so the painting's is taken and the page says why
-export function tolAsked(text) {
-  const t = String(text ?? '').trim();
-  if (t === '') return { tol: null };
-  const x = Number(t);
-  return Number.isFinite(x) && x > 0 ? { tol: x } : { tol: null, bad: `${t} is no positive number` };
+// how a patch's fit stands against the painting's tolerance: its vertices' worst distance `worst` over `tol` (mm).
+// 'fits' (green): within it, and no more than twice finer; 'below' (blue): more than twice finer than asked;
+// 'above': past it, yellow at the tolerance through orange to red at four times it and beyond. { band, colour, ratio },
+// or null when either is no positive number
+export function fitShade(worst, tol) {
+  const w = Number(worst), t = Number(tol);
+  if (!(Number.isFinite(w) && w >= 0 && Number.isFinite(t) && t > 0)) return null;
+  const ratio = w / t;
+  if (ratio > 1) {
+    const k = Math.min(1, Math.log2(ratio) / 2);
+    return { band: 'above', colour: `hsl(${Math.round(48 * (1 - k))} 88% ${Math.round(46 - 4 * k)}%)`, ratio };
+  }
+  return ratio >= 0.5 ? { band: 'fits', colour: '#2e9e4f', ratio } : { band: 'below', colour: '#2f7fd6', ratio };
 }
 
 // ── a patch's curves as the module takes them (edit.js's Patch mode; web/wasm/src/edit.rs, edit_patch_guides) ──
