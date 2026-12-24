@@ -26,8 +26,8 @@ both ways. A person sees the surface's own lines. Drawn as guides, they lay the 
 1. **Edit**: a patch region's right-click menu has **Edit patch**: the Patch mode, its dashboard in Edit's place,
    named "Patch N".
 2. **Add U curve** or **Add V curve**, then a click on an edge inside the patch: the curve is tracked from it both
-   ways exactly as a seam is (same tracker, same clicks, same menu: base edges, stop flags, a right click to end
-   one), up to the patch's border. A U curve is to be a line of one v of the surface (running along u), a V curve a
+   ways exactly as a seam is (same tracker, same clicks, same menu: base edges, stop flags, a right click for the
+   menu whose Apply ends one), up to the patch's border. A U curve is to be a line of one v of the surface (running along u), a V curve a
    line of one u. U curves are drawn blue and V curves red, the colours of the knot lines of their family; a curve
    the fit did not follow is grey, and its row says why.
 3. Each change sends the curves to the module, which fits the patch again: one step of Edit's to undo (Ctrl+Z,

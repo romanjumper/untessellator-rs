@@ -453,17 +453,17 @@ export function editState(d) {
   // 'u' or 'v'), `hover`, `menu`, `drawn`: the lines' (lines.js's lineTools); `data`: the patch drawn (edit_patch_drawn:
   // { info, grid, control, lines }, or { error }); `boxes`: what of it is drawn; `sending`: the curves sent, the answer
   // awaited (one at a time)
-  const P = { on: false, region: null, M: null, of: null, border: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, way: 'u', hover: null, menu: null,
+  const P = { on: false, region: null, M: null, of: null, border: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, way: 'u', hover: null, menu: null, since: null,
     undo: [], redo: [], drawn: { lines: [], hover: [] }, said: '', error: false, data: null, boxes: { surface: true, net: false, knots: true }, sending: false,
     group: new THREE.Group(), show: new THREE.Group() };
   P.group.visible = P.show.visible = false;
   scene.add(P.group, P.show);
   E.patch = P;
   const PHELP = {
-    first: 'Click an edge inside the patch: the curve is tracked from it both ways, up to the patch\'s border (or a crease). Or click an edge of its border: that wall, from corner to corner (or, on a border without corners, to where the face beside it changes), becomes the curve. A right click or Escape ends Add.',
-    drawing: 'Click more edges the curve must run along; a click on one of them again takes it away. A right click: this curve done, the next click begins another.',
-    chosen: 'A click on an edge adds it to the active curve, which then runs along it (on one of its base edges again: takes it away); a right click on its line for the menu (a curvature break there too, but for a wall). Escape: no curve active.',
-    none: 'Add U curve or Add V curve, then click an edge inside the patch, or a wall (an edge of its border): a U curve becomes a line of one v of the surface (running along u), a V curve a line of one u. Each change fits the patch again.',
+    first: 'Click an edge inside the patch: the curve is tracked from it both ways, up to the patch\'s border (or a crease). Or click an edge of its border: that wall, from corner to corner (or, on a border without corners, to where the face beside it changes), becomes the curve. Escape, or a right click and Cancel, ends Add.',
+    drawing: 'Click more edges the curve must run along; a click on one of them again takes it away. A right click for the menu: Apply (this curve done, the next click begins another), Cancel (this curve dropped), and what can be done with the edge under the pointer.',
+    chosen: 'A click on an edge adds it to the active curve, which then runs along it (on one of its base edges again: takes it away). A right click for the menu: Apply (done), Cancel (what was done to the curve since it became active undone), and what can be done with the edge or the curve under the pointer (a curvature break too, but for a wall). Escape: no curve active.',
+    none: 'Add U curve or Add V curve, then click an edge inside the patch, or a wall (an edge of its border): a U curve becomes a line of one v of the surface (running along u), a V curve a line of one u. Each change fits the patch again. A right click on an edge or a curve for its menu.',
   };
   // a curve's colour: its knot lines' (app.js's KNOT_COLOURS: those of one u red, of one v blue), so a U curve (one v)
   // is blue and a V curve red; one the fit did not follow grey; the active one wider, the others thinner while one is;
@@ -474,7 +474,10 @@ export function editState(d) {
   const PSEAM = { ...seam, REASONS: { ...seam.REASONS, ...lines.WALL_REASONS }, solve: (M, model) => lines.solveCurves(M, P.border, seam, model) };
   const isWall = (l) => !!P.border && l.bases.every((p) => P.border.place[p.e] >= 0);
   const PT = lines.lineTools(P, { THREE, group: P.group, camera, renderer, wideSegments, wideLines, DISC, seam: PSEAM, partSize, menuEl: $('patchMenu'), name: curveName, word: 'curve',
-    add: () => `Add ${P.way.toUpperCase()} curve`, on: () => E.on && P.on, busy: () => !!(E.busy || P.sending || E.opening || E.leaving), say, render: () => render(),
+    add: () => `Add ${P.way.toUpperCase()} curve`, first: () => PHELP.first,
+    // the menu begins a curve of either way
+    kinds: () => ['u', 'v'].map((w) => ({ key: w, label: `${w.toUpperCase()} curve`, add: `Add ${w.toUpperCase()} curve` })), kind: (w) => { P.way = w === 'v' ? 'v' : 'u'; },
+    on: () => E.on && P.on, busy: () => !!(E.busy || P.sending || E.opening || E.leaving), say, render: () => render(),
     look: (r, active) => {
       const l = P.model.lines.find((x) => x.id === r.id), off = l?.use && l.use !== 'used';
       const color = off ? '#9a9aa4' : WAY_COLOUR[l?.way ?? 'u'];
@@ -530,7 +533,7 @@ export function editState(d) {
   // the patch as the module has it now: its facets read again when they changed, its curves from its info (each with
   // what the fit made of it), drawn, its drawing asked for. The region no more a patch: the mode left
   function patchSync(read = false) {
-    const r = P.region, v = E.regions.get(r);
+    const r = P.region, v = E.regions.get(r), M0 = P.M;
     if (!v || v.kind !== 'patch') { patchLeave(true); say(`${name(r)} is no more a patch: back to Edit.`, true); return; }
     const R = lines.regionFacets(E.geo.getAttribute('position').array, E.owner, r);
     if (read || !P.of || R.of.length !== P.of.length || R.of.some((f, i) => f !== P.of[i])) {
@@ -542,10 +545,17 @@ export function editState(d) {
     }
     // what lies beside it may have changed with its facets the same
     P.border = lines.readBorder(P.M, P.of, seam, E.geo.getAttribute('position').array, E.owner, r);
-    const at = P.model.lines.findIndex((l) => l.id === P.chosen);
+    // the curves are numbered again: the active one is the one like it (its way, its base edges), at its place first;
+    // none like it (a step of the history changed or took it, the facets were read again): no curve active. What the
+    // menu's Cancel keeps (`since`) goes with it
+    PT.closeMenu();
+    const old = P.model.lines.find((l) => l.id === P.chosen) ?? null, at = old ? P.model.lines.indexOf(old) : -1, mine = P.since?.id === P.chosen, again = M0 !== P.M;
     P.model = lines.curvesModel(P.M, P.of, seam, v.guides ?? [], P.border);
     PT.solve();
-    P.chosen = at >= 0 ? P.model.lines[at]?.id ?? null : null;
+    const like = (l) => !again && !!old && l.way === old.way && l.bases.length === old.bases.length && l.bases.every((p, k) => p.e === old.bases[k].e && !p.stop === !old.bases[k].stop);
+    const now = old ? (P.model.lines[at] && like(P.model.lines[at]) ? P.model.lines[at] : P.model.lines.find(like)) ?? null : null;
+    P.chosen = now?.id ?? null;
+    if (mine && now) P.since.id = now.id; else if (mine) P.since = null;
     PT.draw();
     patchDrawn();
   }
@@ -557,7 +567,7 @@ export function editState(d) {
     const r = P.region, gen = E.gen, res = PSEAM.solve(P.M, model);
     const words = lines.curveWords(P.M, P.of, seam, model, res, P.border);
     // the line chosen kept by its place among the curves (the module's numbers them again)
-    const at = model.lines.findIndex((l) => l.id === P.chosen);
+    const at = model.lines.findIndex((l) => l.id === P.chosen), sent = P.chosen, mine = P.since?.id === sent, since = P.since;
     P.sending = true;
     say('Fitting the patch to the curves…', false);
     const out = await run({ kind: 'editPatchGuides', region: r, words });
@@ -570,8 +580,14 @@ export function editState(d) {
     P.model = model; P.res = res;
     const told = said();
     P.model = before;
+    // the active curve is the one sent at its place, unless another was made active meanwhile
+    const still = P.chosen === sent;
     take(out, true);
-    if (P.on && at >= 0) { P.chosen = P.model.lines[at]?.id ?? null; PT.draw(); }
+    if (P.on && at >= 0 && still && out.info.refused == null) {
+      P.chosen = P.model.lines[at]?.id ?? null;
+      if (mine && P.chosen !== null) P.since = { ...since, id: P.chosen };
+      PT.draw();
+    }
     say(out.info.refused != null ? out.info.said : `${told.replace(/\.$/, "")}. ${out.info.said}.`, out.info.refused != null);
   }
   // the patch fitted again at the tolerance `tol` (mm; 0: the painting's), one step; refused, nothing changes
@@ -651,7 +667,7 @@ export function editState(d) {
       : `<div>B-spline, degree ${i.degree.join(' × ')}, a net of ${i.net.join(' × ')} control points (${i.breaks[0].length - 2} and ${i.breaks[1].length - 2} inner knots)</div>
         <div>${i.facets} facets, ${i.vertices} vertices: worst ${fmt(i.worst)} mm, RMS ${fmt(i.rms)} mm from it; tolerance ${fmt(i.tol)} mm</div>`;
     const help = P.arm ? (P.chosen === null ? PHELP.first : PHELP.drawing) : P.chosen !== null ? PHELP.chosen : PHELP.none;
-    const add = (w) => `<button data-padd="${w}" aria-pressed="${P.arm && P.way === w}" title="Add ${w.toUpperCase()} curve: click an edge inside the patch, and the curve is tracked both ways from it to the patch's border; or an edge of the border, and it is that wall. It becomes a line of one ${w === 'u' ? 'v (running along u)' : 'u (running along v)'} of the surface. More clicks add the edges it must run along; a right click ends it">Add ${w.toUpperCase()} curve</button>`;
+    const add = (w) => `<button data-padd="${w}" aria-pressed="${P.arm && P.way === w}" title="Add ${w.toUpperCase()} curve: click an edge inside the patch, and the curve is tracked both ways from it to the patch's border; or an edge of the border, and it is that wall. It becomes a line of one ${w === 'u' ? 'v (running along u)' : 'u (running along v)'} of the surface. More clicks add the edges it must run along; a right click opens the menu: Apply (the curve done), Cancel (the curve dropped)">Add ${w.toUpperCase()} curve</button>`;
     panel.innerHTML = `<div class="dash-title"><b>${escHtml(name(r))}</b><span class="count">${n} curve${n === 1 ? '' : 's'}</span><button class="close" data-pdone title="Done: back to Edit (Escape too)">×</button></div>
       <div class="dash-row edit-tools" role="group" aria-label="Curves">${add('u')}${add('v')}</div>
       <div class="edit-hint">${help}</div>
@@ -670,7 +686,9 @@ export function editState(d) {
     const v = b?.dataset ?? {};
     if (v.pdone !== undefined) { patchLeave(); return; }
     if (v.pptolback !== undefined) { patchTol(0); return; }
-    if (v.padd !== undefined) { if (P.arm && P.way === v.padd) PT.arm(false); else { P.way = v.padd; PT.arm(true, PHELP.first); } return; }
+    // the curves are not touched while the patch is fitted to them (their numbers change with the answer)
+    if ((v.padd !== undefined || v.unc !== undefined || (row && !b)) && (E.busy || P.sending)) { say('Wait: the patch is being fitted.', true); return; }
+    if (v.padd !== undefined) { if (P.arm && P.way === v.padd) PT.arm(false); else { P.way = v.padd; PT.arm(true); } return; }
     if (v.unc !== undefined) { PT.removeLine(+v.unc); return; }
     if (row && !b) PT.choose(+row.dataset.curve);
   });
@@ -872,7 +890,7 @@ export function editState(d) {
       op({ kind: key === 'y' || e.shiftKey ? 'editRedo' : 'editUndo' });
     } else if (P.on && (e.key === 'Delete' || e.key === 'Backspace') && P.chosen !== null) {
       e.preventDefault();
-      PT.removeLine(P.chosen);
+      if (!(E.busy || P.sending)) PT.removeLine(P.chosen);
     } else if (P.on) {
       // the brush's keys are not the Patch mode's
     } else if (e.key === '[' || e.key === ']') {

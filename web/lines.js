@@ -2,11 +2,15 @@
 // curves of a patch (edit.js, its Patch mode) are both made with these tools, and behave alike. A line is a list of
 // base edges (mesh edges clicked, each perhaps flagged as a stop), tracked between and past them along the curve its
 // edges follow (seam.js: the reading and the tracking). An Add button pressed (`arm`): a click on an edge begins a
-// line, more clicks add its base edges, a right click ends it and the next click begins another (with none begun it
-// lets the button go). One line is active at a time: a click on the part adds the edge there to its base edges (on
-// one of them again: takes it away; its only one: the line goes), a right click on its line opens a menu (a stop flag
-// on its first or last base edge, a base edge added or removed, the line removed). The others are drawn quieter and
-// take no clicks; with none active a click on a line makes it the active one.
+// line, more clicks add its base edges, and the next click after it is done begins another. One line is active at a
+// time: a click on the part adds the edge there to its base edges (on one of them again: takes it away; its only one:
+// the line goes). The others are drawn quieter and take no left clicks; with none active a click on a line makes it
+// the active one. A right click (no drag) never acts by itself: it opens a menu (menuPlan), first Apply and Cancel
+// for the line being tracked (Apply: done, kept; Cancel: one being drawn goes, one made active is put back as it was
+// then; with Add pressed and no line begun, Cancel lets the button go), then what can be done with what is under the
+// pointer: a base edge of the active line (a stop flag on its first or last one, the base edge removed), another edge
+// of it (a stop or a base edge added), a line not active (made active, removed), an edge of the mesh on no line (a
+// base edge of the active line, a new line begun from it); the edge meant is lit while the menu is open.
 // `lineTools(B, o)` gives the tools over a state `B` ({ M: the mesh read (seam.readMesh), pick: the mesh to pick on
 // (its facets M's), model: { lines: [{ id, bases: [{ e, stop }], ...its own }], next }, res: the lines as they run
 // (seam.solve), chosen, arm, hover, menu, undo, redo, drawn: { lines: [], hover: [] } }) and the page's parts `o`:
@@ -15,10 +19,60 @@
 // button's name), look(r, active) (a line's look: { halo, core, color, edge (the halo's colour, black by default) };
 // active: the one chosen), crease (said of a click on an edge no line may take), newLine() (a new line's own fields),
 // refuse(e, line) (why edge e may not be a base edge, of `line` of the model or, null, of a new one; null: it may; by
-// default no crease may), unjoined(line) (why an edge added to `line` is not joined to it),
+// default no crease may), unjoined(line) (why an edge added to `line` is not joined to it), first() (what is said
+// when Add is pressed), kinds() (the lines Add makes, with more than one: [{ key, label ('U curve'), add (its Add
+// button's name) }]) and kind(key) (that one taken for the next line),
 // commit(model, said) (a change: by default kept here, the model before it kept for Undo), over (the lines drawn over
 // what is half transparent: a patch's surface drawn over the part), menu(l) (more of the right click's menu for line
 // `l`, of the model: [{ key, label, title }]) and menuAct(key, id) (one of them clicked on line `id`) }.
+// `B.since`: the active line as it was when it became active ({ M, id, was: the line then, null for one begun
+// since }); a caller that numbers its lines again keeps `id` with `chosen`, or drops it (Cancel then only lets go).
+
+// What the right click's menu holds, from what is tracked and what the pointer is on (no page in it):
+// { track: { head, items } or null, here: { head, items } or null, rest: items }, an item { key, label, title,
+// disabled }. `s`: { word, add (the Add button's name), arm, active: null or { name, fresh (begun since Add was
+// pressed or from the menu: Cancel drops it), changed (since it became active), back (false: it cannot be put back) },
+// t: null or what is under the pointer: { kind: 'base', name, index, count, stop, outer } (a base edge of the active
+// line), { kind: 'edge', name, tail } (another edge of it; tail: past its outer base edges), { kind: 'line', name }
+// (a line not active), { kind: 'free', why, whyBase } (an edge on no line; why it may begin no line, why it may be no
+// base edge of the active one; null: it may), more (the caller's items for the line under the pointer),
+// kinds: [{ key, label, add }] }
+export function menuPlan(s) {
+  const { word, arm, active, t } = s, kinds = s.kinds ?? [], more = (s.more ?? []).map((x) => ({ key: `mx:${x.key}`, label: x.label, title: x.title }));
+  let track = null, here = null;
+  if (active) {
+    track = { head: `<b>${active.name}</b>, ${active.fresh ? 'being drawn' : 'active'}`, items: [
+      { key: 'apply', label: 'Apply', title: `${active.name} is done and kept${arm ? `: the next click begins another ${word}` : `: no ${word} active`}` },
+      { key: 'cancel', label: 'Cancel', title: active.fresh ? `${active.name} goes: nothing of it is kept`
+        : !active.changed ? `Nothing of ${active.name} changed since it became active: it is let go`
+        : active.back ? `${active.name} is put back as it was when it became active` : `${active.name} cannot be put back (how it was is no longer known): it is let go as it is` }] };
+  } else if (arm) {
+    track = { head: `<b>${s.add}</b>: no ${word} begun`, items: [
+      { key: 'apply', label: 'Apply', disabled: true, title: `No ${word} begun yet: click an edge first` },
+      { key: 'cancel', label: 'Cancel', title: `Ends ${s.add}` }] };
+  }
+  const begin = (why) => kinds.map((k) => ({ key: `new:${k.key}`, label: `New ${k.label} from this edge`, disabled: !!why, title: why ?? `A ${k.label} is tracked both ways from this edge${active ? `; ${active.name} is done and kept` : ''}` }));
+  const unline = { key: 'unline', label: `Remove ${word}` };
+  if (t?.kind === 'base') {
+    const stop = t.stop ? { key: 'flag', label: 'Remove stop' }
+      : { key: 'flag', label: 'Stop here', disabled: !t.outer, title: t.outer ? 'The line stops with this base edge, untracked past it' : 'A base edge between two others is no end of the line: a stop there would do nothing' };
+    here = { head: `<b>${t.name}</b>, base edge ${t.index + 1} of ${t.count}${t.stop ? ' (stop)' : ''}`, items: [stop, { key: 'unbase', label: 'Remove base edge' }, ...more, unline] };
+  } else if (t?.kind === 'edge') {
+    here = { head: `<b>${t.name}</b>, an edge of it`, items: [
+      { key: 'stop', label: 'Add stop here', disabled: !t.tail, title: t.tail ? 'The line stops with this edge, untracked past it' : 'Between two of its base edges: a stop there would do nothing (only a tracked end can stop)' },
+      { key: 'base', label: 'Add base edge here', title: 'The line is held on this edge' }, ...more, unline] };
+  } else if (t?.kind === 'line') {
+    here = { head: `<b>${t.name}</b>`, items: [
+      { key: 'choose', label: 'Make active', title: `${t.name} takes the clicks${active ? `; ${active.name} is done and kept` : ''}` }, ...more, unline] };
+  } else if (t?.kind === 'free') {
+    here = { head: 'An edge of the mesh', items: [
+      ...(active ? [{ key: 'base', label: `Add base edge to ${active.name}`, disabled: !!t.whyBase, title: t.whyBase ?? `${active.name} then runs along this edge (as a click on it)` }] : []),
+      ...begin(t.why)] };
+  }
+  const rest = arm || active ? [] : kinds.map((k) => ({ key: `arm:${k.key}`, label: k.add, title: `Then click an edge of the ${k.label}` }));
+  return { track, here, rest };
+}
+
 export function lineTools(B, o) {
   const { THREE, group, camera, renderer, wideSegments, wideLines, DISC, seam, partSize, menuEl, say, name } = o;
   // the active line's base edges over it: white; one with a stop red; a stop with no effect grey; the edge a click
@@ -42,6 +96,8 @@ export function lineTools(B, o) {
   }
   // a change: the model before it kept for Undo, the lines solved again, drawn, and `said` said (or the page's own)
   function commit(model, said) {
+    // the menu open is on the lines as they were
+    closeMenu();
     if (o.commit) { o.commit(model, said); return; }
     B.undo.push(copy(B.model));
     B.redo = [];
@@ -52,6 +108,7 @@ export function lineTools(B, o) {
   }
   function step(from, to) {
     if (!from.length) return;
+    closeMenu();
     to.push(copy(B.model));
     B.model = from.pop();
     solve();
@@ -75,7 +132,7 @@ export function lineTools(B, o) {
 
   // ── the operations ───────────────────────────────────────────────────────
   // the Add button pressed or let go: lines are drawn one after the other until it is let go
-  function arm(on, first) {
+  function arm(on, first = o.first?.()) {
     const drawing = B.arm && B.chosen !== null;
     B.arm = on;
     B.chosen = null;
@@ -83,18 +140,47 @@ export function lineTools(B, o) {
     draw();
     say(on ? first : drawing ? `${o.add()} ended; the ${o.word} is kept.` : `${o.add()} ended.`, false);
   }
-  // a right click while Add is pressed: the line being drawn is done and the next click begins another; with no line
-  // begun, Add is let go
-  function next() {
-    if (B.chosen === null) { arm(false); return; }
+  // the active line as it is now kept (`since`), for Cancel: `was` null for a line begun now
+  const one = (l) => ({ ...l, bases: l.bases.map((p) => ({ e: p.e, stop: p.stop })) });
+  function since(id, fresh = false) {
+    const l = fresh ? null : modelOf(id);
+    B.since = { M: B.M, id, was: l ? one(l) : null };
+  }
+  // what is kept is the active line's (not another's, after lines were numbered again or the history stepped)
+  const held = () => !!B.since && B.since.id === B.chosen;
+  // whether line `l` is as `was`: its base edges and its own fields (those newLine gives)
+  const same = (l, was) => l.bases.length === was.bases.length && l.bases.every((p, k) => p.e === was.bases[k].e && !p.stop === !was.bases[k].stop)
+    && Object.keys(o.newLine?.() ?? {}).every((k) => l[k] === was[k]);
+  // the menu's Apply: the active line is done and kept; while Add is pressed the next click begins another
+  function apply() {
+    if (B.chosen === null) return;
     const id = B.chosen;
     B.chosen = null;
+    closeMenu();
     draw();
-    say(`${name(id)} done. Click an edge of the next ${o.word}; a right click again ends ${o.add()}.`, false);
+    say(B.arm ? `${name(id)} done. Click an edge of the next ${o.word}.` : `${name(id)} done: no ${o.word} active.`, false);
   }
-  // an edge no line takes (a crease, the barrier the line stops at)
+  // the menu's Cancel: a line being drawn goes; one made active is put back as it was then (its base edges, its stops,
+  // its own fields; one change, undone as any), or only let go when nothing of it changed or the mesh under it did;
+  // Add stays as it is. With Add pressed and no line begun: Add is let go
+  function cancel() {
+    const id = B.chosen, l = id === null ? null : modelOf(id), was = B.since?.was ?? null;
+    if (!l) { if (B.arm) arm(false); else if (id !== null) { B.chosen = null; draw(); } return; }
+    closeMenu();
+    const on = B.arm ? ` Click an edge of the next ${o.word}.` : '';
+    if (held() && !was) { removeLine(id, `${name(id)} cancelled: nothing of it is kept.${on}`); return; }
+    const back = held() && B.since.M === B.M, changed = !was || !back || !same(l, was), said = name(id);
+    B.chosen = null;
+    if (!changed || !back) { draw(); say(changed ? `${said} let go as it is: how it was is no longer known, it cannot be put back.${on}` : `${said} let go: nothing of it had changed.${on}`, false); return; }
+    const m = copy(B.model);
+    m.lines[m.lines.findIndex((x) => x.id === id)] = { ...one(was), id };
+    commit(m, () => `${said} cancelled: put back as it was.${on}`);
+  }
+  // why no line takes edge e (a crease, the barrier the line stops at; `l`: of that line of the model, null: of a
+  // new one); null: it may
+  const refused = (e, l = null) => (o.refuse ? o.refuse(e, l) : B.M.crease[e] ? o.crease : null);
   const crease = (e, l = null) => {
-    const why = o.refuse ? o.refuse(e, l) : B.M.crease[e] ? o.crease : null;
+    const why = refused(e, l);
     if (why) say(why, true);
     return !!why;
   };
@@ -102,6 +188,7 @@ export function lineTools(B, o) {
     if (crease(e)) return;
     const m = copy(B.model), id = m.next++;
     m.lines.push({ id, ...(o.newLine?.() ?? {}), bases: [{ e, stop: false }] });
+    since(id, true);
     B.chosen = id;
     commit(m, () => lineText(lineOf(id)));
   }
@@ -137,7 +224,8 @@ export function lineTools(B, o) {
   }
   // the stop flag of line `id`'s base edge k set or taken away
   function flag(id, k) {
-    const m = copy(B.model), p = m.lines.find((x) => x.id === id).bases[k];
+    const m = copy(B.model), p = m.lines.find((x) => x.id === id)?.bases[k];
+    if (!p) return;
     p.stop = !p.stop;
     commit(m, () => `${p.stop ? 'Stop set on' : 'Stop taken from'} base edge ${k + 1}. ${lineText(lineOf(id))}`);
   }
@@ -156,6 +244,7 @@ export function lineTools(B, o) {
   }
   // line `id` made the active one
   function choose(id) {
+    if (B.chosen !== id) since(id);
     B.chosen = id;
     B.arm = false;
     closeMenu();
@@ -293,19 +382,30 @@ export function lineTools(B, o) {
     const hit = hitAt(x, y);
     const side = () => seam.nearestSide(B.M, hit.facet, hit.point.toArray());
     if (B.arm && B.chosen === null) return hit ? { kind: 'arm', edge: side() } : null;
-    // beside the part: the active line let go, but not while lines are being drawn (a right click ends one)
+    // beside the part: the active line let go, but not while lines are being drawn (the menu's Apply ends one)
     if (B.chosen !== null) return hit ? { kind: 'base', id: B.chosen, edge: side() } : B.arm ? null : { kind: 'unchoose' };
     const l = nearLine(x, y, hit);
     return l ? { kind: 'choose', id: l.id } : null;
   }
-  // what a right click at (x, y) is on: an edge of the active line, a base edge of it or not (null: neither; while Add
-  // is pressed a right click ends the line instead: no menu)
+  // what a right click at (x, y) is on, for its menu: a base edge of the active line ({ kind: 'base', id, index,
+  // edge }), another edge of it ('edge'), a line not active ('line'), an edge of the mesh on no line ('free': the side
+  // of the facet under the pointer nearest it); null: beside the part and near no line. A line within NEAR_LINE pixels
+  // is taken first, the active one before the others
   function menuTarget(x, y) {
-    if (!B.M || B.arm || B.chosen === null) return null;
-    const l = nearLine(x, y, hitAt(x, y), B.chosen);
-    if (!l) return null;
-    const index = modelOf(l.id)?.bases.findIndex((p) => p.e === l.edge) ?? -1;
-    return index >= 0 ? { kind: 'base', id: l.id, index, edge: l.edge } : { kind: 'edge', ...l };
+    if (!B.M) return null;
+    const hit = hitAt(x, y);
+    const on = (id, edge) => {
+      if (id !== B.chosen) return { kind: 'line', id, edge };
+      const index = modelOf(id)?.bases.findIndex((p) => p.e === edge) ?? -1;
+      return index >= 0 ? { kind: 'base', id, index, edge } : { kind: 'edge', id, edge };
+    };
+    const near = (B.chosen !== null ? nearLine(x, y, hit, B.chosen) : null) ?? nearLine(x, y, hit);
+    if (near) return on(near.id, near.edge);
+    if (!hit) return null;
+    const e = seam.nearestSide(B.M, hit.facet, hit.point.toArray());
+    if (e < 0) return null;
+    const line = (lineOf(B.chosen)?.edges.includes(e) ? lineOf(B.chosen) : null) ?? B.res.find((r) => r.edges.includes(e));
+    return line ? on(line.id, e) : { kind: 'free', edge: e };
   }
   function act(it, none) {
     if (!it) { if (!B.arm && B.chosen === null) say(none, false); return; }
@@ -317,79 +417,106 @@ export function lineTools(B, o) {
   }
 
   // ── the right click's menu (as the Edit state's region menu) ─────────────
-  // a stop flag is offered on the line's first and last base edges only (each is an end; one between two others is
-  // none), and taken away anywhere; "Add stop here" only on an edge of a tracked end (it becomes the outer base edge)
+  // what it holds: menuPlan's, from the state and what the pointer is on (`t`, menuTarget's). A stop flag is offered on
+  // the line's first and last base edges only (each is an end; one between two others is none), and taken away
+  // anywhere; "Add stop here" only on an edge of a tracked end (it becomes the outer base edge)
+  const kinds = () => o.kinds?.() ?? [{ key: '', label: o.word, add: o.add() }];
+  function plan(t) {
+    const l = t && t.id !== undefined ? modelOf(t.id) : null, r = l ? lineOf(t.id) : null;
+    const cur = B.chosen === null ? null : modelOf(B.chosen), was = held() ? B.since.was : null, known = held() && (!was || B.since.M === B.M);
+    let on = null;
+    if (t?.kind === 'free') on = { kind: 'free', why: refused(t.edge), whyBase: cur ? refused(t.edge, cur) : null };
+    else if (l && r && t.kind === 'base') on = { kind: 'base', name: name(t.id), index: t.index, count: l.bases.length, stop: !!l.bases[t.index]?.stop, outer: t.index === 0 || t.index === l.bases.length - 1 };
+    else if (l && r && t.kind === 'edge') { const i = r.edges.indexOf(t.edge); on = { kind: 'edge', name: name(t.id), tail: i < r.bases[0] || i > r.bases[r.bases.length - 1] }; }
+    else if (l && r) on = { kind: 'line', name: name(t.id) };
+    return menuPlan({ word: o.word, add: o.add(), arm: B.arm, kinds: kinds(), t: on, more: l && on?.kind !== 'free' ? o.menu?.(l) ?? [] : [],
+      active: cur ? { name: name(cur.id), fresh: known && !was, changed: !known || (!!was && !same(cur, was)), back: known } : null });
+  }
+  const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const buttons = (items) => items.map((x) => `<button data-m="${esc(x.key)}"${x.disabled ? ' disabled' : ''}${x.title ? ` title="${esc(x.title)}"` : ''}>${x.label}</button>`).join('');
+  // the menu at (x, y), on `t` (menuTarget's; null: on nothing): Apply and Cancel side by side first, where the
+  // pointer is, then the rest; the edge it is on lit while it is open
   function openMenu(t, x, y) {
-    B.menu = t;
-    const l = modelOf(t.id), r = lineOf(t.id);
-    if (!l || !r) return;
-    const more = (o.menu?.(l) ?? []).map((x) => `<button data-mx="${x.key}" title="${x.title}">${x.label}</button>`).join('');
-    if (t.kind === 'base') {
-      const p = l.bases[t.index], outer = t.index === 0 || t.index === l.bases.length - 1;
-      const stop = p.stop ? '<button data-m="flag">Remove stop</button>' : outer ? '<button data-m="flag">Stop here</button>' : '<button disabled title="A base edge between two others is no end of the line: a stop there would do nothing">Stop here</button>';
-      menuEl.innerHTML = `<div class="edit-menu-head"><b>${name(t.id)}</b>, base edge ${t.index + 1} of ${l.bases.length}${p.stop ? ' (stop)' : ''}</div>
-        ${stop}<button data-m="unbase">Remove base edge</button>${more}<button data-m="unline">Remove ${o.word}</button>`;
-    } else {
-      const i = r.edges.indexOf(t.edge), tail = i < r.bases[0] || i > r.bases[r.bases.length - 1];
-      menuEl.innerHTML = `<div class="edit-menu-head"><b>${name(t.id)}</b>, an edge of it</div>
-        <button data-m="stop"${tail ? '' : ' disabled title="Between two of its base edges: a stop there would do nothing (only a tracked end can stop)"'}>Add stop here</button><button data-m="base">Add base edge here</button>${more}<button data-m="unline">Remove ${o.word}</button>`;
-    }
+    const p = plan(t);
+    if (!p.track && !p.here && !p.rest.length) return;
+    B.menu = t ?? { kind: 'none' };
+    menuEl.innerHTML = [
+      p.track ? `<div class="edit-menu-head">${p.track.head}</div><div class="barp-menu-row">${buttons(p.track.items)}</div>` : '',
+      p.here ? `<div class="edit-menu-head">${p.here.head}</div>${buttons(p.here.items)}` : '',
+      buttons(p.rest)].join('');
     const box = menuEl.parentElement.getBoundingClientRect();
     menuEl.hidden = false;
     const w = menuEl.offsetWidth, h = menuEl.offsetHeight;
-    menuEl.style.left = `${Math.min(x - box.left, box.width - w - 4)}px`;
-    menuEl.style.top = `${Math.min(y - box.top, box.height - h - 4)}px`;
+    menuEl.style.left = `${Math.max(0, Math.min(x - box.left, box.width - w - 4))}px`;
+    menuEl.style.top = `${Math.max(0, Math.min(y - box.top, box.height - h - 4))}px`;
+    B.hover = t && t.edge !== undefined ? { kind: 'menu', edge: t.edge } : null;
+    drawHover();
   }
-  function closeMenu() { B.menu = null; menuEl.hidden = true; }
+  function closeMenu() {
+    if (B.menu) { B.hover = null; drawHover(); }
+    B.menu = null; menuEl.hidden = true;
+  }
   menuEl.addEventListener('click', (e) => {
     const b = e.target.closest('button'), t = B.menu;
-    if (!b || !t) return;
+    if (!b || !t || b.disabled) return;
     closeMenu();
-    const what = b.dataset.m;
-    if (b.dataset.mx !== undefined) o.menuAct?.(b.dataset.mx, t.id);
+    // nothing while the page is busy (a fit under way): as a click on the part
+    if (!o.on() || o.busy()) return;
+    const [what, arg] = b.dataset.m.split(':');
+    if (what === 'apply') apply();
+    else if (what === 'cancel') cancel();
+    else if (what === 'arm') { o.kind?.(arg); arm(true); }
+    else if (what === 'new') { o.kind?.(arg); armClick(t.edge); }
+    else if (what === 'mx') o.menuAct?.(arg, t.id);
+    else if (what === 'choose') choose(t.id);
     else if (what === 'flag') flag(t.id, t.index);
     else if (what === 'unbase') removeBase(t.id, t.index);
     else if (what === 'unline') removeLine(t.id);
-    else if (what === 'stop' || what === 'base') addBase(t.id, t.edge, what === 'stop');
+    else if (what === 'stop') addBase(t.id, t.edge, true);
+    else if (what === 'base') addBase(t.kind === 'free' ? B.chosen : t.id, t.edge);
   });
+  // the browser's own menu: none over ours
+  menuEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
   // ── the pointer ──────────────────────────────────────────────────────────
-  // only a press and release that moved 4 pixels or less acts: a left drag orbits, a right drag pans, as ever.
-  // `none`: what a click on nothing says
+  // only a press and release that moved 4 pixels or less acts: a left drag orbits, a right drag pans, as ever; a
+  // right click opens the menu and changes nothing by itself. `none`: what a click on nothing says
   function listen(none) {
-    let down = null, moved = null, frame = 0;
+    let down = null, moved = null, frame = 0, shut = null;
     const canvas = renderer.domElement;
-    canvas.addEventListener('pointerdown', (e) => { if (!o.on()) return; down = { x: e.clientX, y: e.clientY, button: e.button }; closeMenu(); });
+    // a press that closed the menu (`shut`: below) only closes it: its click takes no edge
+    canvas.addEventListener('pointerdown', (e) => { if (!o.on()) return; down = { x: e.clientX, y: e.clientY, button: e.button, shut: shut === e || !!B.menu }; shut = null; closeMenu(); });
     canvas.addEventListener('pointerup', (e) => {
       if (!o.on()) return;
       const was = down;
       down = null;
       if (!was || was.button !== e.button || Math.hypot(e.clientX - was.x, e.clientY - was.y) > 4 || o.busy()) return;
-      if (e.button === 0) act(intent(e.clientX, e.clientY), none());
-      else if (e.button === 2) { if (B.arm) next(); else { const t = menuTarget(e.clientX, e.clientY); if (t) openMenu(t, e.clientX, e.clientY); } }
+      if (e.button === 2) { openMenu(menuTarget(e.clientX, e.clientY), e.clientX, e.clientY); return; }
+      if (e.button === 0 && !was.shut) act(intent(e.clientX, e.clientY), none());
       hover(e.clientX, e.clientY);
     });
     // the browser's own menu: none over the part while the lines take clicks
     canvas.addEventListener('contextmenu', (e) => { if (o.on()) e.preventDefault(); });
     // the pointer moved: what a click would take shown, once a frame, not while a button is held (orbiting, panning)
     canvas.addEventListener('pointermove', (e) => {
-      if (!o.on()) return;
+      // the menu open: the edge it is on stays lit
+      if (!o.on() || B.menu) return;
       if (e.buttons) { if (B.hover) { B.hover = null; drawHover(); } return; }
       moved = [e.clientX, e.clientY];
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (moved) hover(...moved); });
     });
-    canvas.addEventListener('pointerleave', () => { moved = null; B.hover = null; drawHover(); });
+    canvas.addEventListener('pointerleave', () => { moved = null; if (B.menu) return; B.hover = null; drawHover(); });
     // a press anywhere else closes the menu
-    addEventListener('pointerdown', (e) => { if (B.menu && !menuEl.contains(e.target)) closeMenu(); }, true);
+    addEventListener('pointerdown', (e) => { if (B.menu && !menuEl.contains(e.target)) { shut = e; closeMenu(); } }, true);
   }
   function hover(x, y) {
-    if (!o.on() || o.busy()) return;
+    if (!o.on() || o.busy() || B.menu) return;
     B.hover = intent(x, y);
     renderer.domElement.style.cursor = B.hover?.kind === 'choose' ? 'pointer' : 'crosshair';
     drawHover();
   }
 
-  return { copy, solve, commit, step, lineText, arm, next, armClick, addBase, removeBase, flag, change, removeLine, choose, done, drop3, segs, wide, draw, drawHover, hitAt, screen, nearLine, intent, menuTarget, act, openMenu, closeMenu, listen, hover, lineOf, modelOf };
+  return { copy, solve, commit, step, lineText, arm, apply, cancel, armClick, addBase, removeBase, flag, change, removeLine, choose, done, drop3, segs, wide, draw, drawHover, hitAt, screen, nearLine, intent, menuTarget, plan, act, openMenu, closeMenu, listen, hover, lineOf, modelOf };
 }
 
 // a patch's tolerance as typed (mm): { tol } (null: left empty, the painting's), or { tol: null, bad: why } when it is
@@ -525,8 +652,8 @@ export function curveRefuses(M, B, l, e) {
   if (!outer && M.crease[e]) return 'That edge is on a crease: a curve runs over the smooth face, or along its border.';
   if (!l) return null;
   const wall = l.bases.every((p) => B.place[p.e] >= 0);
-  if (wall && !outer) return 'The active curve is a wall: it runs along the border only. A right click (or Escape) ends it; then the next begins.';
-  if (!wall && outer) return 'The active curve runs inside the patch and stops at its border. To mark the wall there, end this curve first (a right click or Escape).';
+  if (wall && !outer) return 'The active curve is a wall: it runs along the border only. End it first (a right click and Apply, or Escape); then the next begins.';
+  if (!wall && outer) return 'The active curve runs inside the patch and stops at its border. To mark the wall there, end this curve first (a right click and Apply, or Escape).';
   return null;
 }
 // an edge of `M` (the region's facets read, `of` their numbers in the painting) as the two facets it lies between, in

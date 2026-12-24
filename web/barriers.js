@@ -5,14 +5,16 @@
 // click on an edge of the mesh (the side of the facet under the pointer nearest it): that edge is the seam's first
 // base edge, and the line is tracked from it both ways along the curve its edges follow, each end until it reaches a
 // crease, its own line, or no edge (or two alike) continues it; another seam stops nothing, lines cross (seam.js: the
-// reading and the tracking, no page in it). Add seam stays pressed: a right click ends the seam being drawn and the
-// next click begins another; with none begun it lets Add seam go. One seam is active at a time (the one being drawn,
+// reading and the tracking, no page in it). Add seam stays pressed: the menu's Apply ends the seam being drawn and the
+// next click begins another; its Cancel drops that seam, or with none begun lets Add seam go. One seam is active at a time (the one being drawn,
 // a row, or a click on a line with none active; Done or Escape: none): a click on the part adds the edge there to its
 // base edges, and the line then runs along that very edge (routed between its base edges in order, tracked on past
-// the outer ones); a click on one of its base edges again takes it away (the only one: the seam goes). With Add seam
-// not pressed, a right click on a base edge or on another edge of the active seam's line opens a menu: a stop flag on its first or last base edge (that end
-// stops with it), a base edge added or removed, the line removed. The other seams are drawn quieter, without their
-// base edges, and take no clicks. The lines are kept while the file stays open (leaving the state, a repaint), and
+// the outer ones); a click on one of its base edges again takes it away (the only one: the seam goes). A right click
+// (no drag) changes nothing by itself: it opens a menu (lines.js), Apply and Cancel for the seam tracked and what can
+// be done with what the pointer is on: a base edge or another edge of the active seam's line (a stop flag on its first
+// or last base edge, that end stops with it; a base edge added or removed; the line removed), another seam (made
+// active, removed), an edge on no seam (a base edge of the active seam, a new seam from it). The other seams are drawn
+// quieter, without their base edges, and take no left clicks. The lines are kept while the file stays open (leaving the state, a repaint), and
 // are barriers to the NG pipeline's walks: `pairs()` gives their edges, each as the two facets it lies between, and
 // Paint, the debugger's recording and the Edit state's bucket send them along (app.js, seamPairs; the walks cross none:
 // painting::Barriers in the core). `edges()` gives them and the creases with their facets' sides. Taken
@@ -21,10 +23,10 @@ import * as THREE from 'three';
 
 // the help line: Add seam pressed (no seam begun, one being drawn), a line chosen, none
 const HELP = {
-  first: 'Click an edge of the seam: the line is tracked from it both ways. A right click or Escape ends Add seam.',
-  drawing: 'Click more edges the seam must run along; a click on one of them again takes it away. A right click: this seam done, the next click begins another.',
-  chosen: 'A click on an edge adds it to the active seam, which then runs along it (on one of its base edges again: takes it away); a right click on its line for the menu. Done or Escape: no seam active.',
-  none: 'Add seam, then click an edge on a smooth border. A seam\'s row, or a click on its line, makes it active.',
+  first: 'Click an edge of the seam: the line is tracked from it both ways. Escape, or a right click and Cancel, ends Add seam.',
+  drawing: 'Click more edges the seam must run along; a click on one of them again takes it away. A right click for the menu: Apply (this seam done, the next click begins another), Cancel (this seam dropped), and what can be done with the edge under the pointer.',
+  chosen: 'A click on an edge adds it to the active seam, which then runs along it (on one of its base edges again: takes it away). A right click for the menu: Apply (done), Cancel (what was done to the seam since it became active undone), and what can be done with the edge or the seam under the pointer. Done or Escape: no seam active.',
+  none: 'Add seam, then click an edge on a smooth border. A seam\'s row, or a click on its line, makes it active; a right click on an edge or a seam for its menu.',
 };
 // the end's reason in short, for the list
 const SHORT = { crease: 'crease', stop: 'stop edge', closed: 'loop', self: 'met itself', none: 'no way on', ambiguous: 'two ways on', guard: 'guard' };
@@ -47,21 +49,21 @@ export function barrierState(d) {
   // edges: a mesh edge `e`, a stop flag `stop`), `next` the next line's id; `res`: the lines as they run
   // (seam.solve); `chosen`: the line chosen (its id, or null); `arm`: Add seam pressed (with `chosen`: that seam is
   // being drawn; without: the next click on an edge begins one); `undo`/`redo`: the models before and after; `said`: the last thing said; `menu`: the right click's menu
-  // open (what it is on)
+  // open (what it is on); `since`: the active seam as it was when it became active (lines.js, for the menu's Cancel)
   const B = { on: false, file: null, M: null, reading: false, readSecs: 0, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false,
-    creases: true, undo: [], redo: [], said: '', error: false, hover: null, menu: null, drawn: { creases: [], lines: [], hover: [] } };
+    creases: true, undo: [], redo: [], said: '', error: false, hover: null, menu: null, since: null, drawn: { creases: [], lines: [], hover: [] } };
   window.untessellatorBarriers = B;
   const panel = $('barriersPanel'), menuEl = $('barriersMenu');
   const name = (id) => `Seam ${id}`;
   const canvas = renderer.domElement;
   // the lines' tools (lines.js), their seams pink, the active one yellow and wider, the others quieter while one is
   const T = lines.lineTools(B, { THREE, group, camera, renderer, wideSegments, wideLines, DISC, seam, partSize, menuEl, name, word: 'seam', add: () => 'Add seam',
-    on: () => B.on, busy: () => B.reading, say, render: () => render(),
+    on: () => B.on, busy: () => B.reading, say, render: () => render(), first: () => HELP.first,
     look: (r, active) => (active ? LOOK.chosen : B.chosen === null ? LOOK.seam : LOOK.quiet),
     crease: 'That edge is a crease: the painter sees it already. Click an edge that is not drawn as one.' });
   const { solve, commit, step, lineText, drop3, segs, wide, draw, drawHover, hitAt, screen, closeMenu, removeLine, choose, done } = T;
   const modelOf = T.modelOf;
-  const arm = (on) => T.arm(on, HELP.first);
+  const arm = (on) => T.arm(on);
   function clearAll() {
     if (!B.model.lines.length) return;
     if (!confirm(`Clear all? ${B.model.lines.length} seam line${B.model.lines.length === 1 ? '' : 's'} and their base edges go (Undo brings them back).`)) return;
@@ -76,7 +78,7 @@ export function barrierState(d) {
     for (let e = 0; e < B.M.E; e++) if (B.M.crease[e]) es.push(e);
     wide(B.drawn.creases, segs(es), LOOK.crease, 10);
   }
-  // the pointer (lines.js): a click acts as lines.js says, a right click ends the seam being drawn or opens the menu
+  // the pointer (lines.js): a click acts as lines.js says, a right click opens the menu (Apply, Cancel, what is under it)
   T.listen(() => HELP.none);
   addEventListener('keydown', (e) => {
     if (!B.on || e.target.closest?.('input, textarea, select')) return;
@@ -108,7 +110,7 @@ export function barrierState(d) {
     const help = B.arm ? (B.chosen === null ? HELP.first : HELP.drawing) : B.chosen !== null ? HELP.chosen : HELP.none;
     panel.innerHTML = `<div class="dash-title"><b>Barriers</b><span class="count">${B.reading ? '' : `${lines} seam${lines === 1 ? '' : 's'}`}</span><button class="close" data-close title="Leave Barriers (the lines are kept while the file is open)">×</button></div>
       <div class="dash-row"><label title="The mesh's edges folding ${seam.CREASE_DEG}° or more, or with not two facets: the painter sees them; seam lines stop at them"><input type="checkbox" data-creases${B.creases ? ' checked' : ''}> Creases</label><span class="n">${c ? `${c.creases} edges, ${seam.CREASE_DEG}° or more${more ? ` (${more})` : ''}` : B.reading ? 'reading…' : ''}</span></div>
-      <div class="dash-row edit-tools"><button data-arm aria-pressed="${!!B.arm}" title="Add seam: click an edge of the seam; the line is tracked both ways from it. More clicks add the edges it must run along, a click on one of them again takes it away. A right click: the seam done, the next click begins another; with no seam begun it ends Add seam, as Escape or the button again do"${B.M ? '' : ' disabled'}>Add seam</button><button data-done title="Done: no seam active (Escape too)"${B.chosen === null ? ' disabled' : ''}>Done</button></div>
+      <div class="dash-row edit-tools"><button data-arm aria-pressed="${!!B.arm}" title="Add seam: click an edge of the seam; the line is tracked both ways from it. More clicks add the edges it must run along, a click on one of them again takes it away. A right click opens the menu: Apply (the seam done, the next click begins another) and Cancel (the seam dropped; with no seam begun, Add seam ended, as Escape or the button again do)"${B.M ? '' : ' disabled'}>Add seam</button><button data-done title="Done: no seam active (Escape too)"${B.chosen === null ? ' disabled' : ''}>Done</button></div>
       <div class="edit-hint">${help}</div>
       <div class="barp-lines">${rows || '<div class="edit-hint">No seam lines yet.</div>'}</div>
       <div class="edit-hint" data-use>${lines ? 'The NG pipeline\'s walks cross no seam: Paint again, or fill with the Edit state\'s bucket, to use them.' : 'Seams are barriers to the NG pipeline: Paint and the Edit state\'s bucket stop at them.'}</div>
@@ -209,7 +211,7 @@ export function barrierState(d) {
     leave();
     drop3(B.drawn.creases); drop3(B.drawn.lines);
     B.pick?.geometry.dispose();
-    Object.assign(B, { M: null, file: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, undo: [], redo: [], said: '', error: false });
+    Object.assign(B, { M: null, file: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, since: null, undo: [], redo: [], said: '', error: false });
   }
   // Escape: the menu closed, else Add seam let go (its seam kept), else no seam active (true); with none, the page's
   // own (false)
