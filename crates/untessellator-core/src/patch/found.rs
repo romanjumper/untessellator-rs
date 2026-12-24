@@ -23,7 +23,7 @@ use super::super::geom::*;
 use super::super::mesh::Mesh;
 use super::super::painting::BEND_MAX;
 use super::super::watch::{Watch, vec_bytes};
-use super::guides::{Guide, Guided, Layout, Use, Way, guided_map, guided_stepped, runs_of};
+use super::guides::{Guide, Guided, Layout, Loose, Use, Way, guided_loose, guided_map, runs_of};
 use super::{MAX_UNKNOWNS, NONE, Refused, Region, SOLVER_STEPS, Shape, natural, region, region_held, shape};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -72,40 +72,53 @@ struct Chain {
 /// # Errors
 /// As [`fit`](super::fit): what it says where no fit is made.
 pub fn fit_found(mesh: &Mesh, facets: &[usize], tol: f64, minor: usize, watch: &Watch) -> Result<(Vec<Guide>, Guided), Refused> {
-    let plain = super::fit(mesh, facets, tol, watch).map(|patch| Guided { patch, uses: Vec::new(), levels: Vec::new() });
-    watch.check()?;
     let guides = guides_found(mesh, facets, minor, watch)?;
     if guides.is_empty() {
-        return plain.map(|p| (guides, p));
+        return super::fit(mesh, facets, tol, watch).map(|patch| (guides, Guided { patch, uses: Vec::new(), levels: Vec::new() }));
     }
-    let net = |g: &Result<Guided, Refused>| g.as_ref().map_or(usize::MAX, |g| g.patch.surface.control().len());
-    let followed = |g: &Result<Guided, Refused>| g.as_ref().is_ok_and(|g| g.uses.contains(&Use::Used));
-    let mut best = (plain, false);
-    let arcs = guided_stepped(mesh, facets, tol, &guides, Layout::Found, SOLVER_STEPS, MAX_UNKNOWNS, watch);
+    let laid = |with: &[Guide], layout: Layout| guided_loose(mesh, facets, tol, with, layout, SOLVER_STEPS, MAX_UNKNOWNS, watch);
+    let net = |g: &Result<Loose, Refused>| g.as_ref().map_or(usize::MAX, Loose::net);
+    // the fits are compared by their nets alone, so each is left as its halvings end (`Loose`) and only the one kept
+    // is finished: made as tight as its net holds the vertices. The best so far is held while the next is fitted
+    let mut held = watch.charge("a patch's fits compared");
+    let mut count = |best: &Result<Loose, Refused>| {
+        held.set(best.as_ref().map_or(0, Loose::bytes));
+    };
+    let mut best = (laid(&[], Layout::Found), false);
+    count(&best.0);
+    watch.check()?;
+    let arcs = laid(&guides, Layout::Found);
     watch.check()?;
     if net(&arcs) < net(&best.0) {
         best = (arcs, true);
     }
+    count(&best.0);
     // from the rectangle towards the border's own shape, a quarter of the way at a time. The map may fold at either
     // end (flat corners on the rectangle, a border turning back into the face in its own shape) and the net is
     // smallest anywhere between, so every step is fitted, those whose walls are let go passed over; a step that
     // changes nothing (the walls are the whole border) ends it
-    let mut before: Option<Guided> = None;
+    let mut before = None;
     for quarter in 0..=4u8 {
-        let fitted = guided_stepped(mesh, facets, tol, &guides, Layout::Shaped(quarter), SOLVER_STEPS, MAX_UNKNOWNS, watch);
+        let fitted = laid(&guides, Layout::Shaped(quarter));
         watch.check()?;
-        if !followed(&fitted) {
+        let Ok(fit) = fitted else { continue };
+        if !fit.followed() {
             continue;
         }
-        if fitted.as_ref().ok() == before.as_ref() {
+        let mark = fit.mark();
+        if before.as_ref() == Some(&mark) {
             break;
         }
-        before = fitted.as_ref().ok().cloned();
-        if net(&fitted) < net(&best.0) {
-            best = (fitted, true);
+        before = Some(mark);
+        if fit.net() < net(&best.0) {
+            best = (Ok(fit), true);
+            count(&best.0);
+            watch.check()?;
         }
     }
-    best.0.map(|g| (if best.1 { guides } else { Vec::new() }, g))
+    let (kept, with) = best;
+    let guided = kept?.closed(true, watch)?;
+    Ok(if with { (guides, guided) } else { (Vec::new(), Guided { uses: Vec::new(), levels: Vec::new(), ..guided }) })
 }
 
 /// The guides the facets `facets` of `mesh` have of their own (see the module): the walls first, the longest first,
