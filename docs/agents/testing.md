@@ -79,6 +79,9 @@ limits, so no slack is added.
 - **Without a counter** (a CI runner: `CI` set; another OS; no permission, `perf_event_paranoid` above 2; or
   `UNTESSELLATOR_WORK=off`) no work is checked or recorded, the run says so, the budgets are CPU seconds and the
   watchdog watches the thread's CPU clock.
+- **On GitHub's runners** (`GITHUB_ACTIONS` set) the two long patch tests (`walls_anywhere_on_the_border`,
+  `guides_found_on_freeform_faces` in `patch/tests.rs`) skip themselves and say so: they alone take most of the CPU
+  the guard gives the unit tests there. They run wherever else the gate runs, so run the gate locally before a push.
 
 A set total above 1.02 x its reference needs the user's approval or another solution: never record again, nor use
 `--update-work`, to get a slower change through without it. Nothing here is in git: the reports (`ci/coverage/`,
