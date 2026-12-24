@@ -138,7 +138,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     normals over its domain (24 bytes, six f32; grid[0] values of u by grid[1] of v, evenly spaced, point (i, j) at i
     x grid[1] + j; eight steps a span each way, at most 128: 129 x 129 points); `patch_lines_*` its knot lines as
     segments (28 bytes: the ends, six f32; u32 0 a line of one u, running along v, 1 a line of one v).
-- `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker. The
+- `worker.js`: runs the module off the page's thread, a fresh instance each painting; Cancel ends the worker, and the page is as before Paint (the painting shown
+  before still kept: it is let go only once the next is painted). The
   worker that painted is kept, idle, while its painting is shown, for the painting's solid and its editing by hand (on
   the page's own thread when no worker could start); Edit from nothing starts one of its own, kept as the painter's
   once its edits are applied. It also paints one body of the painting anew on the instance kept (`kind: 'body'`, with
@@ -180,7 +181,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     surfaces, its deviation as lengths, its point tolerance. Paint this body paints it alone again at the point
     tolerance typed beside it (empty: read from the body; the face tolerance and the pipeline as on the top bar), the
     other bodies kept as they are (`paint_body`, on the instance that keeps the painting); Cancel meanwhile lets the
-    painting kept go. The summary under it is of all the bodies, each number of a body's own diagonal; the STEP and
+    painting kept go (it stays shown; the status says so). The summary under it is of all the bodies, each number of a body's own diagonal; the STEP and
     the B-rep state are always of all of them. Escape or Home frames the body chosen.
   - **Colour by** (the bar): Plain, Group, Type, Deviation, Face distance: one choice, kept across repaints and shared by
     the painting, Manual and the debugger; greyed in the experiments that have colours of their own.
