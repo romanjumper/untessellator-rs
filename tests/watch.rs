@@ -578,6 +578,28 @@ fn an_extrusion_stops_when_told() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => panic!("refused: {}", e.why()),
     });
+    // with lines along the sweep, one of them a break: the wave square to its grid
+    let spot = |i: usize, j: usize| {
+        let (a, b) = (10.0 * i as f64 / n as f64, 10.0 * j as f64 / n as f64);
+        [a, b, (0.9 * a).sin()]
+    };
+    let mut flat = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            for tri in [[spot(i, j), spot(i + 1, j), spot(i, j + 1)], [spot(i + 1, j), spot(i + 1, j + 1), spot(i, j + 1)]] {
+                flat.extend(tri.iter().flatten());
+            }
+        }
+    }
+    let m = Mesh::new(flat).unwrap();
+    let lines: Vec<patch::Guide> =
+        [20, 40].map(|i| patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| spot(i, j)).collect(), jump: i == 20 }).into();
+    stops_at_any_ask("an extrusion's fit along lines", 10, &|w| match patch::fit_extruded_along(&m, &all, m.exact(), &lines, w) {
+        Ok(g) if g.uses == [patch::Use::Used, patch::Use::Used] => Ok(g.patch.surface.control().len()),
+        Ok(g) => panic!("not followed: {:?}", g.uses),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => panic!("refused: {}", e.why()),
+    });
 }
 
 /// A solid with patches (a box whose top is two patches across a seam, the corners and edges placed on them, the

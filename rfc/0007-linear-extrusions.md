@@ -1,7 +1,6 @@
 # RFC 0007: Linear extrusions: a profile swept straight, painted by hand and written to STEP
 
-- Status: implemented 2026-12-25, manual editing only. Section 7 (edited as a patch is): 7.1 implemented the same day,
-  7.2 to do.
+- Status: implemented 2026-12-25, manual editing only. Section 7 (edited as a patch is) implemented the same day.
 - Depends on: patches (RFC 0005), the Edit state (`web/wasm/src/edit.rs`, `web/edit.js`), the solid (`brep.rs`) and
   its STEP (`untessellator-export`).
 - Not ported from the studio: there is no JavaScript source for it.
@@ -63,9 +62,9 @@ no profile holds; `fit_extruded_near`, which the page uses, gives the nearest th
 ## 6. Not in this round
 
 - A profile closed all round (a tube): cut it with two seams.
-- The direction given by hand (7.2), or taken from a neighbour's axis or normal.
+- The direction taken from a neighbour's axis or normal.
 - A sharp corner within one profile: a crease ends the region, as for a patch.
-- A profile's curvature break (a line running into an arc) as a double knot (7.2): such a profile needs more knots there.
+- Curvature breaks found by the fit itself: a line marks them (7.2).
 - Reading an extrusion automatically.
 
 ## 7. Edited as a patch is
@@ -86,12 +85,18 @@ a **sweep line**. The automatic layout is dropped too: there is no map to lay.
   another way is refused; so are flat facets. The solid judges a draft as it judges a patch's.
 - Coarser stops where the next profile would no more run as the facets do.
 
-### 7.2 Sweep lines (to do)
+### 7.2 Sweep lines (done)
 
 - **Add sweep line**: tracked, listed, undone, kept and applied as a patch's V curve is; a wall along the sweep may be
-  one. The fit gets them (`fit_extruded` with guides, all `Way::V`).
+  one. The fit gets them (`patch::fit_extruded_along`, and its `_near`: `Way::V`; a patch's U curve, kept when it is
+  made an extrusion, is not followed and says so).
 - A line drawn **fixes the direction**: the straight direction that fits it best (several: that fits them all best),
   exactly, D no more an unknown of the least squares. The vertices may then lie a little farther out, which the numbers
   show.
-- **Curvature breaks here** on a line: a double knot of the profile at its u, as where a line runs into an arc.
-- A line not straight along the direction within the tolerance is not followed, and its row says why.
+- **Curvature breaks here** on a line: a double knot of the profile at its place along it, from the first fit on, the
+  line's vertices kept there. Where a flat runs into an arc this takes the profile from 15 control points to 6 (a box's
+  top, 32 x 32 cells) and from 22 to 6 (`extruded.rs`'s test).
+- A line not straight along the direction within the tolerance is not followed, and its row says why. Lines count in the
+  order drawn: one that disagrees with those before it is the one not followed.
+- A line needs mesh edges along the sweep to run on. A face whose mesh has none (cells skew to the sweep) takes no line,
+  and keeps the direction found.

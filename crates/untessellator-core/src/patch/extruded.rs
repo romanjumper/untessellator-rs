@@ -7,12 +7,18 @@
 //! profile is walked over the facets, every edge its length square to the direction; the profile and the direction are
 //! then one linear least squares, q = C(u) + h D: the profile's control points and D the unknowns, h the vertex's
 //! height along the last direction.
+//!
+//! Lines a person draws along the sweep ([`fit_extruded_along`]: a patch's V guides, each a line of one u) say what the
+//! facets do not: the direction is then the one straight direction that fits the lines best, fixed, no more an unknown
+//! of the least squares; and a line marked a curvature break is a double knot of the profile at its place along it, as
+//! where a line runs into an arc.
 
 use super::super::geom::*;
 use super::super::mesh::Mesh;
 use super::super::nurbs::{Nurbs, basis, ders};
 use super::super::painting::BEND_MAX;
 use super::super::watch::{Watch, vec_bytes};
+use super::guides::{Guide, Guided, Run, Use, Way, runs_of};
 use super::{
     Banded, DEGREE, FAIR, GAIN, GAUSS, GUIDED_CORRECTIONS, MARGIN, MAX_HALVINGS, Patch, Refused, Region, clamped, finished, region, region_held,
     rows_of, shape, worst_of,
@@ -25,6 +31,15 @@ const MAX_PROFILE: usize = 512;
 /// A facet's normal is compared with the surface's only where the facet is this many tolerances high: with its corners
 /// a tolerance off either way, a lower one may be turned by BEND_MAX and lie on the surface all the same.
 const TELLING: f64 = 8.0;
+
+/// What a fit holds through its rounds: the direction as given (`fixed`, no unknown), each curvature break's place along
+/// the profile with the vertices on it (their parameter along the profile is that place), and the facets' `rows` across
+/// the profile.
+struct Held {
+    fixed: bool,
+    breaks: Vec<(f64, Vec<u32>)>,
+    rows: f64,
+}
 
 /// One extrusion solved: its surface (u along the profile, v along the direction, both lengths), the direction, each
 /// vertex's distance and parameters.
@@ -43,7 +58,7 @@ struct Solved {
 /// `Flat` for facets on one plane; `Loose` where no extrusion holds them, with `Refused::Stopped` once the watch
 /// stopped.
 pub fn fit_extruded(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> Result<Patch, Refused> {
-    extruded(mesh, facets, tol, false, watch)
+    extruded(mesh, facets, tol, &[], false, watch).map(|g| g.patch)
 }
 
 /// As [`fit_extruded`], but where that is refused as loose the answer is the nearest extrusion found: of the profiles
@@ -54,18 +69,60 @@ pub fn fit_extruded(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> R
 /// # Errors
 /// As [`fit_extruded`], but for `Refused::Loose`; `Unsolved` where the nearest does not run as the facets do.
 pub fn fit_extruded_near(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> Result<Patch, Refused> {
-    extruded(mesh, facets, tol, true, watch)
+    extruded(mesh, facets, tol, &[], true, watch).map(|g| g.patch)
 }
 
-/// [`fit_extruded`], or with `near` [`fit_extruded_near`].
-fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, near: bool, watch: &Watch) -> Result<Patch, Refused> {
+/// As [`fit_extruded`], with lines drawn along the sweep: the V guides among `guides` fix the direction, those marked a
+/// break (`Guide::jump`) are double knots of the profile. What became of each is in `uses`: a U guide is none of an
+/// extrusion's (`Section`), one not straight along one direction with those before it within `tol` is left out (`Bent`), and one that
+/// does not run over the region as a patch's guide does says why as a patch's does. `levels`: each line's u. With none
+/// used, exactly what [`fit_extruded`] gives.
+///
+/// # Errors
+/// As [`fit_extruded`]. No line is let go for the fit being loose: the direction is the person's.
+pub fn fit_extruded_along(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], watch: &Watch) -> Result<Guided, Refused> {
+    extruded(mesh, facets, tol, guides, false, watch)
+}
+
+/// [`fit_extruded_along`], with the nearest where that is refused as loose (see [`fit_extruded_near`]).
+///
+/// # Errors
+/// As [`fit_extruded_near`].
+pub fn fit_extruded_along_near(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], watch: &Watch) -> Result<Guided, Refused> {
+    extruded(mesh, facets, tol, guides, true, watch)
+}
+
+/// [`fit_extruded_along`], or with `near` [`fit_extruded_along_near`].
+fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: bool, watch: &Watch) -> Result<Guided, Refused> {
     if !(tol > 0.0 && tol.is_finite()) {
         return Err(Refused::NoTolerance);
     }
     let r = region(mesh, facets, watch)?;
     let s = shape(&r, watch)?;
     let _kept = region_held(&r, &s, watch)?;
-    let dir = direction(&r, tol, watch)?;
+    let mut dir = direction(&r, tol, watch)?;
+    // the lines drawn: which are followed, and the direction they fix
+    let mut uses: Vec<Use> = guides.iter().map(|g| if g.way == Way::V { Use::Used } else { Use::Section }).collect();
+    let mut lines_held = watch.charge("an extrusion's lines");
+    let mut runs: Vec<Run> = Vec::new();
+    if uses.contains(&Use::Used) {
+        let (ids, given): (Vec<usize>, Vec<Guide>) = guides.iter().cloned().enumerate().filter(|(_, g)| g.way == Way::V).unzip();
+        let mut own = vec![Use::Used; given.len()];
+        runs = runs_of(mesh, &r, &s, &given, &mut own, watch)?;
+        for (&g, u) in ids.iter().zip(own) {
+            uses[g] = u;
+        }
+        for run in &mut runs {
+            run.guide = ids.get(run.guide).copied().unwrap_or(run.guide);
+        }
+        // (each vertex's number again for the breaks)
+        if lines_held.set(2 * runs.iter().map(|run| vec_bytes(&run.verts)).sum::<usize>()) {
+            watch.check()?;
+        }
+        if let Some(d) = lines_direction(&r, &mut runs, &mut uses, tol, watch)? {
+            dir = if dot(d, dir) < 0.0 { scale(d, -1.0) } else { d };
+        }
+    }
     let along = profile_lengths(&r, dir, watch)?;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for &u in watch.watched(&along) {
@@ -79,22 +136,44 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, near: bool, watch: &Watch) 
     (lo, hi) = (lo - margin, hi + margin);
     let mut uv: Vec<[f64; 2]> = watch.map(&along, |&u| [u, 0.0]);
     let rows = rows_of(&uv, &r.tris, watch)?[0];
+    let breaks = breaks_of(&along, &runs, guides, &mut uses, tol, watch)?;
+    for (level, verts) in &breaks {
+        for &v in watch.watched(verts) {
+            if let Some(p) = uv.get_mut(v as usize) {
+                p[0] = *level;
+            }
+        }
+    }
+    watch.check()?;
     let own = (r.points.len() / 2).max(DEGREE + 1);
     let cap = own.min(MAX_PROFILE);
-    let mut dir = dir;
-    let mut inner: Vec<f64> = Vec::new();
+    // a cubic's inner knot twice: C1 there, its curvature free to jump
+    let mut inner: Vec<f64> = breaks.iter().flat_map(|b| [b.0, b.0]).collect();
+    let hold = Held { fixed: !runs.is_empty(), breaks, rows };
+    let closed = |s: Solved, worst: f64, at: usize, uses: Vec<Use>| -> Result<Guided, Refused> {
+        let mut levels = vec![None; uses.len()];
+        for run in &runs {
+            let sum: f64 = watch.watched(&run.verts).filter_map(|&v| s.uv.get(v as usize)).map(|p| p[0]).sum();
+            if let Some(l) = levels.get_mut(run.guide).filter(|_| uses.get(run.guide) == Some(&Use::Used)) {
+                *l = Some(sum / run.verts.len().max(1) as f64);
+            }
+        }
+        // (turned over, it is v that runs backwards: the levels, all u, stay)
+        let (patch, _) = finished(s.surface, &r, &s.d, &s.uv, worst, at, watch)?;
+        Ok(Guided { patch, uses, levels })
+    };
     // the nearest so far, its worst distance and that vertex (`near` only)
     let mut best: Option<(Solved, f64, usize)> = None;
     let mut held = watch.charge("an extrusion's nearest fit");
     for _ in 0..=MAX_HALVINGS {
         let knots = clamped(lo, hi, &inner);
-        let mut now = solved(&r.points, &uv, dir, &knots, rows, watch)?;
+        let mut now = solved(&r.points, &uv, dir, &knots, &hold, watch)?;
         let (mut worst, mut at) = worst_of(&now.d, watch);
         for _ in 0..GUIDED_CORRECTIONS {
             if worst <= tol {
                 break;
             }
-            let next = solved(&r.points, &now.uv, now.dir, &knots, rows, watch)?;
+            let next = solved(&r.points, &now.uv, now.dir, &knots, &hold, watch)?;
             let (w, a) = worst_of(&next.d, watch);
             if !(w < worst) {
                 break;
@@ -104,7 +183,7 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, near: bool, watch: &Watch) 
         watch.check()?;
         if worst <= tol {
             faces_along(&now.surface, &r, &now.uv, tol, watch)?;
-            return finished(now.surface, &r, &now.d, &now.uv, worst, at, watch).map(|(p, _)| p);
+            return closed(now, worst, at, uses);
         }
         let net = inner.len() + DEGREE + 1;
         // the spans holding a vertex past the tolerance, halved; the farthest first where the facets' rows across the
@@ -135,7 +214,7 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, near: bool, watch: &Watch) 
         if last {
             if let Some((s, worst, at)) = best {
                 faces_along(&s.surface, &r, &s.uv, worst, watch)?;
-                return finished(s.surface, &r, &s.d, &s.uv, worst, at, watch).map(|(p, _)| p);
+                return closed(s, worst, at, uses);
             }
             return Err(Refused::Loose { worst, at: r.points.get(at).copied().unwrap_or_default(), net: [net, 2], whole: cap < own });
         }
@@ -177,6 +256,77 @@ fn direction(r: &Region, tol: f64, watch: &Watch) -> Result<V3, Refused> {
     }
     let dir = normalize(axes[0]);
     if finite3(dir) { Ok(dir) } else { Err(Refused::Unsolved) }
+}
+
+/// The straight direction that fits the lines `runs` best: least squares of their vertices' distances from a line each,
+/// all of one direction. Taken in the order drawn: one with which a vertex of it or of those before it would lie past
+/// `tol` from its line is let go (`Bent`), so a line drawn later never undoes one followed. `runs` keeps those followed.
+/// None: no line left.
+fn lines_direction(r: &Region, runs: &mut Vec<Run>, uses: &mut [Use], tol: f64, watch: &Watch) -> Result<Option<V3>, Refused> {
+    let point = |v: u32| r.points.get(v as usize).copied().unwrap_or_default();
+    let mut found: Option<V3> = None;
+    // the lines followed so far, each with its vertices' middle, and the sum of their spreads about them
+    let mut kept: Vec<(Run, V3)> = Vec::with_capacity(runs.len());
+    let mut spread = [0.0; 6];
+    for run in std::mem::take(runs) {
+        let sum = watch.watched(&run.verts).fold([0.0; 3], |s, &v| add(s, point(v)));
+        let middle = scale(sum, 1.0 / run.verts.len().max(1) as f64);
+        let mut with = spread;
+        for &v in watch.watched(&run.verts) {
+            let q = sub(point(v), middle);
+            for (k, (i, j)) in [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)].into_iter().enumerate() {
+                with[k] += q[i] * q[j];
+            }
+        }
+        watch.check()?;
+        let dir = normalize(eigen3(with).1[2]);
+        let guide = run.guide;
+        kept.push((run, middle));
+        let holds = finite3(dir)
+            && kept.iter().all(|(run, middle)| {
+                watch.watched(&run.verts).all(|&v| {
+                    let q = sub(point(v), *middle);
+                    norm(sub(q, scale(dir, dot(q, dir)))) <= tol
+                })
+            });
+        watch.check()?;
+        if holds {
+            (found, spread) = (Some(dir), with);
+        } else {
+            kept.pop();
+            if let Some(u) = uses.get_mut(guide) {
+                *u = Use::Bent;
+            }
+        }
+    }
+    runs.extend(kept.into_iter().map(|(run, _)| run));
+    Ok(found)
+}
+
+/// Each curvature break's place along the profile (its vertices' mean) with its vertices, in order; two within `tol` of
+/// each other (the pieces of one line) one. More than a profile has room for: left out (`Unordered`).
+fn breaks_of(along: &[f64], runs: &[Run], guides: &[Guide], uses: &mut [Use], tol: f64, watch: &Watch) -> Result<Vec<(f64, Vec<u32>)>, Refused> {
+    let mut all: Vec<(f64, &Run)> = Vec::new();
+    for run in runs.iter().filter(|run| guides.get(run.guide).is_some_and(|g| g.jump)) {
+        let sum: f64 = watch.watched(&run.verts).filter_map(|&v| along.get(v as usize)).sum();
+        all.push((sum / run.verts.len().max(1) as f64, run));
+    }
+    watch.check()?;
+    all.sort_by(|a, b| cmp_f64(a.0, b.0).then(a.1.guide.cmp(&b.1.guide)));
+    let mut out: Vec<(f64, Vec<u32>)> = Vec::new();
+    for (level, run) in all {
+        let full = DEGREE + 1 + 2 * (out.len() + 1) > MAX_PROFILE;
+        match out.last_mut() {
+            Some(last) if level - last.0 <= tol => last.1.extend(&run.verts),
+            _ if full => {
+                if let Some(u) = uses.get_mut(run.guide) {
+                    *u = Use::Unordered;
+                }
+            }
+            _ => out.push((level, run.verts.clone())),
+        }
+    }
+    Ok(out)
 }
 
 /// A facet's corners and its normal, twice its area long.
@@ -241,10 +391,10 @@ fn profile_lengths(r: &Region, dir: V3, watch: &Watch) -> Result<Vec<f64>, Refus
 }
 
 /// The profile on `knots` and the direction, fitted together to the points `x`: at the parameters `uv` along the
-/// profile and the heights along `dir`. Then each vertex's foot on the surface (its parameter along the profile kept
-/// where the facets' `rows` across it are no more than the control points: the profile is the fit's choice there, not
-/// the data's).
-fn solved(x: &[V3], uv: &[[f64; 2]], dir: V3, knots: &[f64], rows: f64, watch: &Watch) -> Result<Solved, Refused> {
+/// profile and the heights along `dir` (which stays as it is where `hold` has it fixed). Then each vertex's foot on the
+/// surface (its parameter along the profile kept where the facets' rows across it are no more than the control points:
+/// the profile is the fit's choice there, not the data's; and a curvature break's vertices kept at its place).
+fn solved(x: &[V3], uv: &[[f64; 2]], dir: V3, knots: &[f64], hold: &Held, watch: &Watch) -> Result<Solved, Refused> {
     let n = knots.len() - DEGREE - 1;
     let mut held = watch.charge("an extrusion's fit");
     if held.set(x.len() * (size_of::<f64>() + size_of::<[f64; 2]>()) + n * (DEGREE + 4) * 2 * size_of::<f64>()) {
@@ -304,10 +454,10 @@ fn solved(x: &[V3], uv: &[[f64; 2]], dir: V3, knots: &[f64], rows: f64, watch: &
     watch.check()?;
     let with = |v: &[f64]| -> f64 { column.iter().zip(v).map(|(a, b)| a * b).sum() };
     let left = square - with(&turned);
-    if !(sound && left > 1e-12 * square) {
+    if !(sound && (hold.fixed || left > 1e-12 * square)) {
         return Err(Refused::Unsolved);
     }
-    let step: V3 = [0, 1, 2].map(|k| (side[k] - with(&free[k])) / left);
+    let step: V3 = if hold.fixed { dir } else { [0, 1, 2].map(|k| (side[k] - with(&free[k])) / left) };
     let dir = normalize(step);
     if !(finite3(dir) && norm(step) > 0.0) {
         return Err(Refused::Unsolved);
@@ -342,7 +492,14 @@ fn solved(x: &[V3], uv: &[[f64; 2]], dir: V3, knots: &[f64], rows: f64, watch: &
         let here = [at[0], dot(sub(p, base), dir)];
         let (dist, foot) = surface.nearest(p, Some(here)).map_or((f64::INFINITY, here), |f| (f.distance.abs(), f.uv));
         d.push(dist);
-        feet.push([if n as f64 >= rows { at[0] } else { foot[0].clamp(first, last) }, foot[1]]);
+        feet.push([if n as f64 >= hold.rows { at[0] } else { foot[0].clamp(first, last) }, foot[1]]);
+    }
+    for (level, verts) in &hold.breaks {
+        for &v in watch.watched(verts) {
+            if let Some(f) = feet.get_mut(v as usize) {
+                f[0] = *level;
+            }
+        }
     }
     watch.check()?;
     Ok(Solved { surface, dir, d, uv: feet })
@@ -378,14 +535,15 @@ fn faces_along(s: &Nurbs, r: &Region, uv: &[[f64; 2]], tol: f64, watch: &Watch) 
 mod tests {
     use super::*;
 
+    /// A test shape's point out of the axes, and rounded as an STL is.
+    fn placed(q: V3) -> V3 {
+        let q = [0.8 * q[0] - 0.6 * q[1], 0.6 * q[0] + 0.8 * q[1], q[2]];
+        [q[0], 0.28 * q[1] - 0.96 * q[2] + 40.0, 0.96 * q[1] + 0.28 * q[2]].map(|x| f64::from(x as f32))
+    }
+
     /// The surface `at(s, h)` over [0, 10] x [0, high], `n` x `m` cells of two facets, turned by `turn`.
     fn sheet(at: &dyn Fn(f64, f64) -> V3, [n, m]: [usize; 2], high: f64) -> Mesh {
-        let p = |i: usize, j: usize| {
-            let q = at(10.0 * i as f64 / n as f64, high * j as f64 / m as f64);
-            // out of the axes, and rounded as an STL is
-            let q = [0.8 * q[0] - 0.6 * q[1], 0.6 * q[0] + 0.8 * q[1], q[2]];
-            [q[0], 0.28 * q[1] - 0.96 * q[2] + 40.0, 0.96 * q[1] + 0.28 * q[2]].map(|x| f64::from(x as f32))
-        };
+        let p = |i: usize, j: usize| placed(at(10.0 * i as f64 / n as f64, high * j as f64 / m as f64));
         let mut flat = Vec::new();
         for i in 0..n {
             for j in 0..m {
@@ -481,6 +639,64 @@ mod tests {
         assert_eq!(near(&sheet(&|s, h| [s, h, 0.0], [10, 10], 10.0), TOL), Err(Refused::Flat));
         let tube = sheet(&|s, h| [2.0 * (0.2 * std::f64::consts::PI * s).cos(), h, 3.0 * (0.2 * std::f64::consts::PI * s).sin()], [40, 4], 10.0);
         assert_eq!(near(&tube, TOL), Err(Refused::Round));
+    }
+
+    fn drawn(m: &Mesh, tol: f64, lines: &[Guide]) -> Guided {
+        fit_extruded_along_near(m, &(0..m.count).collect::<Vec<_>>(), tol, lines, &Watch::none()).unwrap_or_else(|e| panic!("{}", e.why()))
+    }
+
+    /// A line drawn along the sweep fixes the direction, exactly; one across the profile (a V line that bends) and a U
+    /// curve are left out, said why, the fit the one without them.
+    #[test]
+    fn a_line_drawn_fixes_the_direction() {
+        // a wave growing along it: no extrusion, so the fit alone has a direction of its own
+        let at = |s: f64, h: f64| [s, h, (0.6 + 0.02 * h) * (0.9 * s).sin() + 0.01 * h];
+        let m = sheet(&at, [24, 8], 10.0);
+        let line = |way: Way, i: Option<usize>| Guide {
+            way,
+            points: match i {
+                Some(i) => (0..=8).map(|j| placed(at(10.0 * i as f64 / 24.0, 1.25 * j as f64))).collect(),
+                None => (0..=24).map(|i| placed(at(10.0 * i as f64 / 24.0, 5.0))).collect(),
+            },
+            jump: false,
+        };
+        let plain = drawn(&m, TOL, &[]);
+        assert!(plain.uses.is_empty() && plain.patch == fit_extruded_near(&m, &(0..m.count).collect::<Vec<_>>(), TOL, &Watch::none()).unwrap());
+        for i in [3, 11, 24] {
+            let g = drawn(&m, TOL, &[line(Way::V, Some(i))]);
+            assert_eq!(g.uses, [Use::Used], "line {i}");
+            let dir = normalize(g.patch.surface.extrusion().expect("an extrusion"));
+            let want = normalize(sub(placed(at(10.0 * i as f64 / 24.0, 10.0)), placed(at(10.0 * i as f64 / 24.0, 0.0))));
+            assert!(norm(cross(dir, want)) < 1e-6, "line {i}: {:.2e} off", norm(cross(dir, want)));
+            assert!(g.patch.worst >= 0.5 * plain.patch.worst && g.levels[0].is_some(), "line {i}");
+        }
+        let g = drawn(&m, TOL, &[line(Way::U, None), line(Way::V, None)]);
+        assert_eq!((g.uses, g.levels, g.patch), (vec![Use::Section, Use::Bent], vec![None, None], plain.patch));
+        // beside one that is followed
+        let g = drawn(&m, TOL, &[line(Way::V, Some(3)), line(Way::V, None), line(Way::V, Some(20))]);
+        assert_eq!(g.uses, [Use::Used, Use::SameWay, Use::Bent], "it meets the first; it runs another way than the first");
+        let g = drawn(&m, 0.2, &[line(Way::V, Some(3)), line(Way::V, Some(20))]);
+        assert_eq!(g.uses, [Use::Used, Use::Used], "within a looser tolerance one direction fits both");
+    }
+
+    /// A flat running tangent into an arc: with the line between them marked a break the profile has a double knot there
+    /// and no more control points than without, within the tolerance.
+    #[test]
+    fn a_break_is_a_double_knot_of_the_profile() {
+        let at = |s: f64, h: f64| {
+            let a = (s - 5.0).max(0.0) / 3.0;
+            [s.min(5.0) + 3.0 * a.sin(), h, 3.0 * (1.0 - a.cos())]
+        };
+        let m = sheet(&at, [40, 3], 6.0);
+        let line = Guide { way: Way::V, points: (0..=3).map(|j| placed(at(5.0, 2.0 * j as f64))).collect(), jump: true };
+        let all: Vec<usize> = (0..m.count).collect();
+        let plain = fit(&m, TOL).unwrap();
+        let g = fit_extruded_along(&m, &all, TOL, &[line], &Watch::none()).unwrap_or_else(|e| panic!("{}", e.why()));
+        println!("{:?} for {:?}, worst {:.2e} for {:.2e}", g.patch.surface.count(), plain.surface.count(), g.patch.worst, plain.worst);
+        let level = g.levels[0].expect("its place");
+        assert_eq!(g.uses, [Use::Used]);
+        assert_eq!(g.patch.surface.knots()[0].iter().filter(|&&k| (k - level).abs() < 1e-9).count(), 2);
+        assert!(g.patch.worst <= TOL && g.patch.surface.count()[0] <= plain.surface.count()[0]);
     }
 
     /// A patch's net is no extrusion, one with a leg moved is none, one turned over still is.

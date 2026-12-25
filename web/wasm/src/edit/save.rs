@@ -46,7 +46,7 @@ const FORMAT: u32 = 1;
 /// No region, no count: a word that is none.
 const NO: u32 = u32::MAX;
 /// What a fit makes of a curve, by its word in the format: the places never change, a new use goes last.
-const USES: [patch::Use; 12] = [
+const USES: [patch::Use; 14] = [
     patch::Use::Used,
     patch::Use::Outside,
     patch::Use::Hole,
@@ -59,6 +59,8 @@ const USES: [patch::Use; 12] = [
     patch::Use::Folds,
     patch::Use::Unsolved,
     patch::Use::Loose,
+    patch::Use::Section,
+    patch::Use::Bent,
 ];
 
 /// The facets' corners in their order, to single precision (-0 as 0), hashed (FNV-1a, 64 bits, a word at a time): the
