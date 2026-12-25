@@ -2187,15 +2187,24 @@ fn uncut(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool {
     })
 }
 
+/// Of the mesh's tolerance, how far off a flat piece's first plane a facet of it lies before the piece bends
+/// ([`flat_pieces`]): less is the noise of a flat one's corners.
+const BENT: f64 = 0.125;
+
 /// The flat pieces the facets of `tris` make: each the facets grown from one across their shared edges while on its
 /// plane (each corner within the mesh's tolerance of it, facing alike; measured from the first facet, not each from the
-/// last, so a fan of facets each all but on its neighbour's plane is no one piece). Empty once `watch` stops.
+/// last, so a fan of facets each all but on its neighbour's plane is no one piece), and on that of the facet farthest
+/// off the first's: where the facets step by less than the tolerance a piece is as wide as the tolerance lets it, the
+/// same from wherever it is grown, not twice that from a facet with room on both sides. Empty once `watch` stops.
 fn flat_pieces(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Vec<Vec<usize>> {
     let mut sorted: Vec<usize> = tris.iter().copied().filter(|&t| t < mesh.count).collect();
     sorted.sort_unstable();
     sorted.dedup();
     let at = |t: usize| sorted.binary_search(&t).ok();
     let on = mesh.exact();
+    // how far facet `u`'s corners lie off a plane (its normal, a point of it)
+    let off = |u: usize, (n, o): (V3, V3)| (0..3).map(|k| dot(sub(mesh.corner(u, k), o), n).abs()).fold(0.0, f64::max);
+    let plane = |t: usize| (mesh.normals[t], mesh.corner(t, 0));
     let mut taken = vec![false; sorted.len()];
     let mut pieces = Vec::new();
     let mut stack = Vec::new();
@@ -2204,7 +2213,9 @@ fn flat_pieces(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Vec<Vec<usize>> {
             continue;
         }
         taken[i] = true;
-        let (n, o) = (mesh.normals[first], mesh.corner(first, 0));
+        let from = plane(first);
+        // the plane of the piece's facet farthest off the first's, and how far (at least BENT of the tolerance)
+        let mut bent = (from, BENT * on);
         let mut run = vec![first];
         stack.push(first);
         while let Some(t) = stack.pop() {
@@ -2214,7 +2225,14 @@ fn flat_pieces(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Vec<Vec<usize>> {
             for e in mesh.adjacency.get(t).map_or(&[][..], |a| &a[..]) {
                 let u = e.neighbor;
                 let Some(j) = at(u) else { continue };
-                if !taken[j] && dot(n, mesh.normals[u]) > 0.0 && (0..3).all(|k| dot(sub(mesh.corner(u, k), o), n).abs() <= on) {
+                if taken[j] || dot(from.0, mesh.normals[u]) <= 0.0 {
+                    continue;
+                }
+                let d = off(u, from);
+                if d <= on && off(u, bent.0) <= on {
+                    if d > bent.1 {
+                        bent = (plane(u), d);
+                    }
                     taken[j] = true;
                     run.push(u);
                     stack.push(u);
@@ -2875,6 +2893,38 @@ mod tests {
         // one wide piece between two narrow ones: no step of a faceting
         let wide = band(&[0.0, 2.0, 32.0, 34.0]);
         assert!(!arcs_seen(&sphere, &all(&wide), &wide, &Watch::none()));
+    }
+
+    #[test]
+    fn a_cylinder_stepped_finer_than_the_tolerance_is_seen() {
+        // rings of quads round a unit cylinder: many fine steps, several of them within the tolerance of one plane
+        for steps in [90, 126, 200] {
+            let at = |k: usize, z: f64| {
+                let a = (k % steps) as f64 * std::f64::consts::TAU / steps as f64;
+                [a.cos(), a.sin(), z]
+            };
+            let quads = (0..steps).flat_map(|k| [at(k, 0.0), at(k + 1, 0.0), at(k + 1, 1.0), at(k, 0.0), at(k + 1, 1.0), at(k, 1.0)]);
+            let mut m = Mesh::new(quads.flatten().collect()).unwrap();
+            m.on_rel = 0.02 / m.diagonal;
+            let all: Vec<usize> = (0..m.count).collect();
+            let own = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 1.0 };
+            assert!(arcs_seen(&own, &all, &m, &Watch::none()), "{steps} steps");
+        }
+    }
+
+    #[test]
+    fn one_wide_flat_between_narrow_ones_is_no_step() {
+        // an arc of a unit cylinder: a flat face of 40 degrees between steps of 2
+        let turns: Vec<f64> = (0..=10).map(|k| 2.0 * k as f64).chain((0..=10).map(|k| 60.0 + 2.0 * k as f64)).collect();
+        let at = |a: f64, z: f64| [a.to_radians().cos(), a.to_radians().sin(), z];
+        let quads = turns.windows(2).flat_map(|w| [at(w[0], 0.0), at(w[1], 0.0), at(w[1], 1.0), at(w[0], 0.0), at(w[1], 1.0), at(w[0], 1.0)]);
+        let mut m = Mesh::new(quads.flatten().collect()).unwrap();
+        let all: Vec<usize> = (0..m.count).collect();
+        let own = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 1.0 };
+        for tol in [1e-5, 0.002] {
+            m.on_rel = tol / m.diagonal;
+            assert!(!arcs_seen(&own, &all, &m, &Watch::none()), "tolerance {tol}");
+        }
     }
 
     /// A unit cube's 12 triangles.
