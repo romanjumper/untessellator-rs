@@ -409,6 +409,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   and stops, the right click's menu (`menuPlan`: what it holds; its Apply and Cancel), the pointer, the drawing, over the caller's state, words and looks), and a patch's facets read
   alone and its curves to the module's words and back; no imports (three.js and seam.js handed to it), so Node tests
   it (`lines.test.mjs`, in the gate).
+- `curve.js`: curves fitted through vertices of the mesh where no line of edges runs along a border, and the facets each
+  parts (RFC 0008); no imports, tested in the gate (`curve.test.mjs`). Nothing on the page uses it yet.
 - `hints.js`: the pointer held on a button for two seconds opens a card: what the button does, when to use it and,
   where it is disabled, why (a finger held on it does too, and lifting it then does not press it). The browser's own
   tooltip of that button is held back meanwhile. The texts are the table `HINTS`; `hints.test.mjs` (in the gate) fails
