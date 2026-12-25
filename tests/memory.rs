@@ -539,6 +539,51 @@ fn a_patch_is_counted() {
     }
 }
 
+/// A linear extrusion's fit (patch::fit_extruded) on a wave of 7200 facets skew to its grid: its ledger follows the
+/// heap, at its peak it gives what it gives with no quota, and below it it stops over the quota.
+#[test]
+fn an_extrusion_is_counted() {
+    use untessellator::patch;
+    let _alone = alone();
+    let n = 60;
+    let at = |i: usize, j: usize| {
+        let (a, b) = (10.0 * i as f64 / n as f64, 10.0 * j as f64 / n as f64);
+        [a, b, (0.9 * (a + 0.2 * b)).sin()]
+    };
+    let mut flat = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            for tri in [[at(i, j), at(i + 1, j), at(i, j + 1)], [at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]] {
+                flat.extend(tri.iter().flatten());
+            }
+        }
+    }
+    let m = Mesh::new(flat).unwrap();
+    let all: Vec<usize> = (0..m.count).collect();
+    let run = |w: &Watch| match patch::fit_extruded(&m, &all, m.exact(), w) {
+        Ok(p) => Ok(p.surface.control().len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => panic!("refused: {}", e.why()),
+    };
+    let start = NOW.load(Relaxed);
+    PEAK.store(start, Relaxed);
+    let watch = Watch::none();
+    let plain = run(&watch).unwrap();
+    let real = PEAK.load(Relaxed) - start;
+    let ledger = watch.peak();
+    let ratio = real as f64 / ledger as f64;
+    println!("an extrusion's fit: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+    assert!((0.5..=2.0).contains(&ratio), "the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+    assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), plain);
+    for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+        let quota = (ledger as f64 * share) as usize;
+        match run(&Watch::none().with_quota(quota)) {
+            Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{used} held, quota {q}"),
+            other => panic!("quota {quota} of a peak {ledger}: {other:?}"),
+        }
+    }
+}
+
 /// A solid with patches (a box whose top is two patches across a seam): the solid built (brep::build_watched), its
 /// faults (Brep::faults) and its borders judged against the patches (brep::conflicts_located): each one's ledger
 /// follows the heap, at its peak it gives what it gives with no quota, and below it it stops over the quota.

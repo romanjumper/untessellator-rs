@@ -528,6 +528,19 @@ mod tests {
         assert_eq!(save_kept(&out.kept, &guides).len(), bytes.len());
     }
 
+    /// An extrusion saved comes back as one, in the same format: its numbers say what it is.
+    #[test]
+    fn an_extrusion_comes_back() {
+        let (data, mesh, ed, r) = super::super::tests::swept_painted(super::super::EXTRUSION);
+        let want = ed.regions[r].clone().expect("a region");
+        let bytes = written(&mesh, &ed, None).expect("written");
+        let (out, _) = restored(&data, &bytes).expect("made again");
+        let t = ed.facets_of(r)[0];
+        let group = out.kept.painted.groups.iter().find(|h| h.tris.contains(&t)).expect("its group");
+        assert_eq!(group.patch.as_ref(), want.patch.as_deref());
+        assert!(group.patch.as_ref().is_some_and(|n| n.extrusion().is_some()));
+    }
+
     /// The file a page of the first version with storage wrote: read by this one and every later one.
     #[test]
     fn a_painting_saved_in_format_1_opens() {

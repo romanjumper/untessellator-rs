@@ -395,7 +395,7 @@ A file may have a shortcut name, in bold after it, to refer to it by (in issues,
 | `report.rs` (untessellator-export): the GLB and the JSON report | `studio/` (the viewer) |
 | `validate.rs`: bugs and warnings besides deviation (`untessellator-validate`) | (not in the studio) |
 | `nurbs.rs`: a B-spline surface (`Nurbs`: clamped, non-rational): its points and derivatives, the nearest point (hence distance and normal), its lines and grid to draw; the B-spline basis | (not in the studio; see RFC 0005) |
-| `patch.rs`: a patch painted by hand: the space a seam or crease closes (`space`), and one B-spline surface fitted to its facets within the tolerance (`fit`: mean-value parameters, least squares, spans halved); with `patch/guides.rs`, the same fitted with U and V guides drawn on it as its iso-parameter lines (`fit_guided`) | (not in the studio; see RFC 0005, RFC 0006) |
+| `patch.rs`: a patch painted by hand: the space a seam or crease closes (`space`), and one B-spline surface fitted to its facets within the tolerance (`fit`: mean-value parameters, least squares, spans halved); with `patch/guides.rs`, the same fitted with U and V guides drawn on it as its iso-parameter lines (`fit_guided`); with `patch/extruded.rs`, a linear extrusion, its profile and its direction fitted together (`fit_extruded`) | (not in the studio; see RFC 0005, RFC 0006, RFC 0007) |
 | `brep.rs`: the painted part as a B-rep solid (`--solid`) | (not in the studio) |
 | `step.rs` (untessellator-export): the solid as STEP AP214 | (not in the studio) |
 | `step/read.rs`, `step/measure.rs` (untessellator-export): a STEP read, and measured from its faces | (not in the studio) |

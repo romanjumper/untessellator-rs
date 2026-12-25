@@ -49,7 +49,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     demotion, or its face); `solid_demotions_*` 16 bytes a face demoted (where its neighbours' surfaces missed, three
     f32, NaN when not known; u32 its facet faces). The info adds `patchFaces` (faces on patches, among the faces on
     surfaces), `demotedFacets`, `demotions` (each face demoted, in the records' order: `group`, the painting's group
-    it was, `kind`, its surface's, "patch" for a patch, `facets`, and `reason`: "missed", its neighbours' surfaces
+    it was, `kind`, its surface's, "patch" for a patch, "extrusion" for a linear extrusion, `facets`, and `reason`: "missed", its neighbours' surfaces
     missed it, or the kind of the defect for which the B-rep check gave it up), `vertices`, the
     volumes to compare: `meshVolume` (the mesh's, as the builder closed it) and `volume` (the solid's, read back; null
     where not measured), and `check`, what the B-rep check did (the solid is built as `--solid` builds it, checked:
@@ -84,7 +84,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     refused: the stroke undone; Auto: the kind the NG walk reads on the stroke's facets alone), `edit_remove(region)`,
     `edit_list(words)` (a buffer of u32 for the regions of an operation on several: `edit_merge(seed)`, those regions made one, fitted by Auto; `edit_remove_listed()`; `edit_retype_listed(kind, tol)`, each fitted as `kind`, the ones refused kept; each one step),
     `edit_retype(region, kind, seed, tol)` (a region made a patch fitted at `tol` mm, 0: its own; refused: why, nothing changed; the kinds 0 Auto, 1 plane to 5 torus, 6 a patch,
-    which Auto never chooses; a patch that gains or loses facets is fitted again as a patch, refused: its patch kept,
+    7 a linear extrusion (RFC 0007), both of which Auto never chooses; a patch that gains or loses facets is fitted again as a patch, refused: its patch kept,
     and said), `edit_patch_space(facet)` (the space a patch would take round the facet, `patch::space`: reached across
     the mesh's edges, never a crease, a seam drawn or an edge of more than two facets, whoever holds its facets; nothing
     changed and no step: the answer's facets are the space's, `space` their count), `edit_patch(facet, tol)` (that space
@@ -127,7 +127,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     it; nothing unpainted: said, nothing changed; run to its end with no progress told and no cancel). Each answers
     the facets it changed (`edit_ptr`/`edit_len`: two u32 a facet, its number and its region now) and the info (the
     regions changed: kind, surface numbers, tolerance, facets, worst deviation; the counts; what it did). A patch
-    region's `kind` is "patch", its `p` empty and its `surface` its `degree`, `net` and `domain`: the page cannot
+    region's `kind` is "patch" ("extrusion" for a linear extrusion, its `surface` with a `direction` too; it takes no
+    guides, layout, net step or `edit_patch_tol`), its `p` empty and its `surface` its `degree`, `net` and `domain`: the page cannot
     measure from it, so `edit_dist_*` gives, for every facet of each patch region the info lists (none for a brush's
     call: it changes no surface), 28 bytes: its number (u32) and the signed distances from the patch (mm) of its corners
     0, 1, 2 and the middles of its sides 0-1, 1-2, 2-0 (six f32, NaN where not found): Deviation colours by the

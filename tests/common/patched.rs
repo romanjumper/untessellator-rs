@@ -89,6 +89,8 @@ pub enum Paint {
     Plane,
     /// As a patch fitted to it at the mesh's tolerance.
     Patch,
+    /// As a linear extrusion fitted to it at the mesh's tolerance.
+    Extrusion,
 }
 
 /// The plane of a side of the box, its normal out of it.
@@ -115,8 +117,9 @@ pub fn painted(mesh: &Mesh, groups: &[(Vec<usize>, Paint, Surface)]) -> (Painted
     for (facets, paint, surface) in groups {
         match paint {
             Paint::Plane => regions.push(Region { surface: *surface, support: facets.clone(), tol, kept: false, cloud: facets.clone(), weak: false }),
-            Paint::Patch => {
-                let p = patch::fit(mesh, facets, tol, &w).unwrap_or_else(|e| panic!("a patch: {}", e.why()));
+            Paint::Patch | Paint::Extrusion => {
+                let fit = if matches!(paint, Paint::Patch) { patch::fit } else { patch::fit_extruded };
+                let p = fit(mesh, facets, tol, &w).unwrap_or_else(|e| panic!("a patch: {}", e.why()));
                 given.push(Patched { surface: p.surface.clone(), facets: facets.clone(), tol });
                 fitted.push(p);
             }

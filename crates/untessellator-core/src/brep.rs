@@ -14,7 +14,7 @@ use super::mesh::Mesh;
 use super::nurbs::{MAX_DEGREE, Nurbs, basis, eval};
 use super::painting::Painted;
 use super::surface::{Kind, Surface};
-use super::watch::{Charge, Error, Stage, Watch, map_bytes, vec_bytes};
+use super::watch::{ASK_EVERY, Charge, Error, Stage, Watch, map_bytes, vec_bytes};
 
 mod faults;
 mod merge;
@@ -2766,6 +2766,9 @@ fn chords(p: &[V3], watch: &Watch) -> Option<(Vec<V3>, Vec<f64>)> {
 /// Book 9.8); on a patch, through as few of them as keep it on both surfaces ([`thinned`]).
 /// None for fewer than two points.
 fn bspline(p: &[V3], on: Option<&[On; 2]>, tol: f64, watch: &Watch) -> Option<EdgeCurve> {
+    if let Some(c) = on.and_then(|on| sectioned(p, on, tol, watch)) {
+        return Some(c);
+    }
     if let Some(on) = on.filter(|on| on.iter().any(|o| matches!(o, On::Patch(_))))
         && let Some(c) = thinned(p, on, tol, watch)
     {
@@ -2803,6 +2806,111 @@ fn bspline(p: &[V3], on: Option<&[On; 2]>, tol: f64, watch: &Watch) -> Option<Ed
             EdgeCurve::BSpline { degree: 1, control: p.to_vec(), knots }
         }
     })
+}
+
+/// The least cosine between an extrusion's direction and a plane's normal for its profile to be carried onto the plane:
+/// past it the plane runs so nearly along the direction that a hair's move across it is a long one along the edge.
+const SECTION_LEAST: f64 = 0.1;
+
+/// The edge where a linear extrusion ([`Nurbs::extrusion`]) meets a plane across its direction: its profile, each control
+/// point carried along the direction onto the plane, the stretch between the edge's ends. Exact, and with no more
+/// pieces than the profile has there. None for any other two surfaces, a plane nearly along the direction, or an edge
+/// that is not one run along the profile (its points `p` turning back), or lies off the two surfaces or its ends by
+/// more than `tol`.
+fn sectioned(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> Option<EdgeCurve> {
+    let (n, origin, normal) = match on {
+        [On::Patch(n), On::Fitted(Surface::Plane { origin, normal })] | [On::Fitted(Surface::Plane { origin, normal }), On::Patch(n)] => {
+            (n, *origin, *normal)
+        }
+        _ => return None,
+    };
+    let dir = normalize(n.extrusion()?);
+    let across = dot(dir, normal);
+    if !(across.abs() >= SECTION_LEAST) {
+        return None;
+    }
+    let (&start, &end) = (p.first()?, p.last()?);
+    // where each point lies along the profile: one way, or it is no single run
+    let along: Vec<f64> = watch.watched(p).filter_map(|&q| n.nearest(q, None)).map(|f| f.uv[0]).collect();
+    if watch.stopped() || along.len() != p.len() {
+        return None;
+    }
+    let (from, to) = (*along.first()?, *along.last()?);
+    let back = to < from;
+    let slack = tol / norm(n.derivs([0.5 * (from + to), n.domain()[1][0]]).du).max(f64::MIN_POSITIVE);
+    if watch.watched(along.windows(2)).any(|w| if back { w[1] > w[0] + slack } else { w[1] < w[0] - slack }) {
+        return None;
+    }
+    let degree = n.degree()[0];
+    let profile: Vec<V3> = n.control().iter().step_by(2).map(|&c| add(c, scale(dir, dot(sub(origin, c), normal) / across))).collect();
+    let (mut control, mut knots) = stretch(&n.knots()[0], degree, &profile, from.min(to), from.max(to))?;
+    if back {
+        control.reverse();
+        knots.reverse();
+        knots.iter_mut().for_each(|k| *k = 1.0 - *k);
+    }
+    // through both its vertices exactly: they are on both surfaces to within the tolerance
+    if !(norm(sub(*control.first()?, start)) <= tol && norm(sub(*control.last()?, end)) <= tol) {
+        return None;
+    }
+    *control.first_mut()? = start;
+    *control.last_mut()? = end;
+    let holds = |u: f64| {
+        let q = eval(&knots, degree, &control, u);
+        on.iter().all(|f| f.distance(q).abs() <= tol)
+    };
+    let fits = watch.watched(knots.windows(2)).filter(|w| w[1] > w[0]).all(|w| [0.25, 0.5, 0.75].iter().all(|&a| holds(w[0] + a * (w[1] - w[0]))));
+    (fits && !watch.stopped()).then_some(EdgeCurve::BSpline { degree, control, knots })
+}
+
+/// The stretch from `a` to `b` of the B-spline curve of these knots and control points, clamped at both, its parameter
+/// run from 0 to 1: each new control point the curve's polar form at the new knots it answers for (The NURBS Book 5.2,
+/// as knots inserted until `a` and `b` cut it). None where `a` and `b` are not in its domain, `a` before `b`.
+fn stretch(knots: &[f64], deg: usize, control: &[V3], a: f64, b: f64) -> Option<(Vec<V3>, Vec<f64>)> {
+    let n = control.len();
+    let (&lo, &hi) = (knots.get(deg)?, knots.get(n)?);
+    if !(1..=MAX_DEGREE).contains(&deg) || n > ASK_EVERY || !(lo <= a && a < b && b <= hi) {
+        return None;
+    }
+    // a knot a hair from an end is the end's: no span of rounding alone
+    let hair = 1e-9 * (b - a);
+    let mut cut = vec![a; deg + 1];
+    cut.extend(knots.iter().copied().filter(|&k| k > a + hair && k < b - hair));
+    cut.extend(std::iter::repeat_n(b, deg + 1));
+    let mut out = Vec::with_capacity(cut.len() - deg - 1);
+    for i in 0..cut.len() - deg - 1 {
+        // a new span the point has a say in, and the old one it lies in
+        let w = cut.get(i..=i + deg + 1)?.windows(2).find(|w| w[1] > w[0])?;
+        let middle = 0.5 * (w[0] + w[1]);
+        let span = knots.partition_point(|&k| k <= middle).checked_sub(1)?.clamp(deg, n - 1);
+        let mut d = [[0.0; 3]; MAX_DEGREE + 1];
+        for (j, e) in d.iter_mut().enumerate().take(deg + 1) {
+            *e = *control.get(span - deg + j)?;
+        }
+        for r in 1..=deg {
+            let t = *cut.get(i + r)?;
+            for j in (r..=deg).rev() {
+                let (k0, k1) = (*knots.get(span - deg + j)?, *knots.get(j + 1 + span - r)?);
+                let s = if k1 > k0 { (t - k0) / (k1 - k0) } else { 0.0 };
+                d[j] = add(scale(d[j - 1], 1.0 - s), scale(d[j], s));
+            }
+        }
+        out.push(d[deg]);
+    }
+    // 0 and 1 exactly at the ends
+    let unit = cut
+        .iter()
+        .map(|&k| {
+            if k == a {
+                0.0
+            } else if k == b {
+                1.0
+            } else {
+                (k - a) / (b - a)
+            }
+        })
+        .collect();
+    Some((out, unit))
 }
 
 /// The cubic through every second, fourth, eighth... of the points `p` along an edge on a patch (and the last), the

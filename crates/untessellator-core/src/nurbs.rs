@@ -174,6 +174,19 @@ pub struct Grid {
     pub normals: Vec<V3>,
 }
 
+/// [`Nurbs::extrusion`] of a net given by its numbers (a solid's face). A profile of more control points than a loop may
+/// run over without the watch is none.
+pub fn extrusion_of(degree: [usize; 2], count: [usize; 2], control: &[V3]) -> Option<V3> {
+    if degree[1] != 1 || count[1] != 2 || count[0] > super::watch::ASK_EVERY || control.len() != 2 * count[0] {
+        return None;
+    }
+    let &[a, b, ..] = control else { return None };
+    let step = sub(b, a);
+    let size = control.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+    let alike = control.as_chunks::<2>().0.iter().all(|[p, q]| norm(sub(sub(*q, *p), step)) <= 1e-14 * size + 1e-12 * norm(step));
+    (alike && norm(step) > 1e-9 * size).then_some(step)
+}
+
 impl Nurbs {
     /// Whether these numbers make a surface: each degree from 1 to MAX_DEGREE and below its count of control points;
     /// count[0] x count[1] control points, every one a finite point; each way's knots count + degree + 1 finite
@@ -233,6 +246,13 @@ impl Nurbs {
 
     pub fn knots(&self) -> &[Vec<f64>; 2] {
         &self.knots
+    }
+
+    /// The step from its first row of control points along v to its second, where the surface is a linear extrusion:
+    /// degree 1 and two rows along v, the step the same at every control point of the profile (to the rounding of
+    /// their coordinates). None for any other. See patch/extruded.rs.
+    pub fn extrusion(&self) -> Option<V3> {
+        extrusion_of(self.degree, self.count, &self.control)
     }
 
     /// Each way's parameters from its first knot to its last: `[[u0, u1], [v0, v1]]`.

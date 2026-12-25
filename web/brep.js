@@ -18,6 +18,8 @@ const C = {
   open: '#d55e00', crowded: '#cc79a7', sameWay: '#f0e442', stacked: '#56b4e9',
 };
 const KINDS = ['line', 'circle', 'B-spline'];
+// a face on a B-spline surface: a patch, or a linear extrusion
+const splined = (kind) => kind === 'patch' || kind === 'extrusion';
 // the volume view: the solid's face outside the mesh's facet (it adds volume), inside it (it takes), on it
 const GAP = { adds: '#d55e00', takes: '#0072b2', none: '#f0f0f0' };
 // a curved face's facet is drawn with each side in four: its fifteen points row by row (ROW: each row's first), as
@@ -130,7 +132,7 @@ export function brepState(d) {
   const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
   // the patches the solid gave up (faces on a B-spline patch demoted to facets), named for the summary
   function demotedPatches(Z) {
-    const given = Z.demotions.filter((m) => m.kind === 'patch');
+    const given = Z.demotions.filter((m) => splined(m.kind));
     if (!given.length) return '';
     const named = given.map((m) => (m.group == null ? 'a patch' : name(m.group)));
     return `, ${named.length <= 2 ? named.join(' and ') : `${named.slice(0, -1).join(', ')} and ${named.at(-1)}`} among them (${given.length === 1 ? 'a patch' : 'patches'} given up)`;
@@ -385,8 +387,8 @@ export function brepState(d) {
       row('solid', 'demoted', 'faces demoted to facets', C.demoted,
         dem.map((m) => ({ at: m.at ?? mid(m.tris.flat()), pts: m.tris.flat(), groups: m.group == null ? [] : [m.group],
           text: m.reason !== 'missed'
-            ? `${m.group == null ? (m.kind === 'patch' ? 'A patch' : 'A face on a surface') : name(m.group)} given up by the B-rep check, left as ${m.n} facets: the STEP file's checks find ${m.reason} at it${m.at ? ' here' : ''}`
-            : m.kind === 'patch'
+            ? `${m.group == null ? (splined(m.kind) ? 'A patch' : 'A face on a surface') : name(m.group)} given up by the B-rep check, left as ${m.n} facets: the STEP file's checks find ${m.reason} at it${m.at ? ' here' : ''}`
+            : splined(m.kind)
             ? `${m.group == null ? 'A patch' : name(m.group)} became ${m.n} facets: a neighbour's facets are curved, or its neighbours' surfaces do not meet it near the mesh${m.at ? ' here' : ''}`
             : `${m.group == null ? 'A face on a surface' : `${name(m.group)}, a face on a surface,`} left as ${m.n} facets: the surfaces of the faces round it do not meet near the mesh${m.at ? ' here' : ''}` })),
         (items) => (dem.length ? [...fill(dem.flatMap((m) => m.tris), C.demoted, 0.5), ...dots(items.map((x) => x.at), C.demoted)] : []),
@@ -490,7 +492,7 @@ export function brepState(d) {
       }
       if (s === 'solid') {
         const n = (r) => B.rows.find((x) => x.id === r)?.items.length ?? 0;
-        html += `<div>${Z.info.bodies} ${Z.info.bodies === 1 ? 'body' : 'bodies'}, ${Z.info.surfaceFaces} faces on surfaces${Z.info.patchFaces ? ` (${Z.info.patchFaces} on ${Z.info.patchFaces === 1 ? 'a patch' : 'patches'})` : ''} and ${Z.info.facetFaces} facets, ${Z.info.edges} edges.${Z.info.demoted ? ` ${Z.info.demoted} ${Z.info.demoted === 1 ? 'face' : 'faces'} demoted to ${Z.info.demotedFacets} facets${demotedPatches(Z)}${byCheck(Z)}.` : ''}${checkSaid(Z.info) && !Z.info.check.kept ? ` ${capital(checkSaid(Z.info))}.` : ''}${n('none') ? ` The facets with no surface in ${n('none')} ${n('none') === 1 ? 'piece' : 'pieces'}.` : ''}</div>`;
+        html += `<div>${Z.info.bodies} ${Z.info.bodies === 1 ? 'body' : 'bodies'}, ${Z.info.surfaceFaces} faces on surfaces${Z.info.patchFaces ? ` (${Z.info.patchFaces} on ${Z.info.patchFaces === 1 ? 'a B-spline surface' : 'B-spline surfaces'})` : ''} and ${Z.info.facetFaces} facets, ${Z.info.edges} edges.${Z.info.demoted ? ` ${Z.info.demoted} ${Z.info.demoted === 1 ? 'face' : 'faces'} demoted to ${Z.info.demotedFacets} facets${demotedPatches(Z)}${byCheck(Z)}.` : ''}${checkSaid(Z.info) && !Z.info.check.kept ? ` ${capital(checkSaid(Z.info))}.` : ''}${n('none') ? ` The facets with no surface in ${n('none')} ${n('none') === 1 ? 'piece' : 'pieces'}.` : ''}</div>`;
         html += volumes(Z.info);
       }
       }

@@ -2584,7 +2584,7 @@ pub struct Painted {
 /// A group's name as the report and the viewer show it: its kind (or Patch), numbered from 1.
 pub fn group_name(g: &Group) -> String {
     // the kind's name, capitalised
-    let kind = if g.patch.is_some() { "patch" } else { g.kind().map_or("freeform", Kind::name) };
+    let kind = g.patch.as_ref().map_or_else(|| g.kind().map_or("freeform", Kind::name), patch_kind);
     let mut name = kind.chars();
     let t: String = name.next().map(|c| c.to_ascii_uppercase()).into_iter().chain(name).collect();
     format!("{t} {}", g.id + 1)
@@ -2600,9 +2600,19 @@ pub fn type_counts(groups: &[Group]) -> [usize; 6] {
     counts
 }
 
-/// How many groups are on patches.
+/// A patch's kind by name: "extrusion" for a linear one ([`Nurbs::extrusion`]), else "patch".
+pub fn patch_kind(n: &Nurbs) -> &'static str {
+    if n.extrusion().is_some() { "extrusion" } else { "patch" }
+}
+
+/// How many groups are on patches, the extrusions left out ([`extrusion_count`]).
 pub fn patch_count(groups: &[Group]) -> usize {
-    groups.iter().filter(|g| g.patch.is_some()).count()
+    groups.iter().filter(|g| g.patch.as_ref().is_some_and(|n| n.extrusion().is_none())).count()
+}
+
+/// How many groups are on linear extrusions.
+pub fn extrusion_count(groups: &[Group]) -> usize {
+    groups.iter().filter(|g| g.patch.as_ref().is_some_and(|n| n.extrusion().is_some())).count()
 }
 
 /// A patch given to the painting ([`painted_with`]): its surface, the facets it holds and its tolerance (model

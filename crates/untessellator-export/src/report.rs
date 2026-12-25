@@ -6,7 +6,7 @@ use untessellator_core::geom::*;
 use untessellator_core::measurements::{Deviation, face_angle, face_distances, patch_face_angle, patch_face_distances};
 use untessellator_core::mesh::Mesh;
 use untessellator_core::nurbs::Nurbs;
-use untessellator_core::painting::{Group, Painted, patch_count};
+use untessellator_core::painting::{Group, Painted, extrusion_count, patch_count, patch_kind};
 use untessellator_core::pipeline::BodyPainted;
 use untessellator_core::surface::{Kind, Surface};
 
@@ -31,9 +31,16 @@ pub fn type_rgb(kind: Option<Kind>) -> [f64; 3] {
 /// Colour of a patch's type: apart from the analytic kinds' and freeform's.
 pub const PATCH_RGB: [f64; 3] = [0.55, 0.80, 0.25];
 
-/// Colour of a group's type: its kind's, or a patch's.
+/// Colour of a linear extrusion's type: beside a patch's.
+pub const EXTRUSION_RGB: [f64; 3] = [0.20, 0.75, 0.85];
+
+/// Colour of a group's type: its kind's, or a patch's or an extrusion's.
 pub fn group_type_rgb(g: &Group) -> [f64; 3] {
-    if g.patch.is_some() { PATCH_RGB } else { type_rgb(g.kind()) }
+    match &g.patch {
+        Some(n) if n.extrusion().is_some() => EXTRUSION_RGB,
+        Some(_) => PATCH_RGB,
+        None => type_rgb(g.kind()),
+    }
 }
 
 fn hsl(h: f64, s: f64, l: f64) -> [f64; 3] {
@@ -110,33 +117,39 @@ pub(crate) fn kind_json(kind: Option<Kind>) -> String {
     kind.map_or("null".to_string(), |k| format!("\"{}\"", k.name()))
 }
 
-/// A group's type (JSON): its kind's name, "patch", or null.
+/// A group's type (JSON): its kind's name, "patch", "extrusion", or null.
 fn group_type_json(g: &Group) -> String {
-    if g.patch.is_some() { "\"patch\"".to_string() } else { kind_json(g.kind()) }
+    g.patch.as_ref().map_or_else(|| kind_json(g.kind()), |n| format!("\"{}\"", patch_kind(n)))
 }
 
-/// A patch (JSON): its degrees, its net's size and both ways' knots.
+/// A patch (JSON): its degrees, its net's size and both ways' knots; a linear extrusion's direction too.
 pub(crate) fn patch_json(n: &Nurbs) -> String {
     let knots = |k: &[f64]| k.iter().map(|&x| num(x)).collect::<Vec<_>>().join(",");
     let [du, dv] = n.degree();
     let [nu, nv] = n.count();
     let [ku, kv] = n.knots();
-    format!("{{\"type\":\"patch\",\"degree\":[{du},{dv}],\"control\":[{nu},{nv}],\"knots\":[[{}],[{}]]}}", knots(ku), knots(kv))
+    let direction = n.extrusion().map_or(String::new(), |d| {
+        let d = untessellator_core::geom::normalize(d);
+        format!("\"direction\":[{},{},{}],", num(d[0]), num(d[1]), num(d[2]))
+    });
+    let (kind, ku, kv) = (patch_kind(n), knots(ku), knots(kv));
+    format!("{{\"type\":\"{kind}\",{direction}\"degree\":[{du},{dv}],\"control\":[{nu},{nv}],\"knots\":[[{ku}],[{kv}]]}}")
 }
 
-/// The types' counts (JSON), the patches' only when there are some.
+/// The types' counts (JSON), the patches' and the extrusions' only when there are some.
 fn types_json(groups: &[Group]) -> String {
     let c = untessellator_core::painting::type_counts(groups);
-    let patches = patch_count(groups);
+    let (patches, extrusions) = (patch_count(groups), extrusion_count(groups));
     format!(
-        "{{\"plane\":{},\"cylinder\":{},\"cone\":{},\"sphere\":{},\"torus\":{},\"freeform\":{}{}}}",
+        "{{\"plane\":{},\"cylinder\":{},\"cone\":{},\"sphere\":{},\"torus\":{},\"freeform\":{}{}{}}}",
         c[0],
         c[1],
         c[2],
         c[3],
         c[4],
         c[5],
-        if patches > 0 { format!(",\"patch\":{patches}") } else { String::new() }
+        if patches > 0 { format!(",\"patch\":{patches}") } else { String::new() },
+        if extrusions > 0 { format!(",\"extrusion\":{extrusions}") } else { String::new() }
     )
 }
 
