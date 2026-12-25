@@ -14,6 +14,7 @@ import { navCube } from './navcube.js';
 import { barrierState } from './barriers.js';
 import * as lines from './lines.js';
 import * as seam from './seam.js';
+import * as store from './store.js';
 
 const $ = (id) => document.getElementById(id);
 window.untessellatorReady = true;
@@ -308,8 +309,12 @@ function status(text, kind = '', warn = false) {
 }
 
 // ── opening a file ──────────────────────────────────────────────────────────
-async function open(file) {
+// `kept`: a model kept (store.js, opened's): its file opened with its painting and its seams as they were, not painted
+// anew; `stored`: it is one this browser keeps
+async function open(file, kept = null, stored = false) {
   if (!file) { status('No file was given (the file chooser returned none).', 'error'); return; }
+  // the last change of the model open, saved before it goes
+  if (keep.pending) await Promise.race([keep.flush(), new Promise((r) => { setTimeout(r, 3000); })]);
   status(`Reading ${file.name} (${(file.size / 1048576).toFixed(2)} MB)…`, 'busy');
   stopWorker();
   let bytes;
@@ -320,9 +325,16 @@ async function open(file) {
     return;
   }
   if (!bytes.length) { status(`${file.name}: the file is empty (0 bytes read).`, 'error'); return; }
+  // a model saved here (.untess): its mesh file, with its painting and its seams
+  if (store.isPacked(bytes)) {
+    try { kept = store.opened(store.unpack(bytes)); } catch (err) { status(`${file.name} could not be opened: ${err.message ?? err}.`, 'error'); return; }
+    file = new File([kept.data], kept.model.name);
+    bytes = kept.data;
+  }
   // a painting being edited by hand goes with the file it was of; the barriers drawn on it too
   edit?.drop();
   barriers?.drop();
+  keep.open(kept, stored);
   S.file = file; S.bytes = bytes; S.corners = null; S.clouds = null; S.overlaps = null; S.sharing = []; S.whole = null; $('clouds').disabled = true; S.report = null; S.info = null; S.meshes = []; S.picked = null;
   S.shown = null; S.pickRay = null; S.previewError = null; S.body = null; meetReset(); meetLeave();
   $('fileName').textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
@@ -364,10 +376,47 @@ async function open(file) {
   }
   paintButton();
   const read = S.previewError ? `${file.name}: ${S.previewError}.` : `${file.name}: ${triangles} triangles.`;
+  if (kept) { await reopen(kept); return; }
   // straight on to the painting with the fields as they are (empty: automatic); with debug mode on, Paint + debug
   // records it instead, so nothing starts
   if (debugApplies()) { status(`${read} Debug mode is on: press Paint + debug to record the painting.`, S.previewError ? 'error' : ''); return; }
   paint();
+}
+// the model kept `o`, its file just opened: its seams drawn and its painting made again, and what was not read said
+async function reopen(o) {
+  const file = S.file, asked = o.painting?.asked ?? null;
+  // the fields as it was painted with
+  if (asked) {
+    for (const id of ['tol', 'face']) $(id).value = asked[id] || '';
+    $('flow').value = asked.flow & 3 ? '1' : '0';
+    if (asked.flow > 1) { labShown(true); $('labOverlap').checked = (asked.flow & 3) === 2; $('labWeakFence').checked = !(asked.flow & 4); }
+  }
+  let seams = null, failed = null;
+  if (o.barriers) { try { seams = await barriers.load(o.barriers); } catch (err) { seams = { error: err.message ?? String(err) }; } }
+  if (S.file !== file) return;
+  if (o.painting) {
+    status(`${file.name}: making its painting again as it was kept…`, 'busy');
+    let worker = null, module;
+    try { worker = newWorker(); } catch { /* the page's own thread */ }
+    if (!worker && !self.untessellatorEditing && ONE) (0, eval)(ONE.worker);
+    S.worker = worker; S.running = true;
+    paintButton();
+    try { module = await wasmModule(); } catch (err) { failed = err.message ?? String(err); }
+    const out = failed ? { error: failed } : await keptRun({ worker, here: !worker }, { kind: 'editRestore', bytes: S.bytes.slice(), saved: o.painting.data, module });
+    // cancelled, or another file opened meanwhile
+    if (S.file !== file || S.worker !== worker || !S.running) return;
+    S.worker = null; S.running = false;
+    if (out.error) { failed = out.error; worker?.terminate(); paintButton(); } else {
+      solidKeep(worker);
+      // edited by hand or not: as it was, not as this making says
+      if (!o.painting.edited) delete out.info.edited;
+      await finish(out, { tol: 0, face: 0, flow: flowAsked(), ...asked }, true);
+    }
+  }
+  if (failed) keep.hold();
+  paintButton();
+  const said = store.tale(o, buildInfo, seams, failed);
+  status(said.text, '', said.warn);
 }
 // the open file's facets as a fresh geometry (each its own three corners, in the painting's order): an OpenCTM's as
 // the module read them, an STL's read here
@@ -418,6 +467,73 @@ drop.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); 
 addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', (e) => { e.preventDefault(); opening(e.dataTransfer.files[0]); });
 
+// ── the model kept (store.js): in this browser as it is edited, and in a file when saved ──
+const kept = store.browserStore();
+const keep = store.keeper({
+  store: kept,
+  build: () => buildInfo,
+  // edited by hand, or being edited
+  current: () => S.file && { name: S.file.name, bytes: S.bytes, edited: !!S.edited || !!(edit?.on && edit.changed), seams: barriers?.count() ?? 0 },
+  // the painting in the instance that has it: the one being edited, else the one shown
+  async painting() {
+    const k = edit?.on ? edit.kept : S.solid;
+    if (!k) return null;
+    const out = await keptRun(k, { kind: 'editSave' });
+    if (out.error) return { error: out.error };
+    const asked = S.shown?.file === S.file ? S.shown : { tol: fieldNum('tol'), face: fieldNum('face'), flow: flowAsked() };
+    return { format: out.info.format, asked: { tol: asked.tol, face: asked.face, flow: asked.flow }, data: new Uint8Array(out.data) };
+  },
+  barriers: () => barriers?.save() ?? null,
+  say: (text) => status(text, '', true),
+  shown: () => keepButton(),
+});
+window.untessellatorKeep = keep;
+// the Save button, and the mark beside the file's name
+function keepButton() {
+  const b = $('keep'), why = !S.bytes ? 'once a file is open' : S.running ? 'not while a painting runs' : null, { kept: on, stopped } = keep.state;
+  b.disabled = why !== null;
+  b.title = why ? `Save: ${why}` : 'Save the model as a file (.untess): its mesh, its painting and its seams, to open here, in another browser or on another computer';
+  $('kept').hidden = !on && !stopped;
+  $('kept').textContent = stopped ? '⚠ not kept' : 'kept';
+  $('kept').title = stopped ?? 'This model is kept in this browser, on this computer, as it is edited, until you delete it on the start card. Nothing is sent anywhere. Clearing the browser\'s site data removes it: Save makes a file of it';
+}
+$('keep').addEventListener('click', async () => {
+  const name = S.file.name;
+  try {
+    const url = URL.createObjectURL(new Blob([await keep.packed()], { type: 'application/octet-stream' })), a = document.createElement('a');
+    a.href = url;
+    a.download = `${name.replace(/\.[^.]*$/, '') || 'model'}.untess`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    status(`Saved ${a.download}: the mesh, its painting and its seams.`);
+  } catch (err) { status(`${name} was not saved: ${err.message ?? err}.`, 'error'); }
+});
+// the start card's: the models this browser keeps, asked about as the page starts: each to restore or to delete
+async function keptCard() {
+  let models = [];
+  try { if (kept) models = await store.list(kept); } catch { /* no storage here */ }
+  await buildShown;
+  $('keptCard').hidden = !models.length;
+  $('keptAsk').textContent = models.length === 1 ? 'This browser keeps a model you edited. Restore it?' : `This browser keeps ${models.length} models you edited. Restore one?`;
+  $('keptList').innerHTML = models.map((m) => `<div class="kept-row"><span><b>${escHtml(m.name)}</b><br><small>${escHtml(new Date(m.saved).toLocaleString())} · ${sizeText(m.size)} · by ${escHtml(store.buildName(m.by))}</small></span>
+    <button class="primary-outline" data-restore="${escHtml(m.id)}" title="Open it with its painting and its seams as they were">Restore</button><button data-delete="${escHtml(m.id)}" data-name="${escHtml(m.name)}" title="Remove it from this browser's storage (it cannot be brought back)">Delete</button></div>`).join('');
+}
+$('keptList').addEventListener('click', async (e) => {
+  const { restore, delete: gone, name } = e.target.closest('button')?.dataset ?? {};
+  if (restore) {
+    try {
+      const o = store.opened(await store.all(kept, restore));
+      await open(new File([o.data], o.model.name), o, true);
+    } catch (err) { status(`The model could not be restored: ${err.message ?? err}. It stays kept.`, 'error'); }
+  } else if (gone) {
+    if (!confirm(`Delete ${name} from this browser, with its painting and seams? It cannot be brought back.`)) return;
+    try { await store.forget(kept, gone); status(`Deleted: ${name} is no longer kept in this browser.`); } catch (err) { status(`${name} was not deleted: ${err.message ?? err}.`, 'error'); }
+    keptCard();
+  }
+});
+// the page hidden or left: what changed saved at once
+document.addEventListener('visibilitychange', () => { if (document.hidden && keep.pending) keep.flush(); });
+
 // ── painting (in the worker) ────────────────────────────────────────────────
 // the running painting's worker ended, its clock with it; the painting shown and the instance that keeps it stay as
 // they are (a painting starts, is cancelled or fails: the one shown before is still the one shown)
@@ -460,6 +576,7 @@ function paintButton() {
   b.classList.toggle('running', S.running);
   b.classList.toggle('primary', !S.running && (differs || !shown));
   b.classList.toggle('stale', !S.running && differs);
+  keepButton();
   // the STEP button gives way in narrow windows beside the longest words (style.css)
   $('step').classList.toggle('beside-long', text === 'Paint + debug');
   stepButton();
@@ -556,7 +673,8 @@ function told(e) {
 // a painting failed: said with why the preview could not be shown, when it could not (a file not read at all)
 const failed = (why) => { $('live-now').textContent = 'Painting failed: see the status above.'; failedStatus(why); };
 const failedStatus = (why) => status(`${S.previewError ? `${S.file.name}: ${S.previewError}; ` : ''}${S.previewError ? 'painting' : 'Painting'} failed: ${why}`, 'error');
-async function finish(out, asked) {
+// `again`: a painting kept, made again as it was (nothing new to keep)
+async function finish(out, asked, again = false) {
   const { error, glb, report, info, secs } = out;
   liveEnd(!!error);
   if (error) { failed(error); return; }
@@ -564,6 +682,7 @@ async function finish(out, asked) {
   S.report = report; S.info = info; S.secs = secs; S.clouds = out.clouds ? new DataView(out.clouds) : null;
   // a painting edited by hand (the Edit state): Paint asks before it is lost
   S.edited = !!info.edited;
+  if (!again) keep.touched('painting');
   S.overlaps = out.overlaps ? new Float32Array(out.overlaps) : null;
   S.sharing = sharingOf(out);
   await showPainting(glb);
@@ -1844,12 +1963,14 @@ function showPicked(here = []) {
 
 // what was built: beside the title whose build it is (a release's tag, master's or a local one's commit, `+changes`
 // when its tree had any; gone where GitHub Pages' release picker stands), and all of it in the title's tooltip
+let buildInfo = null;
 async function showBuild() {
   let b = ONE?.build;
   if (!b) {
     try { const r = await fetch(new URL('pkg/build.json', import.meta.url)); if (r.ok) b = await r.json(); } catch { /* none */ }
   }
   if (!b) return;
+  buildInfo = b;
   const short = (b.commit ?? '').slice(0, 7), day = (b.date ?? '').slice(0, 10);
   // the bar's GitHub link: the repository the page was built from
   if (b.repo) $('github').href = `https://github.com/${b.repo}`;
@@ -1862,7 +1983,7 @@ async function showBuild() {
   $('build').title = `Untessellator ${[b.kind === 'release' ? '' : b.kind, head, short + (b.dirty ? '+changes' : ''), day].filter(Boolean).join(' · ')}
 version ${b.version || '?'}${b.tag ? `, release ${b.tag}` : ', no release tag'}\ncommit ${b.commit || '?'}${b.dirty ? ' (with uncommitted changes)' : ''}, ${b.date || '?'}\nbuilt ${b.built || '?'}`;
 }
-showBuild();
+const buildShown = showBuild();
 
 // ── experimental features (the bar under the top bar) ──────────────────────
 // shown with the flask button, remembered; each experiment shows its result in a view of its own (the painting
@@ -2634,9 +2755,10 @@ brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegmen
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
 edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
   facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown: () => barriers?.shown() ?? null, edgeLook,
-  seam, lines, wideSegments, wideLines, DISC, navKey: () => spaceNav, partSize: () => partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS });
+  seam, lines, wideSegments, wideLines, DISC, navKey: () => spaceNav, partSize: () => partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS, edited: () => keep.touched('painting') });
 // ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──
-barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, lines, meetLeave, brep, editOf: () => edit, partSize: () => partSize });
+barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, lines, meetLeave, brep, editOf: () => edit, partSize: () => partSize, touched: () => keep.touched('barriers'), cornersHash: store.cornersHash });
 stepButton();
 // started: the status says so (until now it read "Starting…", from the page)
 status('Ready: open an STL or OpenCTM file, or try the sample bracket.');
+keptCard();

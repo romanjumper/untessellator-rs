@@ -133,7 +133,7 @@ export function splitGeometry(pos) {
 export function editState(d) {
   const { $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
     facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown, edgeLook,
-    seam, lines, wideSegments, wideLines, DISC, navKey, partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS } = d;
+    seam, lines, wideSegments, wideLines, DISC, navKey, partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS, edited = () => {} } = d;
   // the left button given to the view (Alt, or Space held: app.js): no tool takes its press or its click
   const navOn = (e) => e.altKey || navKey();
   const group = new THREE.Group();
@@ -165,7 +165,8 @@ export function editState(d) {
     return keptRun(E.k, msg).then((out) => { done(); return out; }, (err) => { done(); return { error: String(err?.message ?? err) }; });
   }
   // an answer taken in: the facets it changed and the regions it said, coloured again; what it said, in the dashboard
-  function take(out, quiet = false) {
+  // (`first`: the editing's opening, which changes nothing)
+  function take(out, quiet = false, first = false) {
     if (out.error) { say(out.error, true); return false; }
     const i = out.info, ch = new Uint32Array(out.changes ?? new ArrayBuffer(0)), touched = new Set();
     // a facet that changed region: its distances from a patch no more known, until the answer gives them
@@ -188,7 +189,7 @@ export function editState(d) {
     for (const r of i.gone ?? []) E.regions.delete(r);
     if (resurfaced.size && S.mode !== 'mesh' && S.mode !== 'group') for (let f = 0; f < E.n; f++) if (resurfaced.has(E.owner[f])) touched.add(f);
     for (const k of ['count', 'unpainted', 'undo', 'redo']) if (i[k] != null) E[k] = i[k];
-    if (i.changed != null) E.changed = i.changed;
+    if (i.changed != null) { E.changed = i.changed; if (!first) edited(); }
     recolour(touched);
     // the space lit ends at the regions' borders as they were: asked again as the pointer moves
     if (touched.size) unlight();
@@ -1122,7 +1123,7 @@ export function editState(d) {
     E.opening = false;
     // the tolerance Edit fits at (the module's mesh's): a new patch's unless Patch tolerance says another
     if (!out.error) E.tol = out.info.tol ?? null;
-    if (out.error || !take(out)) { say(`Edit failed: ${out.error ?? 'no answer'}`, true); drop(); status(`Edit failed: ${out.error ?? 'no answer'}`, 'error'); return; }
+    if (out.error || !take(out, false, true)) { say(`Edit failed: ${out.error ?? 'no answer'}`, true); drop(); status(`Edit failed: ${out.error ?? 'no answer'}`, 'error'); return; }
     E.changed = false;
     say(E.from === 'painting' ? `${E.count} regions from the painting, ${E.unpainted} facets unpainted.` : `Opened: ${E.n} facets, nothing painted. Tolerances: ${out.info.tolerances}.`, false);
   }
@@ -1220,5 +1221,5 @@ export function editState(d) {
     }, true);
   }
   $('edit').addEventListener('click', () => (E.on ? leave() : enter()));
-  return { press, button, recolour: () => recolour(), mayPaint, drop, leave, enter, escape, get on() { return E.on; } };
+  return { press, button, recolour: () => recolour(), mayPaint, drop, leave, enter, escape, get kept() { return E.from === 'input' && !E.changed ? null : E.k; }, get changed() { return E.changed; }, get on() { return E.on; } };
 }

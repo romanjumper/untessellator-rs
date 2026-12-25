@@ -28,9 +28,12 @@
     pick.value = current;
     pick.addEventListener('change', () => {
       const to = versions.find((v) => v.tag === pick.value);
-      // each release is a page of its own: what is open in this one does not go along
+      // each release is a page of its own: what is open in this one does not go along; a model edited does, through the
+      // browser's storage (store.js), to a page that has it
       const open = !document.body.classList.contains('empty');
-      if (!to || (open && !confirm(`Open the page of ${name(to)}? The part open here, its painting and its edits are not carried over.`))) {
+      if (!to || (open && !confirm(`Open the page of ${name(to)}? ${window.untessellatorKeep?.state.kept && !window.untessellatorKeep.state.stopped
+        ? 'The model open here is kept in this browser: Restore on that page\'s start card opens it, unless that release is from before models were kept.'
+        : 'The part open here, its painting and its edits are not carried over.'}`))) {
         pick.value = current;
         return;
       }

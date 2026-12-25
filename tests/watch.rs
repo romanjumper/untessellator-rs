@@ -379,6 +379,11 @@ fn painting_body_by_body_stops_when_told() {
         };
         assert_eq!(given(&Watch::none()).unwrap(), done.painted.groups.len(), "{flow:?}");
         stops_at_any_ask(&format!("a body of two given a painting ({flow:?})"), 3, &given);
+        // the bodies told, nothing painted yet (pipeline::unpainted)
+        let told = || done.bodies.iter().map(|b| pipeline::Told { facets: b.facets.clone(), on_rel: b.on_rel, settings: b.settings }).collect();
+        let bare = |w: &Watch| pipeline::unpainted(Mesh::new(two.clone()).unwrap(), done.settings, told(), w).map(|u| u.bodies.len());
+        assert_eq!(bare(&Watch::none()).unwrap(), 2, "{flow:?}");
+        stops_at_any_ask(&format!("two bodies told ({flow:?})"), 3, &bare);
     }
 }
 

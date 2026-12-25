@@ -218,6 +218,27 @@ fn the_bodies_painted_apart_are_counted() {
         let u = painted();
         let given = piece(&u);
         assert!(matches!(pipeline::put(u, 1, given, &Watch::none().with_quota(watch.peak() / 2)), Err(Error::OverQuota { .. })), "{flow:?}");
+        // and the bodies told, nothing painted yet (pipeline::unpainted): their tolerances the painting's, bodies that are
+        // not the facets each once refused
+        let told = |u: &pipeline::Untessellated| -> Vec<pipeline::Told> {
+            u.bodies.iter().map(|b| pipeline::Told { facets: b.facets.clone(), on_rel: b.on_rel, settings: b.settings }).collect()
+        };
+        let (watch, u) = (Watch::none(), painted());
+        let bare = pipeline::unpainted(painted().mesh, u.settings, told(&u), &watch).unwrap();
+        assert!(bare.painted.unpainted == bare.mesh.count && bare.bodies.iter().zip(&u.bodies).all(|(a, b)| a.tol == b.tol), "{flow:?}");
+        assert!(watch.peak() >= bare.mesh.bytes() + bare.bodies.iter().map(|b| b.mesh.bytes()).sum::<usize>(), "{flow:?}: {}", watch.peak());
+        let little = Watch::none().with_quota(watch.peak() / 2);
+        assert!(matches!(pipeline::unpainted(painted().mesh, u.settings, told(&u), &little), Err(Error::OverQuota { .. })), "{flow:?}");
+        for wrong in [
+            (|b| drop(b.pop())) as fn(&mut Vec<pipeline::Told>),
+            |b| b[0].facets.push(usize::MAX),
+            |b| b[1].facets[0] = 0,
+            |b| b[0].on_rel = f64::NAN,
+        ] {
+            let mut bodies = told(&u);
+            wrong(&mut bodies);
+            assert!(matches!(pipeline::unpainted(painted().mesh, u.settings, bodies, &Watch::none()), Err(Error::Refused(_))), "{flow:?}");
+        }
     }
 }
 

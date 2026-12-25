@@ -84,6 +84,14 @@ main canvas { display: block; width: 100%; height: 100%; }
 .start-card b { font-size: 16px; }
 .start-card p { color: var(--muted); margin: 8px 0 16px; }
 .start-actions { display: flex; gap: 10px; justify-content: center; }
+.kept-card { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.start-card .kept-card p { margin: 0 0 10px; color: var(--text); }
+.kept-list { max-height: 38vh; overflow-y: auto; }
+.kept-row { display: flex; gap: 8px; align-items: center; padding: 6px 0; text-align: left; }
+.kept-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.start-card .kept-row b { font-size: inherit; }
+.kept-card small, .kept { color: var(--muted); }
+.kept { font-size: 12px; white-space: nowrap; }
 /* no file open: no bar over the preview and no side panel */
 body.empty .modebar, body.empty .side { display: none; }
 
@@ -166,7 +174,12 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .live li .said { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }
 
 /* narrow windows: the buttons' words dropped, their icons kept */
-@media (max-width: 1100px) { .modebar button span, .modebar .toggle span, .top .iconlink span, .lab button span, #step span { display: none; } .top { gap: 8px; } .top .group { padding-left: 8px; } .tols input { width: 124px; } .unit, .pipe span { display: none; } .file { max-width: 110px; } .side { width: 260px; } }
+/* the top bar before it runs out of room: Save by its icon alone, the mark beside it and two labels gone */
+@media (max-width: 1560px) { #keep span, .kept, .unit, .pipe span { display: none; } #keep { padding: 4px 7px; } }
+@media (max-width: 1340px) { .top .iconlink span, #step span { display: none; } #step { padding: 4px 7px; } .top { gap: 8px; } .top .group { padding-left: 8px; } .tols input { width: 100px; } }
+/* (the title's tooltip says the build in full) */
+@media (max-width: 1160px) { #buildKind { display: none; } }
+@media (max-width: 1100px) { .modebar button span, .modebar .toggle span, .top .iconlink span, .lab button span, #step span { display: none; } .top { gap: 8px; } .top .group { padding-left: 8px; } .tols input { width: 100px; } .unit, .pipe span { display: none; } .file { max-width: 110px; } .side { width: 260px; } }
 /* the STEP button, its icon alone, as narrow as the bar's other icon buttons; where the Paint button's words are long
    (Paint + debug) or the window narrower still, the bar's controls would run into each other (below 930 px they do
    already): the STEP button goes */

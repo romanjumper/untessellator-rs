@@ -26,9 +26,12 @@
   <div class="brand"><b id="build">Untessellator</b><span id="buildKind"></span></div>
   <div class="group">
     <!-- the file box kept in the page (not display:none: some file choosers answer only a box that is laid out) -->
-    <input type="file" id="file" accept=".stl,.ctm">
-    <button id="choose" class="primary-outline" title="Open an STL or OpenCTM file (or drop one on the page). Not the browser's File &gt; Open: it opens the file in place of this page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Open…</span></button>
+    <input type="file" id="file" accept=".stl,.ctm,.untess">
+    <button id="choose" class="primary-outline" title="Open an STL or OpenCTM file, or a model saved here (.untess) (or drop one on the page). Not the browser's File &gt; Open: it opens the file in place of this page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Open…</span></button>
     <span id="fileName" class="file">no file</span>
+    <!-- the model with its painting and seams, as a file; the mark: whether the browser keeps it (store.js) -->
+    <button id="keep" disabled title="Save: once a file is open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l4 4v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/></svg><span>Save</span></button>
+    <span id="kept" class="kept" hidden></span>
   </div>
   <div class="group tols">
     <label title="How far a vertex may lie from its surface (mm). Empty: read from the mesh's bends, then widened by the tolerance game, as the command line does"><span>Point</span><input type="number" id="tol" min="0" step="any" placeholder="auto"></label>
@@ -81,6 +84,11 @@
       <div class="start-actions">
         <button id="startOpen" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Open…</span></button>
         <button id="sample" title="A small bracket (SampleBracket.stl, 1,500 triangles): planes, cylinders, cones and tori">Try the sample bracket</button>
+      </div>
+      <!-- the models this browser keeps, when there are any: each to restore or delete -->
+      <div id="keptCard" class="kept-card" hidden>
+        <p id="keptAsk"></p>
+        <div id="keptList" class="kept-list"></div>
       </div>
     </div>
   </div>

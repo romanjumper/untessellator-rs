@@ -349,10 +349,10 @@ async function manualWith(module, bytes, a) {
 // u32::MAX unpainted), dist (28 bytes a facet of each patch region the info lists: its number, u32, and six f32, the
 // signed distances of its corners and its sides' middles from the patch), secs } or { error };
 // a brush's samples in one answer, the regions their calls said all in `info.regions`. `editApply` answers as a
-// painting does (paintingOf); `editClose` lets the editing go; `editPatchDrawn` answers as `patch` does (patchWith),
+// painting does (paintingOf), and `editRestore` too, `editSave` gives the painting to keep; `editClose` lets the editing go; `editPatchDrawn` answers as `patch` does (patchWith),
 // patch region `region`'s patch to draw
 async function editWith(a) {
-  if (a.kind === 'editOpen') {
+  if (a.kind === 'editOpen' || a.kind === 'editRestore') {
     painted = null;
     const w = (await WebAssembly.instantiate(a.module, { env: { now: () => performance.now() / 1000, tell: () => {} } })).exports;
     const at = w.input(a.bytes.length);
@@ -368,6 +368,20 @@ async function editWith(a) {
     if (a.kind === 'editApply') {
       const failed = w.edit_apply();
       return paintingOf(w, failed, (performance.now() - t0) / 1000);
+    }
+    // the painting being edited, else the one kept, as store.js keeps it: { data (a buffer), info }
+    if (a.kind === 'editSave') {
+      if (w.save()) return { error: infoOf().error ?? 'the painting could not be saved' };
+      return { data: take(w.saved_ptr(), w.saved_len()).buffer, info: infoOf() };
+    }
+    // a painting so saved (`saved`) made again on the file's bytes, on an instance of its own, which keeps it
+    if (a.kind === 'editRestore') {
+      const at = w.saved(a.saved.length);
+      new Uint8Array(w.memory.buffer, at, a.saved.length).set(a.saved);
+      const failed = w.restore();
+      const out = paintingOf(w, failed, (performance.now() - t0) / 1000);
+      if (out.error) painted = null;
+      return out;
     }
     if (a.kind === 'editClose') { w.edit_close(); return { closed: true }; }
     if (a.kind === 'editPatchDrawn') {
@@ -433,7 +447,7 @@ async function editWith(a) {
   }
 }
 // the buffers of an answer of editWith, to hand over
-const editMoved = (out) => [out.changes, out.dist, out.glb, out.clouds, out.overlaps, out.sharing, out.bodies, out.control, out.grid, out.lines].filter(Boolean);
+const editMoved = (out) => [out.changes, out.dist, out.glb, out.clouds, out.overlaps, out.sharing, out.bodies, out.control, out.grid, out.lines, out.data].filter(Boolean);
 
 // where pairs of fitted surfaces meet (the Surface view; web/wasm/src/meet.rs), on one instance kept: `a.jobs`, each its
 // request as the module reads it (`data`, a Float64Array) and `reach`: { id, met: [the module's info, or { error }] }
@@ -486,7 +500,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
       }
       // the painting kept edited by hand (the Edit state), or the file opened to be painted by hand
       if (kind?.startsWith('edit')) {
-        const out = await editWith({ ...e.data, module: kind === 'editOpen' ? await moduleOf(module) : null });
+        const out = await editWith({ ...e.data, module: kind === 'editOpen' || kind === 'editRestore' ? await moduleOf(module) : null });
         self.postMessage(out, editMoved(out));
         return;
       }
@@ -511,7 +525,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   self.untessellatorBody = bodyWith;
   self.untessellatorPatch = patchWith;
   // (not untessellatorEdit: that is the Edit state's own, edit.js)
-  self.untessellatorEditing = async (a) => editWith({ ...a, module: a.kind === 'editOpen' ? await moduleOf(a.module) : null });
+  self.untessellatorEditing = async (a) => editWith({ ...a, module: a.kind === 'editOpen' || a.kind === 'editRestore' ? await moduleOf(a.module) : null });
   // a new file: the painting kept on the page's thread let go
   self.untessellatorForget = () => { painted = null; };
   self.untessellatorLab = async (kind, module, bytes, a) => (await labWith(kind, module, bytes, a))[0];
