@@ -32,6 +32,7 @@
     <!-- the model with its painting and seams, as a file; the mark: whether the browser keeps it (store.js) -->
     <button id="keep" disabled title="Save: once a file is open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l4 4v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/></svg><span>Save</span></button>
     <span id="kept" class="kept" hidden></span>
+    <button id="storage" title="Storage: the models you edited, kept in this browser: restore or delete them"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-13"/><path d="M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/></svg></button>
   </div>
   <div class="group tols">
     <label title="How far a vertex may lie from its surface (mm). Empty: read from the mesh's bends, then widened by the tolerance game, as the command line does"><span>Point</span><input type="number" id="tol" min="0" step="any" placeholder="auto"></label>
@@ -84,11 +85,6 @@
       <div class="start-actions">
         <button id="startOpen" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Open…</span></button>
         <button id="sample" title="A small bracket (SampleBracket.stl, 1,500 triangles): planes, cylinders, cones and tori">Try the sample bracket</button>
-      </div>
-      <!-- the models this browser keeps, when there are any: each to restore or delete -->
-      <div id="keptCard" class="kept-card" hidden>
-        <p id="keptAsk"></p>
-        <div id="keptList" class="kept-list"></div>
       </div>
     </div>
   </div>
@@ -152,6 +148,13 @@
 <!-- asked before a STEP file is downloaded that is no valid solid, or that the B-rep check made valid by giving faces
      up (app.js, stepAsk): its reasons or what was given up, its checks folded, the check's budget and Build again,
      Download anyway (Download) or Cancel (Esc, a click beside it) -->
+<!-- the models this browser keeps (store.js): opened by the page as it starts when there are any, and by the Storage button -->
+<dialog id="storageBox" class="ask small" aria-labelledby="storageTitle">
+  <b id="storageTitle">Storage</b>
+  <p id="storageSays"></p>
+  <div id="storageList" class="kept-list"></div>
+  <div class="ask-buttons"><button id="storageClose" autofocus>Close</button></div>
+</dialog>
 <dialog id="stepAsk" class="ask small" aria-labelledby="stepAskTitle">
   <b id="stepAskTitle"><span id="stepAskSign" class="warn-sign">⚠</span> <span id="stepAskName"></span> <span id="stepAskIs">is not a valid solid</span></b>
   <p id="stepAskLead">A modeller is likely to refuse it or to repair it:</p>

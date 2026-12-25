@@ -161,11 +161,27 @@ export const all = (store, id) => store.run('readonly', async (t) => {
   for (const k of await keysOf(t, id)) out.set(k, await t.get(`${id}/${k}`));
   return out;
 });
-// the models kept (their `model` records, no bytes read), the last saved first
-export const list = (store) => store.run('readonly', async (t) => {
+// what is kept, the last saved first, without a mesh file read: each { model (its record), size (the bytes of all of
+// it), painting ('hand': edited by hand, 'plain', or null: none read here), seams (how many read here), newer (the
+// record of a later version's that is not read here though the newest, or null), refused (why this version cannot open it,
+// or null) }
+export const inspect = (store, known = FORMATS) => store.run('readonly', async (t) => {
   const out = [];
-  for (const k of await t.keys()) if (/^[^/]+\/model$/.test(k)) out.push(await t.get(k));
-  return out.sort((a, b) => b.saved - a.saved);
+  for (const key of await t.keys()) {
+    if (!/^[^/]+\/model$/.test(key)) continue;
+    const model = await t.get(key), id = key.slice(0, -'/model'.length), it = { model, size: model.size ?? 0, painting: null, seams: 0, newer: null, refused: null };
+    // (the file's bytes are the big part: not read, `model.size` says how many)
+    const recs = new Map([['model', model], ['file', { data: [0] }]]);
+    for (const k of await keysOf(t, id)) if (!recs.has(k)) { const r = await t.get(`${id}/${k}`); recs.set(k, r); it.size += r.data?.length ?? 0; }
+    try {
+      const o = opened(recs, known);
+      it.painting = o.painting && (o.painting.edited ? 'hand' : 'plain');
+      it.seams = o.barriers?.lines.length ?? 0;
+      it.newer = KINDS.map((k) => o.newer[k] && o.unread[k]).find(Boolean) || null;
+    } catch (err) { it.refused = err.message; }
+    out.push(it);
+  }
+  return out.sort((a, b) => b.model.saved - a.model.saved);
 });
 export const forget = (store, id) => store.run('readwrite', async (t) => { for (const k of await keysOf(t, id)) await t.delete(`${id}/${k}`); });
 
@@ -257,7 +273,7 @@ export function keeper(d, wait = WAIT) {
     const stamp = fresh();
     let out;
     try { out = await write(d.store, { model: modelOf(now, stamp), file: now.bytes, records: recs, carried: K.carried, was: K.stamp }); } catch (err) {
-      if (K.id === id) stop(`Not kept in this browser (${err?.name === 'QuotaExceededError' ? 'no room left: delete models on the start card' : err?.message ?? err}): use Save to keep the edits in a file.`);
+      if (K.id === id) stop(`Not kept in this browser (${err?.name === 'QuotaExceededError' ? 'no room left: delete models in Storage' : err?.message ?? err}): use Save to keep the edits in a file.`);
       return;
     }
     if (K.id !== id) return;
@@ -276,7 +292,16 @@ export function keeper(d, wait = WAIT) {
     const recs = await records(new Set(KINDS), now);
     return pack(new Map([['model', modelOf(now, fresh())], ['file', { data: now.bytes }], ...carried, ...recs]));
   }
+  // model `id` deleted from what the browser keeps: the one open, edited again, is kept as a new one
+  async function drop(id) {
+    await forget(d.store, id);
+    if (id !== K.id) return;
+    clearTimeout(K.timer);
+    Object.assign(K, { id: fresh(), stamp: null, timer: 0 });
+    K.dirty.clear();
+    d.shown();
+  }
   // the painting kept could not be made again here: one nobody edited does not take its place
   const hold = () => { K.shadow = true; };
-  return { open, hold, touched, flush, packed, get pending() { return K.dirty.size > 0 || !!K.saving; }, get state() { return { kept: K.stamp !== null, stopped: K.stopped }; } };
+  return { open, hold, drop, touched, flush, packed, get pending() { return K.dirty.size > 0 || !!K.saving; }, get state() { return { id: K.id, kept: K.stamp !== null, stopped: K.stopped }; } };
 }

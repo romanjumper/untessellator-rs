@@ -409,8 +409,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   tests it (`store.test.mjs`, in the gate).
   - **In the browser** (IndexedDB): every model edited, each its mesh file, its painting and its seams, saved a
     second after each change (Edit's operations as they are made, not only once applied; "kept" beside the file's
-    name). A part only opened and painted is not kept. As the page starts, its start card lists the models kept,
-    each to **Restore** or **Delete**. A file opened anew, or a `.untess` one, is a model of its own once edited, beside
+    name). A part only opened and painted is not kept. The **Storage** button's panel lists the models kept (what
+    each holds, its size, when and by which version it was saved), each to **Restore** or **Delete**; the page opens it
+    by itself as it starts when there are any. The model open, once deleted there, is kept anew with its next edit. A file opened anew, or a `.untess` one, is a model of its own once edited, beside
     the others. Undo's steps, the solid and the camera are not kept. Two tabs with the same model: the
     one whose save is no more the last stops, and says so.
   - **In a file**: **Save** makes a `.untess` file of the same records, opened as an STL is (Open…, or dropped).
