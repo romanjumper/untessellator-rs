@@ -1,7 +1,7 @@
 # RFC 0008: Fitted curves: a barrier or a guide drawn through vertices, where the mesh has no line of edges
 
 - Status: agreed 2026-12-25. Stage 1 (the curve and the facets it parts, `web/curve.js`) and stage 2 (Barriers: the
-  switch, the drawing, what is kept) implemented. Stages 3 (sweep lines, U and V curves) and 4 (walls) are to do.
+  switch, the drawing, what is kept) and stage 3 (sweep lines, U and V curves) implemented. Stage 4 (walls) is to do.
 - Depends on: the Barriers state and its tracker (`web/barriers.js`, `web/seam.js`), the line tools (`web/lines.js`),
   patch guides and walls (RFC 0006), sweep lines (RFC 0007, 7.2).
 
@@ -54,7 +54,7 @@ before the last rule). Between two points on parts of `testdata/`, a curve takes
 so and leave it). A model without fitted seams is written in format 1 as now. Each curve keeps its own tolerance, so a
 painting made again at another does not move it.
 
-**Drawing** (`lines.js`, with `curve` given by its caller: the Patch mode gives none yet): a click that misses the part by
+**Drawing** (`lines.js`, with `curve` given by its caller): a click that misses the part by
 up to 12 pixels takes the outline's vertex there, as a seam is to end on it. A curve refused is drawn orange and shuts
 nothing, its row saying why; a curve of one point is dropped when it is let go. Before anything is painted the tolerance
 is a five-thousandth of the part's size.
@@ -64,15 +64,34 @@ cut at random. Painted without a seam the roll ran on over the flat (worst devia
 fitted seam of five points the two part along it (8.0e-4), the solid is valid, one sliver face given up (0.00 % of the
 area; not looked into), and the seam reopened from the browser's storage shuts the same edges.
 
-## 5. As a guide (stage 3)
+## 5. As a guide (stage 3, done)
 
-- **Sweep lines**: the curve's points along the sweep give the direction, and a break's place, in place of the vertices.
-- **U and V curves**: the fit ties a chain of vertices to one level (RFC 0006, section 3, step 5), and a fitted curve has
-  none. In the fit's own copy of the region (`patch.rs`'s `Region`) the facets it crosses are split along it, so its
-  points are vertices there and the ties, the fold check and the holding to a line stay as they are. The points added
-  shape the map only: they lie on the facets, off the surface by their sag, so they are neither fitted nor measured. A
-  crossing close to a vertex takes the vertex, so that no sliver is made.
-- With no fitted curve, results are the same to the bit (`ci/equivalence.sh`).
+A tracked curve is a chain of the region's vertices, tied to one level (RFC 0006, section 3, step 5); a fitted one has
+none. So the page gives where the curve crosses the mesh's edges (`curve.js`'s `crossings`: an edge, the share of the way
+along it, the smooth curve's own place there), and the core (`patch::Guide`'s `on`, `patch/cut.rs`) splits the facets
+along it in a copy of the region. The chain is then there as any other, and two curves crossing within a facet share a
+vertex.
+
+- **The copy is for the map alone.** Its added vertices lie on the facets, off the surface by their sag, so they are not
+  fitted as points nor measured. In the fit each is the nearest point of the surface so far, held on its curve's line:
+  it says where along the surface the line runs, nothing of where the surface lies.
+- A crossing within a quarter of the tolerance of a vertex takes the vertex, so that no sliver is made.
+- **The fold check judges the region's own facets**, not the pieces: a sliver of one turned over by a tie says nothing
+  of the facet. Where ties alone fold the map (irregular facets are thin enough for that), the fit starts from the map
+  with nothing tied, and holds each curve on its line from there. A curve that turns back on itself is refused still.
+- **Sweep lines**: the curve's own places give the direction. A break's hold the profile at its level in the solve as a
+  break's vertices do, though they are none.
+- With no fitted curve nothing of this is entered, and results are the same.
+
+**The module and what is kept.** A fitted curve is 4 more in its way word, then its vertices, tolerance and crossings
+(`web/wasm/src/edit.rs`). A painting with one is written in format 2; without, in format 1 as before.
+
+**The page.** A curve of one point, or one off the mesh, is not sent: it waits in the page, its row saying why, and is
+gone when the Patch mode is left. The menu offers no loop there. Fitted along the border it is no wall (stage 4).
+
+**Seen in a browser** (as in section 4): the roll made a patch, a U curve of three vertices and a V curve of four across
+it, both followed, a net of 4 x 4 as without them; the V curve marked a break, 6 x 4; undone, kept, reopened the same;
+made an extrusion, a sweep line of two vertices followed.
 
 ## 6. As a wall (stage 4)
 
@@ -94,3 +113,7 @@ vertices are not held on it: held, a line of one parameter would have to follow 
 cylinder, parting a face border to border on 52 random meshes, the same edges as a tracked line's where there is a line of
 edges, a way left round an inner end, loops, no crease crossed, where a point goes in, refusals with why. `web/lines.test.mjs`: the menu's switch, a curve drawn beside a tracked line, undone, looped, cancelled.
 `web/store.test.mjs`: format 2 left alone by an older version.
+As guides: `patch/cut.rs`'s tests (a region cut is the same surface, the curves' chains whole, on 40 random meshes; curves
+followed over facets no edges of which run along them; a net made smaller by one laid along a cylinder's axis; one turning
+back refused; a sweep line, and a break), `tests/watch.rs` and `tests/memory.rs`, the module's words, refusals, undo and
+format 2 (`testdata/saved-2.bin`), `curve.test.mjs`'s crossings and `lines.test.mjs`'s words and back.

@@ -285,7 +285,7 @@ pub fn guides_found(mesh: &Mesh, facets: &[usize], minor: usize, watch: &Watch) 
     for w in &walls {
         let count = (w.to + m - w.from) % m;
         let points: Vec<V3> = watch.indices(count + 1).map(|d| point(outer[(w.from + d) % m])).collect();
-        guides.push(Guide { way: way_of(w), points, jump: false });
+        guides.push(Guide { way: way_of(w), points, jump: false, on: Vec::new() });
         if held.set(vec_bytes(&heading) + vec_bytes(&corner) + guides.iter().map(|g| vec_bytes(&g.points)).sum::<usize>()) {
             break;
         }
@@ -296,8 +296,8 @@ pub fn guides_found(mesh: &Mesh, facets: &[usize], minor: usize, watch: &Watch) 
     }
     // the walls' map
     let mut uses = vec![Use::Used; guides.len()];
-    let runs = runs_of(mesh, &r, &s, &guides, &mut uses, watch)?;
-    let Some(uv) = guided_map(&r, &s, &nat, &runs, &mut uses, Some(Squared { share: 1.0, bent: false }), SOLVER_STEPS, watch)? else {
+    let runs = runs_of(mesh, &r, &s, &guides, None, &mut uses, watch)?;
+    let Some(uv) = guided_map(&r, &r.tris, &s, &nat, &runs, &mut uses, Some(Squared { share: 1.0, bent: false }), SOLVER_STEPS, watch)? else {
         return Ok(guides);
     };
     // the walls the map took
@@ -331,7 +331,7 @@ pub fn guides_found(mesh: &Mesh, facets: &[usize], minor: usize, watch: &Watch) 
                     *t = true;
                 }
             }
-            guides.push(Guide { way, points: watch.map(&best.verts, |&v| point(v)), jump: false });
+            guides.push(Guide { way, points: watch.map(&best.verts, |&v| point(v)), jump: false, on: Vec::new() });
         }
     }
     watch.check()?;

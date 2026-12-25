@@ -473,8 +473,8 @@ fn a_patch_is_counted() {
         [a, b, (a * a - b * b) / 10.0]
     };
     let guides = [
-        patch::Guide { way: patch::Way::U, points: (0..=60).map(|i| at(i, 20)).collect(), jump: false },
-        patch::Guide { way: patch::Way::V, points: (0..=60).map(|j| at(30, j)).collect(), jump: false },
+        patch::Guide { way: patch::Way::U, points: (0..=60).map(|i| at(i, 20)).collect(), jump: false, on: Vec::new() },
+        patch::Guide { way: patch::Way::V, points: (0..=60).map(|j| at(30, j)).collect(), jump: false, on: Vec::new() },
     ];
     let guided = |w: &Watch| match patch::fit_guided(&m, &all, m.exact(), &guides, w) {
         Ok(p) => Ok(p.patch.surface.control().len()),
@@ -482,10 +482,10 @@ fn a_patch_is_counted() {
         Err(e) => panic!("refused: {}", e.why()),
     };
     let walls = [
-        patch::Guide { way: patch::Way::U, points: (0..=60).map(|i| at(i, 0)).collect(), jump: false },
-        patch::Guide { way: patch::Way::V, points: (0..=60).map(|j| at(60, j)).collect(), jump: false },
-        patch::Guide { way: patch::Way::U, points: (0..=60).map(|i| at(i, 60)).collect(), jump: false },
-        patch::Guide { way: patch::Way::V, points: (0..=60).map(|j| at(30, j)).collect(), jump: false },
+        patch::Guide { way: patch::Way::U, points: (0..=60).map(|i| at(i, 0)).collect(), jump: false, on: Vec::new() },
+        patch::Guide { way: patch::Way::V, points: (0..=60).map(|j| at(60, j)).collect(), jump: false, on: Vec::new() },
+        patch::Guide { way: patch::Way::U, points: (0..=60).map(|i| at(i, 60)).collect(), jump: false, on: Vec::new() },
+        patch::Guide { way: patch::Way::V, points: (0..=60).map(|j| at(30, j)).collect(), jump: false, on: Vec::new() },
     ];
     let drawn = |w: &Watch| match patch::fit_drawn(&m, &all, m.exact(), &walls, w) {
         Ok(p) => Ok(p.patch.surface.control().len()),
@@ -508,10 +508,21 @@ fn a_patch_is_counted() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => panic!("refused: {}", e.why()),
     };
-    let runs: [(&str, Run); 8] = [
+    // the two drawn over the facets, by no edges of theirs: the region cut along them
+    let over = [over_facets(60, 20, patch::Way::U, false, &at), over_facets(60, 30, patch::Way::V, false, &at)];
+    let over_fit = |w: &Watch| match patch::fit_guided(&m, &all, m.exact(), &over, w) {
+        Ok(p) => {
+            assert_eq!(p.uses, [patch::Use::Used, patch::Use::Used]);
+            Ok(p.patch.surface.control().len())
+        }
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => panic!("refused: {}", e.why()),
+    };
+    let runs: [(&str, Run); 9] = [
         ("space", Box::new(|w: &Watch| patch::space(&m, 0, None, None, w).map(|s| s.len()))),
         ("fit", Box::new(fitted)),
         ("guided fit", Box::new(guided)),
+        ("fit along curves over its facets", Box::new(over_fit)),
         ("fit laid by hand", Box::new(drawn)),
         ("guides found", Box::new(found)),
         ("fit with the guides found", Box::new(fit_found)),
@@ -542,13 +553,19 @@ fn a_patch_is_counted() {
 /// A linear extrusion's fit (patch::fit_extruded) on a wave of 7200 facets skew to its grid: its ledger follows the
 /// heap, at its peak it gives what it gives with no quota, and below it it stops over the quota. So the nearest
 /// (patch::fit_extruded_near) on a wave growing along it, which no extrusion holds, and the fit along lines drawn on one
-/// square to its grid (patch::fit_extruded_along).
+/// square to its grid (patch::fit_extruded_along), along its edges and over its facets.
 #[test]
 fn an_extrusion_is_counted() {
     use untessellator::patch;
     let _alone = alone();
     let n = 60;
-    for (name, grow, skew, near) in [("fit", 0.0, 0.2, false), ("nearest fit", 0.03, 0.2, true), ("fit along lines", 0.0, 0.0, false)] {
+    let kinds = [
+        ("fit", 0.0, 0.2, false),
+        ("nearest fit", 0.03, 0.2, true),
+        ("fit along lines", 0.0, 0.0, false),
+        ("fit along lines over its facets", 0.0, 0.0, false),
+    ];
+    for (name, grow, skew, near) in kinds {
         let at = |i: usize, j: usize| {
             let (a, b) = (10.0 * i as f64 / n as f64, 10.0 * j as f64 / n as f64);
             [a, b, (1.0 + grow * b) * (0.9 * (a + skew * b)).sin()]
@@ -566,7 +583,12 @@ fn an_extrusion_is_counted() {
         let lines: Vec<patch::Guide> = [20, 40]
             .iter()
             .filter(|_| skew == 0.0)
-            .map(|&i| patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(i, j)).collect(), jump: i == 20 })
+            .map(|&i| {
+                if name.ends_with("facets") {
+                    return over_facets(n, i, patch::Way::V, i == 20, &at);
+                }
+                patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(i, j)).collect(), jump: i == 20, on: Vec::new() }
+            })
             .collect();
         let fit = |w: &Watch| match (near, lines.is_empty()) {
             (true, _) => patch::fit_extruded_near(&m, &all, m.exact(), w),
@@ -642,4 +664,21 @@ fn a_solid_with_patches_is_counted() {
             }
         }
     }
+}
+
+/// A curve over a grid of `n` cells a side cut as the tests' sheets are (each cell's diagonal from its (i + 1, j) to its
+/// (i, j + 1)), `k` and two fifths of a cell from its side: along the first way (U) or the second, by no vertex, each
+/// edge it crosses in order. `at`: the grid's point (i, j).
+fn over_facets(n: usize, k: usize, way: untessellator::patch::Way, jump: bool, at: &dyn Fn(usize, usize) -> [f64; 3]) -> untessellator::patch::Guide {
+    use untessellator::patch::{Crossing, Way};
+    let grid = |along: usize, across: usize| if way == Way::U { at(along, across) } else { at(across, along) };
+    let mut on = Vec::new();
+    for i in 0..=n {
+        on.push(Crossing { ends: [grid(i, k), grid(i, k + 1)], share: 0.4 });
+        if i < n {
+            on.push(Crossing { ends: [grid(i + 1, k), grid(i, k + 1)], share: 0.4 });
+        }
+    }
+    let points = on.iter().map(|x| [0, 1, 2].map(|q| x.ends[0][q] + x.share * (x.ends[1][q] - x.ends[0][q]))).collect();
+    untessellator::patch::Guide { way, points, jump, on }
 }

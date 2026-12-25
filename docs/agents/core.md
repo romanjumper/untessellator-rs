@@ -109,6 +109,9 @@ pipeline and no command-line flag makes one.
   a span cut at its level where one lies inside it. A guide that cannot be followed is let go with its reason
   (`Use`), as is one no net under the cap follows; no guide used is exactly `fit`.
   `fit_drawn`: the same with no corner found and no turn, the guides alone laying the map.
+- `patch/cut.rs`: a guide drawn over the facets, where no edges run along it (`Guide::on`, its `Crossing`s of the mesh's
+  edges; RFC 0008): a copy of the region with the facets split along it, for the map alone. The vertices added are held on
+  their line, never fitted as points nor measured; with no such guide there is no copy.
 - `patch/walls.rs`: the border laid by walls, guides along it: each a straight side of the domain along its axis.
 - `patch/found.rs`: guides a patch finds itself (`guides_found`: the four biggest curves of its border at right angles
   in turn as walls, and edge lines beside them) and the fit with them (`fit_found`: the smallest net of the layouts tried, from a rectangle to the border's own

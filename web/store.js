@@ -17,8 +17,8 @@
 // (pkg/build.json's version, tag, kind, commit); `stamp`: which save, so that a tab never writes over another's.
 
 // the formats read here, each the newest written
-// (barriers 2: seams fitted through vertices among them; without any, 1 is written)
-export const FORMATS = { model: 1, painting: 1, barriers: 2 };
+// (barriers 2, painting 2: seams, a patch's curves, fitted through vertices among them; without any, 1 is written)
+export const FORMATS = { model: 1, painting: 2, barriers: 2 };
 const KINDS = ['painting', 'barriers'];
 // the milliseconds without a change before it is saved
 export const WAIT = 1000;

@@ -489,20 +489,28 @@ fn a_patch_stops_when_told() {
     });
     // with a U guide and a V guide crossing it, from border to border
     let guides = [
-        patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| at(i, 20)).collect(), jump: false },
-        patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(30, j)).collect(), jump: false },
+        patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| at(i, 20)).collect(), jump: false, on: Vec::new() },
+        patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(30, j)).collect(), jump: false, on: Vec::new() },
     ];
     stops_at_any_ask("a patch's guided fit", 10, &|w| match patch::fit_guided(&m, &all, m.exact(), &guides, w) {
         Ok(p) => Ok(p.patch.surface.control().len()),
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => Err(Error::from(e.why())),
     });
+    // the two drawn over the facets, by no edges of theirs: the region cut along them
+    let over = [over_facets(n, 20, patch::Way::U, false, &at), over_facets(n, 30, patch::Way::V, false, &at)];
+    stops_at_any_ask("a patch's fit along curves over its facets", 10, &|w| match patch::fit_guided(&m, &all, m.exact(), &over, w) {
+        Ok(p) if p.uses == [patch::Use::Used, patch::Use::Used] => Ok(p.patch.surface.control().len()),
+        Ok(p) => panic!("not followed: {:?}", p.uses),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => Err(Error::from(e.why())),
+    });
     // laid by the guides alone: three walls, and a V guide across from one U wall to the other
     let walls = [
-        patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| at(i, 0)).collect(), jump: false },
-        patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(n, j)).collect(), jump: false },
-        patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| at(i, n)).collect(), jump: false },
-        patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(30, j)).collect(), jump: false },
+        patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| at(i, 0)).collect(), jump: false, on: Vec::new() },
+        patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(n, j)).collect(), jump: false, on: Vec::new() },
+        patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| at(i, n)).collect(), jump: false, on: Vec::new() },
+        patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(30, j)).collect(), jump: false, on: Vec::new() },
     ];
     stops_at_any_ask("a patch's fit laid by hand", 10, &|w| match patch::fit_drawn(&m, &all, m.exact(), &walls, w) {
         Ok(p) => Ok(p.patch.surface.control().len()),
@@ -593,13 +601,16 @@ fn an_extrusion_stops_when_told() {
     }
     let m = Mesh::new(flat).unwrap();
     let lines: Vec<patch::Guide> =
-        [20, 40].map(|i| patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| spot(i, j)).collect(), jump: i == 20 }).into();
-    stops_at_any_ask("an extrusion's fit along lines", 10, &|w| match patch::fit_extruded_along(&m, &all, m.exact(), &lines, w) {
-        Ok(g) if g.uses == [patch::Use::Used, patch::Use::Used] => Ok(g.patch.surface.control().len()),
-        Ok(g) => panic!("not followed: {:?}", g.uses),
-        Err(patch::Refused::Stopped(e)) => Err(e),
-        Err(e) => panic!("refused: {}", e.why()),
-    });
+        [20, 40].map(|i| patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| spot(i, j)).collect(), jump: i == 20, on: Vec::new() }).into();
+    let over: Vec<patch::Guide> = [20, 40].map(|i| over_facets(n, i, patch::Way::V, i == 20, &spot)).into();
+    for (name, lines) in [("an extrusion's fit along lines", &lines), ("an extrusion's fit along lines over its facets", &over)] {
+        stops_at_any_ask(name, 10, &|w| match patch::fit_extruded_along(&m, &all, m.exact(), lines, w) {
+            Ok(g) if g.uses == [patch::Use::Used, patch::Use::Used] => Ok(g.patch.surface.control().len()),
+            Ok(g) => panic!("not followed: {:?}", g.uses),
+            Err(patch::Refused::Stopped(e)) => Err(e),
+            Err(e) => panic!("refused: {}", e.why()),
+        });
+    }
 }
 
 /// A solid with patches (a box whose top is two patches across a seam, the corners and edges placed on them, the
@@ -620,4 +631,21 @@ fn a_solid_with_patches_stops_when_told() {
     assert_eq!(solid.faults(&Watch::none()).unwrap(), vec![]);
     stops_at_any_ask("its faults", 2, &|w| solid.faults(w));
     stops_at_any_ask("its borders judged", 3, &|w| brep::conflicts_located(&b.mesh, &painted, FaceTol::Chord, w));
+}
+
+/// A curve over a grid of `n` cells a side cut as the tests' sheets are (each cell's diagonal from its (i + 1, j) to its
+/// (i, j + 1)), `k` and two fifths of a cell from its side: along the first way (U) or the second, by no vertex, each
+/// edge it crosses in order. `at`: the grid's point (i, j).
+fn over_facets(n: usize, k: usize, way: untessellator::patch::Way, jump: bool, at: &dyn Fn(usize, usize) -> [f64; 3]) -> untessellator::patch::Guide {
+    use untessellator::patch::{Crossing, Way};
+    let grid = |along: usize, across: usize| if way == Way::U { at(along, across) } else { at(across, along) };
+    let mut on = Vec::new();
+    for i in 0..=n {
+        on.push(Crossing { ends: [grid(i, k), grid(i, k + 1)], share: 0.4 });
+        if i < n {
+            on.push(Crossing { ends: [grid(i + 1, k), grid(i, k + 1)], share: 0.4 });
+        }
+    }
+    let points = on.iter().map(|x| [0, 1, 2].map(|q| x.ends[0][q] + x.share * (x.ends[1][q] - x.ends[0][q]))).collect();
+    untessellator::patch::Guide { way, points, jump, on }
 }

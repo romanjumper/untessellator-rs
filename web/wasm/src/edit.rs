@@ -52,12 +52,16 @@
 //!   count, then each curve's way (0 U: one v all along it; 1 V: one u; plus 2 where the curve is marked a curvature
 //!   break, the surface's curvature free to jump across it: patch::Guide's `jump`, its level a double knot), its base
 //!   edges' count b and its edges' count e, then its b base edges (each the two facets it lies between and its stop flag, 0 or 1) and its e edges in order
-//!   along it (each the two facets it lies between: the line the page tracked from the base edges, as seams are). One
+//!   along it (each the two facets it lies between: the line the page tracked from the base edges, as seams are). A
+//!   curve fitted through vertices instead (RFC 0008) has 4 more in its way, and then: the count p of the vertices
+//!   clicked and the count c of its crossings of the mesh's edges, the tolerance it was fitted at (mm, f32 bits), its p
+//!   vertices (each a facet and its corner, 0..2) and its c crossings in order along it (each a facet, its side k from
+//!   corner k to the next, the share of the way along it, and the curve's place there, x y z: f32 bits). One
 //!   step to undo; not a patch region: why said, nothing changed; no patch fitted with them: why said (info
 //!   `unfitted`), and the curves are the region's all the same, none followed yet (their `use` null), its patch the one
 //!   it had, one step: the region's next fit takes them. Info
 //!   adds `patch` as `edit_patch` does, with `guides` ([`Curve`]: each its `way`, `jump` (a curvature break),
-//!   `bases`, `edges` count, `use` and `why`). A patch region keeps its guides through its refits (a stroke's end, a retype back to a patch), undo and
+//!   `bases`, `edges` count, `use` and `why`; a fitted one its `points`, each [facet, corner], and `tol` too). A patch region keeps its guides through its refits (a stroke's end, a retype back to a patch), undo and
 //!   redo, and an edit applied (lib.rs's `patch_guides`, by group: the regions opened from that painting have them
 //!   again); a region's info lists them (`guides`);
 //!   A curve may run along the patch's outer border instead of inside it: a wall, that side of the domain then along
@@ -172,16 +176,74 @@ const OPEN: u32 = u32::MAX - 2;
 /// A guide of a patch region as the page draws it (Patch mode's U and V curves, tracked as seams are, or along the
 /// patch's border: a wall): its way, whether it is marked a curvature break, its base edges (each the two facets it
 /// lies between, or a facet and OPEN + its side where the mesh ends, and its stop flag), and its edges in order along
-/// it (each as a base edge's two).
+/// it (each as a base edge's two). Or `fit`, with no edges: a curve fitted through vertices.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Curve {
     way: patch::Way,
     jump: bool,
     bases: Vec<(u32, u32, bool)>,
     edges: Vec<(u32, u32)>,
+    fit: Option<Fitted>,
+}
+
+/// A curve the page fitted through vertices, over the facets where no edges run along it (web/curve.js).
+#[derive(Clone, Debug, PartialEq)]
+struct Fitted {
+    /// The tolerance it was fitted at (mm).
+    tol: f32,
+    /// The vertices clicked, each a facet and its corner.
+    points: Vec<(u32, u32)>,
+    /// Where it crosses the mesh's edges, in order.
+    on: Vec<Crossed>,
+}
+
+/// A curve's crossing of side `side` of facet `facet`, `share` of the way along it; `place`: the curve's own point there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Crossed {
+    facet: u32,
+    side: u32,
+    share: f32,
+    place: [f32; 3],
 }
 
 impl Curve {
+    /// It as patch::Guide takes it. A crossing on a facet that is not there is a gap in it.
+    fn guide(&self, mesh: &Mesh) -> patch::Guide {
+        let Some(fit) = &self.fit else {
+            return patch::Guide { way: self.way, points: self.points(mesh), jump: self.jump, on: Vec::new() };
+        };
+        let corner = |f: u32, k: u32| if (f as usize) < mesh.count { mesh.corner(f as usize, k as usize % 3) } else { [f64::NAN; 3] };
+        patch::Guide {
+            way: self.way,
+            jump: self.jump,
+            points: fit.on.iter().map(|x| x.place.map(f64::from)).collect(),
+            on: fit
+                .on
+                .iter()
+                .map(|x| patch::Crossing { ends: [corner(x.facet, x.side), corner(x.facet, x.side + 1)], share: f64::from(x.share) })
+                .collect(),
+        }
+    }
+
+    /// It in the words [`curves_read`] reads, after those in `w`.
+    fn words(&self, w: &mut Vec<u32>) -> Result<(), String> {
+        let count = |x: usize| u32::try_from(x).map_err(|_| "too many curves to save".to_string());
+        let way = u32::from(self.way == patch::Way::V) + 2 * u32::from(self.jump);
+        if let Some(fit) = &self.fit {
+            w.extend([way + 4, count(fit.points.len())?, count(fit.on.len())?, fit.tol.to_bits()]);
+            w.extend(fit.points.iter().flat_map(|&(f, k)| [f, k]));
+            for x in &fit.on {
+                w.extend([x.facet, x.side, x.share.to_bits()]);
+                w.extend(x.place.map(f32::to_bits));
+            }
+            return Ok(());
+        }
+        w.extend([way, count(self.bases.len())?, count(self.edges.len())?]);
+        w.extend(self.bases.iter().flat_map(|&(a, b, stop)| [a, b, u32::from(stop)]));
+        w.extend(self.edges.iter().flat_map(|&(a, b)| [a, b]));
+        Ok(())
+    }
+
     /// Its vertices along it on `mesh` (each edge's two corners its facets share, edge after edge, the corner two
     /// edges share once), as patch::Guide takes them. An edge whose facets share no side is left out.
     fn points(&self, mesh: &Mesh) -> Vec<V3> {
@@ -227,8 +289,12 @@ impl Curve {
             Some(u) => (format!("\"{}\"", use_named(u)), format!("\"{}\"", esc(&u.why()))),
             None => ("null".to_string(), "null".to_string()),
         };
+        let fit = self.fit.as_ref().map_or(String::new(), |f| {
+            let points: Vec<String> = f.points.iter().map(|&(t, k)| format!("[{t},{k}]")).collect();
+            format!("\"points\":[{}],\"tol\":{},", points.join(","), f.tol)
+        });
         format!(
-            "{{\"way\":\"{}\",\"jump\":{},\"bases\":[{}],\"edges\":{},\"use\":{name},\"why\":{why}}}",
+            "{{\"way\":\"{}\",\"jump\":{},{fit}\"bases\":[{}],\"edges\":{},\"use\":{name},\"why\":{why}}}",
             if self.way == patch::Way::U { "u" } else { "v" },
             self.jump,
             bases.join(","),
@@ -272,14 +338,17 @@ fn curves_read(words: &[u32]) -> Result<Vec<Curve>, String> {
     }
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        let (way, jump) = match next()? {
-            0 => (patch::Way::U, false),
-            1 => (patch::Way::V, false),
-            2 => (patch::Way::U, true),
-            3 => (patch::Way::V, true),
-            w => return Err(format!("no way {w}: 0 (U) or 1 (V), plus 2 for a curvature break")),
-        };
+        let w = next()?;
+        if w > 7 {
+            return Err(format!("no way {w}: 0 (U) or 1 (V), plus 2 for a curvature break, plus 4 for one fitted"));
+        }
+        let (way, jump) = (if w & 1 == 0 { patch::Way::U } else { patch::Way::V }, w & 2 != 0);
         let (b, e) = (next()? as usize, next()? as usize);
+        if w & 4 != 0 {
+            let fit = fitted_read(b, e, words.len(), &mut next)?;
+            out.push(Curve { way, jump, bases: Vec::new(), edges: Vec::new(), fit: Some(fit) });
+            continue;
+        }
         if b == 0 || 3 * b + 2 * e > words.len() {
             return Err(format!("a curve of {b} base edges and {e} edges in {} words", words.len()));
         }
@@ -291,7 +360,7 @@ fn curves_read(words: &[u32]) -> Result<Vec<Curve>, String> {
         for _ in 0..e {
             edges.push((next()?, next()?));
         }
-        out.push(Curve { way, jump, bases, edges });
+        out.push(Curve { way, jump, bases, edges, fit: None });
     }
     if at != words.len() {
         return Err(format!("{} words after the curves", words.len() - at));
@@ -299,9 +368,39 @@ fn curves_read(words: &[u32]) -> Result<Vec<Curve>, String> {
     Ok(out)
 }
 
+/// A fitted curve of `p` vertices and `c` crossings out of a buffer of `len` words, from its tolerance on.
+fn fitted_read(p: usize, c: usize, len: usize, next: &mut impl FnMut() -> Result<u32, String>) -> Result<Fitted, String> {
+    if p < 2 || c < 2 || p > len / 2 || c > len / 6 {
+        return Err(format!("a fitted curve of {p} vertices and {c} crossings in {len} words"));
+    }
+    let tol = f32::from_bits(next()?);
+    if !(tol > 0.0 && tol.is_finite()) {
+        return Err(format!("a fitted curve's tolerance of {tol}"));
+    }
+    let corner = |next: &mut dyn FnMut() -> Result<u32, String>| -> Result<(u32, u32), String> {
+        let (f, k) = (next()?, next()?);
+        if k < 3 { Ok((f, k)) } else { Err(format!("a facet's corner {k}")) }
+    };
+    let mut points = Vec::with_capacity(p);
+    for _ in 0..p {
+        points.push(corner(next)?);
+    }
+    let mut on = Vec::with_capacity(c);
+    for _ in 0..c {
+        let (facet, side) = corner(next)?;
+        let mut num = || next().map(f32::from_bits);
+        let (share, place) = (num()?, [num()?, num()?, num()?]);
+        if !((0.0..=1.0).contains(&share) && place.iter().all(|x| x.is_finite())) {
+            return Err("a fitted curve's crossing off its edge".into());
+        }
+        on.push(Crossed { facet, side, share, place });
+    }
+    Ok(Fitted { tol, points, on })
+}
+
 /// The curves as the fits take them.
 fn guides_of(mesh: &Mesh, curves: &[Curve]) -> Vec<patch::Guide> {
-    curves.iter().map(|c| patch::Guide { way: c.way, points: c.points(mesh), jump: c.jump }).collect()
+    curves.iter().map(|c| c.guide(mesh)).collect()
 }
 
 /// A patch fitted for a region's facets: the fit, and those of the facets it was fitted without (ascending), where
@@ -3454,21 +3553,13 @@ mod tests {
 
     /// A curve along `edges`, its first edge its base edge.
     fn curve(way: patch::Way, edges: Vec<(u32, u32)>) -> Curve {
-        Curve { way, jump: false, bases: vec![(edges[0].0, edges[0].1, false)], edges }
+        Curve { way, jump: false, bases: vec![(edges[0].0, edges[0].1, false)], edges, fit: None }
     }
 
     /// The curves as the page writes them (see the module's `edit_patch_guides`).
     fn words_of(curves: &[Curve]) -> Vec<u32> {
         let mut w = vec![curves.len() as u32];
-        for c in curves {
-            w.extend([u32::from(c.way == patch::Way::V) + 2 * u32::from(c.jump), c.bases.len() as u32, c.edges.len() as u32]);
-            for &(a, b, stop) in &c.bases {
-                w.extend([a, b, u32::from(stop)]);
-            }
-            for &(a, b) in &c.edges {
-                w.extend([a, b]);
-            }
-        }
+        curves.iter().for_each(|c| c.words(&mut w).expect("few"));
         w
     }
 
@@ -3526,8 +3617,58 @@ mod tests {
         let ku = &n.knots()[0];
         assert!(ku.windows(2).enumerate().any(|(i, w)| w[0] == w[1] && i > n.degree()[0] && i + 1 < n.count()[0]), "no inner double knot in {ku:?}");
         let mut bad = words.clone();
-        bad[1] = 4;
+        bad[1] = 8;
         assert!(curves_read(&bad).is_err());
+    }
+
+    /// The line of one y (`c`, between two grid lines of the waved top's facets `top`) as the page gives a fitted curve.
+    fn over_line(mesh: &Mesh, top: &[usize], c: f64) -> Curve {
+        let mut met: Vec<(f64, Crossed)> = Vec::new();
+        for &t in top {
+            for side in 0..3 {
+                let (p, q) = (mesh.corner(t, side), mesh.corner(t, (side + 1) % 3));
+                let share = (c - p[1]) / (q[1] - p[1]);
+                if (0.0..=1.0).contains(&share) {
+                    let at = [0, 1, 2].map(|k| p[k] + share * (q[k] - p[k]));
+                    met.push((at[0], Crossed { facet: t as u32, side: side as u32, share: share as f32, place: at.map(|x| x as f32) }));
+                }
+            }
+        }
+        met.sort_by(|a, b| a.0.total_cmp(&b.0));
+        met.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
+        let on: Vec<Crossed> = met.into_iter().map(|m| m.1).collect();
+        let points = vec![(on[0].facet, 0), (on[on.len() - 1].facet, 1)];
+        Curve { way: patch::Way::U, jump: false, bases: Vec::new(), edges: Vec::new(), fit: Some(Fitted { tol: 0.25, points, on }) }
+    }
+
+    /// A curve fitted over the facets beside one along edges: read as written, both followed, the info listing its
+    /// vertices and tolerance; undone exactly. One off the mesh whole is
+    /// not followed, the patch fitted all the same; words that are no curve are refused, wherever they are cut.
+    #[test]
+    fn a_fitted_curve_is_followed() {
+        let (mesh, mut ed, r, mut curves) = guided_top();
+        curves[0] = over_line(&mesh, &tops(&mesh), 5.2);
+        let words = words_of(&curves);
+        assert_eq!(curves_read(&words).expect("read"), curves);
+        for n in 0..words.len() {
+            assert!(curves_read(&words[..n]).is_err(), "cut at {n}");
+        }
+        for (at, bad) in [(1, 8), (2, 1), (3, u32::MAX), (4, 0), (6, 3), (11, 2.0f32.to_bits()), (12, f32::NAN.to_bits())] {
+            let mut w = words.clone();
+            w[at] = bad;
+            assert!(curves_read(&w).is_err(), "word {at}");
+        }
+        let before = snapshot(&ed);
+        let done = patch_guides(&mesh, &mut ed, r as f64, &words).expect("set");
+        let v = ed.regions[r].clone().expect("alive");
+        assert_eq!(v.uses, vec![patch::Use::Used, patch::Use::Used], "{}", done.said);
+        assert!(v.guides == curves && v.worst <= v.tol, "{}", done.said);
+        assert!(done.extra.contains("\"points\":[[") && done.extra.contains("]],\"tol\":0.25,\"bases\":[],"), "{}", done.extra);
+        undoes(&mut ed, &before);
+        let Some(fit) = &mut curves[0].fit else { panic!("a fitted curve") };
+        fit.on.iter_mut().for_each(|x| x.facet = mesh.count as u32);
+        let done = patch_guides(&mesh, &mut ed, r as f64, &words_of(&curves)).expect("set");
+        assert_eq!(ed.regions[r].as_ref().expect("alive").uses, vec![patch::Use::Outside, patch::Use::Used], "{}", done.said);
     }
 
     /// A buffer the module cannot read, curves on a region that is no patch, and a patch no surface holds at its

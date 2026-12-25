@@ -104,7 +104,7 @@ export function menuPlan(s) {
   } else if (t?.kind === 'point' || t?.kind === 'curve') {
     const loop = { key: 'loop', label: t.closed ? 'Open the loop' : 'Close the loop', disabled: !t.closed && t.count < 3, title: t.closed ? 'The curve ends at its first and last points again' : t.count < 3 ? 'A loop needs three points or more' : 'The curve goes on from its last point to its first' };
     here = { head: `<b>${t.name}</b>, ${t.kind === 'point' ? `point ${t.index + 1} of ${t.count}` : 'a fitted curve'}`, items: [
-      ...(t.kind === 'point' ? [{ key: 'unpoint', label: 'Remove point', title: 'The curve need not pass by this vertex any more' }] : [{ key: 'point', label: 'Add point here', title: 'The curve is held at this vertex, within its tolerance' }]), loop, ...more, unline] };
+      ...(t.kind === 'point' ? [{ key: 'unpoint', label: 'Remove point', title: 'The curve need not pass by this vertex any more' }] : [{ key: 'point', label: 'Add point here', title: 'The curve is held at this vertex, within its tolerance' }]), ...(s.loops === false ? [] : [loop]), ...more, unline] };
   } else if (t?.kind === 'line') {
     here = { head: `<b>${t.name}</b>`, items: [
       { key: 'choose', label: 'Make active', title: `${t.name} takes the clicks${active ? `; ${active.name} is done and kept` : ''}` }, ...more, unline] };
@@ -144,24 +144,26 @@ export function lineTools(B, o) {
   const own = (l) => ({ bases: l.bases.map((p) => ({ e: p.e, stop: p.stop })), ...(isCurve(l) ? { points: [...l.points] } : {}) });
   // each curve fitted once on a mesh, whatever steps the history takes
   const fits = new WeakMap();
+  // (`parts` false: the lines shut nothing, they are a patch's guides)
   function fitted(l) {
     if (!fits.has(B.M)) fits.set(B.M, new Map());
     const known = fits.get(B.M), key = `${l.points}|${!!l.closed}|${l.tol}`;
     if (!known.has(key)) {
       const c = o.curve.fitCurve(B.M, l.points, l.tol, !!l.closed);
-      known.set(key, { curve: c.samples ? c : null, why: c.ok ? null : c.why, edges: c.ok ? o.curve.partedBy(B.M, c).map((x) => x.edge) : [] });
+      known.set(key, { curve: c.samples ? c : null, why: c.ok ? null : c.why, edges: c.ok && o.parts !== false ? o.curve.partedBy(B.M, c).map((x) => x.edge) : [] });
     }
     const f = known.get(key);
     return { id: l.id, ...f, verts: [], bases: [], ends: [], idle: [], broken: [], crossing: [], length: f.curve?.length ?? 0 };
   }
   const copy = (m) => ({ lines: m.lines.map((l) => ({ ...l, ...own(l) })), next: m.next });
+  // the lines of `model` as they run, tracked or fitted
+  function solved(model) {
+    if (!model.lines.some(isCurve)) return seam.solve(B.M, model);
+    const tracked = seam.solve(B.M, { ...model, lines: model.lines.filter((l) => !isCurve(l)) });
+    return model.lines.map((l) => (isCurve(l) ? fitted(l) : tracked.find((r) => r.id === l.id))).filter(Boolean);
+  }
   function solve() {
-    if (!B.M) B.res = [];
-    else if (!B.model.lines.some(isCurve)) B.res = seam.solve(B.M, B.model);
-    else {
-      const tracked = seam.solve(B.M, { ...B.model, lines: B.model.lines.filter((l) => !isCurve(l)) });
-      B.res = B.model.lines.map((l) => (isCurve(l) ? fitted(l) : tracked.find((r) => r.id === l.id))).filter(Boolean);
-    }
+    B.res = B.M ? solved(B.model) : [];
     if (B.chosen !== null && !lineOf(B.chosen)) B.chosen = null;
   }
   // a change: the model before it kept for Undo, the lines solved again, drawn, and `said` said (or the page's own)
@@ -619,7 +621,7 @@ export function lineTools(B, o) {
     else if (l && r && t.kind === 'base') on = { kind: 'base', name: name(t.id), index: t.index, count: l.bases.length, stop: !!l.bases[t.index]?.stop, outer: t.index === 0 || t.index === l.bases.length - 1 };
     else if (l && r && t.kind === 'edge') { const i = r.edges.indexOf(t.edge); on = { kind: 'edge', name: name(t.id), tail: i < r.bases[0] || i > r.bases[r.bases.length - 1] }; }
     else if (l && r) on = { kind: 'line', name: name(t.id) };
-    return menuPlan({ word: o.word, fit: o.curve ? !!B.fit : undefined, add: o.add(), arm: B.arm, kinds: kinds(), t: on, more: l && on?.kind !== 'free' ? o.menu?.(l) ?? [] : [],
+    return menuPlan({ word: o.word, loops: o.loops, fit: o.curve ? !!B.fit : undefined, add: o.add(), arm: B.arm, kinds: kinds(), t: on, more: l && on?.kind !== 'free' ? o.menu?.(l) ?? [] : [],
       active: cur ? { name: name(cur.id), curve: isCurve(cur), fresh: known && !was, changed: !known || (!!was && !same(cur, was)), back: known } : null });
   }
   const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -710,7 +712,7 @@ export function lineTools(B, o) {
     drawHover();
   }
 
-  return { runs, isCurve, fitClick, addPoint, removePoint, setFit, copy, solve, commit, step, lineText, arm, apply, cancel, armClick, addBase, removeBase, flag, change, removeLine, choose, done, drop3, segs, wide, draw, drawHover, hitAt, screen, nearLine, intent, menuTarget, plan, act, openMenu, closeMenu, listen, hover, lineOf, modelOf };
+  return { runs, isCurve, fitClick, addPoint, removePoint, setFit, copy, solve, solved, commit, step, lineText, arm, apply, cancel, armClick, addBase, removeBase, flag, change, removeLine, choose, done, drop3, segs, wide, draw, drawHover, hitAt, screen, nearLine, intent, menuTarget, plan, act, openMenu, closeMenu, listen, hover, lineOf, modelOf };
 }
 
 // how a patch's fit stands against the painting's tolerance: its vertices' worst distance `worst` over `tol` (mm).
@@ -840,8 +842,10 @@ export function wallLine(M, B, l) {
 }
 // a patch's curves as they run: those whose base edges all lie on its outer border along it (wallLine), the others as
 // seam.solve tracks them
+// whether curve `l` is one along the border `B`: its base edges all on it (a fitted one has none)
+export const onBorder = (B, l) => l.bases.length > 0 && l.bases.every((p) => B.place[p.e] >= 0);
 export function solveCurves(M, B, seam, model) {
-  const wall = (l) => !!B && l.bases.every((p) => B.place[p.e] >= 0);
+  const wall = (l) => !!B && onBorder(B, l);
   const inner = seam.solve(M, { lines: model.lines.filter((l) => !wall(l)) });
   return model.lines.map((l) => (wall(l) ? wallLine(M, B, l) : inner.find((r) => r.id === l.id)));
 }
@@ -851,7 +855,7 @@ export function curveRefuses(M, B, l, e) {
   if (!outer && M.ecount[e] === 1) return 'That edge is on a hole\'s border: a wall is a stretch of the patch\'s outer border.';
   if (!outer && M.crease[e]) return 'That edge is on a crease: a curve runs over the smooth face, or along its border.';
   if (!l) return null;
-  const wall = l.bases.every((p) => B.place[p.e] >= 0);
+  const wall = onBorder(B, l);
   if (wall && !outer) return 'The active curve is a wall: it runs along the border only. End it first (a right click and Apply, or Escape); then the next begins.';
   if (!wall && outer) return 'The active curve runs inside the patch and stops at its border. To mark the wall there, end this curve first (a right click and Apply, or Escape).';
   return null;
@@ -866,15 +870,36 @@ export function edgePair(M, of, seam, e, B = null) {
   const [a, b] = [of[f[0]], f.length === 2 ? of[f[1]] : B.out[e]];
   return a < b ? [a, b] : [b, a];
 }
+// a number as the module reads it in a word: single precision's bits
+const bits = (x) => new Uint32Array(Float32Array.of(x).buffer)[0];
+// vertex v as a facet about it and its corner there
+function cornerAt(M, v) {
+  const f = M.ef[2 * M.vedge[M.vstart[v]]];
+  return [f, [0, 1, 2].find((k) => M.corner[3 * f + k] === v)];
+}
+// whether fitted curve `l`, running as `r`, is one the patch can follow: two points or more, and on the mesh
+export const curveTaken = (l, r) => l.points.length > 1 && !!r?.curve && !r.why;
 // the lines `model` (each { id, way: 'u' or 'v', jump, bases }) as they run (`res`, seam.solve's) on `M`, as the
 // module reads them: the curves' count, then each one's way (0 U, 1 V; plus 2 for one marked a curvature break,
 // `jump`), its base edges' count and its edges' count, its base edges (each its two facets and its stop flag) and its
-// edges in order (each its two facets, as edgePair gives them on the border `B`)
-export function curveWords(M, of, seam, model, res, B = null) {
+// edges in order (each its two facets, as edgePair gives them on the border `B`). A fitted curve (`curve`: curve.js):
+// its way plus 4, its points' count and its crossings', its tolerance, its points (each a facet and its corner) and its
+// crossings (each a facet, its side, the share of the way along it and the curve's place there); one that is none yet
+// (curveTaken) left out
+export function curveWords(M, of, seam, model, res, B = null, curve = null) {
   const w = [0];
   for (const l of model.lines) {
     const r = res.find((x) => x.id === l.id);
     if (!r) continue;
+    if (l.points) {
+      const on = curve && curveTaken(l, r) ? curve.crossings(M, r.curve) : null;
+      if (!on) continue;
+      w[0]++;
+      w.push((l.way === 'v' ? 1 : 0) + (l.jump ? 2 : 0) + 4, l.points.length, on.length, bits(l.tol));
+      for (const v of l.points) { const [f, k] = cornerAt(M, v); w.push(of[f], k); }
+      for (const x of on) w.push(of[x.f], x.k, ...[x.t, ...x.p].map(bits));
+      continue;
+    }
     const bases = l.bases.map((p) => [edgePair(M, of, seam, p.e, B), p.stop]).filter(([q]) => q);
     const edges = r.edges.filter((e) => e >= 0).map((e) => edgePair(M, of, seam, e, B)).filter(Boolean);
     if (!bases.length) continue;
@@ -888,7 +913,7 @@ export function curveWords(M, of, seam, model, res, B = null) {
 // the lines again from the module's `guides` (each { way, jump, bases: [[a, b, stop]], use, why }, a region's info),
 // on `M` (`of` the facets' numbers in the painting): { lines: [{ id, way, jump, bases, use, why }], next } (`use`,
 // `why`: what the fit made of it); a base edge no more the region's (inside it, or on its border `B`) left out, a curve
-// with none left too
+// with none left too; a fitted one (`points`, `tol`) again by its vertices, those of facets no more the region's left out
 export function curvesModel(M, of, seam, guides, B = null) {
   const at = new Map();
   of.forEach((f, i) => at.set(f, i));
@@ -911,6 +936,11 @@ export function curvesModel(M, of, seam, guides, B = null) {
   };
   const lines = [];
   for (const g of guides ?? []) {
+    if (g.points) {
+      const points = [...new Set(g.points.filter(([f]) => at.has(f)).map(([f, k]) => M.corner[3 * at.get(f) + k]))];
+      if (points.length > 1) lines.push({ id: lines.length + 1, way: g.way === 'v' ? 'v' : 'u', jump: !!g.jump, bases: [], points, closed: false, tol: Math.fround(g.tol), use: g.use ?? null, why: g.why ?? null });
+      continue;
+    }
     const bases = g.bases.map(([a, b, stop]) => ({ e: edgeOf(a, b), stop: !!stop })).filter((p) => p.e >= 0);
     if (bases.length) lines.push({ id: lines.length + 1, way: g.way === 'v' ? 'v' : 'u', jump: !!g.jump, bases, use: g.use ?? null, why: g.why ?? null });
   }

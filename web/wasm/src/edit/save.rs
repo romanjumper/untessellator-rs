@@ -12,7 +12,7 @@
 //! The format's number is its first word after the mark. It goes up only when a reader of the one before would read it
 //! wrong, and a painting is written in the lowest format that holds it, so a version reads whatever it can hold.
 //! **Format 1 is out in the users' browsers and files: its layout never changes, and every later version reads it**
-//! (`testdata/saved-1.bin`, `a_painting_saved_in_format_1_opens`).
+//! (`testdata/saved-1.bin`, `a_painting_saved_in_format_1_opens`; so with 2).
 //!
 //! Format 1, little-endian, `opt` a number or NaN (none):
 //! - the mark `UTPAINT\0`, the format (u32), the facets' count n (u32), the hash of their corners ([`corners_hash`], u64);
@@ -27,6 +27,9 @@
 //!   curves alone lay it (u32); then its curves' words, counted (u32) and as `edit_guides` reads them, and what the last
 //!   fit made of each, counted (u32), a word each ([`USES`]);
 //! - each facet's region by its place in that list (n u32; u32::MAX: unpainted). Nothing after.
+//!
+//! Format 2: as format 1, with a curve fitted through vertices among some patch's (its words' way 4 or more, RFC 0008);
+//! a painting without one is written in format 1 still.
 
 use super::super::{Apart, Basis, Kept, Output, State, esc, kept_again, mesh_of, shown, state};
 use super::{Curve, Editor, Guides, KINDS, PATCH, Region, applied, applied_to, curves_read, from_painting, guides_given, guides_kept};
@@ -42,7 +45,7 @@ use untessellator_core::watch::Watch;
 
 const MARK: &[u8; 8] = b"UTPAINT\0";
 /// The newest format written and read here.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 /// No region, no count: a word that is none.
 const NO: u32 = u32::MAX;
 /// What a fit makes of a curve, by its word in the format: the places never change, a new use goes last.
@@ -101,12 +104,9 @@ impl Writer {
 
 /// A patch region's curves as `edit_guides` reads them.
 fn words_of(curves: &[Curve]) -> Result<Vec<u32>, String> {
-    let count = |x: usize| u32::try_from(x).map_err(|_| "too many curves to save".to_string());
-    let mut w = vec![count(curves.len())?];
+    let mut w = vec![u32::try_from(curves.len()).map_err(|_| "too many curves to save".to_string())?];
     for c in curves {
-        w.extend([u32::from(c.way == patch::Way::V) + 2 * u32::from(c.jump), count(c.bases.len())?, count(c.edges.len())?]);
-        w.extend(c.bases.iter().flat_map(|&(a, b, stop)| [a, b, u32::from(stop)]));
-        w.extend(c.edges.iter().flat_map(|&(a, b)| [a, b]));
+        c.words(&mut w)?;
     }
     Ok(w)
 }
@@ -117,7 +117,8 @@ fn written(mesh: &Mesh, ed: &Editor, apart: Option<&Apart>) -> Result<Vec<u8>, S
         return Err("a brush stroke is open: end it first".into());
     }
     let mut w = Writer(MARK.to_vec());
-    w.word(1);
+    let fitted = ed.regions.iter().flatten().any(|v| v.surfaced() && v.guides.iter().any(|c| c.fit.is_some()));
+    w.word(if fitted { 2 } else { 1 });
     w.count(mesh.count)?;
     w.0.extend(corners_hash(mesh).to_le_bytes());
     let b = &ed.basis;
@@ -409,7 +410,8 @@ fn saving(st: &State) -> Result<(Vec<u8>, String), String> {
         }
         (None, None) => return Err("no painting kept".into()),
     };
-    Ok((bytes, format!("{{\"format\":1,\"regions\":{regions},\"unpainted\":{unpainted}}}")))
+    let format = bytes.get(MARK.len()).copied().unwrap_or(0);
+    Ok((bytes, format!("{{\"format\":{format},\"regions\":{regions},\"unpainted\":{unpainted}}}")))
 }
 
 /// Writes the painting being edited, else the one kept (see the module).
@@ -457,6 +459,7 @@ pub extern "C" fn restore() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::super::super::{asked, cubes_stl, run};
+    use super::super::{Crossed, Fitted};
     use super::*;
 
     const SAMPLE: &[u8] = include_bytes!("../../../../testdata/SampleBracket.stl");
@@ -502,12 +505,12 @@ mod tests {
         same(&first, &again.kept);
     }
 
-    /// A patch with a curve and its map by hand: its net, its knots and its curve as they were.
-    #[test]
-    fn a_patch_and_its_curves_come_back() {
+    /// The sample painted, one of its curved regions made a patch (a facet of it given), with a tracked curve and, where
+    /// `fitted`, one fitted through vertices.
+    fn curved(fitted: bool) -> (Kept, Editor, usize) {
         let k = painted(SAMPLE);
-        let g = k.painted.groups.iter().find(|g| g.surface.is_some_and(|s| s.kind().curved())).expect("a curved group");
-        let curve = Curve { way: patch::Way::V, jump: true, bases: vec![(1, 2, true)], edges: vec![(1, 2), (3, super::super::OPEN + 1)] };
+        let t = k.painted.groups.iter().find(|g| g.surface.is_some_and(|s| s.kind().curved())).expect("a curved group").tris[0];
+        let curve = Curve { way: patch::Way::V, jump: true, bases: vec![(1, 2, true)], edges: vec![(1, 2), (3, super::super::OPEN + 1)], fit: None };
         let net = Nurbs::new(
             [1, 1],
             [2, 2],
@@ -517,17 +520,34 @@ mod tests {
         )
         .expect("a patch");
         let mut ed = from_painting(&k);
-        let r = ed.owner[g.tris[0]];
+        let r = ed.owner[t];
         let v = ed.regions[r].as_mut().expect("its region");
         (v.surface, v.patch, v.guides, v.uses, v.by_hand) = (None, Some(Arc::new(net)), vec![curve], vec![patch::Use::Folds], true);
-        let want = ed.regions[r].clone().expect("a region");
-        let bytes = written(&k.mesh, &ed, None).expect("written");
-        let (out, guides) = restored(SAMPLE, &bytes).expect("made again");
-        let group = out.kept.painted.groups.iter().find(|h| h.tris.contains(&g.tris[0])).expect("its group");
-        assert_eq!(group.patch.as_ref(), want.patch.as_deref());
-        let (_, (curves, uses, by_hand)) = guides.iter().find(|(id, _)| *id == group.id).expect("its curves");
-        assert_eq!((curves, uses, *by_hand), (&want.guides, &want.uses, true));
-        assert_eq!(save_kept(&out.kept, &guides).len(), bytes.len());
+        if fitted {
+            let on = vec![Crossed { facet: 1, side: 2, share: 0.0, place: [0.5; 3] }, Crossed { facet: 3, side: 0, share: 0.25, place: [1.5; 3] }];
+            let fit = Some(Fitted { tol: 0.1, points: vec![(1, 2), (4, 0)], on });
+            v.guides.push(Curve { way: patch::Way::U, jump: false, bases: vec![], edges: vec![], fit });
+            v.uses.push(patch::Use::Used);
+        }
+        (k, ed, t)
+    }
+
+    /// A patch with its curves and its map by hand: its net, its knots and its curves as they were; in format 1 but for
+    /// a curve fitted through vertices.
+    #[test]
+    fn a_patch_and_its_curves_come_back() {
+        for (fitted, format) in [(false, 1), (true, 2)] {
+            let (k, ed, t) = curved(fitted);
+            let want = ed.regions[ed.owner[t]].clone().expect("a region");
+            let bytes = written(&k.mesh, &ed, None).expect("written");
+            assert_eq!(bytes[8], format);
+            let (out, guides) = restored(SAMPLE, &bytes).expect("made again");
+            let group = out.kept.painted.groups.iter().find(|h| h.tris.contains(&t)).expect("its group");
+            assert_eq!(group.patch.as_ref(), want.patch.as_deref());
+            let (_, (curves, uses, by_hand)) = guides.iter().find(|(id, _)| *id == group.id).expect("its curves");
+            assert_eq!((curves, uses, *by_hand), (&want.guides, &want.uses, true));
+            assert_eq!(save_kept(&out.kept, &guides).len(), bytes.len());
+        }
     }
 
     /// An extrusion saved comes back as one, in the same format: its numbers say what it is.
@@ -552,13 +572,25 @@ mod tests {
         assert_eq!(save_kept(&out.kept, &[]), bytes, "{} groups, {unpainted} unpainted", groups.len());
     }
 
+    /// The file the first version with fitted curves wrote: read by this one and every later one.
+    #[test]
+    fn a_painting_saved_in_format_2_opens() {
+        let bytes = include_bytes!("../../testdata/saved-2.bin");
+        let (out, guides) = restored(SAMPLE, bytes).expect("format 2 opens in every version");
+        let (_, ed, t) = curved(true);
+        let group = out.kept.painted.groups.iter().find(|h| h.tris.contains(&t)).expect("its group");
+        let (_, (curves, ..)) = guides.iter().find(|(id, _)| *id == group.id).expect("its curves");
+        assert_eq!(Some(curves), ed.regions[ed.owner[t]].as_ref().map(|v| &v.guides));
+    }
+
     /// Writes that file, once a format: `cargo test -- --ignored writes_the_saved_painting`.
     #[test]
     #[ignore = "writes testdata/saved-<format>.bin, only when a format is new"]
     fn writes_the_saved_painting() {
         let path = format!("{}/testdata/saved-{FORMAT}.bin", env!("CARGO_MANIFEST_DIR"));
         assert!(!std::path::Path::new(&path).exists(), "{path} is there: a format out in the world never changes");
-        std::fs::write(path, save_kept(&painted(SAMPLE), &[])).expect("written");
+        let (k, ed, _) = curved(true);
+        std::fs::write(path, written(&k.mesh, &ed, None).expect("written")).expect("kept");
     }
 
     #[test]
@@ -569,8 +601,8 @@ mod tests {
         assert!(why(b"").contains("not a saved painting"));
         assert!(why(&[&good[..], &[0]].concat()).contains("after its end"));
         let mut newer = good.clone();
-        newer[8] = 2;
-        assert!(why(&newer).contains("format 2"));
+        newer[8] = 3;
+        assert!(why(&newer).contains("format 3"));
         let cube = cubes_stl(&[([0.0; 3], 1.0)]);
         assert!(restored(&cube, &good).err().expect("refused").contains("facets"));
         // the same file, its first two facets the other way round

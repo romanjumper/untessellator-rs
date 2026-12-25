@@ -218,6 +218,7 @@ pub fn space(mesh: &Mesh, seed: usize, barriers: Option<&Barriers>, owner: Optio
 
 /// The region's facets as a surface of their own: its corners welded (as the mesh welds them), and each facet's
 /// three vertices.
+#[derive(Clone)]
 struct Region {
     points: Vec<V3>,
     tris: Vec<[u32; 3]>,
@@ -286,6 +287,27 @@ fn corner_of(p: [V3; 3], k: usize) -> (f64, f64) {
     let d = dot(a, b);
     // the angle, and tan of its half: sin / (1 + cos), times |a| |b|
     (c.atan2(d), c / (norm(a) * norm(b) + d))
+}
+
+/// The points a surface is fitted to: the region's vertices, and with a guide drawn over the facets (cut.rs) its
+/// `tail`, points on the facets that say where its line runs along the surface and nothing of where the surface lies:
+/// each is taken where it falls on the surface fitted last, and only how far that is from its line is measured.
+#[derive(Clone, Copy)]
+struct Points<'a> {
+    own: &'a [V3],
+    tail: &'a [V3],
+}
+
+impl<'a> Points<'a> {
+    fn of(own: &'a [V3]) -> Points<'a> {
+        Points { own, tail: &[] }
+    }
+    fn len(&self) -> usize {
+        self.own.len() + self.tail.len()
+    }
+    fn get(&self, k: usize) -> Option<V3> {
+        self.own.get(k).or_else(|| self.tail.get(k - self.own.len())).copied()
+    }
 }
 
 /// Its edges checked (two facets at most, turned alike), in one piece, its border loops and their turn.
@@ -872,7 +894,7 @@ impl Banded {
 /// the other way is the data's (the thin plate would flatten it, the rows being far apart). None for a system not
 /// positive definite (Unsolved), or once stopped.
 #[allow(clippy::needless_range_loop)] // the two ways' basis rows and the net's numbers, indexed together
-fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: &[V3], free: [bool; 2], watch: &Watch) -> Result<Vec<V3>, Refused> {
+fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: Points, free: [bool; 2], watch: &Watch) -> Result<Vec<V3>, Refused> {
     let count = [knots[0].len() - DEGREE - 1, knots[1].len() - DEGREE - 1];
     // the unknowns numbered along the way with fewer first, so the band is narrowest
     let inner_v = count[1] <= count[0];
@@ -890,6 +912,7 @@ fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: &[V3], free: [bool; 2], wa
     for (k, p) in watch.watched(uv.iter().enumerate()) {
         let (fu, nu) = basis(&knots[0], DEGREE, count[0], p[0]);
         let (fv, nv) = basis(&knots[1], DEGREE, count[1], p[1]);
+        let Some(q) = x.get(k) else { continue };
         let mut at = [(0usize, 0.0); 16];
         for a in 0..=DEGREE {
             for b in 0..=DEGREE {
@@ -902,7 +925,7 @@ fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: &[V3], free: [bool; 2], wa
                     data.add(r, c, wr * wc);
                 }
             }
-            rhs[r] = add(rhs[r], scale(x[k], wr));
+            rhs[r] = add(rhs[r], scale(q, wr));
         }
     }
     watch.check()?;
@@ -983,33 +1006,33 @@ fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: &[V3], free: [bool; 2], wa
 /// vertex's own parameter kept: the surface along it is the fit's choice there, not the data's, and its feet would
 /// move the vertices by the fit's error, not toward where they belong). With guides (`lines`; none: none), each
 /// guide's level is then set ([`guides::held_on`]) and its vertices' feet are on its iso-parameter line at that
-/// level: the levels too.
-fn measure(
-    s: &Nurbs,
-    x: &[V3],
-    uv: &[[f64; 2]],
-    held: [bool; 2],
-    lines: &[guides::Line],
-    watch: &Watch,
-) -> Result<(Vec<f64>, Vec<[f64; 2]>, Vec<f64>), Refused> {
+/// level: the levels too, and where the points' tail falls on the surface ([`Points`]).
+fn measure(s: &Nurbs, x: Points, uv: &[[f64; 2]], held: [bool; 2], lines: &[guides::Line], watch: &Watch) -> Result<Measured, Refused> {
     let dom = s.domain();
     let mut d = Vec::with_capacity(x.len());
     let mut feet = Vec::with_capacity(x.len());
-    for (k, &q) in watch.watched(x.iter().enumerate()) {
+    let mut tail = Vec::with_capacity(x.tail.len());
+    for (k, &q) in watch.watched(x.own.iter().chain(x.tail).enumerate()) {
         let here = uv.get(k).copied().unwrap_or([0.0; 2]);
         let f = s.nearest(q, Some(here));
         let (dist, at) = f.map_or((f64::INFINITY, here), |f| (f.distance.abs(), f.uv));
         d.push(dist);
         let at = [0, 1].map(|w| if held[w] { here[w] } else { at[w] });
         feet.push([at[0].clamp(dom[0][0], dom[0][1]), at[1].clamp(dom[1][0], dom[1][1])]);
+        if k >= x.own.len() {
+            tail.push(if dist.is_finite() { s.point(f.map_or(here, |f| f.uv)) } else { q });
+        }
     }
     watch.check()?;
     if lines.is_empty() {
-        return Ok((d, feet, Vec::new()));
+        return Ok((d, feet, Vec::new(), tail));
     }
-    let levels = guides::held_on(s, x, lines, &mut d, &mut feet, watch)?;
-    Ok((d, feet, levels))
+    let levels = guides::held_on(s, Points { own: x.own, tail: &tail }, lines, &mut d, &mut feet, watch)?;
+    Ok((d, feet, levels, tail))
 }
+
+/// What [`measure`] gives: the distances, the feet's parameters, the guides' levels, the points' tail on the surface.
+type Measured = (Vec<f64>, Vec<[f64; 2]>, Vec<f64>, Vec<V3>);
 
 fn worst_of(d: &[f64], watch: &Watch) -> (f64, usize) {
     watch.watched(d.iter()).enumerate().fold((0.0, 0), |(w, i), (k, &v)| if v > w || v.is_nan() { (v, k) } else { (w, i) })
@@ -1020,7 +1043,7 @@ fn worst_of(d: &[f64], watch: &Watch) -> (f64, usize) {
 /// the surface, the distances, the parameters and the guides' levels.
 fn fit_corrected(
     knots: &[Vec<f64>; 2],
-    x: &[V3],
+    x: Points,
     rows: [f64; 2],
     uv: &[[f64; 2]],
     lines: &[guides::Line],
@@ -1030,15 +1053,15 @@ fn fit_corrected(
     let count = [knots[0].len() - DEGREE - 1, knots[1].len() - DEGREE - 1];
     let free = rows.map(|r| r < (DEGREE + 1) as f64);
     let held = [0, 1].map(|k| count[k] as f64 >= rows[k]);
-    let make = |uv: &[[f64; 2]]| -> Result<Nurbs, Refused> {
+    let make = |uv: &[[f64; 2]], x: Points| -> Result<Nurbs, Refused> {
         let control = fit_net(knots, uv, x, free, watch)?;
         Nurbs::new([DEGREE; 2], count, control, knots.clone(), watch).ok_or_else(|| match watch.check() {
             Err(e) => Refused::Stopped(e),
             Ok(()) => Refused::Unsolved,
         })
     };
-    let mut s = make(uv)?;
-    let (mut d, mut feet, mut levels) = measure(&s, x, uv, held, lines, watch)?;
+    let mut s = make(uv, x)?;
+    let (mut d, mut feet, mut levels, mut tail) = measure(&s, x, uv, held, lines, watch)?;
     // with no tolerance to come within (a fit tightened), the few corrections of a fit without guides
     for _ in 0..if lines.is_empty() || !(tol > 0.0) { CORRECTIONS } else { GUIDED_CORRECTIONS } {
         let worst = worst_of(&d, watch).0;
@@ -1048,12 +1071,12 @@ fn fit_corrected(
         if worst <= tol {
             break;
         }
-        let s2 = make(&feet)?;
-        let (d2, feet2, levels2) = measure(&s2, x, &feet, held, lines, watch)?;
+        let s2 = make(&feet, Points { own: x.own, tail: &tail })?;
+        let (d2, feet2, levels2, tail2) = measure(&s2, x, &feet, held, lines, watch)?;
         if !(worst_of(&d2, watch).0 < worst) {
             break;
         }
-        (s, d, feet, levels) = (s2, d2, feet2, levels2);
+        (s, d, feet, levels, tail) = (s2, d2, feet2, levels2, tail2);
     }
     Ok((s, d, feet, levels))
 }
@@ -1112,8 +1135,8 @@ pub(super) fn fit_stepped(
     let _kept = region_held(&r, &s, watch)?;
     let uv = parameters(&r, &s, steps, watch)?;
     let (cap, whole) = cap(r.points.len(), most);
-    let f = halved(&r.points, &r.tris, uv, &[], tol, near, cap, whole, watch)?;
-    let f = if tight { tightened(&r.points, &r.tris, &[], f, watch)? } else { f };
+    let f = halved(Points::of(&r.points), &r.tris, uv, &[], tol, near, cap, whole, watch)?;
+    let f = if tight { tightened(Points::of(&r.points), &r.tris, &[], f, watch)? } else { f };
     finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch).map(|(p, _)| p)
 }
 
@@ -1204,7 +1227,7 @@ fn moved(base: &Nurbs, s: &Nurbs, tris: &[[u32; 3]], uv: &[[f64; 2]], watch: &Wa
 /// move no farther from the fit given than that fit's vertices lay from it ([`moved`], at the middles of the facets
 /// `tris`): nearer the vertices by waving between them is no gain. A correction that fails, brings no point nearer or
 /// moves the surface farther than that leaves the fit as it was before it.
-fn tightened(x: &[V3], tris: &[[u32; 3]], lines: &[guides::Line], mut f: Fitted, watch: &Watch) -> Result<Fitted, Refused> {
+fn tightened(x: Points, tris: &[[u32; 3]], lines: &[guides::Line], mut f: Fitted, watch: &Watch) -> Result<Fitted, Refused> {
     let first = f.worst;
     let mut base: Option<Nurbs> = None;
     for _ in 0..TIGHTENINGS {
@@ -1240,7 +1263,7 @@ fn tightened(x: &[V3], tris: &[[u32; 3]], lines: &[guides::Line], mut f: Fitted,
 /// along it than there are rows (the spans whose vertices lie farthest out first). Where no finer net is allowed and
 /// the points are not held, refused as loose, or (`near`) the finest net reached is the answer, its worst past `tol`.
 fn halved(
-    x: &[V3],
+    x: Points,
     tris: &[[u32; 3]],
     mut uv: Vec<[f64; 2]>,
     lines: &[guides::Line],
@@ -1328,7 +1351,7 @@ fn halved(
             if near {
                 return Ok(Fitted { surface, d, uv, worst, at, levels, knots, rows });
             }
-            return Err(Refused::Loose { worst, at: x.get(at).copied().unwrap_or_default(), net, whole });
+            return Err(Refused::Loose { worst, at: x.get(at).unwrap_or_default(), net, whole });
         }
         inner = halved;
     }
@@ -1356,11 +1379,13 @@ fn finished(surface: Nurbs, r: &Region, d: &[f64], uv: &[[f64; 2]], worst: f64, 
     Ok((Patch { surface, worst, at: r.points.get(at).copied().unwrap_or_default(), rms, vertices: r.points.len() }, flip))
 }
 
+mod cut;
 mod extruded;
 mod found;
 mod guides;
 mod pinch;
 mod walls;
+pub use cut::Crossing;
 pub use extruded::{fit_extruded, fit_extruded_along, fit_extruded_along_near, fit_extruded_near};
 pub use found::{fit_found, fit_found_near, guides_found};
 pub use guides::{Guide, Guided, Use, Way, fit_drawn, fit_drawn_near, fit_guided, fit_guided_near};
