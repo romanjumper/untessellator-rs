@@ -1,52 +1,50 @@
-# The web page (web/) on GitHub Pages: the core built for WebAssembly, the page and three.js, deployed from the
-# latest release (not master): on each release published, or by hand (Actions > Pages > Run workflow), which deploys
-# the latest release again. A release from before web/ existed has no page: the run fails and the site stays as it
-# was. Once, in the repository's Settings > Pages, set Source to "GitHub Actions".
+# The web page (web/) on GitHub Pages, of every release that has one: the latest release's at the site's root, each
+# release's under its tag (/v0.6.0/), master's under /master/, with a picker between them (web/versions/). Run on each
+# release published, on each push to master that changes what a page is built from, or by hand (Actions > Pages > Run
+# workflow). A release's page is built once, the core compiled for WebAssembly, and kept as an asset of the release
+# (site-<tag>.tar.gz), master's on every run; a deploy replaces the whole site, so it gathers them all. The scripts that gather and the picker are this workflow's own commit's: the release's tag, or the branch's.
+# Once, in the repository's Settings > Pages, set Source to "GitHub Actions".
 name: Pages
 on:
   release:
     types: [published]
+  push:
+    branches: [master]
+    paths: ['web/**', 'crates/**', 'Cargo.toml', 'testdata/SampleBracket.stl', '.github/workflows/pages.yml']
   workflow_dispatch:
-permissions:
-  contents: read
-  pages: write
-  id-token: write
 concurrency:
   group: pages
-  cancel-in-progress: true
+  # a run may be attaching a page to its release: let it end
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      # to attach a page to its release
+      contents: write
     steps:
-      # the release's tag: the one published, or (by hand) the latest release's
-      - id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: echo "tag=${TAG:-$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)}" >> "$GITHUB_OUTPUT"
+      # with every tag: a page not attached yet is built from its release's
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.release.outputs.tag }}
-      - name: The release has the page
-        run: |
-          if [ ! -x web/site.sh ]; then
-            echo "::error::${{ steps.release.outputs.tag }} has no web/site.sh (a release from before the page): nothing deployed"
-            exit 1
-          fi
+          fetch-depth: 0
       - run: rustup target add wasm32-unknown-unknown
       # wasm-opt, pinned (the distribution's may be too old for what rustc emits)
       - run: |
           curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_120/binaryen-version_120-x86_64-linux.tar.gz | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/binaryen-version_120/bin" >> "$GITHUB_PATH"
-      - run: web/site.sh "$RUNNER_TEMP/site"
+      - run: web/versions/sites.sh --attach "$RUNNER_TEMP/pages"
         env:
-          UNTESSELLATOR_TAG: ${{ steps.release.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+      - run: python3 web/versions/assemble.py "$RUNNER_TEMP/pages/sites" "$RUNNER_TEMP/pages/releases.json" "$RUNNER_TEMP/site"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/site
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

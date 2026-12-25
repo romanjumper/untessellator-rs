@@ -17,6 +17,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .top { display: flex; align-items: center; gap: 14px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; min-width: 0; z-index: 3; }
 .brand { display: flex; align-items: baseline; gap: 8px; }
 .brand b { font-size: 15px; }
+#buildKind { color: var(--muted); font-size: 12px; }
+#buildKind .dirty { color: var(--warn); }
 #build { cursor: help; }
 .pipe { display: flex; align-items: center; gap: 4px; color: var(--muted); }
 .top .group { display: flex; align-items: center; gap: 6px; padding-left: 14px; border-left: 1px solid var(--line); min-width: 0; }

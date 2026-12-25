@@ -441,13 +441,30 @@ The painting runs on one thread, as the CLI's does; WebAssembly makes it somewha
 
 ## GitHub Pages
 
-`.github/workflows/pages.yml` builds the site (`web/site.sh`: the page, its module, three.js and the one-file page
-`untessellator.html`) and deploys it from the latest release, not master: on each release published, or by hand
-(Actions > Pages > Run workflow), which deploys the latest release again. A release from before `web/` has no page. Once, in the repository's Settings > Pages, set Source to "GitHub Actions".
-The site is then at `https://<owner>.github.io/untessellator-rs/`. `web/site.sh [folder]` builds the same site
-locally (default `web/site/`).
+`.github/workflows/pages.yml` serves the page of every release that has one, and master's: the latest release's at
+`https://<owner>.github.io/untessellator-rs/`, each release's under its tag (`/v0.6.0/`),
+master's under `/master/`. It runs on each release published, on each push to master that changes what the page is
+built from, or by hand (Actions > Pages > Run workflow). Once, in the repository's Settings > Pages, set Source to
+"GitHub Actions". A picker beside the title goes from one release's page to another's; the part open is not carried
+over (it asks first). In `web/versions/`:
 
-The page shows what it was built from under its title: the release tag (or the version, unreleased), the commit
-(`+changes` when the tree had uncommitted changes) and its date, linked to GitHub; the tooltip adds the build time.
-`web/build.sh` writes it to `pkg/build.json` (the one-file page carries it inside); the tag is `UNTESSELLATOR_TAG`
-when set (the Pages workflow sets the release's), else the tag on the commit.
+- `sites.sh` gathers the releases' pages. A release's page (`web/site.sh`: the page, its module, three.js and the
+  one-file page `untessellator.html`) is built once, from its tag, and kept as the release's asset
+  `site-<tag>.tar.gz`; to have it built again, delete the asset and run the workflow by hand. A release from before
+  `web/` has no page and is passed over.
+- `assemble.py` lays them out as one site (a deploy replaces it whole), with `versions.json`, the list of releases,
+  and the picker's script tag in every page, so that a page released before the picker has it too.
+- `versions.js` is the picker, one copy at the site's root.
+
+`web/site.sh [folder]` builds one page's site locally (default `web/site/`), without the picker.
+
+The page says beside its title whose build it is; the title's tooltip adds the version, the commit, the dates:
+
+- **a release's**, on GitHub Pages: its tag, `v0.6.0`;
+- **master's**, on GitHub Pages: `master · 9d05028`;
+- **a local one** (`web/build.sh`, `web/dev.sh`, `web/site.sh`): `local · 9d05028`, with `+changes` when tracked files
+  had uncommitted changes (under `web/dev.sh` as it is at each load).
+
+On GitHub Pages the picker stands there instead, naming the same. `web/build_info.py` writes it to `pkg/build.json`
+(the one-file page carries it inside): `UNTESSELLATOR_KIND` and `UNTESSELLATOR_TAG`, set by `sites.sh`, else a local
+build and the tag on the commit.

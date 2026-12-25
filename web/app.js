@@ -1841,7 +1841,8 @@ function showPicked(here = []) {
     here.length > 1 && at >= 0 ? `<br>${at + 1} of ${here.length} overlapping here; click again ${at + 1 < here.length ? 'for the next' : 'to clear'}` : ''}`;
 }
 
-// what was built: the title's tooltip (the release, or the version and the commit, and the dates)
+// what was built: beside the title whose build it is (a release's tag, master's or a local one's commit, `+changes`
+// when its tree had any; gone where GitHub Pages' release picker stands), and all of it in the title's tooltip
 async function showBuild() {
   let b = ONE?.build;
   if (!b) {
@@ -1851,8 +1852,13 @@ async function showBuild() {
   const short = (b.commit ?? '').slice(0, 7), day = (b.date ?? '').slice(0, 10);
   // the bar's GitHub link: the repository the page was built from
   if (b.repo) $('github').href = `https://github.com/${b.repo}`;
+  const kind = $('buildKind');
+  if (kind) {
+    kind.textContent = b.kind === 'release' ? b.tag : `${b.kind ?? 'local'} · ${short || '?'}`;
+    if (b.dirty) kind.append(Object.assign(document.createElement('span'), { className: 'dirty', textContent: '+changes' }));
+  }
   const head = b.tag ? b.tag : b.version ? `${b.version} (unreleased)` : '';
-  $('build').title = `Untessellator ${[head, short + (b.dirty ? '+changes' : ''), day].filter(Boolean).join(' · ')}
+  $('build').title = `Untessellator ${[b.kind === 'release' ? '' : b.kind, head, short + (b.dirty ? '+changes' : ''), day].filter(Boolean).join(' · ')}
 version ${b.version || '?'}${b.tag ? `, release ${b.tag}` : ', no release tag'}\ncommit ${b.commit || '?'}${b.dirty ? ' (with uncommitted changes)' : ''}, ${b.date || '?'}\nbuilt ${b.built || '?'}`;
 }
 showBuild();
