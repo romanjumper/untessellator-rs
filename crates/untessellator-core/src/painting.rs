@@ -496,8 +496,11 @@ pub const PLANES_MIN_COVER: f64 = 0.1;
 const TRIAL_SEEDS: usize = 10;
 /// How much the tolerance game widens both tolerances at a round (calibrate).
 const TRIAL_STEP: f64 = 1.5;
-/// How much more area a trial region must hold at the wider tolerances for them to help it (calibrate).
-const TRIAL_GAIN: f64 = 1.1;
+/// How much more area a trial region must hold at the wider tolerances for them to help it (calibrate): as much more as
+/// they are wider. A surface the mesh bends away from holds more at any wider tolerance, though it is no truer: the
+/// distance off it grows as the square of the way along it, so a region's width grows as the tolerance's root, and its
+/// area, where it bends away both ways, as the tolerance. Only what gains that much was held back by the mesh's noise.
+const TRIAL_GAIN: f64 = TRIAL_STEP;
 /// The most rounds the tolerance game plays by default (Settings::tol_rounds, calibrate).
 pub const TRIAL_ROUNDS: usize = 20;
 /// The facets nearest its seed a trial region's surface is explored on (calibrate): enough to tell its kind, few
@@ -2925,6 +2928,30 @@ mod tests {
             m.on_rel = tol / m.diagonal;
             assert!(!arcs_seen(&own, &all, &m, &Watch::none()), "tolerance {tol}");
         }
+    }
+
+    #[test]
+    fn tolerances_widen_for_noise_not_for_bending() {
+        // how many times of two the tolerances (2e-5) widen for a sheet of 60 x 60 squares, `z` its height at a grid point
+        let widened = |z: &dyn Fn(usize, usize) -> f64| {
+            let at = |i: usize, j: usize| [i as f64 / 60.0, j as f64 / 60.0, z(i, j)];
+            let square = |i: usize, j: usize| [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i, j + 1)];
+            let mut m = Mesh::new((0..3600).flat_map(|k| square(k / 60, k % 60)).flatten().collect()).unwrap();
+            m.on_rel = 2e-5 / m.diagonal;
+            let mut settings = Settings { face_floor: Some(m.exact()), tol_rounds: 2, ..Default::default() };
+            calibrate(&mut m, true, &mut settings, &Watch::none()).unwrap()
+        };
+        // freeform: no plain surface holds it, each a little more the wider the tolerance
+        assert_eq!(widened(&|i, j| 0.05 * (i as f64 / 9.0).sin() * (j as f64 / 7.0).cos()), 0, "a freeform sheet");
+        // flat but for noise of up to three times the tolerance, a scrambled number at each point
+        let noise = |i: usize, j: usize| {
+            let h = (0..3).fold((i as u64 * 73_856_093) ^ (j as u64 * 19_349_663) ^ 0x9E37_79B9, |h, _| {
+                let h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                h ^ (h >> 27)
+            });
+            6e-5 * ((h % 100_003) as f64 / 50_001.5 - 1.0)
+        };
+        assert_eq!(widened(&noise), 2, "a rough flat sheet");
     }
 
     /// A unit cube's 12 triangles.

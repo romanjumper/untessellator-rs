@@ -13,8 +13,8 @@ Today the **tolerance game** (`calibrate`, step 2 of the pipeline) runs before p
   facets nearest its seed.
 - Each round it widens the point tolerance (`mesh.on_rel`) and the face tolerance's floor (`Settings::face_floor`)
   together by `TRIAL_STEP` (1.5).
-- It keeps the wider tolerances while more than half of the regions hold at least `TRIAL_GAIN` (1.1) × their area
-  (a ratio: area after ≥ 1.1 × area before).
+- It keeps the wider tolerances while more than half of the regions hold at least `TRIAL_GAIN` (1.5) × their area
+  (a ratio: area after ≥ 1.5 × area before).
 - It stops after `tol_rounds` (20) rounds, or at `MAX_TOL` (1e-2) × the diagonal.
 
 Its limits:
@@ -194,7 +194,7 @@ These were left open by the author; the leanings are recorded.
 | Name | Exists | Start | Meaning |
 |---|---|---|---|
 | `TRIAL_STEP` | yes | 1.5 | the step between rungs (the game's) |
-| `TRIAL_GAIN` | yes | 1.1 | the area ratio a wider rung must earn (the game's) |
+| `TRIAL_GAIN` | yes | 1.5 | the area ratio a wider rung must earn (the game's) |
 | `tol_rounds` | yes (`Settings`) | 20 | the most rungs a ladder climbs |
 | `MAX_TOL` | yes | 1e-2 × the diagonal | the widest any rung may be |
 | `SETTLE_FACETS` | new | 96 (`TRIAL_REACH`) | the least piece whose verdict votes (see 4.4) |
