@@ -563,6 +563,21 @@ fn an_extrusion_stops_when_told() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => panic!("refused: {}", e.why()),
     });
+    // one no extrusion holds (the wave grows along it): the nearest
+    let mut flat = Vec::new();
+    for t in 0..m.count {
+        for k in 0..3 {
+            let p = m.corner(t, k);
+            flat.extend([p[0], p[1], p[2] * (1.0 + 0.03 * p[1])]);
+        }
+    }
+    let m = Mesh::new(flat).unwrap();
+    stops_at_any_ask("an extrusion's nearest fit", 10, &|w| match patch::fit_extruded_near(&m, &all, m.exact(), w) {
+        Ok(p) if p.worst > m.exact() => Ok(p.surface.control().len()),
+        Ok(p) => panic!("no draft: {}", p.worst),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => panic!("refused: {}", e.why()),
+    });
 }
 
 /// A solid with patches (a box whose top is two patches across a seam, the corners and edges placed on them, the

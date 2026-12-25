@@ -88,9 +88,10 @@
 //!   no facet painted).
 //!
 //! The kinds by number in the calls: 0 Auto, 1 plane, 2 cylinder, 3 cone, 4 sphere, 5 torus, 6 a patch, 7 a linear
-//! extrusion (patch::fit_extruded: a patch straight along one direction, `kind` "extrusion"; fitted again as one when its
-//! facets change; it takes no curves, layout or net steps, a stroke and a retype to it take `tol` as a patch's do, and it
-//! is refused where no extrusion holds every vertex within it).
+//! extrusion (patch::fit_extruded_near: a patch straight along one direction, `kind` "extrusion"; fitted again as one when
+//! its facets change; `edit_patch_step`, `edit_patch_tol` and `edit_patch_drawn` take it as a patch, `edit_patch_guides` and
+//! `edit_patch_auto` do not; a stroke and a retype to it take `tol` as a patch's do, and where no extrusion holds every
+//! vertex within it the nearest is the region's, a draft; facets on one plane are refused).
 //!
 //! A region a hand made holds its facets within the mesh's tolerance, a patch within the one asked for it (the mesh's
 //! unless given); one taken from the painting keeps
@@ -325,12 +326,19 @@ fn patch_on(mesh: &Mesh, tris: &[usize], tol: f64, curves: &[Curve], by_hand: bo
     laid(mesh, tris, fit)
 }
 
-/// The facets `tris` (ascending) fitted as one linear extrusion within `tol` (patch::fit_extruded), as [`patch_on`]
-/// where their border touches itself or they are not in one piece. Refused: why.
+/// The facets `tris` (ascending) fitted as one linear extrusion at `tol` (patch::fit_extruded_near), as [`patch_on`]
+/// where none holds every vertex within it (the nearest: a draft), and where their border touches itself or they are not
+/// in one piece. Refused: why.
 fn extruded_on(mesh: &Mesh, tris: &[usize], tol: f64) -> Result<Laid, patch::Refused> {
     laid(mesh, tris, |tris| {
-        patch::fit_extruded(mesh, tris, tol, &Watch::none()).map(|patch| patch::Guided { patch, uses: Vec::new(), levels: Vec::new() })
+        patch::fit_extruded_near(mesh, tris, tol, &Watch::none()).map(|patch| patch::Guided { patch, uses: Vec::new(), levels: Vec::new() })
     })
+}
+
+/// The facets `tris` (ascending) of region `v`, on a patch or an extrusion, fitted again at `tol` as what it is: an
+/// extrusion as one, a patch with its curves and its layout.
+fn again_on(mesh: &Mesh, tris: &[usize], tol: f64, v: &Region) -> Result<Laid, patch::Refused> {
+    if v.extruded() { extruded_on(mesh, tris, tol) } else { patch_on(mesh, tris, tol, &v.guides, v.by_hand) }
 }
 
 /// `tris` fitted by `fit`, or those left of them once their border no more touches itself and they are in one piece.
@@ -357,10 +365,12 @@ fn let_go(ed: &mut Editor, gone: &[usize], step: &mut Step) -> String {
     if gone.is_empty() { String::new() } else { format!("; {} left unpainted where its border touched itself", counted(gone.len(), "facet")) }
 }
 
-/// What is said of a patch whose farthest vertex lies past its tolerance (a nearest fit), nothing of one within it.
-fn past(worst: f64, tol: f64) -> String {
+/// What is said of a patch or an extrusion (`swept`: it takes no curves) whose farthest vertex lies past its tolerance
+/// (a nearest fit), nothing of one within it.
+fn past(worst: f64, tol: f64, swept: bool) -> String {
     if worst > tol {
-        format!(", past its tolerance of {tol:.3e} mm: a draft, to mend with curves, seams, a finer net or a larger tolerance")
+        let curves = if swept { "" } else { "curves, " };
+        format!(", past its tolerance of {tol:.3e} mm: a draft, to mend with {curves}seams, a finer net or a larger tolerance")
     } else {
         String::new()
     }
@@ -382,7 +392,7 @@ impl Region {
         self.patch.as_deref().is_some_and(|n| n.extrusion().is_some())
     }
 
-    /// Whether it is on a patch that takes curves, a layout and a tolerance: any but a linear extrusion.
+    /// Whether it is on a patch that takes curves and a layout: any but a linear extrusion.
     fn freeform(&self) -> bool {
         self.patch.is_some() && !self.extruded()
     }
@@ -1258,7 +1268,7 @@ fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]
         net[1],
         counted(space.len(), "facet"),
         fit.worst,
-        if fit.worst > tol { past(fit.worst, tol) } else { format!(" (its tolerance {tol:.3e} mm)") }
+        if fit.worst > tol { past(fit.worst, tol, false) } else { format!(" (its tolerance {tol:.3e} mm)") }
     );
     if !gone.is_empty() {
         said.push_str(&format!("; {} left as they were where its border touched itself", counted(gone.len(), "facet")));
@@ -1431,7 +1441,7 @@ fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32, tol: f64) -> Result<Done,
             let tol = if matches!(asked, Asked::Patch | Asked::Extrusion) { asked_tol(mesh, tol) } else { mesh.exact() };
             match fitted(mesh, &tris, asked, seed, tol, ed.face) {
                 Ok((surface, patch, worst, gone)) => {
-                    let draft = if patch.is_some() { past(worst, tol) } else { String::new() };
+                    let draft = if patch.is_some() { past(worst, tol, asked == Asked::Extrusion) } else { String::new() };
                     ed.set_region(
                         r,
                         Some(Region { surface, patch, tol, worst, group: None, guides: Vec::new(), uses: Vec::new(), by_hand: false }),
@@ -1464,11 +1474,10 @@ fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32, tol: f64) -> Result<Done,
         let watch = Watch::none();
         // a patch fitted again as a patch, an extrusion as an extrusion, at its tolerance
         if let Some(n) = v.patch.clone() {
-            let fit = if v.extruded() { extruded_on(mesh, &tris, v.tol) } else { patch_on(mesh, &tris, v.tol, &v.guides, v.by_hand) };
-            match fit {
+            match again_on(mesh, &tris, v.tol, &v) {
                 Ok(Laid { fit: g, gone }) => {
                     let p = g.patch;
-                    let draft = past(p.worst, v.tol);
+                    let draft = past(p.worst, v.tol, v.extruded());
                     ed.set_region(r, Some(Region { patch: Some(Arc::new(p.surface)), worst: p.worst, uses: g.uses, ..v }), &mut step);
                     let unpainted = let_go(ed, &gone, &mut step);
                     said.push(format!("{name} fitted again on {} facets{draft}{unpainted}", tris.len() - gone.len()));
@@ -1577,7 +1586,7 @@ fn refitted(ed: &mut Editor, r: usize, name: &str, facets: usize, v: Region, got
         used,
         counted(v.guides.len(), "curve"),
         p.worst,
-        past(p.worst, v.tol)
+        past(p.worst, v.tol, v.extruded())
     );
     let extra = format!(
         ",\"patch\":{{\"region\":{r},\"degree\":[{},{}],\"net\":[{},{}],\"worst\":{},\"rms\":{},\"vertices\":{},\"facets\":{},\"guides\":[{}]}}",
@@ -1634,7 +1643,7 @@ fn patch_tol(mesh: &Mesh, ed: &mut Editor, region: f64, tol: f64) -> Result<Done
     let r = region_at(ed, region)?;
     let Some(v) = ed.regions[r].clone() else { return Err(format!("no region {region}")) };
     let name = name_of(r, Some(&v));
-    if !v.freeform() {
+    if v.patch.is_none() {
         return Ok(Done::said(format!("{name} is no patch: its tolerance is set as its type is; nothing changed")));
     }
     let tol = asked_tol(mesh, tol);
@@ -1642,7 +1651,7 @@ fn patch_tol(mesh: &Mesh, ed: &mut Editor, region: f64, tol: f64) -> Result<Done
         return Ok(Done::said(format!("{name} is at {tol:.3e} mm already; nothing changed")));
     }
     let tris = ed.facets_of(r);
-    let got = match patch_on(mesh, &tris, tol, &v.guides, v.by_hand) {
+    let got = match again_on(mesh, &tris, tol, &v) {
         Ok(g) => g,
         Err(why) => {
             let why = why.why();
@@ -1666,7 +1675,8 @@ fn retoled(ed: &mut Editor, r: usize, head: &str, facets: usize, v: Region, tol:
     let v = Region { patch: Some(Arc::new(p.surface)), worst: p.worst, uses: got.uses, tol, ..v };
     ed.set_region(r, Some(v.clone()), &mut step);
     let unpainted = let_go(ed, &gone, &mut step);
-    let said = format!("{head}: a {} x {} net, the vertices within {:.3e} mm{}{unpainted}", net[0], net[1], p.worst, past(p.worst, tol));
+    let said =
+        format!("{head}: a {} x {} net, the vertices within {:.3e} mm{}{unpainted}", net[0], net[1], p.worst, past(p.worst, tol, v.extruded()));
     let extra = format!(
         ",\"patch\":{{\"region\":{r},\"degree\":[{},{}],\"net\":[{},{}],\"worst\":{},\"rms\":{},\"vertices\":{},\"facets\":{},\"tol\":{},\"guides\":[{}]}}",
         degree[0],
@@ -1707,7 +1717,7 @@ fn patch_step(mesh: &Mesh, ed: &mut Editor, region: f64, finer: bool) -> Result<
     let r = region_at(ed, region)?;
     let Some(v) = ed.regions[r].clone() else { return Err(format!("no region {region}")) };
     let name = name_of(r, Some(&v));
-    let Some(now) = v.patch.as_deref().filter(|_| v.freeform()).map(Nurbs::count) else {
+    let Some(now) = v.patch.as_deref().map(Nurbs::count) else {
         return Ok(Done::said(format!("{name} is no patch: it has no net; nothing changed")));
     };
     let way = if finer { "finer" } else { "coarser" };
@@ -1715,8 +1725,13 @@ fn patch_step(mesh: &Mesh, ed: &mut Editor, region: f64, finer: bool) -> Result<
         let extra = format!(",\"refused\":\"{}\"", esc(why));
         Done { step: Step::default(), said: format!("{name} not made {way}: {why} Nothing changed."), extra, changed: true, listed: None }
     };
-    if !finer && now == [4, 4] {
-        return Ok(kept("a 4 x 4 net is the coarsest a cubic surface has."));
+    if !finer && now == [4, if v.extruded() { 2 } else { 4 }] {
+        return Ok(kept(&format!(
+            "a {} x {} net is the coarsest {} has.",
+            now[0],
+            now[1],
+            if v.extruded() { "an extrusion" } else { "a cubic surface" }
+        )));
     }
     let exact = mesh.exact();
     let mut t = if finer { v.worst.min(v.tol) } else { v.tol };
@@ -1727,7 +1742,7 @@ fn patch_step(mesh: &Mesh, ed: &mut Editor, region: f64, finer: bool) -> Result<
     for _ in 0..STEP_TRIES {
         let next = if finer { t / STEP_BY } else { t * STEP_BY };
         t = if (t > exact && next < exact) || (t < exact && next > exact) { exact } else { next };
-        match patch_on(mesh, &tris, t, &v.guides, v.by_hand) {
+        match again_on(mesh, &tris, t, &v) {
             Ok(g) => {
                 let (net, worst) = (g.fit.patch.surface.count(), g.fit.patch.worst);
                 if (net[0] * net[1]).cmp(&(now[0] * now[1])) == if finer { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less } {
@@ -1738,6 +1753,10 @@ fn patch_step(mesh: &Mesh, ed: &mut Editor, region: f64, finer: bool) -> Result<
                 }
                 // the nearest fit, on a net no finer than its own: the facets hold none finer, however tight
                 if finer && worst > t {
+                    // (an extrusion's nearest may have a coarser net than it has now: a finer one is no nearer)
+                    if v.extruded() {
+                        return Ok(kept("no finer profile brings it nearer its facets."));
+                    }
                     return Ok(kept(&format!("no finer net holds its facets: {} x {} is the finest they allow.", net[0], net[1])));
                 }
             }
@@ -1836,13 +1855,8 @@ fn retype(mesh: &Mesh, ed: &mut Editor, region: f64, kind: u32, seed: f64, tol: 
 fn retyped(mesh: &Mesh, ed: &mut Editor, r: usize, tris: &[usize], asked: Asked, seed: usize, tol: f64, step: &mut Step) -> (bool, String) {
     let Some(Some(v)) = ed.regions.get(r).cloned() else { return (false, format!("no region {r}")) };
     let name = name_of(r, Some(&v));
-    // a surface made a patch or an extrusion takes the tolerance asked; so does an extrusion asked for again, which has no
-    // other way to another tolerance; a patch keeps its own
-    let own = match asked {
-        Asked::Patch => v.patch.is_some(),
-        Asked::Extrusion => v.freeform(),
-        _ => true,
-    };
+    // a surface made a patch or an extrusion takes the tolerance asked; one of the two already keeps its own
+    let own = !matches!(asked, Asked::Patch | Asked::Extrusion) || v.patch.is_some();
     let tol = if !own && tol.is_finite() && tol > 0.0 { tol } else { v.tol };
     let got = match asked {
         Asked::Patch if !v.guides.is_empty() || v.by_hand => patch_on(mesh, tris, tol, &v.guides, v.by_hand)
@@ -1859,7 +1873,7 @@ fn retyped(mesh: &Mesh, ed: &mut Editor, r: usize, tris: &[usize], asked: Asked,
             let said = if !is_patch {
                 format!("{name} now {now}")
             } else if worst > tol {
-                format!("{name} now {now}, the vertices within {worst:.3e} mm{}{unpainted}", past(worst, tol))
+                format!("{name} now {now}, the vertices within {worst:.3e} mm{}{unpainted}", past(worst, tol, asked == Asked::Extrusion))
             } else {
                 format!("{name} now {now}, the vertices within {worst:.3e} mm (its tolerance {tol:.3e} mm){unpainted}")
             };
@@ -3206,8 +3220,8 @@ mod tests {
         Region { surface: None, patch: None, tol: 0.0, worst: 0.0, group: None, guides: Vec::new(), uses: Vec::new(), by_hand: false }
     }
 
-    /// A new region asked for as an extrusion is one, said so, its direction in the info; it takes no curves, layout,
-    /// tolerance or net step of a patch's; made a patch and back it is one again; with facets erased it is fitted again
+    /// A new region asked for as an extrusion is one, said so, its direction in the info; it takes no curves or layout of
+    /// a patch's, but its own tolerance and net steps, an extrusion still, and is drawn; made a patch and back it is one again; with facets erased it is fitted again
     /// as one; every step undoes exactly.
     #[test]
     fn an_extrusion_is_painted_kept_and_undone() {
@@ -3221,21 +3235,45 @@ mod tests {
         assert_eq!(name_of(r, ed.regions[r].as_ref()), format!("Extrusion {}", r + 1));
         let before = snapshot(&ed);
         let steps = ed.undo.len();
-        for done in [
-            patch_guides(&mesh, &mut ed, r as f64, &[0]),
-            patch_auto(&mesh, &mut ed, r as f64, false),
-            patch_tol(&mesh, &mut ed, r as f64, 1.0),
-            patch_step(&mesh, &mut ed, r as f64, true),
-        ] {
+        for done in [patch_guides(&mesh, &mut ed, r as f64, &[0]), patch_auto(&mesh, &mut ed, r as f64, false)] {
             let done = done.expect("said");
             assert!(done.said.contains("is no patch"), "{}", done.said);
         }
         assert!(snapshot(&ed) == before && ed.undo.len() == steps);
-        // looser: fewer control points; asked for again at that tolerance, as the only way to it
+        // looser: fewer control points; back at the mesh's, the same again
         let net = patch_of(&ed, r).expect("a net").count();
-        let done = retype(&mesh, &mut ed, r as f64, EXTRUSION, -1.0, 100.0 * mesh.exact()).expect("retyped");
+        let done = patch_tol(&mesh, &mut ed, r as f64, 100.0 * mesh.exact()).expect("fitted");
         assert!(patch_of(&ed, r).is_some_and(|n| n.extrusion().is_some() && n.count()[0] < net[0]), "{}", done.said);
-        undoes(&mut ed, &before);
+        let loose = snapshot(&ed);
+        patch_tol(&mesh, &mut ed, r as f64, 0.0).expect("fitted");
+        assert!(patch_of(&ed, r).is_some_and(|n| n.extrusion().is_some() && n.count() == net));
+        undoes(&mut ed, &loose);
+        undo_redo(&mut ed, true).expect("undone");
+        assert!(snapshot(&ed) == before);
+        // coarser step by step down to the coarsest that runs as the facets do, each an extrusion and one step to undo;
+        // then finer again
+        let mut last = net[0];
+        loop {
+            let held = snapshot(&ed);
+            let done = patch_step(&mesh, &mut ed, r as f64, false).expect("stepped");
+            let now = patch_of(&ed, r).filter(|n| n.extrusion().is_some()).map(Nurbs::count).expect("an extrusion");
+            println!("{}", done.said);
+            if done.said.contains("not made coarser") {
+                assert!(snapshot(&ed) == held && now[0] == last);
+                break;
+            }
+            assert!(now[0] < last && now[1] == 2, "{}", done.said);
+            last = now[0];
+            undoes(&mut ed, &held);
+            undo_redo(&mut ed, false).expect("done again");
+        }
+        assert!(last < net[0] / 2, "{last}");
+        let done = patch_step(&mesh, &mut ed, r as f64, true).expect("stepped");
+        assert!(patch_of(&ed, r).is_some_and(|n| n.extrusion().is_some() && n.count()[0] > last), "{}", done.said);
+        assert!(patch_drawn(&mesh, &ed, r as f64).expect("drawn").info.contains("\"net\":["));
+        while snapshot(&ed) != before {
+            undo_redo(&mut ed, true).expect("undone");
+        }
         // a patch, and an extrusion again
         retype(&mesh, &mut ed, r as f64, PATCH, -1.0, 0.0).expect("retyped");
         assert!(ed.regions[r].as_ref().is_some_and(Region::freeform));
@@ -3255,9 +3293,10 @@ mod tests {
         undoes(&mut ed, &before);
     }
 
-    /// What is no extrusion is refused and changes nothing: a plane, and a wave that bends both ways.
+    /// A plane is refused and changes nothing; a wave that bends both ways is refused so too, or the nearest extrusion,
+    /// said to be a draft past its tolerance (no curves offered to mend it), one step to undo.
     #[test]
-    fn an_extrusion_refused_changes_nothing() {
+    fn an_extrusion_refused_or_a_draft_is_said() {
         let (_, mesh, mut ed, _) = swept_painted(EXTRUSION);
         let side = (0..mesh.count).find(|&t| mesh.normals[t][0] < -0.9).expect("a side facet");
         let before = snapshot(&ed);
@@ -3267,7 +3306,14 @@ mod tests {
         let (mesh, mut ed, r) = waved_painted(16);
         let before = snapshot(&ed);
         let done = retype(&mesh, &mut ed, r as f64, EXTRUSION, -1.0, 0.0).expect("said");
-        assert!(done.said.contains("is no extrusion") && snapshot(&ed) == before, "{}", done.said);
+        println!("{}", done.said);
+        if ed.regions[r].as_ref().is_some_and(Region::extruded) {
+            assert!(ed.regions[r].as_ref().is_some_and(|v| v.worst > v.tol));
+            assert!(done.said.contains("a draft, to mend with seams"), "{}", done.said);
+            undoes(&mut ed, &before);
+        } else {
+            assert!(done.said.contains("is no extrusion") && snapshot(&ed) == before, "{}", done.said);
+        }
     }
 
     /// Applied, an extrusion is its group's, named and counted so, a face of the solid written as a
