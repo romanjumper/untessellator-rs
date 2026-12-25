@@ -1,7 +1,7 @@
 # RFC 0008: Fitted curves: a barrier or a guide drawn through vertices, where the mesh has no line of edges
 
-- Status: agreed 2026-12-25. Stage 1 (the curve and the facets it parts, `web/curve.js`) implemented; nothing on the
-  page uses it yet. Stages 2 to 4 are to do.
+- Status: agreed 2026-12-25. Stage 1 (the curve and the facets it parts, `web/curve.js`) and stage 2 (Barriers: the
+  switch, the drawing, what is kept) implemented. Stages 3 (sweep lines, U and V curves) and 4 (walls) are to do.
 - Depends on: the Barriers state and its tracker (`web/barriers.js`, `web/seam.js`), the line tools (`web/lines.js`),
   patch guides and walls (RFC 0006), sweep lines (RFC 0007, 7.2).
 
@@ -51,7 +51,18 @@ cut either way; six points from border to border): none leaks and no facet is le
 before the last rule). Between two points on parts of `testdata/`, a curve takes up to 6 ms.
 
 **Kept** (stage 2): fitted seams need a new format of what the browser keeps, which older versions do not read (they say
-so and leave it). A model without fitted seams is written in format 1 as now.
+so and leave it). A model without fitted seams is written in format 1 as now. Each curve keeps its own tolerance, so a
+painting made again at another does not move it.
+
+**Drawing** (`lines.js`, with `curve` given by its caller: the Patch mode gives none yet): a click that misses the part by
+up to 12 pixels takes the outline's vertex there, as a seam is to end on it. A curve refused is drawn orange and shuts
+nothing, its row saying why; a curve of one point is dropped when it is let go. Before anything is painted the tolerance
+is a five-thousandth of the part's size.
+
+**Seen in a browser** (headless Chrome, a scratch script): a block whose flat top runs into a roll, its mesh jittered and
+cut at random. Painted without a seam the roll ran on over the flat (worst deviation 3.1e-3 of the diagonal); with a
+fitted seam of five points the two part along it (8.0e-4), the solid is valid, one sliver face given up (0.00 % of the
+area; not looked into), and the seam reopened from the browser's storage shuts the same edges.
 
 ## 5. As a guide (stage 3)
 
@@ -81,4 +92,5 @@ vertices are not held on it: held, a line of one parameter would have to follow 
 
 `web/curve.test.mjs`, in the gate: scatter does not make it wave, ends exact, loops smooth where they close, brought onto a
 cylinder, parting a face border to border on 52 random meshes, the same edges as a tracked line's where there is a line of
-edges, a way left round an inner end, loops, no crease crossed, where a point goes in, refusals with why.
+edges, a way left round an inner end, loops, no crease crossed, where a point goes in, refusals with why. `web/lines.test.mjs`: the menu's switch, a curve drawn beside a tracked line, undone, looped, cancelled.
+`web/store.test.mjs`: format 2 left alone by an older version.

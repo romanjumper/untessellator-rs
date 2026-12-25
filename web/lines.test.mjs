@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as seam from './seam.js';
+import * as curve from './curve.js';
 import { regionFacets, edgePair, curveWords, curvesModel, curveRefuses, readBorder, solveCurves, fitShade, menuPlan, lineTools } from './lines.js';
 
 // a gently curved sheet of n x n cells, two facets a cell, in the painting's order (nine numbers a facet), and a
@@ -248,7 +249,7 @@ test('the menu, a line tracked: Apply and Cancel first, then what the pointer is
 });
 
 // the tools over a state, with nothing of the page: what is drawn goes nowhere, the menu is driven by its buttons' keys
-function tools(M) {
+function tools(M, more = {}) {
   const B = { M, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, hover: null, menu: null, since: null, undo: [], redo: [], drawn: { lines: [], hover: [] }, said: '' };
   const Stub = class { constructor(g, m) { this.geometry = g; this.material = m ?? {}; this.userData = {}; } setAttribute() {} clone() { return this; } dispose() {} };
   const THREE = { Vector3: Stub, Vector2: Stub, Raycaster: Stub, Color: Stub, BufferGeometry: Stub, BufferAttribute: Stub, Points: Stub, PointsMaterial: Stub };
@@ -256,7 +257,7 @@ function tools(M) {
   const menuEl = { hidden: true, style: {}, innerHTML: '', offsetWidth: 0, offsetHeight: 0, parentElement: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }) },
     addEventListener: (what, f) => { if (what === 'click') click = f; } };
   const T = lineTools(B, { THREE, group: { add() {}, remove() {} }, camera: {}, renderer: { domElement: { style: {} } }, wideSegments: () => new Stub(new Stub(), new Stub()), wideLines: new Set(), DISC: null, seam, partSize: () => 1,
-    menuEl, on: () => true, busy: () => false, say: (text) => { B.said = text; }, render() {}, name: (id) => `Seam ${id}`, word: 'seam', add: () => 'Add seam', first: () => 'first', look: () => ({ halo: 1, core: 1, color: '#fff' }), crease: 'a crease' });
+    menuEl, on: () => true, busy: () => false, say: (text) => { B.said = text; }, render() {}, name: (id) => `Seam ${id}`, word: 'seam', add: () => 'Add seam', first: () => 'first', look: () => ({ halo: 1, core: 1, color: '#fff' }), crease: 'a crease', ...more });
   // the menu opened on `t` and its button `key` clicked (as the page: refused when it is not there or disabled)
   const pick = (t, key) => {
     T.openMenu(t, 10, 10);
@@ -360,4 +361,65 @@ test('the menu goes with the lines it was opened on; what Cancel keeps is the ac
   assert.deepEqual(basesOf(B, id), kept);
   assert.equal(B.undo.length, steps);
   assert.equal(B.chosen, null);
+});
+
+// ── curves fitted through vertices (curve.js) ──────────────────────────────
+test('the menu switches between tracking and fitting, where the caller has curves', () => {
+  const base = { word: 'seam', add: 'Add seam', arm: true, active: null, t: null, kinds: KINDS };
+  assert.deepEqual(keys(menuPlan(base).rest), []);
+  assert.deepEqual(keys(menuPlan({ ...base, fit: false }).rest), ['fit']);
+  assert.deepEqual(keys(menuPlan({ ...base, fit: true }).rest), ['track']);
+  const active = { name: 'Seam 1', fresh: true, changed: true, back: true, curve: true };
+  const point = menuPlan({ ...base, fit: true, active, t: { kind: 'point', name: 'Seam 1', index: 0, count: 2, closed: false } });
+  assert.deepEqual(keys(point.here.items), ['unpoint', 'loop-', 'unline']);
+  assert.deepEqual(keys(menuPlan({ ...base, fit: true, active, t: { kind: 'curve', name: 'Seam 1', count: 3, closed: false } }).here.items), ['point', 'loop', 'unline']);
+  // a curve active takes points whatever the next line is to be
+  assert.deepEqual(keys(menuPlan({ ...base, fit: false, active, t: { kind: 'free', why: null, whyBase: null } }).here.items), ['point', 'new:']);
+});
+
+test('a curve drawn point by point beside a tracked line: its edges shut, its points put in order, undone, cancelled', () => {
+  const S = sheet(8), R = regionFacets(S.pos, S.owner, 0), M = seam.readMesh(R.pos);
+  const { B, T, pick } = tools(M, { curve, curveTol: () => 0.05 });
+  // the border's vertices in order: two far apart, and one between them
+  const loop = readBorder(M, R.of, seam, S.pos, S.owner, 0).verts, n = loop.length, inner = Array.from({ length: M.V }, (_, v) => v).filter((v) => !M.creaseV[v]);
+  T.arm(true);
+  T.armClick(gridEdge(M, 4, 3));
+  const tracked = T.lineOf(1).edges;
+  T.apply();
+  pick(null, 'fit');
+  assert.equal(B.fit, true);
+  T.act({ kind: 'fit', vertex: loop[0] });
+  assert.equal(B.chosen, 2);
+  // one point is no line: Apply keeps on, Add let go drops it
+  T.apply();
+  assert.equal(B.chosen, 2);
+  T.arm(false);
+  assert.deepEqual(B.model.lines.map((l) => l.id), [1]);
+  T.arm(true);
+  T.act({ kind: 'fit', vertex: loop[0] });
+  const id = B.chosen;
+  T.act({ kind: 'point', id, vertex: loop[n >> 1] });
+  const r = T.lineOf(id);
+  assert.ok(r.curve.ok && r.edges.length > 0 && r.length > 0, B.said);
+  assert.deepEqual(T.lineOf(1).edges, tracked);
+  const near = inner.reduce((a, b) => (Math.abs(curve.fitCurve(M, [loop[0], b, loop[n >> 1]], 0.05).length - r.length) < Math.abs(curve.fitCurve(M, [loop[0], a, loop[n >> 1]], 0.05).length - r.length) ? b : a));
+  T.act({ kind: 'point', id, vertex: near });
+  assert.deepEqual(T.modelOf(id).points, [loop[0], near, loop[n >> 1]]);
+  T.step(B.undo, B.redo);
+  assert.deepEqual(T.modelOf(id).points, [loop[0], loop[n >> 1]]);
+  T.step(B.redo, B.undo);
+  pick({ kind: 'point', id, index: 1, vertex: near }, 'loop');
+  assert.equal(T.modelOf(id).closed, true);
+  pick({ kind: 'point', id, index: 1, vertex: near }, 'unpoint');
+  assert.equal(T.modelOf(id).closed, false);
+  T.apply();
+  // made active, a point taken away, cancelled: as it was
+  T.choose(id);
+  T.addPoint(id, near);
+  T.cancel();
+  assert.deepEqual(T.modelOf(id).points, [loop[0], loop[n >> 1]]);
+  // the switch back: the next is tracked, the curve stays one
+  T.choose(id);
+  pick(null, 'track');
+  assert.ok(!B.fit && T.isCurve(T.modelOf(id)) && B.chosen === id);
 });

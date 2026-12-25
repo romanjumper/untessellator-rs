@@ -244,3 +244,10 @@ test('the corners\' hash: -0 as 0, their order counts, and it never changes', ()
   assert.notEqual(cornersHash([0, 1, 2]), cornersHash([1, 0, 2]));
   assert.equal(cornersHash([0, 1, 2.5, -3]), 'e3ca7e28f412a88d');
 });
+
+test('seams with a fitted curve among them are of format 2: an older version leaves them and says so', () => {
+  const all = new Map([['model', { format: 1, name: 'a.stl' }], ['file', { data: [0] }], ['barriers/2', { format: 2, saved: 5, lines: [{ id: 1, points: [[0, 1], [4, 2]], closed: false, tol: 0.01, edges: 3 }] }]]);
+  assert.equal(opened(all).barriers.lines.length, 1);
+  const old = opened(all, { model: 1, painting: 1, barriers: 1 });
+  assert.ok(old.barriers === null && old.newer.barriers && old.carried.some(([k]) => k === 'barriers/2'));
+});

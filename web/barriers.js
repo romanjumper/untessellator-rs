@@ -26,7 +26,9 @@ const HELP = {
   first: 'Click an edge of the seam: the line is tracked from it both ways. Escape, or a right click and Cancel, ends Add seam.',
   drawing: 'Click more edges the seam must run along; a click on one of them again takes it away. A right click for the menu: Apply (this seam done, the next click begins another), Cancel (this seam dropped), and what can be done with the edge under the pointer.',
   chosen: 'A click on an edge adds it to the active seam, which then runs along it (on one of its base edges again: takes it away). A right click for the menu: Apply (done), Cancel (what was done to the seam since it became active undone), and what can be done with the edge or the seam under the pointer. Done or Escape: no seam active.',
-  none: 'Add seam, then click an edge on a smooth border. A seam\'s row, or a click on its line, makes it active; a right click on an edge or a seam for its menu.',
+  firstFit: 'Click the vertices the seam passes by, one after the other: a smooth curve is fitted through them. Begin and end on the borders it is to part. A right click for the menu.',
+  curve: 'A click on a vertex adds a point where it lies along the curve; on a point again: takes it away. The curve ends at its first and last points: end them on borders, or walks go round. A right click for the menu: Apply, Cancel, Close the loop.',
+  none: 'Add seam, then click an edge on a smooth border. Where no edges run along it, right-click and choose Fit curve through vertices. A seam\'s row, or a click on its line, makes it active; a right click on an edge or a seam for its menu.',
 };
 // the end's reason in short, for the list
 const SHORT = { crease: 'crease', stop: 'stop edge', closed: 'loop', self: 'met itself', none: 'no way on', ambiguous: 'two ways on', guard: 'guard' };
@@ -41,7 +43,7 @@ const LOOK = {
 };
 
 export function barrierState(d) {
-  const { $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, lines, meetLeave, brep, editOf, partSize, touched = () => {}, cornersHash } = d;
+  const { $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, curve, lines, meetLeave, brep, editOf, partSize, paintTol = () => 0, touched = () => {}, cornersHash } = d;
   const group = new THREE.Group();
   group.visible = false;
   scene.add(group);
@@ -50,15 +52,19 @@ export function barrierState(d) {
   // (seam.solve); `chosen`: the line chosen (its id, or null); `arm`: Add seam pressed (with `chosen`: that seam is
   // being drawn; without: the next click on an edge begins one); `undo`/`redo`: the models before and after; `said`: the last thing said; `menu`: the right click's menu
   // open (what it is on); `since`: the active seam as it was when it became active (lines.js, for the menu's Cancel)
-  const B = { on: false, file: null, M: null, reading: false, readSecs: 0, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false,
+  // `fit`: the next seam is a curve through vertices (lines.js); `tol`: the curves' tolerance typed (null: curveTol's own)
+  const B = { on: false, file: null, M: null, reading: false, readSecs: 0, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, fit: false, tol: null,
     creases: true, undo: [], redo: [], said: '', error: false, hover: null, menu: null, since: null, drawn: { creases: [], lines: [], hover: [] } };
   window.untessellatorBarriers = B;
   const panel = $('barriersPanel'), menuEl = $('barriersMenu'), icon = lines.icon;
   const name = (id) => `Seam ${id}`;
   const canvas = renderer.domElement;
+  // a curve's tolerance (mm): the one typed, else the painting's, else (nothing painted yet) a five-thousandth of the part
+  const ownTol = () => paintTol() || 2e-4 * partSize();
+  const curveTol = () => B.tol ?? ownTol();
   // the lines' tools (lines.js), their seams pink, the active one yellow and wider, the others quieter while one is
-  const T = lines.lineTools(B, { THREE, group, camera, renderer, wideSegments, wideLines, DISC, seam, partSize, menuEl, name, word: 'seam', add: () => 'Add seam',
-    on: () => B.on, busy: () => B.reading, say, changed: touched, render: () => render(), first: () => HELP.first,
+  const T = lines.lineTools(B, { THREE, group, camera, renderer, wideSegments, wideLines, DISC, seam, curve, curveTol, partSize, menuEl, name, word: 'seam', add: () => 'Add seam',
+    on: () => B.on, busy: () => B.reading, say, changed: touched, render: () => render(), first: () => (B.fit ? HELP.firstFit : HELP.first),
     look: (r, active) => (active ? LOOK.chosen : B.chosen === null ? LOOK.seam : LOOK.quiet),
     crease: 'That edge is a crease: the painter sees it already. Click an edge that is not drawn as one.' });
   const { solve, commit, step, lineText, drop3, segs, wide, draw, drawHover, hitAt, screen, closeMenu, removeLine, choose, done } = T;
@@ -100,6 +106,11 @@ export function barrierState(d) {
     const more = c ? [c.open ? `${c.open} open` : '', c.over ? `${c.over} of more than two facets` : ''].filter(Boolean).join(', ') : '';
     const rows = B.res.map((r) => {
       const l = modelOf(r.id), edges = r.edges.filter((e) => e >= 0).length, n = l?.bases.length ?? 0;
+      if (T.isCurve(l)) {
+        return `<div class="barp-line${r.id === B.chosen ? ' chosen' : ''}" data-line="${r.id}" title="${escHtml(lineText(r))}"><span class="chip">${r.id}</span>
+        <span class="txt"><span class="n">${r.length.toFixed(1)} mm, a curve (${l.points.length} point${l.points.length === 1 ? '' : 's'})</span><br><span class="ends">${l.closed ? 'loop' : 'ends at its points'}</span>${r.why && l.points.length > 1 ? `<br><span class="note">not taken, no barrier: ${escHtml(r.why)}</span>` : ''}</span>
+        <button class="danger" data-remove="${r.id}" title="Remove ${name(r.id)}">${icon('clear')}</button></div>`;
+      }
       const note = [r.idle.length ? `a stop between two base edges does nothing (base edge ${r.idle.map((k) => k + 1).join(', ')})` : '', r.broken.length ? 'a gap: no way between two base edges' : '', r.crossing.length ? 'a base edge would make it cross itself: not joined' : ''].filter(Boolean).join('; ');
       const why = r.ends.map((e) => seam.REASONS[e.reason] ?? e.reason);
       return `<div class="barp-line${r.id === B.chosen ? ' chosen' : ''}" data-line="${r.id}" title="${escHtml(lineText(r))}"><span class="chip">${r.id}</span>
@@ -107,11 +118,13 @@ export function barrierState(d) {
         <button class="danger" data-remove="${r.id}" title="Remove ${name(r.id)}">${icon('clear')}</button></div>`;
     }).join('');
     const lines = B.model.lines.length;
-    const help = B.arm ? (B.chosen === null ? HELP.first : HELP.drawing) : B.chosen !== null ? HELP.chosen : HELP.none;
+    const fitting = T.isCurve(modelOf(B.chosen)), tol = fitting ? modelOf(B.chosen).tol : curveTol();
+    const help = fitting ? HELP.curve : B.arm && B.chosen === null && B.fit ? HELP.firstFit : B.arm ? (B.chosen === null ? HELP.first : HELP.drawing) : B.chosen !== null ? HELP.chosen : HELP.none;
     panel.innerHTML = `<div class="dash-title"><b>Barriers</b><span class="count">${B.reading ? '' : `${lines} seam${lines === 1 ? '' : 's'}`}</span><button class="close" data-close title="Leave Barriers (the lines are kept while the file is open)">×</button></div>
       <div class="dash-row"><label title="The mesh's edges folding ${seam.CREASE_DEG}° or more, or with not two facets: the painter sees them; seam lines stop at them"><input type="checkbox" data-creases${B.creases ? ' checked' : ''}> Creases</label><span class="n">${c ? `${c.creases} edges, ${seam.CREASE_DEG}° or more${more ? ` (${more})` : ''}` : B.reading ? 'reading…' : ''}</span></div>
       <div class="edit-actions edit-tools"><button data-arm aria-pressed="${!!B.arm}" title="Add seam: click an edge of the seam; the line is tracked both ways from it. More clicks add the edges it must run along, a click on one of them again takes it away. A right click opens the menu: Apply (the seam done, the next click begins another) and Cancel (the seam dropped; with no seam begun, Add seam ended, as Escape or the button again do)"${B.M ? '' : ' disabled'}>${icon('seam')}<span>Add seam</span></button><button data-done title="Done: no seam active (Escape too)"${B.chosen === null ? ' disabled' : ''}>${icon('done')}<span>Done</span></button></div>
       <div class="edit-hint">${help}</div>
+      ${B.fit || fitting ? `<div class="dash-row"><label title="How far (mm) a fitted curve may pass from the vertices between its ends, and from the mesh. Empty: the painting's tolerance">Curve tolerance <input type="number" min="0" step="any" data-curvetol value="${Number(tol.toPrecision(3))}"> mm</label></div>` : ''}
       <div class="barp-lines">${rows || '<div class="edit-hint">No seam lines yet.</div>'}</div>
       <div class="edit-hint" data-use>${lines ? 'The NG pipeline\'s walks cross no seam: Paint again, or fill with the Edit state\'s bucket, to use them.' : 'Seams are barriers to the NG pipeline: Paint and the Edit state\'s bucket stop at them.'}</div>
       <div class="edit-actions"><button data-undo title="Undo (Ctrl+Z)"${B.undo.length ? '' : ' disabled'}>${icon('undo')}<span>Undo</span></button><button data-redo title="Redo (Ctrl+Shift+Z)"${B.redo.length ? '' : ' disabled'}>${icon('redo')}<span>Redo</span></button><button class="danger" data-clear title="Remove every seam line (undoable)"${lines ? '' : ' disabled'}>${icon('clear')}<span>Clear all</span></button></div>
@@ -130,6 +143,14 @@ export function barrierState(d) {
     if (v.clear !== undefined) { clearAll(); return; }
     if (v.remove !== undefined) { removeLine(+v.remove); return; }
     if (row) choose(+row.dataset.line);
+  });
+  panel.addEventListener('change', (e) => {
+    if (e.target.dataset.curvetol === undefined) return;
+    const text = e.target.value.trim(), given = Number(text), l = modelOf(B.chosen);
+    if (e.target.validity?.badInput || (text && !(given > 0 && Number.isFinite(given)))) { say('A curve\'s tolerance is a positive number of millimetres (empty: the painting\'s).', true); return; }
+    B.tol = text ? given : null;
+    if (T.isCurve(l)) T.change(l.id, { tol: curveTol() }, () => lineText(T.lineOf(l.id)));
+    else say(`The next curves are fitted within ${Number(curveTol().toPrecision(3))} mm.`, false);
   });
   panel.addEventListener('change', (e) => { if (e.target.dataset.creases !== undefined) { B.creases = e.target.checked; drawCreases(); } });
 
@@ -211,15 +232,19 @@ export function barrierState(d) {
     leave();
     drop3(B.drawn.creases); drop3(B.drawn.lines);
     B.pick?.geometry.dispose();
-    Object.assign(B, { M: null, file: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, since: null, undo: [], redo: [], said: '', error: false });
+    Object.assign(B, { M: null, file: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, fit: false, tol: null, since: null, undo: [], redo: [], said: '', error: false });
   }
+  // vertex v as a facet and its corner, and back
+  const cornerOf = (v) => { const M = B.M, f = M.ef[2 * M.vedge[M.vstart[v]]]; return [f, [0, 1, 2].find((k) => M.corner[3 * f + k] === v)]; };
+  // (format 2: those fitted through vertices among them, each { id, points: [[facet, corner]], closed, tol, edges })
   // the seams as store.js keeps them (format 1, read by every later version: a base edge is a facet and its side, by the
   // painting's facet numbers, never an edge's number here, which is this version's own; `edges`: how many edges the line
   // ran over then); null while this file's mesh was never read here
   function save() {
     if (!B.M || B.file !== S.file) return null;
-    return { format: 1, facets: B.M.n, hash: cornersHash(B.pick.geometry.getAttribute('position').array), next: B.model.next,
-      lines: B.model.lines.map((l) => ({ id: l.id, bases: l.bases.map((p) => [B.M.ef[2 * p.e], B.M.es[2 * p.e], p.stop ? 1 : 0]), edges: B.res.find((x) => x.id === l.id)?.edges.length ?? 0 })) };
+    const kept = B.model.lines.filter((l) => !T.isCurve(l) || l.points.length > 1);
+    return { format: kept.some(T.isCurve) ? 2 : 1, facets: B.M.n, hash: cornersHash(B.pick.geometry.getAttribute('position').array), next: B.model.next,
+      lines: kept.map((l) => ({ id: l.id, ...(T.isCurve(l) ? { points: l.points.map(cornerOf), closed: !!l.closed, tol: l.tol } : { bases: l.bases.map((p) => [B.M.ef[2 * p.e], B.M.es[2 * p.e], p.stop ? 1 : 0]) }), edges: B.res.find((x) => x.id === l.id)?.edges.length ?? 0 })) };
   }
   // seams so kept drawn again, tracked anew from their base edges: { n (how many), lost (those with a base edge this mesh
   // has not), moved (those over another number of edges than then) } or { error }, nothing drawn
@@ -227,8 +252,8 @@ export function barrierState(d) {
     if (!kept.lines.length) return { n: 0, lost: 0, moved: 0 };
     if (!(await read())) return { error: 'the mesh could not be read' };
     if (kept.facets !== B.M.n || kept.hash !== cornersHash(B.pick.geometry.getAttribute('position').array)) return { error: 'they are of other facets than this version reads in the file' };
-    const lines = kept.lines.map((l) => ({ id: l.id, bases: l.bases.map(([f, k, stop]) => ({ e: B.M.fedge[3 * f + k] ?? -1, stop: !!stop })) }));
-    const there = lines.filter((l) => l.bases.length && l.bases.every((p) => p.e >= 0));
+    const lines = kept.lines.map((l) => (l.points ? { id: l.id, bases: [], points: l.points.map(([f, k]) => B.M.corner[3 * f + k] ?? -1), closed: !!l.closed, tol: l.tol } : { id: l.id, bases: l.bases.map(([f, k, stop]) => ({ e: B.M.fedge[3 * f + k] ?? -1, stop: !!stop })) }));
+    const there = lines.filter((l) => (l.points ? l.points.length > 1 && l.points.every((v) => v >= 0) : l.bases.length && l.bases.every((p) => p.e >= 0)));
     B.model = { lines: there, next: Math.max(kept.next, ...there.map((l) => l.id + 1)) };
     solve();
     const moved = B.res.filter((x) => x.edges.length !== kept.lines.find((l) => l.id === x.id).edges).length;
@@ -275,15 +300,18 @@ export function barrierState(d) {
   function shown() {
     if (!B.M || B.file !== S.file) return { count: 0, pos: new Float32Array(0), look: LOOK.seam };
     const es = new Set();
-    for (const r of B.res) for (const e of r.edges) if (e >= 0) es.add(e);
-    return { count: B.model.lines.length, pos: segs([...es]), look: LOOK.seam };
+    for (const r of B.res) if (!r.curve) for (const e of r.edges) if (e >= 0) es.add(e);
+    const pos = [segs([...es]), ...B.res.filter((r) => r.curve).map(T.runs)], all = new Float32Array(pos.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of pos) { all.set(p, at); at += p.length; }
+    return { count: B.model.lines.length, pos: all, look: LOOK.seam };
   }
   // for the page's walk-throughs: a vertex, an edge's middle or a point on the screen and the facet seen there; the
   // model and the lines as a hash; what a click would do
   B.screenOf = (v) => { const s = screen(v); if (!s) return null; const h = hitAt(s[0], s[1]); return [s[0], s[1], h?.facet ?? -1]; };
   B.screenOfEdge = (e) => B.project([0, 1, 2].map((k) => (B.M.vx[3 * B.M.ea[e] + k] + B.M.vx[3 * B.M.eb[e] + k]) / 2));
   B.project = (p) => { const q = new THREE.Vector3(...p).project(camera), r = canvas.getBoundingClientRect(); const x = (q.x + 1) / 2 * r.width + r.left, y = (1 - q.y) / 2 * r.height + r.top; return [x, y, q.z <= 1 ? hitAt(x, y)?.facet ?? -1 : -1]; };
-  B.hash = () => { const s = JSON.stringify({ m: B.model, l: B.res.map((r) => [r.verts, r.ends.map((e) => e.reason)]) }); let h = 7; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return `${h >>> 0}:${s.length}`; };
+  B.hash = () => { const s = JSON.stringify({ m: B.model, l: B.res.map((r) => [r.curve ? r.edges : r.verts, r.ends.map((e) => e.reason)]) }); let h = 7; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return `${h >>> 0}:${s.length}`; };
   B.intent = T.intent;
   B.menuTarget = T.menuTarget;
   // the other states entered from here: this one left first

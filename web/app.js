@@ -14,6 +14,7 @@ import { navCube } from './navcube.js';
 import { barrierState } from './barriers.js';
 import * as lines from './lines.js';
 import * as seam from './seam.js';
+import * as curve from './curve.js';
 import * as store from './store.js';
 import { hints } from './hints.js';
 
@@ -2785,7 +2786,7 @@ edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasm
   facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown: () => barriers?.shown() ?? null, edgeLook,
   seam, lines, wideSegments, wideLines, DISC, navKey: () => spaceNav, partSize: () => partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS, edited: () => keep.touched('painting') });
 // ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──
-barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, lines, meetLeave, brep, editOf: () => edit, partSize: () => partSize, touched: () => keep.touched('barriers'), cornersHash: store.cornersHash });
+barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, curve, lines, meetLeave, brep, editOf: () => edit, partSize: () => partSize, paintTol: () => S.info?.tol || fieldNum('tol') || 0, touched: () => keep.touched('barriers'), cornersHash: store.cornersHash });
 stepButton();
 // started: the status says so (until now it read "Starting…", from the page)
 status('Ready: open an STL or OpenCTM file, or try the sample bracket.');
