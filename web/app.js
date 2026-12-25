@@ -2633,7 +2633,7 @@ brep = brepState({ $, S, scene: brepShow, camera, controls, renderer, wideSegmen
 
 // ── the Edit state (edit.js): the painting shown edited by hand, or the part painted by hand from nothing ──
 edit = editState({ $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
-  facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, edgeLook,
+  facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown: () => barriers?.shown() ?? null, edgeLook,
   seam, lines, wideSegments, wideLines, DISC, navKey: () => spaceNav, partSize: () => partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS });
 // ── the Barriers state (barriers.js): seam lines drawn by hand over the part, the mesh's creases shown ──
 barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, lines, meetLeave, brep, editOf: () => edit, partSize: () => partSize });

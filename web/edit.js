@@ -132,7 +132,7 @@ export function splitGeometry(pos) {
 
 export function editState(d) {
   const { $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
-    facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, edgeLook,
+    facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown, edgeLook,
     seam, lines, wideSegments, wideLines, DISC, navKey, partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS } = d;
   // the left button given to the view (Alt, or Space held: app.js): no tool takes its press or its click
   const navOn = (e) => e.altKey || navKey();
@@ -146,9 +146,10 @@ export function editState(d) {
   // demoted faces (busy meanwhile); `painting`: Paint the rest waiting for its answer; `dist`: each facet's six distances from its patch (patchOf), as last given;
   // `space`: the space Add patch lights ({ facets (a Set), mesh }), `hover` its requests (`at` the facet under the
   // pointer, `want` the one to ask for next, `asking` a request under way); `sel`: the regions selected (the Select
-  // tool's; none with another tool), `selMesh` what shows them (selDraw)
+  // tool's; none with another tool), `selMesh` what shows them (selDraw); `seams`: the seams drawn in Barriers shown
+  // (the dashboard's box), `seamCount` how many there are, `seamMesh` their lines (seamDraw)
   const E = { on: false, k: null, from: null, n: 0, owner: null, regions: new Map(), tool: 'bucket', kind: 0, slide: Math.round(SLIDE.steps * (-1.7 - SLIDE.from) / (SLIDE.to - SLIDE.from)),
-    said: '', error: false, building: false, painting: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [], dist: null, space: null, hover: { at: null, want: null, asking: false }, sel: new Set(), selMesh: null };
+    said: '', error: false, building: false, painting: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [], dist: null, space: null, hover: { at: null, want: null, asking: false }, sel: new Set(), selMesh: null, seams: true, seamCount: 0, seamMesh: null };
   // the state, for the page's walk-throughs
   window.untessellatorEdit = E;
   const panel = $('editPanel'), menu = $('editMenu'), icon = lines.icon;
@@ -224,15 +225,30 @@ export function editState(d) {
     E.ring.renderOrder = halo.renderOrder = 998;
     E.ring.visible = false; E.ring.raycast = () => {}; halo.raycast = () => {};
     group.add(E.mesh, E.edges, E.ring);
+    seamDraw();
     E.owner = new Uint32Array(n).fill(NONE);
     E.dist = new Float32Array(6 * n).fill(NaN);
   }
+  // the seams drawn in Barriers, looking as they do there: the tools' walks stop at them. Drawn once an editing (they
+  // change in the Barriers state alone, and entering it leaves this one); with what is half transparent, over the
+  // selection's tint and outline and under a patch's curves
+  function seamDraw() {
+    const s = seamsShown();
+    E.seamCount = s?.count ?? 0;
+    if (!s?.pos.length) return;
+    E.seamMesh = new THREE.Group();
+    E.seamMesh.visible = E.seams;
+    E.seamMesh.add(wideSegments(s.pos, new THREE.Color(0x000000), s.look.halo, 6), wideSegments(s.pos, new THREE.Color(s.look.color), s.look.core, 7));
+    for (const c of E.seamMesh.children) c.material.transparent = true;
+    group.add(E.seamMesh);
+  }
   function unbuild() {
     selDrop();
+    for (const c of E.seamMesh?.children ?? []) wideLines.delete(c.userData.wide);
     group.traverse((o) => { o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
     group.clear();
     E.faceGeo?.dispose();
-    Object.assign(E, { geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, owner: null, whole: null, dist: null, space: null, hover: { at: null, want: null, asking: false }, selMesh: null, vid: null });
+    Object.assign(E, { geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, owner: null, whole: null, dist: null, space: null, hover: { at: null, want: null, asking: false }, selMesh: null, seamMesh: null, seamCount: 0, vid: null });
     E.regions = new Map();
     E.sel = new Set();
   }
@@ -279,7 +295,8 @@ export function editState(d) {
       <div class="edit-toolgrid" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click selects a region (Shift or Ctrl: several); the right-click menu merges, retypes or removes those selected')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${tool('patch', 'Add patch', 'Add patch: the space under the pointer, up to the creases and the seams drawn, is lit; a click fits a patch (a B-spline surface) to it')}</div>
       <div class="edit-hint">${TOOLS[E.tool]}</div>
       <div class="dash-row"><label title="A brushed new region's kind: Auto reads it from the facets (the NG walk on them alone); Patch fits a B-spline surface to them">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
-      <div class="dash-row${E.tool === 'brush' || E.tool === 'eraser' ? '' : ' edit-idle'}"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>
+      <div class="dash-row${E.tool === 'brush' || E.tool === 'eraser' ? '' : ' edit-idle'}"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>${E.seamCount ? `
+      <div class="dash-row"><label title="The seams drawn in Barriers, shown over the part: Bucket, Paint the rest and Add patch stop at them"><input type="checkbox" data-seams${E.seams ? ' checked' : ''}> Barriers</label><span class="n">${E.seamCount} seam${E.seamCount === 1 ? '' : 's'}</span></div>` : ''}
       <div class="edit-actions"><button data-undo title="Undo (Ctrl+Z)"${E.undo ? '' : ' disabled'}>${icon('undo')}<span>Undo</span></button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>${icon('redo')}<span>Redo</span></button></div>
       <div class="edit-actions"><button data-rest>${icon('rest')}<span>Paint the rest</span></button><button data-demoted>${icon('demoted')}<span>Remove demoted faces</span></button><button class="danger" data-clear title="Unpaint every facet (undoable)"${E.count ? '' : ' disabled'}>${icon('clear')}<span>Clear all</span></button><button class="danger" data-discard title="Back to the painting as it was on entering Edit (undoable)"${E.changed ? '' : ' disabled'}>${icon('discard')}<span>Discard edits</span></button></div>
       <div class="edit-said${E.error ? ' error' : ''}">${escHtml(wait || E.said || (E.changed ? 'Edited: leaving applies the edits.' : 'Nothing changed yet.'))}</div>`;
@@ -329,6 +346,7 @@ export function editState(d) {
   panel.addEventListener('change', (e) => {
     if (P.on) return;
     if (e.target.dataset.kind !== undefined) E.kind = +e.target.value;
+    if (e.target.dataset.seams !== undefined) { E.seams = e.target.checked; if (E.seamMesh) E.seamMesh.visible = E.seams; }
   });
   panel.addEventListener('input', (e) => {
     if (e.target.dataset.size === undefined) return;
