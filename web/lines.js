@@ -22,7 +22,8 @@
 // default no crease may), unjoined(line) (why an edge added to `line` is not joined to it), first() (what is said
 // when Add is pressed), kinds() (the lines Add makes, with more than one: [{ key, label ('U curve'), add (its Add
 // button's name) }]) and kind(key) (that one taken for the next line),
-// commit(model, said) (a change: by default kept here, the model before it kept for Undo), over (the lines drawn over
+// commit(model, said) (a change: by default kept here, the model before it kept for Undo), changed() (told after each change so kept, Undo's and Redo's
+// too), over (the lines drawn over
 // what is half transparent: a patch's surface drawn over the part), menu(l) (more of the right click's menu for line
 // `l`, of the model: [{ key, label, title }]) and menuAct(key, id) (one of them clicked on line `id`) }.
 // `B.since`: the active line as it was when it became active ({ M, id, was: the line then, null for one begun
@@ -134,6 +135,7 @@ export function lineTools(B, o) {
     B.model = model;
     solve();
     draw();
+    o.changed?.();
     say(said(), false);
   }
   function step(from, to) {
@@ -143,6 +145,7 @@ export function lineTools(B, o) {
     B.model = from.pop();
     solve();
     draw();
+    o.changed?.();
     say(from === B.undo ? 'Undone.' : 'Redone.', false);
   }
   // `model` solved aside, line `id` of it: a change that leaves two base edges unjoined is refused

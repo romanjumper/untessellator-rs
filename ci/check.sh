@@ -168,16 +168,18 @@ if [[ -z $only ]]; then
     cargo clippy --release --manifest-path "$web" --features "$features" --lib --target wasm32-unknown-unknown -- -D warnings \
       || fail "web/wasm: clippy for wasm32-unknown-unknown (features: ${features:-none})"
   done
-  # the page's scripts: worker.js a classic worker script, app.js, brep.js, edit.js, navcube.js, barriers.js, lines.js, seam.js and debugger.js ES modules (stdin, so that
+  # the page's scripts: worker.js a classic worker script, app.js, brep.js, edit.js, navcube.js, barriers.js, lines.js, seam.js, store.js and debugger.js ES modules (stdin, so that
   # Node takes each as said rather than by its file name)
   node --input-type=commonjs --check <web/worker.js || fail "web/worker.js does not parse as a script"
-  for f in web/app.js web/brep.js web/edit.js web/navcube.js web/barriers.js web/lines.js web/seam.js web/debugger.js; do
+  for f in web/app.js web/brep.js web/edit.js web/navcube.js web/barriers.js web/lines.js web/seam.js web/store.js web/debugger.js; do
     node --input-type=module --check <"$f" || fail "$f does not parse as an ES module"
   done
   # the seam tracker's tests (synthetic curves and meshes: its harmonics, its tracking)
   node --test --test-reporter=dot web/seam.test.mjs || fail "web/seam.test.mjs: the seam tracker's tests"
   # a patch's curves as the Edit state's Patch mode hands them to the module (lines.js)
   node --test --test-reporter=dot web/lines.test.mjs || fail "web/lines.test.mjs: a patch's curves' tests"
+  # the model kept on the user's computer, across versions (store.js)
+  node --test --test-reporter=dot web/store.test.mjs || fail "web/store.test.mjs: the model kept's tests"
   # the release picker of the site on GitHub Pages: its script, and the site of every release as it is laid out
   node --input-type=commonjs --check <web/versions/versions.js || fail "web/versions/versions.js does not parse as a script"
   python3 web/versions/assemble_test.py || fail "web/versions/assemble_test.py: the site of every release"

@@ -521,6 +521,97 @@ pub fn put(u: Untessellated, body: usize, piece: Piece, watch: &Watch) -> Result
     Ok(u)
 }
 
+/// A body of a painting of bodies apart as told, before it is painted ([`unpainted`]): its facets in the mesh,
+/// ascending, its tolerance x its own diagonal, and the settings its regions are read with.
+pub struct Told {
+    pub facets: Vec<usize>,
+    pub on_rel: f64,
+    pub settings: Settings,
+}
+
+/// A painting of bodies apart with nothing painted, its bodies and their tolerances those told (a painting kept
+/// somewhere, say) instead of read from the mesh: each body's painting is then laid in with [`put`].
+///
+/// # Errors
+/// Error::Refused for bodies that are not the mesh's facets each once, or a tolerance a mesh cannot take;
+/// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota.
+pub fn unpainted(mesh: Mesh, settings: Settings, bodies: Vec<Told>, watch: &Watch) -> Result<Untessellated, Error> {
+    let mut kept = watch.charge("the bodies painted apart");
+    let lists: usize = bodies.iter().map(|b| size_of_val(b) + size_of_val(&b.facets[..])).sum();
+    // the measurement's tables, the owners, and the facets seen
+    let tables = mesh.count.saturating_mul(3 * size_of::<f32>() + size_of::<f64>() + size_of::<i64>() + size_of::<bool>());
+    if kept.set(mesh.bytes() + lists + tables) {
+        watch.check()?;
+    }
+    let mut seen = vec![false; mesh.count];
+    let mut left = mesh.count;
+    let mut u = Untessellated {
+        settings,
+        bends: None,
+        no_chords: false,
+        regions: Vec::new(),
+        painted: Painted { owner: vec![-1; mesh.count], unpainted: mesh.count, ..Painted::default() },
+        deviation: Deviation {
+            levels: vec![measurements::NO_LEVEL as f32; mesh.count * 3],
+            triangle: vec![f64::NAN; mesh.count],
+            groups: Vec::new(),
+            share: [0.0; 4],
+            worst_rel: 0.0,
+            rms_rel: f64::NAN,
+        },
+        bodies: Vec::with_capacity(bodies.len()),
+        mesh,
+    };
+    for Told { facets, on_rel, settings } in watch.watched(bodies) {
+        let mut positions: Vec<f64> = Vec::with_capacity(facets.len().min(u.mesh.count) * 9);
+        let mut last = None;
+        for &t in watch.watched(&facets) {
+            let (Some(corners), Some(s)) = (u.mesh.positions.get(t.saturating_mul(9)..t.saturating_mul(9).saturating_add(9)), seen.get_mut(t)) else {
+                return Err(Error::Refused(format!("a body's facet {t}: the mesh has {}", u.mesh.count)));
+            };
+            if *s || last.is_some_and(|l| l >= t) {
+                return Err(Error::Refused(format!("facet {t} twice among the bodies, or out of order")));
+            }
+            (*s, last) = (true, Some(t));
+            left = left.saturating_sub(1);
+            positions.extend_from_slice(corners);
+        }
+        watch.check()?;
+        let mut own = Mesh::new_watched(positions, watch)?;
+        if !(on_rel.is_finite() && on_rel > 0.0 && on_rel <= measurements::MAX_TOL) {
+            return Err(Error::Refused(format!("a body's tolerance {on_rel} x its diagonal")));
+        }
+        own.on_rel = on_rel;
+        let area = watch.watched(&own.areas).sum();
+        u.bodies.push(BodyPainted {
+            facets,
+            diagonal: own.diagonal,
+            tol: own.exact(),
+            on_rel,
+            mesh: own,
+            settings,
+            bends: None,
+            no_chords: false,
+            regions: 0..0,
+            groups: 0..0,
+            worst_rel: 0.0,
+            rms_rel: f64::NAN,
+            share: [0.0; 4],
+            area,
+            surfaced: 0.0,
+            fills: 0,
+        });
+        if kept.set(apart_bytes(&u.mesh, &u.bodies, &u.painted, &u.regions)) {
+            watch.check()?;
+        }
+    }
+    watch.check()?;
+    if left > 0 {
+        return Err(Error::Refused(format!("{left} facets in no body")));
+    }
+    Ok(u)
+}
+
 fn no_body(body: usize, of: usize) -> Error {
     Error::Refused(format!("no body {} to paint: the painting is of {of}", body + 1))
 }

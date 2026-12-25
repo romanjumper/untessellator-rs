@@ -112,6 +112,8 @@
 //! of its sides 0-1, 1-2, 2-0 (six f32; NaN where no nearest point was found); empty when the info lists no patch
 //! region, and for a brush's call (it changes no surface: the stroke's end fits them, and says them).
 
+pub mod save;
+
 use super::manual::{Opened, num, numbers, opened, surface_json};
 use super::{Basis, Kept, State, esc, painting_output, state};
 use std::sync::Arc;

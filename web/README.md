@@ -405,6 +405,23 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   and stops, the right click's menu (`menuPlan`: what it holds; its Apply and Cancel), the pointer, the drawing, over the caller's state, words and looks), and a patch's facets read
   alone and its curves to the module's words and back; no imports (three.js and seam.js handed to it), so Node tests
   it (`lines.test.mjs`, in the gate).
+- `store.js`: the models edited, kept on the user's computer; nothing is sent anywhere. No imports, no page, so Node
+  tests it (`store.test.mjs`, in the gate).
+  - **In the browser** (IndexedDB): every model edited, each its mesh file, its painting and its seams, saved a
+    second after each change (Edit's operations as they are made, not only once applied; "kept" beside the file's
+    name). A part only opened and painted is not kept. As the page starts, its start card lists the models kept,
+    each to **Restore** or **Delete**. A file opened anew, or a `.untess` one, is a model of its own once edited, beside
+    the others. Undo's steps, the solid and the camera are not kept. Two tabs with the same model: the
+    one whose save is no more the last stops, and says so.
+  - **In a file**: **Save** makes a `.untess` file of the same records, opened as an STL is (Open…, or dropped).
+  - **Across versions**: every release on GitHub Pages shares the storage (one origin; the one-file page and a local
+    server have their own). The painting is kept as what it is (each region's surface and tolerance, each facet's
+    region), so it is made again as it was, nothing fitted anew. Each record has a format of its own; one a version
+    does not know is not read, never removed by editing the same model, and said in the status with the version that
+    wrote it. The rules are at the head of `store.js`, the painting's bytes at the head of `web/wasm/src/edit/save.rs`:
+    **a format that was released never changes**. A new one gets the next number, its reader beside the old ones, a
+    file of it in `web/wasm/testdata/` (the ignored test `writes_the_saved_painting`) and a test that opens it; it is
+    written only for a painting the older formats cannot hold. The module's calls: `save()`, `saved(len)`, `restore()`.
 - `debugger.js`: the step-by-step debugger (debug mode, below), loaded only when it is used; the one-file page has none.
 - Experimental features: a bar of their own under the top bar, shown with the flask button (remembered). Each shows
   its result in a view of its own (the painting hidden, not lost) and the side panel, named on the bar over the preview;

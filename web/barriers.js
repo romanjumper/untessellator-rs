@@ -18,7 +18,7 @@
 // are barriers to the NG pipeline's walks: `pairs()` gives their edges, each as the two facets it lies between, and
 // Paint, the debugger's recording and the Edit state's bucket send them along (app.js, seamPairs; the walks cross none:
 // painting::Barriers in the core). The Edit state shows them over its part (`shown()`). `edges()` gives them and the creases with their facets' sides. Taken
-// from app.js as brep.js is: `barrierState(deps)` gives the state, app.js calls it where the page changes.
+// from app.js as brep.js is: `barrierState(deps)` gives the state (`touched()` is told of each change; `save` and `load`: the seams as store.js keeps them), app.js calls it where the page changes.
 import * as THREE from 'three';
 
 // the help line: Add seam pressed (no seam begun, one being drawn), a line chosen, none
@@ -41,7 +41,7 @@ const LOOK = {
 };
 
 export function barrierState(d) {
-  const { $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, lines, meetLeave, brep, editOf, partSize } = d;
+  const { $, S, scene, camera, renderer, status, escHtml, lab, facetsGeometry, wideSegments, wideLines, DISC, seam, lines, meetLeave, brep, editOf, partSize, touched = () => {}, cornersHash } = d;
   const group = new THREE.Group();
   group.visible = false;
   scene.add(group);
@@ -58,7 +58,7 @@ export function barrierState(d) {
   const canvas = renderer.domElement;
   // the lines' tools (lines.js), their seams pink, the active one yellow and wider, the others quieter while one is
   const T = lines.lineTools(B, { THREE, group, camera, renderer, wideSegments, wideLines, DISC, seam, partSize, menuEl, name, word: 'seam', add: () => 'Add seam',
-    on: () => B.on, busy: () => B.reading, say, render: () => render(), first: () => HELP.first,
+    on: () => B.on, busy: () => B.reading, say, changed: touched, render: () => render(), first: () => HELP.first,
     look: (r, active) => (active ? LOOK.chosen : B.chosen === null ? LOOK.seam : LOOK.quiet),
     crease: 'That edge is a crease: the painter sees it already. Click an edge that is not drawn as one.' });
   const { solve, commit, step, lineText, drop3, segs, wide, draw, drawHover, hitAt, screen, closeMenu, removeLine, choose, done } = T;
@@ -213,6 +213,27 @@ export function barrierState(d) {
     B.pick?.geometry.dispose();
     Object.assign(B, { M: null, file: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, since: null, undo: [], redo: [], said: '', error: false });
   }
+  // the seams as store.js keeps them (format 1, read by every later version: a base edge is a facet and its side, by the
+  // painting's facet numbers, never an edge's number here, which is this version's own; `edges`: how many edges the line
+  // ran over then); null while this file's mesh was never read here
+  function save() {
+    if (!B.M || B.file !== S.file) return null;
+    return { format: 1, facets: B.M.n, hash: cornersHash(B.pick.geometry.getAttribute('position').array), next: B.model.next,
+      lines: B.model.lines.map((l) => ({ id: l.id, bases: l.bases.map((p) => [B.M.ef[2 * p.e], B.M.es[2 * p.e], p.stop ? 1 : 0]), edges: B.res.find((x) => x.id === l.id)?.edges.length ?? 0 })) };
+  }
+  // seams so kept drawn again, tracked anew from their base edges: { n (how many), lost (those with a base edge this mesh
+  // has not), moved (those over another number of edges than then) } or { error }, nothing drawn
+  async function load(kept) {
+    if (!kept.lines.length) return { n: 0, lost: 0, moved: 0 };
+    if (!(await read())) return { error: 'the mesh could not be read' };
+    if (kept.facets !== B.M.n || kept.hash !== cornersHash(B.pick.geometry.getAttribute('position').array)) return { error: 'they are of other facets than this version reads in the file' };
+    const lines = kept.lines.map((l) => ({ id: l.id, bases: l.bases.map(([f, k, stop]) => ({ e: B.M.fedge[3 * f + k] ?? -1, stop: !!stop })) }));
+    const there = lines.filter((l) => l.bases.length && l.bases.every((p) => p.e >= 0));
+    B.model = { lines: there, next: Math.max(kept.next, ...there.map((l) => l.id + 1)) };
+    solve();
+    const moved = B.res.filter((x) => x.edges.length !== kept.lines.find((l) => l.id === x.id).edges).length;
+    return { n: there.length, lost: lines.length - there.length, moved };
+  }
   // Escape: the menu closed, else Add seam let go (its seam kept), else no seam active (true); with none, the page's
   // own (false)
   function escape() {
@@ -268,5 +289,5 @@ export function barrierState(d) {
   // the other states entered from here: this one left first
   for (const id of ['brep', 'edit']) $(id).addEventListener('click', () => { if (B.on) leave(); }, true);
   $('barriers').addEventListener('click', () => (B.on ? leave() : enter()));
-  return { button, enter, leave, drop, escape, edges, pairs, shown, get on() { return B.on; } };
+  return { button, enter, leave, drop, escape, edges, pairs, shown, save, load, count: () => (B.file === S.file ? B.model.lines.length : 0), get on() { return B.on; } };
 }

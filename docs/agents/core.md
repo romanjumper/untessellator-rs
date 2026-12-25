@@ -36,7 +36,8 @@ A workspace (see README, Crates); keep each to its part:
   painted at. One body is painted anew by `pipeline::repaint` (`anew`, which leaves the painting as it is, then
   `with`), or given a painting made elsewhere by `pipeline::put` (a `Piece`, of the body's own mesh): its regions,
   groups and measurement laid in place of those it had, the later bodies' moved, and the whole's numbers put
-  together again from the bodies' own (`BodyPainted`'s `share`, `area`, `surfaced`, `fills`). The baselines' tests
+  together again from the bodies' own (`BodyPainted`'s `share`, `area`, `surfaced`, `fills`). `pipeline::unpainted`
+  makes such a painting with nothing painted, of bodies and tolerances told (`Told`: a painting the page kept). The baselines' tests
   paint whole (`tests/common/hints.rs`). The solid of bodies painted apart is `pipeline::solid`: each body built on
   its own (`brep::build_apart`, of the body's own mesh kept in `BodyPainted::mesh`), the solids put together; a body
   refused alone, the whole mesh is built (`brep::build_watched`) and the refusal returned with it.

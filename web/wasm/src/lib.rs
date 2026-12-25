@@ -252,6 +252,8 @@ struct State {
     edit_guides: Vec<u32>,
     // the buffer the page writes the regions of an operation on several in (`edit_list`)
     edit_list: Vec<u32>,
+    // a painting saved to be made again (edit/save.rs): written by `save`, or by the page in `saved`'s buffer
+    saved: Vec<u8>,
     // the debug build's recording (debug.rs)
     #[cfg(feature = "steps")]
     steps: Vec<u8>,
@@ -306,6 +308,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     patch_guides: Vec::new(),
     edit_guides: Vec::new(),
     edit_list: Vec::new(),
+    saved: Vec::new(),
     #[cfg(feature = "steps")]
     steps: Vec::new(),
     #[cfg(feature = "steps")]
@@ -748,6 +751,7 @@ getters! {
     patch_grid_ptr, patch_grid_len, patch_grid;
     patch_lines_ptr, patch_lines_len, patch_lines;
     step_ptr, step_len, step;
+    saved_ptr, saved_len, saved;
     defects_ptr, defects_len, defects;
     gap_facets_ptr, gap_facets_len, gap_facets;
     gap_vectors_ptr, gap_vectors_len, gap_vectors;
