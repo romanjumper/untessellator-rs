@@ -476,7 +476,7 @@ The painting runs on one thread, as the CLI's does; WebAssembly makes it somewha
 master's under `/master/`. It runs on each release published, on each push to master that changes what the page is
 built from, or by hand (Actions > Pages > Run workflow). Once, in the repository's Settings > Pages, set Source to
 "GitHub Actions". A picker beside the title goes from one release's page to another's; the part open is not carried
-over (it asks first). In `web/versions/`:
+over (it asks first), but a model edited is kept in the browser, and any release that has the storage opens it (above). In `web/versions/`:
 
 - `sites.sh` gathers the releases' pages. A release's page (`web/site.sh`: the page, its module, three.js and the
   one-file page `untessellator.html`) is built once, from its tag, and kept as the release's asset
@@ -485,6 +485,11 @@ over (it asks first). In `web/versions/`:
 - `assemble.py` lays them out as one site (a deploy replaces it whole), with `versions.json`, the list of releases,
   and the picker's script tag in every page, so that a page released before the picker has it too.
 - `versions.js` is the picker, one copy at the site's root.
+- `offline.js` is the site's service worker, beside it: a page opened online once is kept whole in the browser and
+  opens without a network (the picker then lists the releases kept). `offline.json`, written by `assemble.py`, says the
+  files of each page and their hashes: a page is kept complete and checked or not at all, and never runs on files of
+  two builds. `offline.test.mjs` tests it (in the gate). To take it off the site, serve no `offline.json`: each browser
+  then removes it. Only the site has it, not `web/dev.sh` nor a local server.
 
 `web/site.sh [folder]` builds one page's site locally (default `web/site/`), without the picker.
 
