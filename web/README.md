@@ -90,7 +90,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     fitted as a patch at `tol` mm, 0, less or not a number the mesh's, a new region holding its facets with that
     tolerance its own, taken from the regions that held them, each fitted again as its kind, one left with none gone;
     the info's `patch`: `region`, `degree`, `net`, `worst` and `rms` in mm, `vertices`, `facets`, `tol`; refused: why,
-    `refused` and `tol`, nothing changed), `edit_patch_step(region, finer)` (a patch region's net one step finer or coarser: fitted again at tolerances a
+    `refused` and `tol`, nothing changed. No patch is refused for its tolerance alone: where no net holds every vertex
+    within it, the nearest fit is the region's patch, `worst` past `tol` and said so, a draft to mend with curves,
+    seams, a finer net or a larger tolerance; and where the facets' border touches itself, or they are in more than
+    one piece, the patch is fitted without the facets that make it so, which are unpainted in the same step (of
+    `edit_patch`'s space: left as they were). Still refused: facets closed all round or round as a tube, a handle, an
+    edge of three facets, a fit not solved), `edit_patch_step(region, finer)` (a patch region's net one step finer or coarser: fitted again at tolerances a
     step apart until the net has more or fewer control points, its own tolerance from then on what that net holds;
     one step to undo; no such net: why, nothing changed), `edit_patch_tol(region, tol)` (a patch region fitted again at `tol`, read as
     `edit_patch` reads it, with its guides, `tol` its own from then on, one step to undo; refused, at it already or no
@@ -103,8 +108,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     break: its level a double knot of the patch), its base edges' count b, its edges' count
     e, its b base edges as facet, facet, stop (1 a stop), its e edges as facet, facet, each edge the two facets it lies
     between; they replace the region's guides and it is fitted again with `patch::fit_guided` at its tolerance, one step
-    to undo; the info's `patch` as `edit_patch`'s with `guides`; a malformed buffer an error; a region that is no patch
-    or a fit refused: why, nothing changed. A region's info lists its `guides`: `way`, `jump`, `bases`, `edges` (their count),
+    to undo; the info's `patch` as `edit_patch`'s with `guides`; a malformed buffer an error; a region that is no patch:
+    why, nothing changed; no patch fitted with them: why (the info's `unfitted`), and the curves are the region's all
+    the same, none followed yet, its patch the one it had, one step. A region's info lists its `guides`: `way`, `jump`, `bases`, `edges` (their count),
     `use` and `why`, what its fit made of each. A stroke's end and a retype to a patch fit it again with them; applied,
     each group on a patch keeps them, for Edit opened again from that painting), `edit_patch_drawn(region)` (a patch
     region drawn as `patch(group)` draws a group's: the same info, `region` in place of `group`, and the same
@@ -263,11 +269,15 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     pointer is on a facet outside the space lit, one request at a time; nothing lit off the part or while a click's
     patch is fitted. A click fits one B-spline surface to that space within the patch tolerance (`edit_patch`): a new
     region, "Patch N", taking the facets other regions hold there, each of those fitted again, one left with none gone;
-    one step to undo. Refused (a space all round a tube, past the net's cap, no surface within the tolerance, ...): why,
-    nothing changed). A new patch is fitted at the painting's tolerance; its resolution is steered in its Patch mode.
+    one step to undo. Refused (a space all round a tube, closed, with a handle, ...): why, nothing changed). Where no
+    surface holds the space within the tolerance the patch is made all the same, as near as its net comes: a draft,
+    coloured past the tolerance and said so, to mend in its Patch mode (curves, a finer net, a larger tolerance) or
+    with seams; where the space's border touches itself the few facets that make it so are left out.
+    A new patch is fitted at the painting's tolerance; its resolution is steered in its Patch mode.
     Patch is a
     kind like the others: in the New region chooser (a brushed region fitted as a patch) and the menu's Change type; a
-    patch that gains or loses facets is fitted again as a patch. Once a stroke ends, each region that gained or lost
+    patch that gains or loses facets is fitted again as a patch (a region whose border touches itself, or in more than
+    one piece, as a patch of what is left without the facets that make it so, those unpainted). Once a stroke ends, each region that gained or lost
     facets is fitted again as its kind from its surface (refused: its surface kept, and said); a region left with none
     goes; a new region whose kind is refused undoes the stroke. A right click (no drag) on a region opens its menu: its
     name, facets and worst deviation; Change type (Plane to Torus, Patch, or Auto; refused: why, nothing changed) and

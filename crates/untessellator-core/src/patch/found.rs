@@ -23,7 +23,8 @@ use super::super::geom::*;
 use super::super::mesh::Mesh;
 use super::super::painting::BEND_MAX;
 use super::super::watch::{Watch, vec_bytes};
-use super::guides::{Guide, Guided, Layout, Loose, Use, Way, guided_loose, guided_map, runs_of};
+use super::guides::{Guide, Guided, Layout, Loose, Use, Way, guided_loose, guided_map, nearest, runs_of};
+use super::walls::Squared;
 use super::{MAX_UNKNOWNS, NONE, Refused, Region, SOLVER_STEPS, Shape, natural, region, region_held, shape};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -62,12 +63,17 @@ struct Chain {
     verts: Vec<u32>,
 }
 
+/// Two fits' bends (`Loose::bend`) closer than this share of the larger are one: the rounding of their solves, and no
+/// reason to prefer the later.
+const SAME_BEND: f64 = 1e-6;
+
 /// One surface fitted to the facets `facets` of `mesh` with the guides they have of their own ([`guides_found`], `minor`
 /// edge lines of each way). No one way of laying the border about the walls suits every face, so several fits are made
-/// and the one of the smallest net kept (of equal nets the first): without guides ([`fit`](super::fit)); with the
-/// border's corners found and the rest of it on arcs ([`fit_guided`](super::fit_guided)); and with the border laid
-/// from a rectangle towards its own shape about the walls, a quarter of the way at a time (patch/walls.rs, `square`).
-/// The guides and the fit; none where the fit without guides is kept.
+/// and the one of the smallest net kept (of equal nets the flattest in its parameters, `Loose::bend`; of those the
+/// first): without guides ([`fit`](super::fit)); with the border's corners found and the rest of it on arcs
+/// ([`fit_guided`](super::fit_guided)); with the border laid from a rectangle towards its own shape about the walls, a
+/// quarter of the way at a time (patch/walls.rs, `square`); and with the border in its own shape and none of the walls
+/// held as a line, the walls straight or in their own shape too (`Layout::Own`). The guides and the fit; none where a fit that holds no guide is kept.
 ///
 /// # Errors
 /// As [`fit`](super::fit): what it says where no fit is made.
@@ -76,23 +82,49 @@ pub fn fit_found(mesh: &Mesh, facets: &[usize], tol: f64, minor: usize, watch: &
     if guides.is_empty() {
         return super::fit(mesh, facets, tol, watch).map(|patch| (guides, Guided { patch, uses: Vec::new(), levels: Vec::new() }));
     }
-    let laid = |with: &[Guide], layout: Layout| guided_loose(mesh, facets, tol, with, layout, SOLVER_STEPS, MAX_UNKNOWNS, watch);
-    let net = |g: &Result<Loose, Refused>| g.as_ref().map_or(usize::MAX, Loose::net);
-    // the fits are compared by their nets alone, so each is left as its halvings end (`Loose`) and only the one kept
-    // is finished: made as tight as its net holds the vertices. The best so far is held while the next is fitted
+    let laid = |with: &[Guide], layout: Layout| guided_loose(mesh, facets, tol, false, with, layout, SOLVER_STEPS, MAX_UNKNOWNS, watch);
+    // the fits are compared before any is finished, so each is left as its halvings end (`Loose`) and only the one
+    // kept is made as tight as its net holds the vertices. The best so far is held while the next is fitted
     let mut held = watch.charge("a patch's fits compared");
     let mut count = |best: &Result<Loose, Refused>| {
         held.set(best.as_ref().map_or(0, Loose::bytes));
     };
+    // the best so far, whether it follows the guides, and how far from flat it is in its parameters (once asked)
     let mut best = (laid(&[], Layout::Found), false);
+    let mut bend: Option<f64> = None;
     count(&best.0);
     watch.check()?;
-    let arcs = laid(&guides, Layout::Found);
-    watch.check()?;
-    if net(&arcs) < net(&best.0) {
-        best = (arcs, true);
+    // a fit is better for a smaller net; of equal nets, for a surface flatter in its parameters (`Loose::bend`: its
+    // lines of one parameter straighter and more evenly apart, which is also what a person then sees and steers)
+    let mut offer = |fit: Loose, with: bool, best: &mut (Result<Loose, Refused>, bool)| {
+        let better = match &best.0 {
+            Err(_) => true,
+            Ok(b) if fit.net() != b.net() => fit.net() < b.net(),
+            Ok(b) => {
+                let (mine, theirs) = (fit.bend(watch), *bend.get_or_insert_with(|| b.bend(watch)));
+                if mine < theirs * (1.0 - SAME_BEND) {
+                    bend = Some(mine);
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if better {
+            if fit.net() != best.0.as_ref().map_or(0, Loose::net) {
+                bend = None;
+            }
+            *best = (Ok(fit), with);
+            count(&best.0);
+        }
+    };
+    if let Ok(arcs) = laid(&guides, Layout::Found) {
+        watch.check()?;
+        if arcs.followed() {
+            offer(arcs, true, &mut best);
+        }
     }
-    count(&best.0);
+    watch.check()?;
     // from the rectangle towards the border's own shape, a quarter of the way at a time. The map may fold at either
     // end (flat corners on the rectangle, a border turning back into the face in its own shape) and the net is
     // smallest anywhere between, so every step is fitted, those whose walls are let go passed over; a step that
@@ -110,15 +142,38 @@ pub fn fit_found(mesh: &Mesh, facets: &[usize], tol: f64, minor: usize, watch: &
             break;
         }
         before = Some(mark);
-        if fit.net() < net(&best.0) {
-            best = (Ok(fit), true);
-            count(&best.0);
+        offer(fit, true, &mut best);
+        watch.check()?;
+    }
+    // the border in its own shape about the walls and none held, the walls straight and then in their own shape too:
+    // what the walls found are worth where the surface cannot follow them as lines (they are not straight), and the
+    // fit of a flat face along its sides. Its guides are none: it follows none
+    for bent in [false, true] {
+        if let Ok(own) = laid(&guides, Layout::Own { bent }) {
             watch.check()?;
+            if own.followed() {
+                offer(own, false, &mut best);
+            }
         }
+        watch.check()?;
     }
     let (kept, with) = best;
     let guided = kept?.closed(true, watch)?;
     Ok(if with { (guides, guided) } else { (Vec::new(), Guided { uses: Vec::new(), levels: Vec::new(), ..guided }) })
+}
+
+/// As [`fit_found`], but where that is refused as loose (no net under the cap holds every vertex within `tol`, however
+/// the border is laid) the answer is the nearest fit without guides: the finest net reached, made as tight as it holds
+/// the vertices. Its `worst` is then past `tol`, which is how a caller tells (see
+/// [`fit_guided_near`](super::fit_guided_near)).
+///
+/// # Errors
+/// As [`fit_found`], but for `Refused::Loose`.
+pub fn fit_found_near(mesh: &Mesh, facets: &[usize], tol: f64, minor: usize, watch: &Watch) -> Result<(Vec<Guide>, Guided), Refused> {
+    match fit_found(mesh, facets, tol, minor, watch) {
+        Err(Refused::Loose { .. }) => nearest(mesh, facets, tol, &[], Layout::Found, watch).map(|g| (Vec::new(), g)),
+        fitted => fitted,
+    }
 }
 
 /// The guides the facets `facets` of `mesh` have of their own (see the module): the walls first, the longest first,
@@ -242,7 +297,9 @@ pub fn guides_found(mesh: &Mesh, facets: &[usize], minor: usize, watch: &Watch) 
     // the walls' map
     let mut uses = vec![Use::Used; guides.len()];
     let runs = runs_of(mesh, &r, &s, &guides, &mut uses, watch)?;
-    let Some(uv) = guided_map(&r, &s, &nat, &runs, &mut uses, Some(1.0), SOLVER_STEPS, watch)? else { return Ok(guides) };
+    let Some(uv) = guided_map(&r, &s, &nat, &runs, &mut uses, Some(Squared { share: 1.0, bent: false }), SOLVER_STEPS, watch)? else {
+        return Ok(guides);
+    };
     // the walls the map took
     let taken_walls: Vec<Side> = walls.iter().zip(&uses).filter(|x| *x.1 == Use::Used).map(|x| *x.0).collect();
     let chains = lines(&r, &s, &uv, &taken_walls, watch)?;
@@ -317,6 +374,10 @@ fn lines(r: &Region, s: &Shape, uv: &[[f64; 2]], walls: &[Side], watch: &Watch) 
     let mut first = vec![0usize; nv + 1];
     let mut next: Vec<u32> = Vec::new();
     for &(i, j, _) in watch.watched(&s.weights) {
+        // a hole's middle is no vertex of the region
+        if i as usize >= nv || j as usize >= nv {
+            continue;
+        }
         if next.last() != Some(&j) || first.get(i as usize + 1) == Some(&0) {
             next.push(j);
         }

@@ -515,6 +515,13 @@ fn a_patch_stops_when_told() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => Err(Error::from(e.why())),
     });
+    // at a tolerance no net of these facets reaches: the nearest fit, with the two guides
+    stops_at_any_ask("a patch's nearest fit", 10, &|w| match patch::fit_guided_near(&m, &all, 1e-3 * m.exact(), &guides, w) {
+        Ok(p) => Ok(p.patch.surface.control().len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => Err(Error::from(e.why())),
+    });
+    stops_at_any_ask("a patch's facets unpinched", 3, &|w| patch::unpinched(&m, &all, w).map(|s| s.len()));
     // a painting with the patch, and its measurement against it
     let fitted = patch::fit(&m, &all, m.exact(), &Watch::none()).unwrap();
     let given = [untessellator::painting::Patched { surface: fitted.surface, facets: all.clone(), tol: m.exact() }];

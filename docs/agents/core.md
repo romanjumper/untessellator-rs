@@ -94,8 +94,14 @@ pipeline and no command-line flag makes one.
   an edge of other than two facets) and `fit` (the region's vertices given parameters by Floater's mean-value map
   onto a convex polygon, then least squares with a small fairing term, spans halved where a vertex lies past the
   tolerance until every vertex is held: the coarsest net; three rounds of parameter correction; its normal turned
-  the way the facets face). Refused with a reason (`Refused::why`): empty, apart, closed, round as a tube, tangled,
-  unsolved, past the net's cap.
+  the way the facets face). A hole is closed for the map by a vertex at its middle, so its border's vertices have
+  neighbours all round (a flat face with holes is a plane in its parameters). Refused with a reason (`Refused::why`):
+  empty, apart, closed, round as a tube, tangled, unsolved, past the net's cap.
+- The `_near` fits (`fit_found_near`, `fit_guided_near`, `fit_drawn_near`): where the fit is refused as loose, the
+  nearest one instead (the finest net reached, every guide the map lays followed), its `worst` past the tolerance: a
+  draft for a person to mend, which the page's Edit makes of every patch. `patch/pinch.rs`: `unpinched`, a region's
+  facets without those that make its border touch itself (at a vertex whose facets are in several runs the largest
+  run kept, then the largest piece), for a region painted by hand that `fit` refuses as tangled or apart.
 - `patch/guides.rs`: `fit_guided`, the same fit with guides (RFC 0006): lines drawn on the facets, each to be a line of
   one v (U) or one u (V). The map turned to their chords, the border laid so a guide across has its ends at one
   level, its vertices one unknown in the coordinate it holds; through the fit each held on its iso-parameter line,
@@ -104,7 +110,10 @@ pipeline and no command-line flag makes one.
   `fit_drawn`: the same with no corner found and no turn, the guides alone laying the map.
 - `patch/walls.rs`: the border laid by walls, guides along it: each a straight side of the domain along its axis.
 - `patch/found.rs`: guides a patch finds itself (`guides_found`: the four biggest curves of its border at right angles
-  in turn as walls, and edge lines beside them) and the fit with them (`fit_found`: the smallest net of the layouts tried, from a rectangle to the border's own shape).
+  in turn as walls, and edge lines beside them) and the fit with them (`fit_found`: the smallest net of the layouts tried, from a rectangle to the border's own
+  shape, the last two with no wall held as a line (`Layout::Own`: the walls straight, then in their own shape too,
+  which lays a flat face as its own plane, square to its sides); of equal nets the surface flattest in its parameters,
+  `Loose::bend`).
 - A painting carries a patch beside `Surface`, not in it: `Group::patch` (its `surface` None, so what knows only the
   analytic kinds reads it as a freeform group; `kind()` None, `group_name` "Patch N"). `painting::painted` makes
   none; `painting::painted_with(mesh, regions, patches: &[Patched], watch)` takes them (a facet a patch names is the

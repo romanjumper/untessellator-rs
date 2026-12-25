@@ -16,24 +16,32 @@
 //!   new one, made at the stroke's first call; -2: unpainted, the eraser), the facets other regions hold taken too;
 //!   `edit_stroke_end(kind, tol)` once released: each region that gained or lost facets fitted again as its own kind
 //!   from its surface (fit_ng::refit_region_why, else the search fit_ng::fit_region_why; both refused: its surface
-//!   kept; a patch fitted again as a patch, patch::fit at its tolerance, refused: its patch kept, why said), a region
+//!   kept; a patch fitted again as a patch, [`patch_on`] at its tolerance, refused: its patch kept, why said), a region
 //!   left with none gone; a new region fitted as `kind` (refused: the stroke undone), a new patch at `tol` (mm; 0, less
 //!   or not a number: the mesh's), or as the kind the NG walk reads on the stroke's facets alone (`kind` 0, Auto; that
 //!   fit refused: the walk's own surface; Auto never makes a patch);
 //! - `edit_patch_space(facet)`: the space a patch would take round the facet (patch::space: reached across the
 //!   mesh's edges, never across a crease, a seam drawn (`seams`) or an edge of more than two facets), whoever holds
 //!   its facets: nothing changed, no step; the answer's facets are the space's, the info's `space` their count;
-//! - `edit_patch(facet, tol)`: that space fitted as a patch (patch::fit at `tol`, mm; 0, less or not a number: the
+//! - `edit_patch(facet, tol)`: that space fitted as a patch ([`patch_on`] at `tol`, mm; 0, less or not a number: the
 //!   mesh's), a new region on it holding its facets, its own tolerance `tol`, taken from the regions that held them
 //!   (each fitted again as its kind, one left with none gone); refused: why said (info `refused` and `tol`), nothing
-//!   changed. Info adds `patch`: `region`, `degree`, `net`, `worst` and `rms` (mm), `vertices`, `facets`, `tol`;
+//!   changed. Info adds `patch`: `region`, `degree`, `net`, `worst` and `rms` (mm), `vertices`, `facets`, `tol`.
+//!   Every fit of a patch here is [`patch_on`]'s, which refuses none for its tolerance alone: where no net holds every
+//!   vertex within it the nearest fit is the region's patch (patch::fit_found_near and its like), its `worst` past its
+//!   `tol` and said so: a draft, to mend with curves, seams, a finer net or a larger tolerance (applied as it is, its
+//!   group's deviation is past its tolerance, and the verdicts say so). And where the facets' border touches itself,
+//!   or they are in more than one piece, the patch is fitted without the facets that make it so (patch::unpinched),
+//!   which are unpainted in the same step (of `edit_patch`'s space: left as they were), and counted in what is said.
+//!   Still refused: facets closed all round or round as a tube, a handle, an edge of three facets, a fit not solved;
 //! - `edit_patch_step(region, finer)`: patch region `region`'s net one step finer (`finer` not 0) or coarser: fitted
 //!   again with its guides at tolerances a step apart until its net has more control points (fewer), its own tolerance
 //!   from then on what that net holds its vertices within (found, not asked); one step to undo; no such net: why said
 //!   (info `refused`), nothing changed. The info adds `patch` as `edit_patch_tol`'s.
 //! - `edit_patch_tol(region, tol)`: patch region `region` fitted again at `tol` (as `edit_patch` reads it), with its
-//!   guides (patch::fit_guided), `tol` its own tolerance from then on: one step to undo; refused (no patch fits at it,
-//!   or not a patch region, or at it already): why said (info `refused` when no patch fits), nothing changed. Info
+//!   guides (patch::fit_guided), `tol` its own tolerance from then on (one no net reaches: a draft at it): one step to
+//!   undo; refused (not a patch region, at it already, or no patch fitted): why said (info `refused` for the last),
+//!   nothing changed. Info
 //!   adds `patch` as `edit_patch_guides` does, with `tol`. A patch region's own tolerance is the one its refits use
 //!   (a stroke's end, its guides set, a retype back to a patch), kept through undo and redo, and applied as its group's
 //!   (painting::Patched's `tol`: the group's tolerance, which the deviation's verdict and the solid's judge it by), so
@@ -45,7 +53,9 @@
 //!   break, the surface's curvature free to jump across it: patch::Guide's `jump`, its level a double knot), its base
 //!   edges' count b and its edges' count e, then its b base edges (each the two facets it lies between and its stop flag, 0 or 1) and its e edges in order
 //!   along it (each the two facets it lies between: the line the page tracked from the base edges, as seams are). One
-//!   step to undo; refused (no patch fits, or not a patch region): why said (info `refused`), nothing changed. Info
+//!   step to undo; not a patch region: why said, nothing changed; no patch fitted with them: why said (info
+//!   `unfitted`), and the curves are the region's all the same, none followed yet (their `use` null), its patch the one
+//!   it had, one step: the region's next fit takes them. Info
 //!   adds `patch` as `edit_patch` does, with `guides` ([`Curve`]: each its `way`, `jump` (a curvature break),
 //!   `bases`, `edges` count, `use` and `why`). A patch region keeps its guides through its refits (a stroke's end, a retype back to a patch), undo and
 //!   redo, and an edit applied (lib.rs's `patch_guides`, by group: the regions opened from that painting have them
@@ -271,17 +281,62 @@ fn curves_read(words: &[u32]) -> Result<Vec<Curve>, String> {
     Ok(out)
 }
 
-/// The facets `tris` fitted as one patch at `tol` with the curves `curves`, its map laid by them alone (`by_hand`) or
-/// with what it finds itself (with no curve: its border's walls, RFC 0006, 8.5).
-fn patch_on(mesh: &Mesh, tris: &[usize], tol: f64, curves: &[Curve], by_hand: bool) -> Result<patch::Guided, patch::Refused> {
+/// A patch fitted for a region's facets: the fit, and those of the facets it was fitted without (ascending), where
+/// their border touched itself (patch::unpinched).
+struct Laid {
+    fit: patch::Guided,
+    gone: Vec<usize>,
+}
+
+/// The facets `tris` (ascending) fitted as one patch at `tol` with the curves `curves`, its map laid by them alone
+/// (`by_hand`) or with what it finds itself (with no curve: its border's walls, RFC 0006, 8.5). Where no net holds
+/// every vertex within `tol` the nearest fit is the answer (the `_near` fits: its farthest vertex past `tol`, a draft
+/// to mend); where the facets' border touches itself, or they are not in one piece, the fit of those left without the
+/// facets that make it so (`Laid::gone`). Refused: why.
+fn patch_on(mesh: &Mesh, tris: &[usize], tol: f64, curves: &[Curve], by_hand: bool) -> Result<Laid, patch::Refused> {
     let guides: Vec<patch::Guide> = curves.iter().map(|c| patch::Guide { way: c.way, points: c.points(mesh), jump: c.jump }).collect();
-    // no curve drawn and the layout its own: the patch finds its walls (patch::fit_found: the smallest net of the
-    // layouts, never larger than the fit without guides); the walls found are not the region's curves
-    if !by_hand && guides.is_empty() {
-        return patch::fit_found(mesh, tris, tol, 0, &Watch::none()).map(|(_, g)| patch::Guided { uses: Vec::new(), levels: Vec::new(), ..g });
+    let fit = |tris: &[usize]| -> Result<patch::Guided, patch::Refused> {
+        // no curve drawn and the layout its own: the patch finds its walls (patch::fit_found: the smallest net of the
+        // layouts, never larger than the fit without guides); the walls found are not the region's curves
+        if !by_hand && guides.is_empty() {
+            return patch::fit_found_near(mesh, tris, tol, 0, &Watch::none()).map(|(_, g)| patch::Guided {
+                uses: Vec::new(),
+                levels: Vec::new(),
+                ..g
+            });
+        }
+        let fit = if by_hand { patch::fit_drawn_near } else { patch::fit_guided_near };
+        fit(mesh, tris, tol, &guides, &Watch::none())
+    };
+    match fit(tris) {
+        Ok(fit) => Ok(Laid { fit, gone: Vec::new() }),
+        Err(why @ (patch::Refused::Tangled | patch::Refused::Apart)) => {
+            let Ok(left) = patch::unpinched(mesh, tris, &Watch::none()) else { return Err(why) };
+            let gone: Vec<usize> = tris.iter().copied().filter(|t| left.binary_search(t).is_err()).collect();
+            if left.is_empty() || gone.is_empty() {
+                return Err(why);
+            }
+            Ok(Laid { fit: fit(&left)?, gone })
+        }
+        Err(why) => Err(why),
     }
-    let fit = if by_hand { patch::fit_drawn } else { patch::fit_guided };
-    fit(mesh, tris, tol, &guides, &Watch::none())
+}
+
+/// The facets a patch was fitted without (`Laid::gone`) unpainted in `step`, and what is said of them (nothing of none).
+fn let_go(ed: &mut Editor, gone: &[usize], step: &mut Step) -> String {
+    for &t in gone {
+        ed.set_owner(t, NONE, step);
+    }
+    if gone.is_empty() { String::new() } else { format!("; {} left unpainted where its border touched itself", counted(gone.len(), "facet")) }
+}
+
+/// What is said of a patch whose farthest vertex lies past its tolerance (a nearest fit), nothing of one within it.
+fn past(worst: f64, tol: f64) -> String {
+    if worst > tol {
+        format!(", past its tolerance of {tol:.3e} mm: a draft, to mend with curves, seams, a finer net or a larger tolerance")
+    } else {
+        String::new()
+    }
 }
 
 impl Region {
@@ -568,18 +623,18 @@ fn worst_on(mesh: &Mesh, tris: &[usize], n: &Nurbs) -> f64 {
 }
 
 /// A region's surface, its patch (one of the two), and their farthest corner from it.
-type OnFitted = (Option<Surface>, Option<Arc<Nurbs>>, f64);
+type OnFitted = (Option<Surface>, Option<Arc<Nurbs>>, f64, Vec<usize>);
 
 /// What `tris` lie on, fitted as `asked` and held within `tol`: an analytic surface ([`fit_as`]) or a patch
-/// (patch::fit), and their farthest corner from it. Refused: why.
+/// ([`patch_on`] with no curves: maybe a draft past `tol`), their farthest corner from it, and the facets a patch was
+/// fitted without. Refused: why.
 fn fitted(mesh: &Mesh, tris: &[usize], asked: Asked, seed: usize, tol: f64, face: FaceTol) -> Result<OnFitted, String> {
     match asked {
-        Asked::Patch => patch::fit_found(mesh, tris, tol, 0, &Watch::none())
-            .map(|g| g.1.patch)
-            .map(|p| (None, Some(Arc::new(p.surface)), p.worst))
-            .map_err(|r| r.why()),
-        Asked::Kind(k) => fit_as(mesh, tris, Some(k), seed, tol, face).map(|s| (Some(s), None, worst_of(mesh, tris, &s))),
-        Asked::Auto => fit_as(mesh, tris, None, seed, tol, face).map(|s| (Some(s), None, worst_of(mesh, tris, &s))),
+        Asked::Patch => {
+            patch_on(mesh, tris, tol, &[], false).map(|l| (None, Some(Arc::new(l.fit.patch.surface)), l.fit.patch.worst, l.gone)).map_err(|r| r.why())
+        }
+        Asked::Kind(k) => fit_as(mesh, tris, Some(k), seed, tol, face).map(|s| (Some(s), None, worst_of(mesh, tris, &s), Vec::new())),
+        Asked::Auto => fit_as(mesh, tris, None, seed, tol, face).map(|s| (Some(s), None, worst_of(mesh, tris, &s), Vec::new())),
     }
 }
 
@@ -1104,8 +1159,8 @@ fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]
     no_stroke(ed)?;
     let space = space_of(mesh, facet, seams)?;
     let tol = asked_tol(mesh, tol);
-    let fit = match patch::fit_found(mesh, &space, tol, 0, &Watch::none()).map(|g| g.1.patch) {
-        Ok(p) => p,
+    let (fit, gone) = match patch_on(mesh, &space, tol, &[], false) {
+        Ok(l) => (l.fit.patch, l.gone),
         Err(why) => {
             let why = why.why();
             let extra = format!(",\"refused\":\"{}\",\"tol\":{}", esc(&why), num(tol));
@@ -1129,6 +1184,8 @@ fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]
         by_hand: false,
     };
     ed.set_region(r, Some(region), &mut stroke.step);
+    // the facets it was fitted without stay as they were
+    let space: Vec<usize> = space.into_iter().filter(|t| gone.binary_search(t).is_err()).collect();
     for &t in &space {
         let from = ed.owner[t];
         ed.set_owner(t, r, &mut stroke.step);
@@ -1140,12 +1197,16 @@ fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]
     let done = stroke_end(mesh, ed, 0, 0.0)?;
     let name = name_of(r, ed.regions[r].as_ref());
     let mut said = format!(
-        "{name}: a {} x {} net over {}, the vertices within {:.3e} mm (its tolerance {tol:.3e} mm)",
+        "{name}: a {} x {} net over {}, the vertices within {:.3e} mm{}",
         net[0],
         net[1],
         counted(space.len(), "facet"),
-        fit.worst
+        fit.worst,
+        if fit.worst > tol { past(fit.worst, tol) } else { format!(" (its tolerance {tol:.3e} mm)") }
     );
+    if !gone.is_empty() {
+        said.push_str(&format!("; {} left as they were where its border touched itself", counted(gone.len(), "facet")));
+    }
     if done.said != "the stroke changed nothing" {
         said.push_str("; ");
         said.push_str(&condensed(&done.said));
@@ -1313,13 +1374,15 @@ fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32, tol: f64) -> Result<Done,
             // a new patch at the tolerance asked for it, a surface at the mesh's
             let tol = if matches!(asked, Asked::Patch) { asked_tol(mesh, tol) } else { mesh.exact() };
             match fitted(mesh, &tris, asked, seed, tol, ed.face) {
-                Ok((surface, patch, worst)) => {
+                Ok((surface, patch, worst, gone)) => {
+                    let draft = if patch.is_some() { past(worst, tol) } else { String::new() };
                     ed.set_region(
                         r,
                         Some(Region { surface, patch, tol, worst, group: None, guides: Vec::new(), uses: Vec::new(), by_hand: false }),
                         &mut step,
                     );
-                    said.push(format!("{}: {} facets", name_of(r, ed.regions[r].as_ref()), tris.len()));
+                    let unpainted = let_go(ed, &gone, &mut step);
+                    said.push(format!("{}: {} facets{draft}{unpainted}", name_of(r, ed.regions[r].as_ref()), tris.len() - gone.len()));
                 }
                 Err(why) => {
                     ed.replay(&step, true);
@@ -1346,10 +1409,12 @@ fn stroke_end(mesh: &Mesh, ed: &mut Editor, kind: u32, tol: f64) -> Result<Done,
         // a patch fitted again as a patch, at its tolerance
         if let Some(n) = v.patch.clone() {
             match patch_on(mesh, &tris, v.tol, &v.guides, v.by_hand) {
-                Ok(g) => {
+                Ok(Laid { fit: g, gone }) => {
                     let p = g.patch;
+                    let draft = past(p.worst, v.tol);
                     ed.set_region(r, Some(Region { patch: Some(Arc::new(p.surface)), worst: p.worst, uses: g.uses, ..v }), &mut step);
-                    said.push(format!("{name} fitted again on {} facets", tris.len()));
+                    let unpainted = let_go(ed, &gone, &mut step);
+                    said.push(format!("{name} fitted again on {} facets{draft}{unpainted}", tris.len() - gone.len()));
                 }
                 Err(why) => {
                     let worst = worst_on(mesh, &tris, &n);
@@ -1410,9 +1475,23 @@ fn patch_guides(mesh: &Mesh, ed: &mut Editor, region: f64, words: &[u32]) -> Res
     let tris = ed.facets_of(r);
     let got = match patch_on(mesh, &tris, v.tol, &curves, v.by_hand) {
         Ok(g) => g,
-        Err(why) => return Ok(not_fitted(&format!("{name} not fitted to the curves"), &why)),
+        Err(why) => return Ok(curves_kept(ed, r, &name, Region { guides: curves, uses: Vec::new(), ..v }, &why)),
     };
     Ok(refitted(ed, r, &name, tris.len(), Region { guides: curves, ..v }, got))
+}
+
+/// Patch region `r`'s curves set though no patch was fitted with them: `v` (the curves, none of them followed yet; its
+/// surface the one it had) its region, one step, and why said (info `unfitted`). The next fit of the region takes them.
+fn curves_kept(ed: &mut Editor, r: usize, name: &str, v: Region, why: &patch::Refused) -> Done {
+    let why = why.why();
+    let mut step = Step::default();
+    ed.set_region(r, Some(v.clone()), &mut step);
+    let said = format!(
+        "{name} not fitted to the curves: {why} It keeps its surface, and {}, not followed yet: change them, or the region, and it is fitted again",
+        counted(v.guides.len(), "curve")
+    );
+    let extra = format!(",\"unfitted\":\"{}\",\"patch\":{{\"region\":{r},\"guides\":[{}]}}", esc(&why), guides_json(&v));
+    Done { step: record(ed, step), said, extra, changed: true, listed: None }
 }
 
 /// A patch not fitted (`what` says which and to what): why said, nothing changed.
@@ -1424,20 +1503,24 @@ fn not_fitted(what: &str, why: &patch::Refused) -> Done {
 
 /// Patch region `r` (named `name`, of `facets` facets) set to `v` on the patch `got` fitted for it: one step, and what
 /// the info adds of it.
-fn refitted(ed: &mut Editor, r: usize, name: &str, facets: usize, v: Region, got: patch::Guided) -> Done {
+fn refitted(ed: &mut Editor, r: usize, name: &str, facets: usize, v: Region, got: Laid) -> Done {
+    let Laid { fit: got, gone } = got;
+    let facets = facets - gone.len();
     let p = got.patch;
     let (degree, net) = (p.surface.degree(), p.surface.count());
     let used = got.uses.iter().filter(|u| **u == patch::Use::Used).count();
     let mut step = Step::default();
     let v = Region { patch: Some(Arc::new(p.surface)), worst: p.worst, uses: got.uses, ..v };
     ed.set_region(r, Some(v.clone()), &mut step);
+    let unpainted = let_go(ed, &gone, &mut step);
     let said = format!(
-        "{name}: a {} x {} net, {} of {} followed, the vertices within {:.3e} mm",
+        "{name}: a {} x {} net, {} of {} followed, the vertices within {:.3e} mm{}{unpainted}",
         net[0],
         net[1],
         used,
         counted(v.guides.len(), "curve"),
-        p.worst
+        p.worst,
+        past(p.worst, v.tol)
     );
     let extra = format!(
         ",\"patch\":{{\"region\":{r},\"degree\":[{},{}],\"net\":[{},{}],\"worst\":{},\"rms\":{},\"vertices\":{},\"facets\":{},\"guides\":[{}]}}",
@@ -1517,13 +1600,16 @@ fn patch_tol(mesh: &Mesh, ed: &mut Editor, region: f64, tol: f64) -> Result<Done
 
 /// Patch region `r` (of `facets` facets) set to `v` at the tolerance `tol` on the patch `got` fitted for it: one step,
 /// said after `head`, and what the info adds of it.
-fn retoled(ed: &mut Editor, r: usize, head: &str, facets: usize, v: Region, tol: f64, got: patch::Guided) -> Done {
+fn retoled(ed: &mut Editor, r: usize, head: &str, facets: usize, v: Region, tol: f64, got: Laid) -> Done {
+    let Laid { fit: got, gone } = got;
+    let facets = facets - gone.len();
     let p = got.patch;
     let (degree, net) = (p.surface.degree(), p.surface.count());
     let mut step = Step::default();
     let v = Region { patch: Some(Arc::new(p.surface)), worst: p.worst, uses: got.uses, tol, ..v };
     ed.set_region(r, Some(v.clone()), &mut step);
-    let said = format!("{head}: a {} x {} net, the vertices within {:.3e} mm", net[0], net[1], p.worst);
+    let unpainted = let_go(ed, &gone, &mut step);
+    let said = format!("{head}: a {} x {} net, the vertices within {:.3e} mm{}{unpainted}", net[0], net[1], p.worst, past(p.worst, tol));
     let extra = format!(
         ",\"patch\":{{\"region\":{r},\"degree\":[{},{}],\"net\":[{},{}],\"worst\":{},\"rms\":{},\"vertices\":{},\"facets\":{},\"tol\":{},\"guides\":[{}]}}",
         degree[0],
@@ -1586,11 +1672,16 @@ fn patch_step(mesh: &Mesh, ed: &mut Editor, region: f64, finer: bool) -> Result<
         t = if (t > exact && next < exact) || (t < exact && next > exact) { exact } else { next };
         match patch_on(mesh, &tris, t, &v.guides, v.by_hand) {
             Ok(g) => {
-                let net = g.patch.surface.count();
+                let (net, worst) = (g.fit.patch.surface.count(), g.fit.patch.worst);
                 if (net[0] * net[1]).cmp(&(now[0] * now[1])) == if finer { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less } {
-                    let tol = if g.patch.worst > 0.0 && t.total_cmp(&exact).is_ne() { g.patch.worst } else { t };
+                    // the tolerance found: what this net holds its vertices within (the mesh's for a fit within it)
+                    let tol = if worst > 0.0 && (t.total_cmp(&exact).is_ne() || worst > t) { worst } else { t };
                     let said = format!("{name} {way}, {} x {} before", now[0], now[1]);
                     return Ok(retoled(ed, r, &said, tris.len(), v, tol, g));
+                }
+                // the nearest fit, on a net no finer than its own: the facets hold none finer, however tight
+                if finer && worst > t {
+                    return Ok(kept(&format!("no finer net holds its facets: {} x {} is the finest they allow.", net[0], net[1])));
                 }
             }
             // tighter still is refused the more; looser may yet be fitted
@@ -1681,20 +1772,23 @@ fn retype(mesh: &Mesh, ed: &mut Editor, region: f64, kind: u32, seed: f64, tol: 
     let tol = if matches!(asked, Asked::Patch) && v.patch.is_none() && tol.is_finite() && tol > 0.0 { tol } else { v.tol };
     let got = match asked {
         Asked::Patch if !v.guides.is_empty() || v.by_hand => patch_on(mesh, &tris, tol, &v.guides, v.by_hand)
-            .map(|g| (None, Some(Arc::new(g.patch.surface)), g.patch.worst, g.uses))
+            .map(|l| (None, Some(Arc::new(l.fit.patch.surface)), l.fit.patch.worst, l.fit.uses, l.gone))
             .map_err(|r| r.why()),
-        _ => fitted(mesh, &tris, asked, seed, tol, ed.face).map(|(s, p, w)| (s, p, w, Vec::new())),
+        _ => fitted(mesh, &tris, asked, seed, tol, ed.face).map(|(s, p, w, gone)| (s, p, w, Vec::new(), gone)),
     };
     match got {
-        Ok((surface, patch, worst, uses)) => {
+        Ok((surface, patch, worst, uses, gone)) => {
             let mut step = Step::default();
             let is_patch = patch.is_some();
             ed.set_region(r, Some(Region { surface, patch, worst, uses, tol, ..v }), &mut step);
+            let unpainted = let_go(ed, &gone, &mut step);
             let now = name_of(r, ed.regions[r].as_ref());
-            let said = if is_patch {
-                format!("{name} now {now}, the vertices within {worst:.3e} mm (its tolerance {tol:.3e} mm)")
-            } else {
+            let said = if !is_patch {
                 format!("{name} now {now}")
+            } else if worst > tol {
+                format!("{name} now {now}, the vertices within {worst:.3e} mm{}{unpainted}", past(worst, tol))
+            } else {
+                format!("{name} now {now}, the vertices within {worst:.3e} mm (its tolerance {tol:.3e} mm){unpainted}")
             };
             Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None })
         }
@@ -2950,14 +3044,28 @@ mod tests {
         let done = patch_guides(&mesh, &mut ed, plane as f64, &words_of(&curves)).expect("said");
         assert!(done.said.contains("is no patch"), "{}", done.said);
         assert!(snapshot(&ed) == before);
-        // a tolerance no surface holds
+        // a tolerance no surface holds: the nearest fit with the curves, a draft past it, one step
         let mut tight = ed.regions[r].clone().expect("alive");
         tight.tol = 1e-9;
         ed.regions[r] = Some(tight);
         let before = snapshot(&ed);
+        let steps = ed.undo.len();
         let done = patch_guides(&mesh, &mut ed, r as f64, &words_of(&curves)).expect("said");
-        assert!(done.extra.contains("\"refused\":") && done.said.contains("Nothing changed"), "{}", done.said);
-        assert!(snapshot(&ed) == before);
+        let v = ed.regions[r].clone().expect("alive");
+        assert!(!done.extra.contains("\"refused\":") && done.said.contains("past its tolerance"), "{}", done.said);
+        assert!(v.worst > v.tol && v.guides == curves && v.uses == [patch::Use::Used, patch::Use::Used] && ed.undo.len() == steps + 1);
+        undoes(&mut ed, &before);
+        // no patch fitted with them (a tolerance that is none): the curves are the region's all the same, none
+        // followed yet, its surface the one it had; one step, undone exactly
+        let mut none = ed.regions[r].clone().expect("alive");
+        none.tol = 0.0;
+        ed.regions[r] = Some(none);
+        let (before, had) = (snapshot(&ed), patch_of(&ed, r).cloned());
+        let done = patch_guides(&mesh, &mut ed, r as f64, &words_of(&curves)).expect("said");
+        let v = ed.regions[r].clone().expect("alive");
+        assert!(done.extra.contains("\"unfitted\":") && done.said.contains("keeps its surface"), "{}", done.said);
+        assert!(v.guides == curves && v.uses.is_empty() && patch_of(&ed, r).cloned() == had && ed.undo.len() == steps + 1);
+        undoes(&mut ed, &before);
     }
 
     /// A patch with curves brushed smaller (a corner of the top erased): fitted again with its curves, which it keeps;
@@ -3083,9 +3191,9 @@ mod tests {
         assert!(patch_auto(&mesh, &mut ed, r as f64, true).expect("said").said.contains("is no patch"));
         retype(&mesh, &mut ed, r as f64, PATCH, -1.0, 0.0).expect("a patch again");
         assert_eq!(state(&ed), Some((curves.clone(), used.clone(), true)));
-        // a tolerance no surface holds: the switch refused, nothing changed
+        // a tolerance that is none: the switch refused, nothing changed
         let mut tight = ed.regions[r].clone().expect("alive");
-        tight.tol = 1e-9;
+        tight.tol = 0.0;
         let was = ed.regions[r].replace(tight);
         let now = snapshot(&ed);
         let done = patch_auto(&mesh, &mut ed, r as f64, true).expect("said");
@@ -3117,7 +3225,10 @@ mod tests {
         assert_eq!(set(&mut ed, &two), vec![patch::Use::Used, patch::Use::SameWay]);
         let lost = curve(patch::Way::U, vec![(u32::MAX, u32::MAX), (7, u32::MAX - 3), (u32::MAX - 1, 3)]);
         assert_eq!(set(&mut ed, &[lost]), vec![patch::Use::Outside]);
-        assert_eq!(patch_of(&ed, r).cloned(), plain);
+        // the fit without guides, not the one the patch found for itself when it was made
+        let bare = patch::fit(&mesh, &ed.facets_of(r), mesh.exact(), &Watch::none()).ok().map(|p| p.surface);
+        assert_eq!(patch_of(&ed, r).cloned(), bare);
+        assert!(plain.is_some());
         // an edge where the mesh ends: the facet's own side
         for k in 0..3 {
             assert_eq!(
@@ -3149,12 +3260,16 @@ mod tests {
         assert!(done.extra.contains(&format!("\"tol\":{}", num(4.0 * exact))), "{}", done.extra);
         undoes(&mut ed, &before);
         undo_redo(&mut ed, false).expect("done again");
-        // the same again, or refused: nothing changed
+        // the same again: nothing changed
         let now = snapshot(&ed);
-        for (tol, refused) in [(4.0 * exact, false), (1e-9, true)] {
-            let done = patch_tol(&mesh, &mut ed, r as f64, tol).expect("said");
-            assert!(snapshot(&ed) == now && ed.undo.len() == steps + 1 && done.extra.contains("\"refused\":") == refused, "{}", done.said);
-        }
+        let done = patch_tol(&mesh, &mut ed, r as f64, 4.0 * exact).expect("said");
+        assert!(snapshot(&ed) == now && ed.undo.len() == steps + 1 && done.said.contains("already"), "{}", done.said);
+        // one no surface holds: the nearest fit at it, a draft past it, one step
+        let done = patch_tol(&mesh, &mut ed, r as f64, 1e-9).expect("a draft");
+        let v = ed.regions[r].clone().expect("alive");
+        assert!(v.tol == 1e-9 && v.worst > v.tol && ed.undo.len() == steps + 2 && done.said.contains("past its tolerance"), "{}", done.said);
+        assert!(!done.extra.contains("\"refused\":"));
+        undoes(&mut ed, &now);
         // its curves set and a corner brushed away: fitted again at its own
         patch_guides(&mesh, &mut ed, r as f64, &words_of(&curves)).expect("set");
         assert_eq!(tol_of(&ed, r), Some(4.0 * exact));

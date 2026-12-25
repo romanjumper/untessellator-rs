@@ -560,8 +560,9 @@ export function editState(d) {
     PT.draw();
     patchDrawn();
   }
-  // a change of the curves (lines.js's): sent to the module, the patch fitted again to follow them; refused, the curves
-  // stay as they were
+  // a change of the curves (lines.js's): sent to the module, the patch fitted again to follow them. Refused (the buffer
+  // not read), the curves stay as they were; no patch fitted with them (info `unfitted`: why), they are the region's
+  // all the same, none followed yet, its surface the one it had
   async function patchSend(model, said) {
     if (!P.on) return;
     if (E.busy || P.sending) { say('Wait: the patch is being fitted to the curves.', true); return; }
@@ -589,7 +590,8 @@ export function editState(d) {
       if (mine && P.chosen !== null) P.since = { ...since, id: P.chosen };
       PT.draw();
     }
-    say(out.info.refused != null ? out.info.said : `${told.replace(/\.$/, "")}. ${out.info.said}.`, out.info.refused != null);
+    const bad = out.info.refused != null || out.info.unfitted != null;
+    say(bad ? `${out.info.said}.`.replace(/\.\.$/, '.') : `${told.replace(/\.$/, "")}. ${out.info.said}.`, bad);
   }
   // the patch fitted again at the tolerance `tol` (mm; 0: the painting's), one step; refused, nothing changes
   async function patchTol(tol) {

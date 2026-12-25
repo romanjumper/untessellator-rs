@@ -98,6 +98,15 @@ struct Stretch {
     slid: Vec<(f64, f64)>,
 }
 
+/// A border laid between a rectangle and its own shape ([`square`]): how far towards its own shape (0 the rectangle, 1
+/// its own), and whether the walls keep their shape too (each edge of a wall at the angle it runs at about the wall's
+/// own direction, which lies along its side's axis) or are laid straight along their sides.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Squared {
+    pub share: f64,
+    pub bent: bool,
+}
+
 /// The outer border laid with the walls among the guides `live` (see the module): each border vertex's parameters, NaN
 /// for the others. `Err((k, why))`: run `k` cannot be laid with the others.
 pub(super) fn walled(
@@ -106,7 +115,7 @@ pub(super) fn walled(
     nat: &Natural,
     runs: &[Run],
     live: &[usize],
-    squared: Option<f64>,
+    squared: Option<Squared>,
     watch: &Watch,
 ) -> Result<Result<Vec<[f64; 2]>, (usize, Use)>, Refused> {
     let Some(outer) = s.loops.first() else { return Err(Refused::Closed) };
@@ -147,8 +156,8 @@ pub(super) fn walled(
         Err(refused) => return Ok(Err(refused)),
     };
     let mut stretches: Vec<Stretch> = Vec::new();
-    if let Some(share) = squared {
-        match square(&sides, s, outer, along, share, watch)? {
+    if let Some(how) = squared {
+        match square(&sides, s, outer, along, how, watch)? {
             Some(laid) => stretches = laid,
             None => return Ok(Err((sides.first().map_or(0, |a| a.run), Use::Sides))),
         }
@@ -419,7 +428,7 @@ fn slide(
 /// (steps: half to each side).
 const EVEN: f64 = 1e-3;
 
-/// The border laid between a rectangle and its own shape about the walls, by `share` (0 the rectangle, 1 its own
+/// The border laid between a rectangle and its own shape about the walls, by `how.share` (0 the rectangle, 1 its own
 /// shape; `fit_found` goes from the one towards the other). The rectangle: each wall on its side and every other edge
 /// straight along the side it runs along, so nothing turns back and the map cannot twist, but a notch's or a step's
 /// corner lies flat on its side. Its own shape: each wall straight along its side's axis, and every
@@ -430,8 +439,14 @@ const EVEN: f64 = 1e-3;
 /// stairs stays stairs and an arc an arc. The outline need not close: what runs to the right is scaled to match what
 /// runs back to the left (both to their mean), and so up and down, which keeps the walls on their axes. The domain is
 /// then no convex curve, and the map may fold where the border turns back far into the face: the fold check sees it.
-/// The stretches: one a wall, one each edge between; none where the border cannot be laid so.
-fn square(sides: &[Side], s: &Shape, outer: &[u32], along: &[f64], share: f64, watch: &Watch) -> Result<Option<Vec<Stretch>>, Refused> {
+/// With `how.bent` a wall is not laid straight either: each of its edges runs at its own angle about the wall's
+/// direction (the one half its length runs to either side of), which lies along its side's axis. The whole border is then in its own
+/// shape, the walls saying only which way it is turned: a flat face's is its outline as it is, and the map on it the
+/// face's own plane.
+/// The stretches: one a wall (one each of its edges where they are bent), one each edge between; none where the
+/// border cannot be laid so.
+fn square(sides: &[Side], s: &Shape, outer: &[u32], along: &[f64], how: Squared, watch: &Watch) -> Result<Option<Vec<Stretch>>, Refused> {
+    let Squared { share, bent } = how;
     let m = outer.len();
     let n = sides.len();
     if n == 0 || along.len() != m + 1 || !(along[m] > 0.0) {
@@ -449,6 +464,8 @@ fn square(sides: &[Side], s: &Shape, outer: &[u32], along: &[f64], share: f64, w
     let mut step = vec![[0.0f64; 2]; m];
     // a gap's choices: for each of its edges and each side it may lie on, the side the edge before lay on
     let mut back: Vec<[u8; 5]> = Vec::new();
+    // a wall's edges, each's direction and length (walls that keep their shape)
+    let mut dirs: Vec<(f64, f64)> = Vec::new();
     if held.set(vec_bytes(&heading) + 2 * vec_bytes(&step)) {
         watch.check()?;
     }
@@ -470,8 +487,42 @@ fn square(sides: &[Side], s: &Shape, outer: &[u32], along: &[f64], share: f64, w
             }
             if long > 0.0 { sum / long } else { from_a(w.from) }
         };
-        let ha = mean(a);
-        let hb = if n == 1 { ha + whole } else { mean(b) };
+        // a wall that keeps its shape: the direction half its length runs to either side of, so a straight side that
+        // runs on round the corners at its ends has its straight part's, and the sides of a flat face come out square
+        // to each other as they are
+        let mut middle = |w: &Side| {
+            let count = (w.to + m - w.from) % m;
+            dirs.clear();
+            dirs.extend(watch.indices(count).map(|k| (from_a((w.from + k) % m), length((w.from + k) % m))));
+            dirs.sort_by(|x, y| cmp_f64(x.0, y.0));
+            let half = 0.5 * watch.watched(&dirs).map(|d| d.1).sum::<f64>();
+            let mut run = 0.0;
+            watch
+                .watched(&dirs)
+                .find(|d| {
+                    run += d.1;
+                    run >= half
+                })
+                .map_or(from_a(w.from), |d| d.0)
+        };
+        let ha = if bent { middle(a) } else { mean(a) };
+        let hb = if n == 1 {
+            ha + whole
+        } else if bent {
+            middle(b)
+        } else {
+            mean(b)
+        };
+        if bent {
+            // the wall's edges between its side's axis and the angles they run at about its own direction, by `share`
+            let axis = a.side as f64 * FRAC_PI_2;
+            let (flat_sin, flat_cos) = axis.sin_cos();
+            for k in watch.indices((a.to + m - a.from) % m) {
+                let e = (a.from + k) % m;
+                let (sin, cos) = (axis + from_a(e) - ha).sin_cos();
+                step[e] = [length(e) * ((1.0 - share) * flat_cos + share * cos), length(e) * ((1.0 - share) * flat_sin + share * sin)];
+            }
+        }
         let quarters = turn_between(sides, i) as f64;
         if !(hb > ha) {
             return Ok(None);
@@ -501,7 +552,7 @@ fn square(sides: &[Side], s: &Shape, outer: &[u32], along: &[f64], share: f64, w
             }
             back.push(came);
             p += length(e);
-            if held.set(vec_bytes(&heading) + 2 * vec_bytes(&step) + vec_bytes(&back)) {
+            if held.set(vec_bytes(&heading) + 2 * vec_bytes(&step) + vec_bytes(&back) + vec_bytes(&dirs)) {
                 break;
             }
         }
@@ -546,14 +597,21 @@ fn square(sides: &[Side], s: &Shape, outer: &[u32], along: &[f64], share: f64, w
     let wall_start: Vec<usize> = sides.iter().map(|a| a.from).collect();
     let mut stretches: Vec<Stretch> = Vec::new();
     for (i, a) in sides.iter().enumerate() {
-        stretches.push(Stretch { from: a.from, to: a.to, on: Laid::Straight(at[a.from], at[a.to % m]), slid: Vec::new() });
+        if bent {
+            for k in watch.indices((a.to + m - a.from) % m) {
+                let e = (a.from + k) % m;
+                stretches.push(Stretch { from: e, to: (e + 1) % m, on: Laid::Straight(at[e], at[(e + 1) % m]), slid: Vec::new() });
+            }
+        } else {
+            stretches.push(Stretch { from: a.from, to: a.to, on: Laid::Straight(at[a.from], at[a.to % m]), slid: Vec::new() });
+        }
         let end = if n == 1 { a.from } else { wall_start[(i + 1) % n] };
         let count = if n == 1 { m - (a.to + m - a.from) % m } else { (end + m - a.to) % m };
         for k in watch.indices(count) {
             let e = (a.to + k) % m;
             stretches.push(Stretch { from: e, to: (e + 1) % m, on: Laid::Straight(at[e], at[(e + 1) % m]), slid: Vec::new() });
         }
-        if held.set(vec_bytes(&heading) + 2 * vec_bytes(&step) + vec_bytes(&stretches)) {
+        if held.set(vec_bytes(&heading) + 2 * vec_bytes(&step) + vec_bytes(&stretches) + vec_bytes(&dirs)) {
             break;
         }
     }
