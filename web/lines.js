@@ -52,6 +52,7 @@ export const ICONS = {
   rest: '<path d="M4 20L15 9"/><path d="M18 3v5M15.5 5.5h5M7 4v3M5.5 5.5h3M19 13v3M17.5 14.5h3"/>',
   demoted: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M9 12h6"/>',
   done: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  merge: '<path d="M4 5h6v14H4z" opacity=".45"/><path d="M14 5h6v14h-6z" opacity=".45"/><path d="M7 12h10M14.5 9.5L17 12l-2.5 2.5M9.5 9.5L7 12l2.5 2.5"/>',
   u: '<path d="M4 6h16v12H4z" opacity=".45"/><path d="M4 12c5-3.5 11 3.5 16 0"/>',
   v: '<path d="M4 6h16v12H4z" opacity=".45"/><path d="M12 6c-3.5 4 3.5 8 0 12"/>',
   pencil: '<path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 7l3 3"/>',

@@ -111,7 +111,8 @@ addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   // the Barriers state's Escape lets its line chosen go first (barriers.js); with none chosen, Escape frames as ever
   if (e.key === 'Escape' && barriers?.escape()) { e.preventDefault(); return; }
-  // the Edit state's Patch mode: its menu, its Add, its curve chosen, then the mode itself let go (edit.js)
+  // the Edit state's Patch mode: its menu, its Add, its curve chosen, then the mode itself let go; Edit's selection
+  // let go (edit.js)
   if (e.key === 'Escape' && edit?.escape()) { e.preventDefault(); return; }
   if (e.key === 'Escape' || e.key === 'Home') { frameAgain(); e.preventDefault(); }
 });

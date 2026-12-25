@@ -337,7 +337,8 @@ async function manualWith(module, bytes, a) {
 // file's bytes on a new instance of `module`, nothing painted, which keeps the painting once applied (`painted`); then
 // each operation on it by its kind (`editBucket`, its walk stopped at the seams drawn (`seams`, as a painting's),
 // `editBrush` with `samples` (four numbers each: the facet and the point hit), `editStrokeEnd`, `editRemove`,
-// `editRetype`, `editUndo`, `editRedo`, `editClear`, `editDiscard`, `editRemoveDemoted`: the faces the solid built
+// `editRetype`, `editMerge` (the regions `regions` made one, fitted by Auto from `facet`), `editRemoveListed` (each of
+// `regions` removed), `editRetypeListed` (each of `regions` fitted as `type`), `editUndo`, `editRedo`, `editClear`, `editDiscard`, `editRemoveDemoted`: the faces the solid built
 // last demoted to facets unpainted; `editPaintRest`, the facets no region holds painted by the NG loop, its walks
 // stopped at the seams drawn as the bucket's, the regions there kept; `editPatchSpace`, the space a patch would take round `facet`, nothing changed;
 // `editPatch`, that space made a patch at `tol` (mm; 0: the mesh's, as `editStrokeEnd`'s new patch); both bounded by
@@ -387,6 +388,11 @@ async function editWith(a) {
       changes.reduce((at, c) => { all.set(c, at); return at + c.length; }, 0);
       return { info: { ...(info ?? {}), region, regions: [...regions.values()] }, changes: all.buffer, secs: (performance.now() - t0) / 1000 };
     }
+    // the regions an operation on several takes, written where the module reads them (edit.rs's edit_list)
+    const listTo = (regions) => {
+      const words = Uint32Array.from(regions ?? []), at = w.edit_list(words.length);
+      new Uint32Array(w.memory.buffer, at, words.length).set(words);
+    };
     const call = {
       editOpen: () => w.edit_open(a.tol ?? 0, a.face ?? 0),
       editStart: () => w.edit_from_painting(),
@@ -394,6 +400,9 @@ async function editWith(a) {
       editStrokeEnd: () => w.edit_stroke_end(a.type ?? 0, a.tol ?? 0),
       editRemove: () => w.edit_remove(a.region),
       editRetype: () => w.edit_retype(a.region, a.type ?? 0, a.facet ?? -1, a.tol ?? 0),
+      editMerge: () => { listTo(a.regions); return w.edit_merge(a.facet ?? -1); },
+      editRemoveListed: () => { listTo(a.regions); return w.edit_remove_listed(); },
+      editRetypeListed: () => { listTo(a.regions); return w.edit_retype_listed(a.type ?? 0, a.tol ?? 0); },
       editUndo: () => w.edit_undo(),
       editRedo: () => w.edit_redo(),
       editClear: () => w.edit_clear(),
