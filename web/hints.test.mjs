@@ -49,3 +49,13 @@ test('the card is headed by the button\'s text, and told by its title where the 
   assert.equal(hintOf(button('.nc-cell'), 'Front and right').what, 'Turns the view to: front and right.');
   assert.equal(hintOf(button('#none'), 'x'), null);
 });
+
+test('Extrusion has a hint of its own among the kinds, by its number in edit.js', () => {
+  const kinds = readFileSync(new URL('edit.js', here), 'utf8').match(/const KINDS = \[([^\]]+)\]/)[1].split(',').map((k) => k.trim().slice(1, -1));
+  const n = kinds.indexOf('extrusion');
+  for (const name of ['data-retype', 'data-retypeall']) {
+    const kind = (k) => hintOf({ matches: (s) => s === `[${name}]` || s === `[${name}="${k}"]`, textContent: '', disabled: false }, '').what;
+    assert.match(kind(n), /swept straight/);
+    assert.match(kind(1), /this kind of surface/);
+  }
+});

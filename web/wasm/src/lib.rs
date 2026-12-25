@@ -40,7 +40,7 @@
 //! demoted, 1 a facet with no trusted surface; u32 its demotion, or for 1 its face), `solid_demotions_ptr`/`_len`
 //! (16 bytes a face demoted: where its neighbours' surfaces missed, three f32, NaN when not known; its facet faces,
 //! u32); the info adds `patchFaces` (faces on patches, among `surfaceFaces`), `demotedFacets`, `demotions` (each face
-//! demoted, in the records' order: `group` the painting's group it was, `kind` its surface's ("patch" for a patch),
+//! demoted, in the records' order: `group` the painting's group it was, `kind` its surface's ("patch" for a patch, "extrusion" for one that is a linear extrusion),
 //! `facets` the mesh's it lies on, `reason` "missed" or the kind of a check's defect), `vertices`, and the volumes to compare: `meshVolume` (the mesh's, as the
 //! builder closed it) and `volume` (the solid's, read back; null where not measured). Refused, `defects_ptr`/`defects_len` say where the mesh is no
 //! solid (brep::defects_located; 40 bytes a defect: u32 0 an open edge, 1 an edge of more than two facets, 2 an edge
@@ -1453,7 +1453,7 @@ fn demotions_json(b: &brep::Brep, painted: &painting::Painted) -> String {
     }
     let kind = |g: usize| {
         painted.groups.iter().find(|x| x.id == g).and_then(|x| match (&x.patch, x.surface) {
-            (Some(_), _) => Some("patch"),
+            (Some(n), _) => Some(painting::patch_kind(n)),
             (None, Some(s)) => Some(s.kind().name()),
             (None, None) => None,
         })
@@ -1764,8 +1764,13 @@ pub(crate) fn cubes_stl(cubes: &[([f64; 3], f64)]) -> Vec<u8> {
 /// facets on the top and the bottom, `n` quads along each side, every facet facing out, one box's after the other.
 #[cfg(test)]
 pub(crate) fn waved_stl(boxes: &[[f64; 3]], n: usize) -> Vec<u8> {
+    topped_stl(boxes, n, &|x, y| 5.0 + 0.6 * (0.5 * x).sin() * (0.35 * y).cos() + 0.02 * x * y)
+}
+
+/// [`waved_stl`]'s boxes with the top z = wave(x, y).
+#[cfg(test)]
+pub(crate) fn topped_stl(boxes: &[[f64; 3]], n: usize, wave: &dyn Fn(f64, f64) -> f64) -> Vec<u8> {
     use untessellator_core::geom::{cross, dot, sub};
-    let wave = |x: f64, y: f64| 5.0 + 0.6 * (0.5 * x).sin() * (0.35 * y).cos() + 0.02 * x * y;
     let at = |i: usize| 10.0 * i as f64 / n as f64;
     let mut tris: Vec<[[f64; 3]; 3]> = Vec::new();
     for &o in boxes {

@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Display, Write};
 use untessellator_core::brep::{Brep, EdgeCurve, FaceSurface, Frame};
 use untessellator_core::geom::{V3, add, cross, finite3, norm, scale};
+use untessellator_core::nurbs::extrusion_of;
 
 /// The seams a STEP file was given: seam edges added to faces that wind round their surface, and the faces winding
 /// round theirs that no seam was found for (written with their loops alone, as legal STEP; a reader adds their
@@ -625,6 +626,16 @@ impl Step {
             FaceSurface::Torus { frame, major, minor } => {
                 let pl = self.placement(frame);
                 self.add(format_args!("TOROIDAL_SURFACE('',#{pl},{},{})", r(*major), r(*minor)))
+            }
+            // a linear extrusion: its profile (the control points' first row along v) swept along the step to the second;
+            // u runs along the profile and v along the sweep either way, so the normal is the net's own
+            FaceSurface::BSpline { degree, count, control, knots } if extrusion_of(*degree, *count, control).is_some() => {
+                let along = extrusion_of(*degree, *count, control).unwrap_or_default();
+                let profile =
+                    EdgeCurve::BSpline { degree: degree[0], control: control.iter().copied().step_by(2).collect(), knots: knots[0].clone() };
+                let (c, d) = (self.curve(&profile), self.dir(along));
+                let v = self.add(format_args!("VECTOR('',#{d},{})", r(norm(along))));
+                self.add(format_args!("SURFACE_OF_LINEAR_EXTRUSION('',#{c},#{v})"))
             }
             FaceSurface::BSpline { degree, count, control, knots } => {
                 // the control points' rows along u, each its points along v

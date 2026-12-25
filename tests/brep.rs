@@ -234,6 +234,17 @@ fn read_back(b: &brep::Brep) -> Result<(), String> {
                     && g.v_knots.len() == knots[1].len()
                     && g.u_knots.iter().zip(&knots[0]).chain(g.v_knots.iter().zip(&knots[1])).all(|(x, y)| near(*x, *y))
             }
+            // a linear extrusion: its profile, the first row of control points along v, and the step to the second
+            (FaceSurface::BSpline { degree, count, control, knots }, S::Extrusion { profile, along }) => {
+                let C::BSpline(c) = &**profile else { return Err(format!("face {i}: an extrusion of no B-spline")) };
+                untessellator::nurbs::extrusion_of(*degree, *count, control).is_some_and(|step| close(step, *along))
+                    && c.degree == degree[0]
+                    && c.weights.is_none()
+                    && c.control.len() == count[0]
+                    && c.control.iter().zip(control.iter().step_by(2)).all(|(p, q)| close(*p, *q))
+                    && c.knots.len() == knots[0].len()
+                    && c.knots.iter().zip(&knots[0]).all(|(x, y)| near(*x, *y))
+            }
             _ => false,
         };
         if !surf || mf.body != Some(f.body) {
@@ -3524,7 +3535,8 @@ fn patched_solid(name: &str, b: &Boxed, painted: &painting::Painted, fitted: &[u
     assert!(body.closed, "{name}: {}", measured.summary());
     // the faces read back by kind: the planes and facets planes, each patch a B-spline surface, none rational
     let mut kinds = std::collections::BTreeMap::new();
-    for (k, n) in [("plane", faces[0] + faces[2]), ("B-spline surface", faces[1])] {
+    let extrusions = solid.faces.iter().filter_map(|f| patch_of(&f.surface)).filter(|n| n.extrusion().is_some()).count();
+    for (k, n) in [("plane", faces[0] + faces[2]), ("B-spline surface", faces[1] - extrusions), ("surface of linear extrusion", extrusions)] {
         if n > 0 {
             kinds.insert(k.to_string(), n);
         }
@@ -3604,6 +3616,37 @@ fn a_box_with_a_waved_top_patch_is_a_solid() {
         let sides = [if x == 0.0 { Side::X0 } else { Side::X1 }, if y == 0.0 { Side::Y0 } else { Side::Y1 }];
         let d = [n.distance(v).abs(), patched::plane(sides[0]).distance(v).abs(), patched::plane(sides[1]).distance(v).abs()];
         assert!(d.iter().all(|&d| d <= tol), "corner {want:?}: {d:?} off the patch and the two sides, tol {tol}");
+    }
+}
+
+/// A box whose top is a linear extrusion, along a side, tilted out of the level and skew to every side: one face, given
+/// as a SURFACE_OF_LINEAR_EXTRUSION; the edges where a side cuts across the direction are the profile's own stretch
+/// (no more control points than it has), those along it lines, all on both surfaces.
+#[test]
+fn a_box_with_an_extruded_top_is_a_solid() {
+    let wave = |t: f64| 5.0 + 0.8 * (0.9 * t).sin();
+    type Top<'a> = (&'a str, &'a dyn Fn(f64, f64) -> f64, V3, [usize; 3]);
+    let tops: [Top; 3] = [
+        ("extruded along y", &|x, _| wave(x), [0.0, 1.0, 0.0], [10, 0, 2]),
+        ("extruded, tilted", &|x, y| wave(x) + 0.15 * y, [0.0, 1.0, 0.15], [10, 0, 2]),
+        ("extruded, skew", &|x, y| wave((x + 0.5 * y) / 1.25f64.sqrt()), [-0.5, 1.0, 0.0], [8, 0, 4]),
+    ];
+    for (name, top, dir, edges) in tops {
+        let b = patched::waved(top, 48);
+        let (painted, fitted) = patched::with_top(&b, vec![(b.facets(Side::Top, |_| true), Paint::Extrusion, patched::plane(Side::Top))]);
+        let along = fitted[0].surface.extrusion().expect("an extrusion");
+        let off = norm(cross(normalize(along), normalize(dir)));
+        assert!(off < 1e-4, "{name}: its direction {off:.2e} off");
+        let got = patched_solid(name, &b, &painted, &fitted);
+        assert_eq!((got.faces, got.demoted, got.edges), ([5, 1, 0], 0, edges), "{name}");
+        let solid = brep::build(&b.mesh, &painted).unwrap();
+        let most = fitted[0].surface.count()[0];
+        for e in &solid.edges {
+            if let brep::EdgeCurve::BSpline { degree, control, .. } = &e.curve {
+                assert!(*degree == 3 && control.len() <= most, "{name}: an edge of {} control points, the profile's {most}", control.len());
+            }
+        }
+        assert!(step::write(&solid, name).contains("SURFACE_OF_LINEAR_EXTRUSION"), "{name}");
     }
 }
 

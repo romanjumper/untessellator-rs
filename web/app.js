@@ -268,8 +268,8 @@ function clearRoot() {
 
 // ── colours ─────────────────────────────────────────────────────────────────
 // a type's colour (export::report::type_rgb)
-// (a patch's, a B-spline surface fitted by hand: the report's PATCH_RGB)
-const TYPE_RGB = { plane: [0.25, 0.50, 0.93], cylinder: [0.11, 0.67, 0.58], cone: [0.62, 0.35, 0.85], sphere: [0.98, 0.76, 0.20], torus: [0.95, 0.35, 0.48], patch: [0.55, 0.80, 0.25], freeform: [0.55, 0.38, 0.27], unpainted: [0.6, 0.6, 0.62] };
+// (a patch's, a B-spline surface fitted by hand: the report's PATCH_RGB; a linear extrusion's: EXTRUSION_RGB)
+const TYPE_RGB = { plane: [0.25, 0.50, 0.93], cylinder: [0.11, 0.67, 0.58], cone: [0.62, 0.35, 0.85], sphere: [0.98, 0.76, 0.20], torus: [0.95, 0.35, 0.48], patch: [0.55, 0.80, 0.25], extrusion: [0.20, 0.75, 0.85], freeform: [0.55, 0.38, 0.27], unpainted: [0.6, 0.6, 0.62] };
 const typeColor = (t) => new THREE.Color().setRGB(...(TYPE_RGB[t ?? 'freeform'] ?? TYPE_RGB.freeform), THREE.SRGBColorSpace);
 // a group's verdict in words (the report's deviation.verdict), said in its details
 const VERDICTS = { on: 'On its surface', maybe: 'Doubtful', off: 'Likely wrong', none: 'No surface' };
@@ -1475,7 +1475,9 @@ function spread(chain, n) {
 }
 // of more groups chosen than this, only the pairs side by side (or with points picked) are met: the others are too many
 const MEET_APART = 12;
-const isPatch = (id) => groupOf(id)?.type === 'patch';
+// (a linear extrusion is one too: a B-spline surface straight along one direction)
+const splined = (type) => type === 'patch' || type === 'extrusion';
+const isPatch = (id) => splined(groupOf(id)?.type);
 // a patch of the painting kept, group `id`'s, as the module gives it (decoded: { info, grid, control, lines }), or
 // { pending } while asked, or { error }; asked once per patch per painting, Surfaces drawn again on its answer
 function patchData(id) {
@@ -1723,8 +1725,8 @@ function legend() {
   if (S.mode === 'group') el.innerHTML = `<div class="small">${r.groups.length} groups, each in a colour of its own. Click one for its details.</div>`;
   else if (S.mode === 'type') {
     const n = { ...r.types, unpainted: r.unpainted };
-    // a patch's key only when the painting has one
-    el.innerHTML = `<div class="key">${Object.keys(TYPE_RGB).filter((t) => t !== 'patch' || n.patch).map((t) => `${sw('#' + typeColor(t).getHexString(THREE.SRGBColorSpace))}<span>${t}</span><span>${n[t] ?? 0}</span>`).join('')}</div>`;
+    // a patch's key, and an extrusion's, only when the painting has one
+    el.innerHTML = `<div class="key">${Object.keys(TYPE_RGB).filter((t) => !splined(t) || n[t]).map((t) => `${sw('#' + typeColor(t).getHexString(THREE.SRGBColorSpace))}<span>${t}</span><span>${n[t] ?? 0}</span>`).join('')}</div>`;
   } else if (S.mode === 'deviation') el.innerHTML = ramp(HEAT.deviation, '', `Each corner's distance from its group's surface, by ${S.report?.bodies?.length ? "its own body's" : "the part's"} diagonal`);
   else if (S.mode === 'face') el.innerHTML = ramp(HEAT.face, ' mm', "Distance from its group's surface at each facet's corners and edge midpoints (the facet split in four), in mm");
 }
@@ -1969,9 +1971,10 @@ function showSharing() {
     sharingShown.push(m); root.add(m);
   }
 }
-// a patch's numbers as the report gives them (its `surface`: degree, control, knots), in a line
+// a patch's numbers as the report gives them (its `surface`: type, degree, control, knots; an extrusion's direction), in a line
 function patchLine(p) {
   const distinct = (k) => new Set(k ?? []).size;
+  if (p.type === 'extrusion') return `linear extrusion along (${p.direction?.map(fmt).join(', ')}): a profile of degree ${p.degree?.[0]}, ${p.control?.[0]} control points, ${distinct(p.knots?.[0])} distinct knots (Surfaces shows it whole)`;
   return `B-spline patch: degree ${p.degree?.join(' × ')}, a net of ${p.control?.join(' × ')} control points, ${distinct(p.knots?.[0])} × ${distinct(p.knots?.[1])} distinct knots (Surfaces shows it whole)`;
 }
 // the group or region picked; `here`: the regions at the point clicked, in the order clicks pick them
@@ -1979,7 +1982,7 @@ function showPicked(here = []) {
   const el = $('picked');
   const g = S.picked === null ? null : groupOf(S.picked), at = here.indexOf(S.picked);
   if (!g) { el.innerHTML = ''; return; }
-  const surf = g.type === 'patch' && g.surface ? patchLine(g.surface) : g.surface ? Object.entries(g.surface).filter(([k]) => k !== 'type').map(([k, v]) => `${k} ${Array.isArray(v) ? `(${v.map(fmt).join(', ')})` : fmt(v)}`).join('<br>') : 'none';
+  const surf = splined(g.type) && g.surface ? patchLine(g.surface) : g.surface ? Object.entries(g.surface).filter(([k]) => k !== 'type').map(([k, v]) => `${k} ${Array.isArray(v) ? `(${v.map(fmt).join(', ')})` : fmt(v)}`).join('<br>') : 'none';
   const d = g.deviation ?? {};
   el.innerHTML = `<b>${g.name}</b> · ${g.type ?? 'no surface'} · ${g.triangles} triangles, area ${fmt(g.area)}<br>
     ${surf}<br>${g.deviation ? `deviation: ${VERDICTS[d.verdict] ?? '–'}, worst ${fmt(d.max)}, RMS ${fmt(d.rms)}${d.tol ? `, its tolerance ${fmt(d.tol)}` : ''}` : `its tolerance ${fmt(g.tol)}`}${

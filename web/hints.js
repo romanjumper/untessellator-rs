@@ -96,8 +96,11 @@ export const HINTS = [
 
   // ── Edit: a region's menu ──
   ['[data-merge]', { what: 'Joins the selected regions into one, on a surface fitted to them all.', when: 'One face was painted as several regions.' }],
+  // (a linear extrusion, 7 of edit.js's KINDS, before the other kinds' one hint)
+  ['[data-retypeall="7"]', { what: 'Fits each selected region again as a profile swept straight along one direction, which is found for you. One that cannot be fitted stays as it is.', when: 'Several regions are straight along one direction, but no planes, cylinders or cones.' }],
   ['[data-retypeall]', { what: 'Fits each selected region again as this kind of surface. One that cannot be fitted stays as it is.', when: 'Several regions were read as the wrong kind.' }],
   ['[data-removeall]', { what: 'Removes the selected regions; their facets become unpainted (Delete too).', when: 'They are wrong and you want to paint that place again.' }],
+  ['[data-retype="7"]', { what: 'Fits this region again as a profile swept straight along one direction, which is found for you.', when: 'The face is curved one way and straight the other, but no cylinder or cone: a moulding or a cam, for example. It is simpler than a patch.' }],
   ['[data-retype]', { what: 'Fits this region again as this kind of surface.', when: 'The region has the right facets but was read as the wrong kind.' }],
   ['[data-patchedit]', { what: 'Opens the patch to guide its surface with curves you draw.', when: 'The patch does not follow the shape of the part well enough.' }],
   ['#editMenu [data-remove]', { what: 'Removes this region; its facets become unpainted.', when: 'The region is wrong and you want to paint that place again.' }],

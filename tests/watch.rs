@@ -538,6 +538,33 @@ fn a_patch_stops_when_told() {
     });
 }
 
+/// A linear extrusion's fit (patch::fit_extruded: the region, the walk along its profile, the solves, the feet) on a
+/// wave of 7200 facets skew to its grid: stopped at any ask it is cancelled, soon.
+#[test]
+fn an_extrusion_stops_when_told() {
+    use untessellator::patch;
+    let n = 60;
+    let at = |i: usize, j: usize| {
+        let (a, b) = (10.0 * i as f64 / n as f64, 10.0 * j as f64 / n as f64);
+        [a, b, (0.9 * (a + 0.2 * b)).sin()]
+    };
+    let mut flat = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            for tri in [[at(i, j), at(i + 1, j), at(i, j + 1)], [at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]] {
+                flat.extend(tri.iter().flatten());
+            }
+        }
+    }
+    let m = Mesh::new(flat).unwrap();
+    let all: Vec<usize> = (0..m.count).collect();
+    stops_at_any_ask("an extrusion's fit", 10, &|w| match patch::fit_extruded(&m, &all, m.exact(), w) {
+        Ok(p) => Ok(p.surface.control().len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => panic!("refused: {}", e.why()),
+    });
+}
+
 /// A solid with patches (a box whose top is two patches across a seam, the corners and edges placed on them, the
 /// edges thinned), its faults (a patch's surface checked whole) and its borders judged against the patches
 /// (brep::conflicts_located): stopped at any ask they are cancelled, soon.

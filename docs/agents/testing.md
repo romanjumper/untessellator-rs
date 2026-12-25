@@ -188,6 +188,10 @@ side: the ledger against the heap and every ask, painting, one body anew and the
 test and `bodies_cross`, and the web crate's (the page's calls, an edit applied). After a change to that path, compare
 the gallery's multi-body solids before and after by hand: nothing else does.
 
+Linear extrusions (RFC 0007) are made by hand alone too, and tested as patches are: `patch/extruded.rs`'s own tests (the
+direction and the profile found, what is no extrusion refused), `tests/brep.rs`'s `a_box_with_an_extruded_top_is_a_solid`,
+`an_extrusion_…` in `tests/watch.rs` and `tests/memory.rs`, and the web crate's `an_extrusion_…`.
+
 Patches (B-spline faces made by hand, RFC 0005) are no part of the baselines either: no flow makes one, so every set
 paints none and its outputs are those from before them. They are held by tests on meshes made in the tests:
 `nurbs.rs`'s and `patch/tests.rs`'s own (the basis, known surfaces, `nearest`; the space at barriers and creases,

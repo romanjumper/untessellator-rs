@@ -14,7 +14,7 @@ use untessellator_core::brep::{Brep, FaceSurface};
 use untessellator_core::geom::{V3, add, cross, dot, norm, scale, sub};
 use untessellator_core::mesh::Mesh;
 use untessellator_core::nurbs::Nurbs;
-use untessellator_core::painting::Painted;
+use untessellator_core::painting::{Painted, patch_kind};
 use untessellator_core::surface::{Kind, Surface};
 use untessellator_core::watch::Watch;
 
@@ -43,11 +43,11 @@ impl Shape {
         self.foot(q).1
     }
 
-    /// Its kind's name ("plane" .. "torus", "patch"), and whether it is curved.
+    /// Its kind's name ("plane" .. "torus", "patch", "extrusion"), and whether it is curved.
     fn kind(&self) -> (&'static str, bool) {
         match self {
             Shape::Fitted(s) => (s.kind().name(), s.kind() != Kind::Plane),
-            Shape::Patch(_) => ("patch", true),
+            Shape::Patch(n) => (patch_kind(n), true),
         }
     }
 }

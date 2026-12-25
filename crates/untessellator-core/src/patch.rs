@@ -94,6 +94,8 @@ pub enum Refused {
     /// No surface within the tolerance under the cap: the worst distance at the end, its vertex, and the net reached.
     /// `whole`: the cap was the most any patch may have (MAX_UNKNOWNS), not the most these facets allow.
     Loose { worst: f64, at: V3, net: [usize; 2], whole: bool },
+    /// The facets lie on one plane, which is an extrusion along every direction in it ([`fit_extruded`] only).
+    Flat,
     /// The tolerance is not a positive length.
     NoTolerance,
     /// The watch stopped the work (cancelled, or over its memory quota).
@@ -126,6 +128,7 @@ impl Refused {
                 net[1],
                 if *whole { "the most a patch may have" } else { "the most these facets allow" }
             ),
+            Refused::Flat => String::from("These facets are flat: a plane, not an extrusion along one direction."),
             Refused::NoTolerance => String::from("The tolerance must be a positive length."),
             Refused::Stopped(e) => format!("Stopped: {e}."),
         }
@@ -1353,10 +1356,12 @@ fn finished(surface: Nurbs, r: &Region, d: &[f64], uv: &[[f64; 2]], worst: f64, 
     Ok((Patch { surface, worst, at: r.points.get(at).copied().unwrap_or_default(), rms, vertices: r.points.len() }, flip))
 }
 
+mod extruded;
 mod found;
 mod guides;
 mod pinch;
 mod walls;
+pub use extruded::fit_extruded;
 pub use found::{fit_found, fit_found_near, guides_found};
 pub use guides::{Guide, Guided, Use, Way, fit_drawn, fit_drawn_near, fit_guided, fit_guided_near};
 pub use pinch::unpinched;

@@ -24,8 +24,10 @@
 import * as THREE from 'three';
 
 const NONE = 0xffffffff;
-// the kinds by their numbers in the module's calls (0: Auto; 6 a patch, which Auto never chooses)
-const KINDS = ['auto', 'plane', 'cylinder', 'cone', 'sphere', 'torus', 'patch'];
+// the kinds by their numbers in the module's calls (0: Auto; 6 a patch and 7 a linear extrusion, which Auto never chooses)
+const KINDS = ['auto', 'plane', 'cylinder', 'cone', 'sphere', 'torus', 'patch', 'extrusion'];
+// a region on a B-spline surface, which the page cannot measure from: a patch, or a linear extrusion (one straight along a direction)
+const splined = (kind) => kind === 'patch' || kind === 'extrusion';
 // a patch's fit against the painting's tolerance (lines.js, fitShade): what the badge says, and its tooltip
 const SHADE_NAME = { fits: 'fits', below: 'finer than asked', above: 'past the tolerance' };
 const SHADE_TITLE = {
@@ -184,7 +186,7 @@ export function editState(d) {
     for (const r of i.regions ?? []) {
       const old = E.regions.get(r.region);
       if (!old || old.kind !== r.kind || String(old.p) !== String(r.p)) resurfaced.add(r.region);
-      E.regions.set(r.region, { ...r, s: r.kind === 'patch' ? patchOf(E.dist) : surfOf(r.kind, r.p), col: old?.col ?? (r.group != null ? groupColorOf(r.group) : planeColor(r.region)) });
+      E.regions.set(r.region, { ...r, s: splined(r.kind) ? patchOf(E.dist) : surfOf(r.kind, r.p), col: old?.col ?? (r.group != null ? groupColorOf(r.group) : planeColor(r.region)) });
     }
     for (const r of i.gone ?? []) E.regions.delete(r);
     if (resurfaced.size && S.mode !== 'mesh' && S.mode !== 'group') for (let f = 0; f < E.n; f++) if (resurfaced.has(E.owner[f])) touched.add(f);
@@ -297,7 +299,7 @@ export function editState(d) {
     panel.innerHTML = `<div class="dash-title"><b>Edit</b><span class="count">${E.opening ? '' : `${E.count} regions, ${E.unpainted} unpainted`}</span><button class="close" data-close title="Leave Edit: the edits applied, the painting edited shown">×</button></div>
       <div class="edit-toolgrid" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click selects a region (Shift or Ctrl: several); the right-click menu merges, retypes or removes those selected')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${tool('patch', 'Add patch', 'Add patch: the space under the pointer, up to the creases, the seams drawn and the painted regions, is lit; a click fits a patch (a B-spline surface) to it')}</div>
       <div class="edit-hint">${TOOLS[E.tool]}</div>
-      <div class="dash-row"><label title="A brushed new region's kind: Auto reads it from the facets (the NG walk on them alone); Patch fits a B-spline surface to them">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
+      <div class="dash-row"><label title="A brushed new region's kind: Auto reads it from the facets (the NG walk on them alone); Patch fits a B-spline surface to them; Extrusion a profile swept straight along one direction, which is found">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
       <div class="dash-row${E.tool === 'brush' || E.tool === 'eraser' ? '' : ' edit-idle'}"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>${E.seamCount ? `
       <div class="dash-row"><label title="The seams drawn in Barriers, shown over the part: Bucket, Paint the rest and Add patch stop at them"><input type="checkbox" data-seams${E.seams ? ' checked' : ''}> Barriers</label><span class="n">${E.seamCount} seam${E.seamCount === 1 ? '' : 's'}</span></div>` : ''}
       <div class="edit-actions"><button data-undo title="Undo (Ctrl+Z)"${E.undo ? '' : ' disabled'}>${icon('undo')}<span>Undo</span></button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>${icon('redo')}<span>Redo</span></button></div>
@@ -987,7 +989,7 @@ export function editState(d) {
       menu.innerHTML = `<div class="edit-menu-head"><b>${n} regions selected</b><br>${facets} facets, worst deviation ${fmt(worst)} mm</div>
       <button data-merge title="One region of them all, the one under the pointer: fitted by Auto (the kind read on their facets, walked from the facet under the pointer), the others gone. One step to undo; change its type after if the kind read is not the one meant">${icon('merge')}<span>Merge into one region</span></button>
       <div class="edit-menu-sub">Change type of all</div>
-      <div class="edit-menu-kinds">${KINDS.slice(1).concat('auto').map((k) => `<button data-retypeall="${KINDS.indexOf(k)}"${k === same ? ' aria-pressed="true"' : ''} title="Each of the ${n} fitted as ${k === 'auto' ? 'the kind read on its facets' : `a ${k}`}; one that is refused stays as it is, and is said. One step to undo">${k[0].toUpperCase()}${k.slice(1)}</button>`).join('')}</div>
+      <div class="edit-menu-kinds">${KINDS.slice(1).concat('auto').map((k) => `<button data-retypeall="${KINDS.indexOf(k)}"${k === same ? ' aria-pressed="true"' : ''} title="Each of the ${n} fitted as ${k === 'auto' ? 'the kind read on its facets' : `${k === 'extrusion' ? 'an' : 'a'} ${k}`}; one that is refused stays as it is, and is said. One step to undo">${k[0].toUpperCase()}${k.slice(1)}</button>`).join('')}</div>
       <button class="danger" data-removeall title="The ${n} regions removed, their facets unpainted (Delete too). One step to undo">${icon('clear')}<span>Remove ${n} regions</span></button>`;
     } else menu.innerHTML = `<div class="edit-menu-head"><b>${escHtml(name(r))}</b><br>${v.facets} facets, worst deviation ${fmt(v.worst)} mm</div>
       <div class="edit-menu-sub">Change type</div>

@@ -115,6 +115,12 @@ pipeline and no command-line flag makes one.
   shape, the last two with no wall held as a line (`Layout::Own`: the walls straight, then in their own shape too,
   which lays a flat face as its own plane, square to its sides); of equal nets the surface flattest in its parameters,
   `Loose::bend`).
+- `patch/extruded.rs`: `fit_extruded`, a linear extrusion (RFC 0007): the direction the facets' normals are most nearly
+  square to, each vertex's place walked along the profile, then the profile and the direction one linear least squares.
+  It is a `Nurbs` of degree 3 x 1 with two rows a constant step apart, and only those numbers say so
+  (`Nurbs::extrusion`, `nurbs::extrusion_of`; `painting::patch_kind`, `extrusion_count`; `patch_count` leaves it out).
+  Its edge with a plane across its direction is the profile's stretch carried onto the plane (`brep.rs`'s `sectioned`),
+  and the STEP writes it as a `SURFACE_OF_LINEAR_EXTRUSION`; all else is a patch's.
 - A painting carries a patch beside `Surface`, not in it: `Group::patch` (its `surface` None, so what knows only the
   analytic kinds reads it as a freeform group; `kind()` None, `group_name` "Patch N"). `painting::painted` makes
   none; `painting::painted_with(mesh, regions, patches: &[Patched], watch)` takes them (a facet a patch names is the
