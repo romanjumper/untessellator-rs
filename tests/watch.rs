@@ -600,12 +600,14 @@ fn an_extrusion_stops_when_told() {
         }
     }
     let m = Mesh::new(flat).unwrap();
-    let lines: Vec<patch::Guide> =
+    let mut lines: Vec<patch::Guide> =
         [20, 40].map(|i| patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| spot(i, j)).collect(), jump: i == 20, on: Vec::new() }).into();
+    // and an end of the face, square to them
+    lines.push(patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| spot(i, 0)).collect(), jump: false, on: Vec::new() });
     let over: Vec<patch::Guide> = [20, 40].map(|i| over_facets(n, i, patch::Way::V, i == 20, &spot)).into();
     for (name, lines) in [("an extrusion's fit along lines", &lines), ("an extrusion's fit along lines over its facets", &over)] {
         stops_at_any_ask(name, 10, &|w| match patch::fit_extruded_along(&m, &all, m.exact(), lines, w) {
-            Ok(g) if g.uses == [patch::Use::Used, patch::Use::Used] => Ok(g.patch.surface.control().len()),
+            Ok(g) if g.uses.iter().all(|u| *u == patch::Use::Used) => Ok(g.patch.surface.control().len()),
             Ok(g) => panic!("not followed: {:?}", g.uses),
             Err(patch::Refused::Stopped(e)) => Err(e),
             Err(e) => panic!("refused: {}", e.why()),

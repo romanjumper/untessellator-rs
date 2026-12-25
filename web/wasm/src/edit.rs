@@ -499,9 +499,13 @@ impl Region {
         self.patch.as_deref().is_some_and(|n| n.extrusion().is_some())
     }
 
-    /// What a curve drawn on it is called.
+    /// What a curve drawn on it is called (an extrusion's, with one across the sweep among them: a guide).
     fn line_word(&self) -> &'static str {
-        if self.extruded() { "sweep line" } else { "curve" }
+        match (self.extruded(), self.guides.iter().any(|c| c.way == patch::Way::U)) {
+            (true, true) => "guide",
+            (true, false) => "sweep line",
+            (false, _) => "curve",
+        }
     }
 
     /// Whether it is on a patch that has a layout: any but a linear extrusion.
@@ -3427,10 +3431,19 @@ mod tests {
         let across = curve(patch::Way::U, top_line(&mesh, &top, 1, 5.0));
         let send = |ed: &mut Editor, curves: &[Curve]| patch_guides(&mesh, ed, r as f64, &words_of(curves)).expect("sent");
         let done = send(&mut ed, &[line.clone(), across]);
-        assert!(done.said.contains("1 of 2 sweep lines followed"), "{}", done.said);
+        assert!(done.said.contains("1 of 2 guides followed"), "{}", done.said);
         assert_eq!(ed.regions[r].as_ref().expect("it").uses, [patch::Use::Used, patch::Use::Section]);
         let d = patch_of(&ed, r).and_then(Nurbs::extrusion).expect("an extrusion");
         assert!((d[2] / d[1] - 0.1).abs() < 1e-6 && (d[0] / d[1]).abs() < 1e-6, "{d:?}");
+        undoes(&mut ed, &before);
+        // the border: a side along the sweep set as a V guide; an end set as a U one, which the climbing face's is not
+        // square to, and says so, the direction as without it
+        let side = |k: usize, c: f64| curve(patch::Way::V, border_line(&mesh, &top, k, c));
+        let done = send(&mut ed, &[side(0, 0.0)]);
+        assert_eq!(ed.regions[r].as_ref().expect("it").uses, [patch::Use::Used], "{}", done.said);
+        undoes(&mut ed, &before);
+        let done = send(&mut ed, &[Curve { way: patch::Way::U, ..side(1, 0.0) }]);
+        assert_eq!(ed.regions[r].as_ref().expect("it").uses, [patch::Use::Section], "{}", done.said);
         undoes(&mut ed, &before);
         let done = send(&mut ed, &[Curve { jump: true, ..line }]);
         println!("{} for {net}", done.said);
@@ -3549,6 +3562,24 @@ mod tests {
         }
         edges.sort_by(|a, b| a.0.total_cmp(&b.0));
         edges.into_iter().map(|(_, e)| e).collect()
+    }
+
+    /// The waved top's border along coordinate `k` at `c`, in order along it, each edge as its facet of `top` and the one
+    /// beside it.
+    fn border_line(mesh: &Mesh, top: &[usize], k: usize, c: f64) -> Vec<(u32, u32)> {
+        let mut edges: Vec<(f64, (u32, u32))> = Vec::new();
+        for &g in top {
+            for u in mesh.adjacency[g].iter().map(|e| e.neighbor).filter(|u| !top.contains(u)) {
+                let cu = [0, 1, 2].map(|q| mesh.corner(u, q));
+                let shared: Vec<[f64; 3]> = (0..3).map(|q| mesh.corner(g, q)).filter(|p| cu.contains(p)).collect();
+                if shared.len() == 2 && shared.iter().all(|p| (p[k] - c).abs() < 1e-9) {
+                    edges.push((shared[0][1 - k] + shared[1][1 - k], (g as u32, u as u32)));
+                }
+            }
+        }
+        edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(!edges.is_empty(), "no border at {c}");
+        edges.into_iter().map(|e| e.1).collect()
     }
 
     /// A curve along `edges`, its first edge its base edge.

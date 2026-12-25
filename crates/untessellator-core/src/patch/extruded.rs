@@ -8,8 +8,9 @@
 //! then one linear least squares, q = C(u) + h D: the profile's control points and D the unknowns, h the vertex's
 //! height along the last direction.
 //!
-//! Lines a person draws along the sweep ([`fit_extruded_along`]: a patch's V guides, each a line of one u) say what the
-//! facets do not: the direction is then the one straight direction that fits the lines best, fixed, no more an unknown
+//! Lines a person draws along the sweep ([`fit_extruded_along`]: a patch's V guides, each a line of one u) or square
+//! across it (its U guides, each a line of one v: an end cut square) say what the
+//! facets do not: the direction is then the one that fits the lines best, fixed, no more an unknown
 //! of the least squares; and a line marked a curvature break is a double knot of the profile at its place along it, as
 //! where a line runs into an arc.
 
@@ -32,6 +33,10 @@ const MAX_PROFILE: usize = 512;
 /// A facet's normal is compared with the surface's only where the facet is this many tolerances high: with its corners
 /// a tolerance off either way, a lower one may be turned by BEND_MAX and lie on the surface all the same.
 const TELLING: f64 = 8.0;
+
+/// A U line gives the direction only where the facets' normals are, root mean square, no farther from square to it than
+/// this many degrees more than to their own: past that it is a slanted end of the face, no section of the sweep.
+const SLANT: f64 = 3.0;
 
 /// What a fit holds through its rounds: the direction as given (`fixed`, no unknown), each curvature break's place along
 /// the profile with the vertices on it (their parameter along the profile is that place), and the facets' `rows` across
@@ -78,10 +83,10 @@ pub fn fit_extruded_near(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch)
     extruded(mesh, facets, tol, &[], true, watch).map(|g| g.patch)
 }
 
-/// As [`fit_extruded`], with lines drawn along the sweep: the V guides among `guides` fix the direction, those marked a
-/// break (`Guide::jump`) are double knots of the profile. What became of each is in `uses`: a U guide is none of an
-/// extrusion's (`Section`), one not straight along one direction with those before it within `tol` is left out (`Bent`), and one that
-/// does not run over the region as a patch's guide does says why as a patch's does. `levels`: each line's u. With none
+/// As [`fit_extruded`], with lines drawn: the V guides among `guides`, along the sweep, and the U guides, square across
+/// it, fix the direction; V guides marked a break (`Guide::jump`) are double knots of the profile. What became of each is
+/// in `uses`: a U guide on no section square to the sweep is left out (`Section`), a V guide not straight along one direction with those before it within `tol` is left out (`Bent`), and one that
+/// does not run over the region as a patch's guide does says why as a patch's does. `levels`: each V line's u, each U line's v. With none
 /// used, exactly what [`fit_extruded`] gives.
 ///
 /// # Errors
@@ -115,7 +120,7 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
     let _kept = region_held(lined, &s, watch)?;
     let mut dir = direction(&r, tol, watch)?;
     // the lines drawn: which are followed, and the direction they fix
-    let mut uses: Vec<Use> = guides.iter().map(|g| if g.way == Way::V { Use::Used } else { Use::Section }).collect();
+    let mut uses = vec![Use::Used; guides.len()];
     // a line drawn over the facets is its curve, not its points on them, off it by their sag
     let place = |v: u32| {
         let added = cut_along.as_ref().and_then(|c| (v as usize).checked_sub(r.points.len()).and_then(|k| c.places.get(k)));
@@ -123,22 +128,13 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
     };
     let mut lines_held = watch.charge("an extrusion's lines");
     let mut runs: Vec<Run> = Vec::new();
-    if uses.contains(&Use::Used) {
-        let (ids, given): (Vec<usize>, Vec<Guide>) = guides.iter().cloned().enumerate().filter(|(_, g)| g.way == Way::V).unzip();
-        let chains: Option<Vec<Vec<u32>>> = cut_along.as_ref().map(|c| ids.iter().filter_map(|&g| c.chains.get(g).cloned()).collect());
-        let mut own = vec![Use::Used; given.len()];
-        runs = runs_of(mesh, lined, &s, &given, chains.as_deref(), &mut own, watch)?;
-        for (&g, u) in ids.iter().zip(own) {
-            uses[g] = u;
-        }
-        for run in &mut runs {
-            run.guide = ids.get(run.guide).copied().unwrap_or(run.guide);
-        }
+    if !guides.is_empty() {
+        runs = runs_of(mesh, lined, &s, guides, cut_along.as_ref().map(|c| &c.chains[..]), &mut uses, watch)?;
         // (each vertex's number again for the breaks)
         if lines_held.set(4 * runs.iter().map(|run| vec_bytes(&run.verts)).sum::<usize>()) {
             watch.check()?;
         }
-        if let Some(d) = lines_direction(&place, &mut runs, &mut uses, tol, watch)? {
+        if let Some(d) = lines_direction(&r, dir, &place, &mut runs, &mut uses, tol, watch)? {
             dir = if dot(d, dir) < 0.0 { scale(d, -1.0) } else { d };
         }
     }
@@ -177,7 +173,8 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
     let closed = |s: Solved, worst: f64, at: usize, uses: Vec<Use>| -> Result<Guided, Refused> {
         let mut levels = vec![None; uses.len()];
         for run in &runs {
-            let (sum, n) = watch.watched(&run.verts).filter_map(|&v| s.uv.get(v as usize)).fold((0.0, 0usize), |(s, n), p| (s + p[0], n + 1));
+            let k = run.way.held();
+            let (sum, n) = watch.watched(&run.verts).filter_map(|&v| s.uv.get(v as usize)).fold((0.0, 0usize), |(s, n), p| (s + p[k], n + 1));
             if let Some(l) = levels.get_mut(run.guide).filter(|_| uses.get(run.guide) == Some(&Use::Used)) {
                 // a line drawn over the facets: its break's place, or where its curve lies on the surface
                 let mark = run.verts.first().and_then(|v| hold.breaks.iter().find(|b| b.1.contains(v))).map(|b| b.0);
@@ -185,14 +182,22 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
                     (None, _) => sum / n.max(1) as f64,
                     (Some(_), Some(level)) => level,
                     (Some(_), None) => {
-                        let on = watch.watched(&run.verts).filter_map(|&v| s.surface.nearest(place(v), None)).map(|f| f.uv[0]);
+                        let on = watch.watched(&run.verts).filter_map(|&v| s.surface.nearest(place(v), None)).map(|f| f.uv[k]);
                         on.sum::<f64>() / run.verts.len().max(1) as f64
                     }
                 });
             }
         }
-        // (turned over, it is v that runs backwards: the levels, all u, stay)
-        let (patch, _) = finished(s.surface, &r, &s.d, &s.uv, worst, at, watch)?;
+        let dom = s.surface.domain()[1];
+        let (patch, turned) = finished(s.surface, &r, &s.d, &s.uv, worst, at, watch)?;
+        // turned over, it is v that runs backwards: the V lines' levels, all u, stay
+        if turned {
+            for run in runs.iter().filter(|run| run.way == Way::U) {
+                if let Some(Some(l)) = levels.get_mut(run.guide) {
+                    *l = dom[0] + dom[1] - *l;
+                }
+            }
+        }
         Ok(Guided { patch, uses, levels })
     };
     // the nearest so far, its worst distance and that vertex (`near` only)
@@ -291,43 +296,66 @@ fn direction(r: &Region, tol: f64, watch: &Watch) -> Result<V3, Refused> {
     if finite3(dir) { Ok(dir) } else { Err(Refused::Unsolved) }
 }
 
-/// The straight direction that fits the lines `runs` best: least squares of their vertices' distances from a line each,
-/// all of one direction. Taken in the order drawn: one with which a vertex of it or of those before it would lie past
-/// `tol` from its line is let go (`Bent`), so a line drawn later never undoes one followed. `runs` keeps those followed.
-/// None: no line left.
-fn lines_direction(point: &dyn Fn(u32) -> V3, runs: &mut Vec<Run>, uses: &mut [Use], tol: f64, watch: &Watch) -> Result<Option<V3>, Refused> {
+/// The one direction that fits the lines `runs` best: along the V lines, square to the U lines (each the section of the
+/// sweep at one height); least squares of their vertices' distances, from a line each along it and from a plane each
+/// square to it. Taken in the order drawn: one with which a vertex of it or of those before it would lie past `tol` from
+/// its line or its plane is let go (`Bent`, a U line `Section`), so a line drawn later never undoes one followed. U lines
+/// alone say nothing of the sweep where they are straight (`dir`, the facets' own, is then turned square to them, no
+/// more), and are none of its sections where the facets' normals are not square to what they say (a slanted end).
+/// `runs` keeps those followed. None: no line left.
+fn lines_direction(
+    r: &Region,
+    dir: V3,
+    point: &dyn Fn(u32) -> V3,
+    runs: &mut Vec<Run>,
+    uses: &mut [Use],
+    tol: f64,
+    watch: &Watch,
+) -> Result<Option<V3>, Refused> {
+    let leaning = tilt(r, dir, watch)? + SLANT.to_radians().sin();
     let mut found: Option<V3> = None;
-    // the lines followed so far, each with its vertices' middle, and the sum of their spreads about them
+    // the lines followed so far, each with its vertices' middle, and the sum of their spreads about them: the U lines'
+    // less the V lines', so that the direction is that of the least; and the U lines' vertices
     let mut kept: Vec<(Run, V3)> = Vec::with_capacity(runs.len());
-    let mut spread = [0.0; 6];
+    let (mut spread, mut across) = ([0.0; 6], 0usize);
     for run in std::mem::take(runs) {
         let sum = watch.watched(&run.verts).fold([0.0; 3], |s, &v| add(s, point(v)));
         let middle = scale(sum, 1.0 / run.verts.len().max(1) as f64);
+        let section = run.way == Way::U;
+        let sign = if section { 1.0 } else { -1.0 };
         let mut with = spread;
         for &v in watch.watched(&run.verts) {
             let q = sub(point(v), middle);
             for (k, (i, j)) in [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)].into_iter().enumerate() {
-                with[k] += q[i] * q[j];
+                with[k] += sign * q[i] * q[j];
             }
         }
         watch.check()?;
-        let dir = normalize(eigen3(with).1[2]);
+        let wide = across + if section { run.verts.len() } else { 0 };
         let guide = run.guide;
         kept.push((run, middle));
-        let holds = finite3(dir)
+        let sections = kept.iter().all(|(run, _)| run.way == Way::U);
+        let (values, axes) = eigen3(with);
+        // U lines alone, no wider than this about one straight line, have no plane of their own
+        let straight = sections && !(values[1] > (TELLING * tol).powi(2) * wide as f64);
+        let to = if straight { sub(dir, scale(axes[2], dot(dir, axes[2]))) } else { axes[0] };
+        let to = if norm(to) > 0.0 { normalize(to) } else { [f64::NAN; 3] };
+        let holds = finite3(to)
             && kept.iter().all(|(run, middle)| {
                 watch.watched(&run.verts).all(|&v| {
                     let q = sub(point(v), *middle);
-                    norm(sub(q, scale(dir, dot(q, dir)))) <= tol
+                    let h = dot(q, to);
+                    (if run.way == Way::U { h.abs() } else { norm(sub(q, scale(to, h))) }) <= tol
                 })
-            });
+            })
+            && (!sections || tilt(r, to, watch)? <= leaning);
         watch.check()?;
         if holds {
-            (found, spread) = (Some(dir), with);
+            (found, spread, across) = (Some(to), with, wide);
         } else {
             kept.pop();
             if let Some(u) = uses.get_mut(guide) {
-                *u = Use::Bent;
+                *u = if section { Use::Section } else { Use::Bent };
             }
         }
     }
@@ -335,11 +363,26 @@ fn lines_direction(point: &dyn Fn(u32) -> V3, runs: &mut Vec<Run>, uses: &mut [U
     Ok(found)
 }
 
+/// How far the facets' normals are from square to `dir`: the sine of the angle, root mean square over their area.
+fn tilt(r: &Region, dir: V3, watch: &Watch) -> Result<f64, Refused> {
+    let (mut sum, mut total) = (0.0, 0.0);
+    for tri in watch.watched(&r.tris) {
+        let n = facet(r, tri).1;
+        let area = norm(n);
+        if area > 0.0 {
+            total += area;
+            sum += dot(n, dir).powi(2) / area;
+        }
+    }
+    watch.check()?;
+    Ok((sum / total).sqrt())
+}
+
 /// Each curvature break's place along the profile (its vertices' mean) with its vertices, in order; two within `tol` of
 /// each other (the pieces of one line) one. More than a profile has room for: left out (`Unordered`).
 fn breaks_of(along: &[f64], runs: &[Run], guides: &[Guide], uses: &mut [Use], tol: f64, watch: &Watch) -> Result<Vec<(f64, Vec<u32>)>, Refused> {
     let mut all: Vec<(f64, &Run)> = Vec::new();
-    for run in runs.iter().filter(|run| guides.get(run.guide).is_some_and(|g| g.jump)) {
+    for run in runs.iter().filter(|run| guides.get(run.guide).is_some_and(|g| g.jump && g.way == Way::V)) {
         let sum: f64 = watch.watched(&run.verts).filter_map(|&v| along.get(v as usize)).sum();
         all.push((sum / run.verts.len().max(1) as f64, run));
     }
@@ -683,8 +726,8 @@ mod tests {
         fit_extruded_along_near(m, &(0..m.count).collect::<Vec<_>>(), tol, lines, &Watch::none()).unwrap_or_else(|e| panic!("{}", e.why()))
     }
 
-    /// A line drawn along the sweep fixes the direction, exactly; one across the profile (a V line that bends) and a U
-    /// curve are left out, said why, the fit the one without them.
+    /// A line drawn along the sweep fixes the direction, exactly; one across the profile (a V line that bends)
+    /// is left out, said why, the fit the one without it.
     #[test]
     fn a_line_drawn_fixes_the_direction() {
         // a wave growing along it: no extrusion, so the fit alone has a direction of its own
@@ -709,13 +752,73 @@ mod tests {
             assert!(norm(cross(dir, want)) < 1e-6, "line {i}: {:.2e} off", norm(cross(dir, want)));
             assert!(g.patch.worst >= 0.5 * plain.patch.worst && g.levels[0].is_some(), "line {i}");
         }
-        let g = drawn(&m, TOL, &[line(Way::U, None), line(Way::V, None)]);
-        assert_eq!((g.uses, g.levels, g.patch), (vec![Use::Section, Use::Bent], vec![None, None], plain.patch));
+        let g = drawn(&m, TOL, &[line(Way::V, None)]);
+        assert_eq!((g.uses, g.levels, g.patch), (vec![Use::Bent], vec![None], plain.patch));
         // beside one that is followed
         let g = drawn(&m, TOL, &[line(Way::V, Some(3)), line(Way::V, None), line(Way::V, Some(20))]);
         assert_eq!(g.uses, [Use::Used, Use::SameWay, Use::Bent], "it meets the first; it runs another way than the first");
         let g = drawn(&m, 0.2, &[line(Way::V, Some(3)), line(Way::V, Some(20))]);
         assert_eq!(g.uses, [Use::Used, Use::Used], "within a looser tolerance one direction fits both");
+    }
+
+    /// The end of a face marked a U line: the direction is square to it, exactly, where the facets alone find one a little
+    /// off, and its level is the end's; with a V line that agrees both are followed. A slanted end is no section, alone or
+    /// after a V line, and a V line that disagrees with an end is the one left out; the fit is then as without it. The end
+    /// of a face whose profile is all but straight says only that the sweep is square to it.
+    #[test]
+    fn an_end_of_the_face_is_square_to_the_sweep() {
+        let n = 24;
+        let line = |at: &dyn Fn(f64, f64) -> V3, way: Way, k: usize| Guide {
+            way,
+            points: (0..=if way == Way::U { n } else { 8 })
+                .map(|i| if way == Way::U { [i, k] } else { [k, i] })
+                .map(|[i, j]| placed(at(10.0 * i as f64 / n as f64, 1.25 * j as f64)))
+                .collect(),
+            jump: false,
+            on: Vec::new(),
+        };
+        let sweep = |g: &Guided| normalize(g.patch.surface.extrusion().expect("an extrusion"));
+        let off = |d: V3, want: V3| norm(cross(d, want));
+        let y = turned([0.0, 1.0, 0.0]);
+        // it grows along the sweep, more at one side: no extrusion, so the facets' own direction is off
+        let grown = |s: f64, h: f64| [s, h, (0.6 + 0.004 * h * s) * (0.9 * s).sin()];
+        let m = sheet(&grown, [n, 8], 10.0);
+        let plain = drawn(&m, TOL, &[]);
+        assert!(off(sweep(&plain), y) > 1e-3);
+        for end in [0, 8] {
+            let g = drawn(&m, TOL, &[line(&grown, Way::U, end)]);
+            assert_eq!(g.uses, [Use::Used]);
+            assert!(off(sweep(&g), y) < 1e-6, "{:.2e}", off(sweep(&g), y));
+            let v = g.levels[0].expect("its height");
+            let at = placed(grown(5.0, 1.25 * end as f64));
+            let u = g.patch.surface.nearest(at, None).expect("a foot").uv;
+            assert!((u[1] - v).abs() < 0.01 && g.patch.surface.domain()[1][0] < v && v < g.patch.surface.domain()[1][1], "{u:?} for {v}");
+        }
+        let straight = |s: f64, h: f64| [s, h, (0.9 * s).sin()];
+        let m = sheet(&straight, [n, 8], 10.0);
+        let both = drawn(&m, TOL, &[line(&straight, Way::U, 0), line(&straight, Way::V, 5)]);
+        assert_eq!(both.uses, [Use::Used, Use::Used]);
+        // its far end cut slanted; its sides run along the sweep
+        let slanted = |s: f64, h: f64| [s, h * (1.0 + 0.04 * s), (0.9 * s).sin()];
+        let m = sheet(&slanted, [n, 8], 10.0);
+        let plain = drawn(&m, TOL, &[]);
+        let g = drawn(&m, TOL, &[line(&slanted, Way::U, 8)]);
+        assert_eq!((g.uses, g.levels, g.patch), (vec![Use::Section], vec![None], plain.patch));
+        let g = drawn(&m, TOL, &[line(&slanted, Way::V, 5), line(&slanted, Way::U, 8), line(&slanted, Way::U, 0)]);
+        assert_eq!(g.uses, [Use::Used, Use::Section, Use::Used]);
+        // a V line that is none of the sweep's, after an end that is
+        let leant = |s: f64, h: f64| [s + 0.05 * h, h, (0.9 * (s + 0.05 * h)).sin()];
+        let m = sheet(&leant, [n, 8], 10.0);
+        let g = drawn(&m, TOL, &[line(&leant, Way::U, 0), line(&leant, Way::V, 0)]);
+        assert_eq!(g.uses[0], Use::Used);
+        assert_ne!(g.uses[1], Use::Used);
+        assert!(off(sweep(&g), y) < 1e-6);
+        // all but flat: the end a straight line within the tolerance's reach, square to it and no more is said
+        let low = |s: f64, h: f64| [s, h, 0.004 * (s - 5.0).powi(2) / 25.0];
+        let m = sheet(&low, [n, 8], 10.0);
+        let g = drawn(&m, TOL, &[line(&low, Way::U, 0)]);
+        assert_eq!(g.uses, [Use::Used]);
+        assert!(off(sweep(&g), y) < 1e-2, "{:.2e}", off(sweep(&g), y));
     }
 
     /// A flat running tangent into an arc: with the line between them marked a break the profile has a double knot there

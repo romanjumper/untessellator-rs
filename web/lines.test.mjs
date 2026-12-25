@@ -275,6 +275,34 @@ test('the menu, a line tracked: Apply and Cancel first, then what the pointer is
   assert.deepEqual(free.rest, []);
 });
 
+test('the menu on the border: it is set as a guide of either way, whatever the next line is', () => {
+  const uv = [{ key: 'u', label: 'U curve', add: 'Add U curve' }, { key: 'v', label: 'V curve', add: 'Add V curve' }];
+  const base = { word: 'curve', add: 'Add U curve', arm: false, active: null, kinds: uv, borders: [{ key: 'u', label: 'Set border as U guide', title: 'U' }, { key: 'v', label: 'Set border as V guide', title: 'V' }] };
+  const t = { kind: 'free', border: true, vertex: true, why: null, whyBase: null, whyBorder: null };
+  assert.deepEqual(keys(menuPlan({ ...base, t }).here.items), ['border:u', 'border:v']);
+  assert.deepEqual(keys(menuPlan({ ...base, fit: true, t }).here.items), ['border:u', 'border:v', 'new:u', 'new:v']);
+  // just beside the part no vertex is meant
+  assert.deepEqual(keys(menuPlan({ ...base, fit: true, t: { ...t, vertex: false } }).here.items), ['border:u', 'border:v']);
+  // a hole's: said on the buttons
+  assert.deepEqual(keys(menuPlan({ ...base, t: { ...t, whyBorder: 'a hole' } }).here.items), ['border:u-', 'border:v-']);
+  // an active wall takes one more edge of its side too
+  const active = { name: 'U curve 1', fresh: false, changed: false, back: true };
+  assert.deepEqual(keys(menuPlan({ ...base, active, t }).here.items), ['base', 'border:u', 'border:v']);
+  assert.match(menuPlan({ ...base, active, t }).here.items[1].title, /U curve 1 is done and kept/);
+});
+
+test('set from the menu the border is a wall of that way, Add pressed or not', () => {
+  const S = sheet(8), R = regionFacets(S.pos, S.owner, 0), M = seam.readMesh(R.pos), border = readBorder(M, R.of, seam, S.pos, S.owner, 0);
+  const { B, pick } = tools(M, { seam: { ...seam, solve: (m, model) => solveCurves(m, border, seam, model) }, newLine: () => ({ way: 'u', jump: false }),
+    borders: () => ['u', 'v'].map((key) => ({ key, label: key, title: key })), refuse: (e, l) => curveRefuses(M, border, l, e) });
+  const e = gridEdge(M, 0, 3);
+  assert.ok(pick({ kind: 'free', edge: e, border: true }, 'border:v'));
+  const [l] = B.model.lines;
+  assert.deepEqual([l.way, l.jump, l.bases], ['v', false, [{ e, stop: false }]]);
+  assert.ok(B.res[0].wall && B.res[0].edges.length === 8, 'the whole side');
+  assert.equal(B.arm, false);
+});
+
 // the tools over a state, with nothing of the page: what is drawn goes nowhere, the menu is driven by its buttons' keys
 function tools(M, more = {}) {
   const B = { M, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, hover: null, menu: null, since: null, undo: [], redo: [], drawn: { lines: [], hover: [] }, said: '' };
