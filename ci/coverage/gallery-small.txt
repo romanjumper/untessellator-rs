@@ -1,4 +1,4 @@
-gallery (small): 67 parts (0 not annotated: their STEP is a mesh or has no faces): 1987 faces found whole of 2116 (93.9%), 52 parts painted face for face, mean clean 99.5%, typed 99.5%, 0 errors
+gallery (small): 67 parts (0 not annotated: their STEP is a mesh or has no faces): 1988 faces found whole of 2116 (94.0%), 52 parts painted face for face, mean clean 99.6%, typed 99.6%, 0 errors
 
 to review (8):
   00002311_011     clean  97.4%  whole 111/133 groups 343  doubtful 0.000%  wrong 0.000%  no surface 0.000%
