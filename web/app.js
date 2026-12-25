@@ -15,9 +15,11 @@ import { barrierState } from './barriers.js';
 import * as lines from './lines.js';
 import * as seam from './seam.js';
 import * as store from './store.js';
+import { hints } from './hints.js';
 
 const $ = (id) => document.getElementById(id);
 window.untessellatorReady = true;
+hints();
 
 // ── the scene ───────────────────────────────────────────────────────────────
 const view = $('view');
