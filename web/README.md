@@ -322,7 +322,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     its tolerance the patch's own unless one is typed. A curve's menu also has **Curvature breaks here** (and
     back, **Smooth here**): the surface's curvature may jump across that curve, as where a flat runs tangent into a
     fillet, and the fit gives its level a double knot (the patch C1 there); such a curve is edged white, its row says
-    "a curvature break". A click on an edge of the patch's outer border makes that **wall** the curve: from corner to
+    "a curvature break". A click on an edge of the patch's outer border makes that **wall** the curve, and a right click on it (or just beside
+    it) has **Set border as U guide** and **Set border as V guide**, whatever the next curve is to be (on a wall: the
+    other way): from corner to
     corner (where the border turns 30 degrees or more), or, on a border with fewer than two corners, to where the face
     beside it changes; not on a hole's border, not round a corner, and with no curvature break. **Automatic layout**
     (on): off, the border's corners are not found and nothing turns the patch but its curves (`edit_patch_auto`), one
@@ -337,7 +339,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     one (`edit_patch_drawn`), with its numbers (its tolerance the patch's own); **Done** or Escape (after letting go
     of Add, then of the curve chosen) goes back to Edit. **Edit extrusion** (a linear extrusion's menu) is
     the same mode without U curves and the automatic layout, its V curves called sweep lines: **Add sweep line** tracks one
-    from an edge along the sweep, and the extrusion's direction is then the line's; **Curvature breaks here** as a curve's. Navigation while editing: a right drag orbits, the middle button pans and the
+    from an edge along the sweep, and the extrusion's direction is then the line's; its border set as a V guide is such a line, as a U guide an end cut
+    square to the sweep, to which the direction is then square (a slanted one is not followed, its row saying why); **Curvature breaks here** as a curve's. Navigation while editing: a right drag orbits, the middle button pans and the
     wheel zooms as ever; a left drag orbits too, but pressed on the part with the Brush or an eraser it paints (unless
     Space or Alt is held: then it orbits, the ring hidden, and no click changes anything). Leaving (its ×, ← Back, Surfaces, B-rep or STEP) applies the
     edits: the painting edited becomes the painting shown and kept, as a painting does (its summary says how many

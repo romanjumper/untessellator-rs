@@ -72,7 +72,7 @@ no profile holds; `fit_extruded_near`, which the page uses, gives the nearest th
 The Patch mode serves an extrusion too, less what it has no use for. Of a patch's two ways of curve only V is one for it
 (a line of one u, running along v: the direction). A U curve, a line of one v, is a section square to the direction, which
 the direction already sets, and a slanted end of the face is no line of one v at all. So U is dropped and V kept, called
-a **sweep line**. The automatic layout is dropped too: there is no map to lay.
+a **sweep line** (U came back later, for an end of the face: 7.3). The automatic layout is dropped too: there is no map to lay.
 
 ### 7.1 The mode, its resolution and drafts (done)
 
@@ -88,8 +88,7 @@ a **sweep line**. The automatic layout is dropped too: there is no map to lay.
 ### 7.2 Sweep lines (done)
 
 - **Add sweep line**: tracked, listed, undone, kept and applied as a patch's V curve is; a wall along the sweep may be
-  one. The fit gets them (`patch::fit_extruded_along`, and its `_near`: `Way::V`; a patch's U curve, kept when it is
-  made an extrusion, is not followed and says so).
+  one. The fit gets them (`patch::fit_extruded_along`, and its `_near`: `Way::V`).
 - A line drawn **fixes the direction**: the straight direction that fits it best (several: that fits them all best),
   exactly, D no more an unknown of the least squares. The vertices may then lie a little farther out, which the numbers
   show.
@@ -100,3 +99,18 @@ a **sweep line**. The automatic layout is dropped too: there is no map to lay.
   order drawn: one that disagrees with those before it is the one not followed.
 - A line needs mesh edges along the sweep to run on. A face whose mesh has none (cells skew to the sweep) takes no line,
   and keeps the direction found.
+
+### 7.3 The border as a guide (done)
+
+- A right click on the border of a patch or an extrusion, or just beside it, has **Set border as U guide** and **Set
+  border as V guide**: that side of it, from corner to corner. On one set already: the other way. A patch takes it as a
+  wall (RFC 0006); an extrusion's V side is a sweep line.
+- **An extrusion's U side is an end cut square to the sweep**, which says of the direction what the facets of a short or
+  shallow face hardly do. The direction is the one along the V lines and square to the U lines, least squares over all
+  their vertices. An end all but straight (no wider than 8 tolerances) has no plane of its own: the facets' direction is
+  turned square to it, no more.
+- An end not square to the sweep within the tolerance, with the lines before it, is not followed and says why. Alone it
+  is held against the facets: their normals may be no farther from square to its direction than to their own by more
+  than 3 degrees (root mean square), so that a slanted end does not turn the sweep. One slanted by less than that may
+  still be taken for square, and the deviation shows it.
+- A U curve kept from when the region was a patch is taken the same way.

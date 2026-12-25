@@ -575,14 +575,18 @@ export function editState(d) {
     drawing: 'Click more edges the curve must run along; a click on one of them again takes it away. A right click for the menu: Apply (this curve done, the next click begins another), Cancel (this curve dropped), and what can be done with the edge under the pointer.',
     chosen: 'A click on an edge adds it to the active curve, which then runs along it (on one of its base edges again: takes it away). A right click for the menu: Apply (done), Cancel (what was done to the curve since it became active undone), and what can be done with the edge or the curve under the pointer (a curvature break too, but for a wall). Escape: no curve active.',
     sweptFirst: 'Click an edge that runs along the sweep, inside the extrusion or on its border.',
-    swept: 'Add a sweep line to set the direction, or change the resolution.',
-    none: 'Add U curve or Add V curve, then click an edge inside the patch, or a wall (an edge of its border): a U curve becomes a line of one v of the surface (running along u), a V curve a line of one u. Each change fits the patch again. A right click on an edge or a curve for its menu.',
+    swept: 'Add a sweep line to set the direction, or right-click a side of the border to set it as a guide: V along the sweep, U an end square to it.',
+    none: 'Add U curve or Add V curve, then click an edge inside the patch, or a wall (an edge of its border): a U curve becomes a line of one v of the surface (running along u), a V curve a line of one u. Each change fits the patch again. A right click on an edge, a curve or the border for its menu (Set border as U guide, as V guide).',
   };
   // a curve's colour: its knot lines' (app.js's KNOT_COLOURS: those of one u red, of one v blue), so a U curve (one v)
   // is blue and a V curve red; one the fit did not follow grey; the active one wider, the others thinner while one is;
   // one marked a curvature break edged white, not black
   const WAY_COLOUR = { u: `#${KNOT_COLOURS[1].getHexString()}`, v: `#${KNOT_COLOURS[0].getHexString()}` };
   const curveName = (id) => { const l = P.model.lines.find((x) => x.id === id); return swept() && l?.way !== 'u' ? `Sweep line ${id}` : `${(l?.way ?? P.way).toUpperCase()} curve ${id}`; };
+  const borderLabel = (w) => `Set border as ${w.toUpperCase()} guide`;
+  const borderTitle = (w) => (swept()
+    ? w === 'v' ? 'This side of the border, from corner to corner, runs along the sweep: the extrusion\'s direction is then its' : 'This side of the border, from corner to corner, is an end cut square to the sweep: the extrusion\'s direction is then square to it'
+    : `This side of the border, from corner to corner, becomes a line of one ${w === 'u' ? 'v of the surface (running along u)' : 'u of the surface (running along v)'}`);
   // the tracker, with the curves along the border run along it
   const PSEAM = { ...seam, REASONS: { ...seam.REASONS, ...lines.WALL_REASONS }, solve: (M, model) => lines.solveCurves(M, P.border, seam, model) };
   const isWall = (l) => !!P.border && lines.onBorder(P.border, l);
@@ -599,17 +603,22 @@ export function editState(d) {
       const edge = l?.jump ? 0xffffff : 0x000000;
       return active ? { halo: 8, core: 5, color, edge } : P.chosen === null ? { halo: 6, core: 3.4, color, edge } : { halo: 4, core: 2.2, color, edge };
     },
+    // the border set as a guide, a side of it from corner to corner (a wall): a patch's either way; an extrusion's too, a
+    // V one along the sweep, a U one an end cut square to it
+    borders: () => ['u', 'v'].map((w) => ({ key: w, label: borderLabel(w), title: borderTitle(w) })),
     refuse: (e, l) => lines.curveRefuses(P.M, P.border, l, e),
     unjoined: (l) => (isWall(l) ? 'Not added: a corner of the border lies between. A wall is one side of the patch; mark the next one as a curve of its own.' : null),
     newLine: () => ({ way: P.way, jump: false }), over: true,
     // a curve marked a curvature break: the surface's curvature may jump across it (a flat running tangent into a
     // fillet), its level a double knot of the patch (C1 there); a wall has nothing across it to break from (one marked
     // before the patch shrank to it can be marked smooth)
-    menu: (l) => (isWall(l) && !l.jump ? [] : [l.jump
+    // (nor has an extrusion's U line, across the sweep); a wall may be turned to the other way
+    menu: (l) => [...(isWall(l) ? [{ key: 'way', label: borderLabel(l.way === 'u' ? 'v' : 'u'), title: borderTitle(l.way === 'u' ? 'v' : 'u') }] : []), ...((isWall(l) || (swept() && l.way === 'u')) && !l.jump ? [] : [l.jump
       ? { key: 'jump', label: 'Smooth here', title: 'The surface is smooth across this curve: its curvature does not jump here' }
-      : { key: 'jump', label: 'Curvature breaks here', title: 'The surface\'s curvature jumps across this curve (as where a flat runs tangent into a fillet): the surface is made to bend freely there, its knot doubled along it' }]),
+      : { key: 'jump', label: 'Curvature breaks here', title: 'The surface\'s curvature jumps across this curve (as where a flat runs tangent into a fillet): the surface is made to bend freely there, its knot doubled along it' }])],
     menuAct: (key, id) => {
       const l = P.model.lines.find((x) => x.id === id);
+      if (key === 'way' && l) { const way = l.way === 'u' ? 'v' : 'u'; PT.change(id, { way, jump: false }, () => `The border set as a ${way.toUpperCase()} guide: ${curveName(id)}`); }
       if (key === 'jump' && l) PT.change(id, { jump: !l.jump }, () => `${curveName(id)} ${l.jump ? 'marked smooth' : 'marked a curvature break'}`);
     },
     commit: (model, said) => patchSend(model, said) });

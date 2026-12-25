@@ -74,7 +74,7 @@ export const ICONS = {
 export const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>`;
 // a menu item's icon, by its key (menuPlan's)
 const MENU_ICON = { apply: 'done', cancel: 'cancel', unline: 'clear', unbase: 'minus', base: 'plus', stop: 'stop', choose: 'select', new: 'seam', arm: 'seam', fit: 'fit', track: 'seam', point: 'plus', unpoint: 'minus', loop: 'loop' };
-const menuIcon = (x) => { const k = x.key.split(':')[0]; return k === 'flag' ? (x.label === 'Remove stop' ? 'unstop' : 'stop') : MENU_ICON[k]; };
+const menuIcon = (x) => { const [k, arg] = x.key.split(':'); return k === 'border' ? arg : k === 'flag' ? (x.label === 'Remove stop' ? 'unstop' : 'stop') : MENU_ICON[k]; };
 export function menuPlan(s) {
   const { word, arm, active, t } = s, kinds = s.kinds ?? [], more = (s.more ?? []).map((x) => ({ key: `mx:${x.key}`, label: x.label, title: x.title }));
   // `s.fit`: whether the next line is a curve fitted through vertices (undefined: this caller has none)
@@ -108,6 +108,11 @@ export function menuPlan(s) {
   } else if (t?.kind === 'line') {
     here = { head: `<b>${t.name}</b>`, items: [
       { key: 'choose', label: 'Make active', title: `${t.name} takes the clicks${active ? `; ${active.name} is done and kept` : ''}` }, ...more, unline] };
+  } else if (t?.kind === 'free' && t.border) {
+    // the border: it is what is set, whole between its corners, whatever the next line is to be
+    const set = (s.borders ?? []).map((k) => ({ key: `border:${k.key}`, label: k.label, disabled: !!t.whyBorder, title: t.whyBorder ?? `${k.title}${active ? `; ${active.name} is done and kept` : ''}` }));
+    here = { head: 'The border here', items: [
+      ...(active && !active.curve && !t.whyBase ? [{ key: 'base', label: `Add base edge to ${active.name}`, title: `${active.name} then runs along this edge (as a click on it)` }] : []), ...set, ...(s.fit && t.vertex ? begin(null) : [])] };
   } else if (t?.kind === 'free') {
     here = { head: s.fit || active?.curve ? 'The mesh here' : 'An edge of the mesh', items: [
       ...(active?.curve ? [{ key: 'point', label: `Add point to ${active.name}`, title: `${active.name} then passes by the vertex nearest the pointer (as a click there)` }] : active ? [{ key: 'base', label: `Add base edge to ${active.name}`, disabled: !!t.whyBase, title: t.whyBase ?? `${active.name} then runs along this edge (as a click on it)` }] : []),
@@ -311,10 +316,11 @@ export function lineTools(B, o) {
     const next = `The next ${o.word} is ${on ? 'fitted: click the vertices it passes by, one after the other' : 'tracked: click an edge it runs along'}.`;
     say(B.chosen !== null ? `${name(B.chosen)} stays as it is. ${next}` : next, false);
   }
-  function armClick(e) {
+  // (`fields`: what the line is told beside newLine's own)
+  function armClick(e, fields = {}) {
     if (crease(e)) return;
     const m = copy(B.model), id = m.next++;
-    m.lines.push({ id, ...(o.newLine?.() ?? {}), bases: [{ e, stop: false }] });
+    m.lines.push({ id, ...(o.newLine?.() ?? {}), ...fields, bases: [{ e, stop: false }] });
     since(id, true);
     B.chosen = id;
     commit(m, () => lineText(lineOf(id)));
@@ -536,6 +542,19 @@ export function lineTools(B, o) {
     }
     return best;
   }
+  // the edge of the mesh's border nearest (x, y) on the screen within NEAR_LINE pixels, not behind the part there
+  // (`hit`): a click just beside the outline means it as well as one on it; -1: none
+  function borderNear(x, y, hit) {
+    let best = -1, near = NEAR_LINE;
+    for (let e = 0; e < B.M.E; e++) {
+      if (B.M.ecount[e] !== 1) continue;
+      const a = B.M.ea[e], b = B.M.eb[e], s = toEdge(x, y, a, b);
+      if (!s || s.d >= near || (hit && v3(a).lerp(v3(b), s.t).distanceTo(camera.position) > hit.dist + 0.01 * partSize())) continue;
+      near = s.d;
+      best = e;
+    }
+    return best;
+  }
   // what a left click at (x, y) would do: { kind, ... } (null: nothing). The edge it takes is the side of the facet
   // under the pointer nearest it. With a line active a click on the part only ever adds a base edge to it or takes one
   // of its own away (never makes another line active: no conflicts); with none, a click on a line activates it, or
@@ -589,10 +608,13 @@ export function lineTools(B, o) {
     const pointOr = (v, kind) => { const index = modelOf(B.chosen).points.indexOf(v); return index >= 0 ? { kind: 'point', id: B.chosen, index, vertex: v } : { kind, id: B.chosen, vertex: v }; };
     const near = (B.chosen !== null ? nearLine(x, y, hit, B.chosen) : null) ?? nearLine(x, y, hit);
     if (near) return on(near.id, near.edge);
+    const outer = o.borders ? borderNear(x, y, hit) : -1;
+    if (outer >= 0) return { kind: 'free', edge: outer, border: true, ...(hit ? { vertex } : {}) };
     if (!hit) return null;
     if (isCurve(modelOf(B.chosen)) && modelOf(B.chosen).points.includes(vertex)) return pointOr(vertex, 'curve');
     const e = seam.nearestSide(B.M, hit.facet, hit.point.toArray());
     if (e < 0) return null;
+    if (o.borders && B.M.ecount[e] === 1 && !B.res.some((r) => r.edges.includes(e))) return { kind: 'free', edge: e, border: true, vertex };
     const line = (lineOf(B.chosen)?.edges.includes(e) ? lineOf(B.chosen) : null) ?? B.res.find((r) => !r.curve && r.edges.includes(e));
     return line && !line.curve ? on(line.id, e) : B.fit || isCurve(modelOf(B.chosen)) ? { kind: 'free', edge: e, vertex } : { kind: 'free', edge: e };
   }
@@ -608,6 +630,7 @@ export function lineTools(B, o) {
   }
 
   // ── the right click's menu (as the Edit state's region menu) ─────────────
+  // (`o.borders`: what the mesh's border may be set as, each { key (the line's way), label, title }; none: no such items)
   // what it holds: menuPlan's, from the state and what the pointer is on (`t`, menuTarget's). A stop flag is offered on
   // the line's first and last base edges only (each is an end; one between two others is none), and taken away
   // anywhere; "Add stop here" only on an edge of a tracked end (it becomes the outer base edge)
@@ -616,12 +639,12 @@ export function lineTools(B, o) {
     const l = t && t.id !== undefined ? modelOf(t.id) : null, r = l ? lineOf(t.id) : null;
     const cur = B.chosen === null ? null : modelOf(B.chosen), was = held() ? B.since.was : null, known = held() && (!was || B.since.M === B.M);
     let on = null;
-    if (t?.kind === 'free') on = { kind: 'free', why: B.fit ? null : refused(t.edge), whyBase: cur && !isCurve(cur) ? refused(t.edge, cur) : null };
+    if (t?.kind === 'free') on = { kind: 'free', ...(t.border ? { border: true, vertex: t.vertex !== undefined, whyBorder: refused(t.edge) } : {}), why: B.fit ? null : refused(t.edge), whyBase: cur && !isCurve(cur) ? refused(t.edge, cur) : null };
     else if (l && r && isCurve(l) && (t.kind === 'point' || t.kind === 'curve')) on = { kind: t.kind, name: name(t.id), index: t.index, count: l.points.length, closed: !!l.closed };
     else if (l && r && t.kind === 'base') on = { kind: 'base', name: name(t.id), index: t.index, count: l.bases.length, stop: !!l.bases[t.index]?.stop, outer: t.index === 0 || t.index === l.bases.length - 1 };
     else if (l && r && t.kind === 'edge') { const i = r.edges.indexOf(t.edge); on = { kind: 'edge', name: name(t.id), tail: i < r.bases[0] || i > r.bases[r.bases.length - 1] }; }
     else if (l && r) on = { kind: 'line', name: name(t.id) };
-    return menuPlan({ word: o.word, loops: o.loops, fit: o.curve ? !!B.fit : undefined, add: o.add(), arm: B.arm, kinds: kinds(), t: on, more: l && on?.kind !== 'free' ? o.menu?.(l) ?? [] : [],
+    return menuPlan({ word: o.word, loops: o.loops, borders: o.borders?.(), fit: o.curve ? !!B.fit : undefined, add: o.add(), arm: B.arm, kinds: kinds(), t: on, more: l && on?.kind !== 'free' ? o.menu?.(l) ?? [] : [],
       active: cur ? { name: name(cur.id), curve: isCurve(cur), fresh: known && !was, changed: !known || (!!was && !same(cur, was)), back: known } : null });
   }
   const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -659,6 +682,7 @@ export function lineTools(B, o) {
     else if (what === 'cancel') cancel();
     else if (what === 'arm') { o.kind?.(arg); arm(true); }
     else if (what === 'new') { o.kind?.(arg); dropStub(); if (B.fit) fitClick(t.vertex); else armClick(t.edge); }
+    else if (what === 'border') { dropStub(); armClick(t.edge, { way: arg }); }
     else if (what === 'fit' || what === 'track') setFit(what === 'fit');
     else if (what === 'point') addPoint(t.id ?? B.chosen, t.vertex);
     else if (what === 'unpoint') removePoint(t.id, t.index);

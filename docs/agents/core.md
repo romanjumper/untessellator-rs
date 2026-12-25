@@ -119,8 +119,8 @@ pipeline and no command-line flag makes one.
   which lays a flat face as its own plane, square to its sides); of equal nets the surface flattest in its parameters,
   `Loose::bend`).
 - `patch/extruded.rs`: `fit_extruded` (and `fit_extruded_near`, the nearest one as a draft where none is within the
-  tolerance: the page's; `fit_extruded_along`, with lines drawn along the sweep, which fix the direction, a break among
-  them a double knot of the profile), a linear extrusion (RFC 0007): the direction the facets' normals are most nearly
+  tolerance: the page's; `fit_extruded_along`, with lines drawn along the sweep (V) or square across it (U: an end of the face), which fix the
+  direction, a break among the V ones a double knot of the profile), a linear extrusion (RFC 0007): the direction the facets' normals are most nearly
   square to, each vertex's place walked along the profile, then the profile and the direction one linear least squares.
   It is a `Nurbs` of degree 3 x 1 with two rows a constant step apart, and only those numbers say so
   (`Nurbs::extrusion`, `nurbs::extrusion_of`; `painting::patch_kind`, `extrusion_count`; `patch_count` leaves it out).
