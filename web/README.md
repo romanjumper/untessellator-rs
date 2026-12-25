@@ -275,11 +275,12 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     eraser** (the eraser's red ring, but the region under its centre goes whole, as the menu's Remove region: on a
     click, and for each region the pointer crosses while dragged, one step to undo each; the ring's size does not
     count), **Add patch** (the pointer lights the space a patch would take: every facet reached from the one under it
-    without crossing a crease or a seam drawn in Barriers, asked of the module (`edit_patch_space`) only once the
+    without crossing a crease, a seam drawn in Barriers or a painted region's border (from an unpainted facet over
+    unpainted ones alone, from a painted one within its region), asked of the module (`edit_patch_space`) only once the
     pointer is on a facet outside the space lit, one request at a time; nothing lit off the part or while a click's
     patch is fitted. A click fits one B-spline surface to that space within the patch tolerance (`edit_patch`): a new
-    region, "Patch N", taking the facets other regions hold there, each of those fitted again, one left with none gone;
-    one step to undo. Refused (a space all round a tube, closed, with a handle, ...): why, nothing changed). Where no
+    region, "Patch N"; on a painted region it takes that region's facets, the region fitted again on those left, or
+    gone with none; one step to undo. Refused (a space all round a tube, closed, with a handle, ...): why, nothing changed). Where no
     surface holds the space within the tolerance the patch is made all the same, as near as its net comes: a draft,
     coloured past the tolerance and said so, to mend in its Patch mode (curves, a finer net, a larger tolerance) or
     with seams; where the space's border touches itself the few facets that make it so are left out.

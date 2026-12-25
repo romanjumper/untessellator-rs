@@ -40,7 +40,7 @@ const TOOLS = {
   brush: 'Drag on the part to paint: pressed on a region it grows, on unpainted facets (or with Shift) a new region. [ and ] size the brush. Right-drag orbits, middle-drag pans; with Space held the left drag orbits.',
   eraser: 'Drag on the part to unpaint. [ and ] size the eraser. Right-drag orbits, middle-drag pans; with Space held the left drag orbits.',
   wipe: 'Click a region to remove it whole; drag on, and each region the pointer crosses goes. Right-drag orbits, middle-drag pans; with Space held the left drag orbits.',
-  patch: 'Point at the part: the space a patch would take is lit, up to the creases and the seams drawn in Barriers. Click to fit a patch (a B-spline surface) to it: a new region, taking the facets other regions hold there. Right-click a region for its menu.',
+  patch: 'Point at the part: the space a patch would take is lit, up to the creases, the seams drawn in Barriers and the painted regions\' borders. Click to fit a patch (a B-spline surface) to it: a new region. On a painted region the space is within that region, and the patch takes its place. Right-click a region for its menu.',
 };
 // a patch's facets: the place of each of the page's twelve Face distance points (a, ab, ca, ab, b, bc, ca, bc, c, ab,
 // bc, ca) among the module's six distances a facet (corners 0, 1, 2, then the middles of sides 0-1, 1-2, 2-0)
@@ -190,6 +190,8 @@ export function editState(d) {
     for (const k of ['count', 'unpainted', 'undo', 'redo']) if (i[k] != null) E[k] = i[k];
     if (i.changed != null) E.changed = i.changed;
     recolour(touched);
+    // the space lit ends at the regions' borders as they were: asked again as the pointer moves
+    if (touched.size) unlight();
     // the selection: the regions of it still there, their facets as they are now
     if (E.sel.size) selDraw();
     // the Patch mode's patch: its curves and its drawing as the module has them now (after an undo, say)
@@ -292,7 +294,7 @@ export function editState(d) {
     const r = radius();
     const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : E.building ? 'Building the solid, to find the faces it demotes…' : E.painting ? 'Painting the rest…' : '';
     panel.innerHTML = `<div class="dash-title"><b>Edit</b><span class="count">${E.opening ? '' : `${E.count} regions, ${E.unpainted} unpainted`}</span><button class="close" data-close title="Leave Edit: the edits applied, the painting edited shown">×</button></div>
-      <div class="edit-toolgrid" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click selects a region (Shift or Ctrl: several); the right-click menu merges, retypes or removes those selected')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${tool('patch', 'Add patch', 'Add patch: the space under the pointer, up to the creases and the seams drawn, is lit; a click fits a patch (a B-spline surface) to it')}</div>
+      <div class="edit-toolgrid" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click selects a region (Shift or Ctrl: several); the right-click menu merges, retypes or removes those selected')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${tool('patch', 'Add patch', 'Add patch: the space under the pointer, up to the creases, the seams drawn and the painted regions, is lit; a click fits a patch (a B-spline surface) to it')}</div>
       <div class="edit-hint">${TOOLS[E.tool]}</div>
       <div class="dash-row"><label title="A brushed new region's kind: Auto reads it from the facets (the NG walk on them alone); Patch fits a B-spline surface to them">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
       <div class="dash-row${E.tool === 'brush' || E.tool === 'eraser' ? '' : ' edit-idle'}"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>${E.seamCount ? `

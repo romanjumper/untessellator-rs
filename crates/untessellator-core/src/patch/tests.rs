@@ -216,13 +216,13 @@ fn folded(fold: f64) -> Sheet {
 fn the_space_stops_at_creases() {
     let w = Watch::none();
     let sharp = folded(90.0);
-    let got = space(&sharp.mesh, 0, None, &w).unwrap();
+    let got = space(&sharp.mesh, 0, None, None, &w).unwrap();
     assert_eq!(got.len(), 100);
     assert!(got.iter().all(|&t| sharp.mesh.centroids[t][0] < 5.0));
     assert!(got.windows(2).all(|p| p[0] < p[1]), "sorted");
     let gentle = folded(BEND_MAX * 0.5);
-    assert_eq!(space(&gentle.mesh, 0, None, &w).unwrap().len(), 200);
-    assert!(space(&gentle.mesh, 10_000, None, &w).unwrap().is_empty());
+    assert_eq!(space(&gentle.mesh, 0, None, None, &w).unwrap().len(), 200);
+    assert!(space(&gentle.mesh, 10_000, None, None, &w).unwrap().is_empty());
 }
 
 /// Barriers along a = 5 all the way across part the sheet; stopping short of its border, the space goes round their
@@ -237,11 +237,27 @@ fn the_space_stops_at_barriers_and_goes_round_their_end() {
     let short: Vec<(usize, usize)> = (0..8).map(across).collect();
     let b = Barriers::new(&s.mesh, &whole, &w).unwrap();
     assert_eq!(b.edges(), 10);
-    let got = space(&s.mesh, 0, Some(&b), &w).unwrap();
+    let got = space(&s.mesh, 0, Some(&b), None, &w).unwrap();
     assert_eq!(got.len(), 100);
     assert!(got.iter().all(|&t| s.mesh.centroids[t][0] < 5.0));
     let b = Barriers::new(&s.mesh, &short, &w).unwrap();
-    assert_eq!(space(&s.mesh, 0, Some(&b), &w).unwrap().len(), 200);
+    assert_eq!(space(&s.mesh, 0, Some(&b), None, &w).unwrap().len(), 200);
+}
+
+/// What is painted bounds the space: from a facet of none it goes round a painted island and takes none of it, from
+/// the island's facet it takes the island alone.
+#[test]
+fn the_space_stops_at_painted_facets() {
+    let w = Watch::none();
+    let s = folded(0.0);
+    let island = |t: usize| (3.0..7.0).contains(&s.mesh.centroids[t][0]) && (3.0..7.0).contains(&s.mesh.centroids[t][1]);
+    let owner: Vec<usize> = (0..200).map(|t| if island(t) { 4 } else { usize::MAX }).collect();
+    let got = space(&s.mesh, 0, None, Some(&owner), &w).unwrap();
+    assert_eq!(got.len(), 200 - 32);
+    assert!(got.iter().all(|&t| !island(t)));
+    let seed = (0..200).find(|&t| island(t)).unwrap();
+    let got = space(&s.mesh, seed, None, Some(&owner), &w).unwrap();
+    assert!(got.len() == 32 && got.iter().all(|&t| island(t)));
 }
 
 /// Three facets on one edge: two in a plane, one standing up from their edge.
@@ -257,7 +273,7 @@ fn fin() -> Mesh {
 /// The space does not cross an edge of more than two facets, even to a facet flat with its own.
 #[test]
 fn the_space_stops_at_an_edge_of_three_facets() {
-    assert_eq!(space(&fin(), 0, None, &Watch::none()).unwrap(), vec![0]);
+    assert_eq!(space(&fin(), 0, None, None, &Watch::none()).unwrap(), vec![0]);
 }
 
 /// A tube of 24 x 10 cells, open at both ends, all round its axis.
@@ -329,7 +345,7 @@ fn stopped_they_give_nothing() {
     let stop = || true;
     let progress = |_: super::super::watch::Progress<'_>| {};
     let w = Watch::new(&stop, &progress);
-    assert_eq!(space(&s.mesh, 0, None, &w).err(), Some(Error::Cancelled));
+    assert_eq!(space(&s.mesh, 0, None, None, &w).err(), Some(Error::Cancelled));
     assert_eq!(fit(&s.mesh, &all(&s.mesh), s.mesh.exact(), &w).err(), Some(Refused::Stopped(Error::Cancelled)));
 }
 
