@@ -313,6 +313,7 @@ function status(text, kind = '', warn = false) {
 // anew; `stored`: it is one this browser keeps
 async function open(file, kept = null, stored = false) {
   if (!file) { status('No file was given (the file chooser returned none).', 'error'); return; }
+  if (storageBox.open) storageBox.close();
   // the last change of the model open, saved before it goes
   if (keep.pending) await Promise.race([keep.flush(), new Promise((r) => { setTimeout(r, 3000); })]);
   status(`Reading ${file.name} (${(file.size / 1048576).toFixed(2)} MB)…`, 'busy');
@@ -495,7 +496,7 @@ function keepButton() {
   b.title = why ? `Save: ${why}` : 'Save the model as a file (.untess): its mesh, its painting and its seams, to open here, in another browser or on another computer';
   $('kept').hidden = !on && !stopped;
   $('kept').textContent = stopped ? '⚠ not kept' : 'kept';
-  $('kept').title = stopped ?? 'This model is kept in this browser, on this computer, as it is edited, until you delete it on the start card. Nothing is sent anywhere. Clearing the browser\'s site data removes it: Save makes a file of it';
+  $('kept').title = stopped ?? 'This model is kept in this browser, on this computer, as it is edited, until you delete it (Storage). Nothing is sent anywhere. Clearing the browser\'s site data removes it: Save makes a file of it';
 }
 $('keep').addEventListener('click', async () => {
   const name = S.file.name;
@@ -508,27 +509,49 @@ $('keep').addEventListener('click', async () => {
     status(`Saved ${a.download}: the mesh, its painting and its seams.`);
   } catch (err) { status(`${name} was not saved: ${err.message ?? err}.`, 'error'); }
 });
-// the start card's: the models this browser keeps, asked about as the page starts: each to restore or to delete
-async function keptCard() {
-  let models = [];
-  try { if (kept) models = await store.list(kept); } catch { /* no storage here */ }
+// the Storage panel: the models this browser keeps, each to restore or to delete. The page opens it as it starts when
+// there are any (`start`), the Storage button at any time
+const storageBox = $('storageBox');
+async function storageShow(start = false) {
+  // what is still to be saved first, so that the panel shows it
+  if (keep.pending) await Promise.race([keep.flush(), new Promise((r) => { setTimeout(r, 3000); })]);
+  let all = [], none = kept ? null : 'This browser gives the page no storage: use Save to keep a model in a file.';
+  try { if (kept) all = await store.inspect(kept); } catch (err) { none = `The storage could not be read: ${err.message ?? err}.`; }
   await buildShown;
-  $('keptCard').hidden = !models.length;
-  $('keptAsk').textContent = models.length === 1 ? 'This browser keeps a model you edited. Restore it?' : `This browser keeps ${models.length} models you edited. Restore one?`;
-  $('keptList').innerHTML = models.map((m) => `<div class="kept-row"><span><b>${escHtml(m.name)}</b><br><small>${escHtml(new Date(m.saved).toLocaleString())} · ${sizeText(m.size)} · by ${escHtml(store.buildName(m.by))}</small></span>
-    <button class="primary-outline" data-restore="${escHtml(m.id)}" title="Open it with its painting and its seams as they were">Restore</button><button data-delete="${escHtml(m.id)}" data-name="${escHtml(m.name)}" title="Remove it from this browser's storage (it cannot be brought back)">Delete</button></div>`).join('');
+  // a file opened meanwhile, before the start's question: not asked
+  if (start && (!all.length || S.file)) return;
+  const n = all.length, total = all.reduce((x, m) => x + m.size, 0), open = keep.state;
+  $('storageSays').textContent = none ?? (!n ? 'No models are kept in this browser. A model is kept here once you edit it.'
+    : `${start ? `You have ${n === 1 ? 'an edited model' : `${n} edited models`} kept in this browser. Restore ${n === 1 ? 'it' : 'one'}?` : `${n} edited model${n === 1 ? '' : 's'} kept in this browser, on this computer only.`} ${sizeText(total)} in all.`);
+  $('storageList').innerHTML = all.map(({ model: m, size, painting, seams, newer, refused }) => {
+    const here = open.kept && m.id === open.id;
+    const holds = [painting === 'hand' ? 'edited painting' : painting ? 'painting' : 'no painting', seams ? `${seams} seam${seams === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ');
+    const warn = refused ? `This version cannot open it: ${refused}.` : newer ? `Its last changes, by ${store.buildName(newer.by)}, are in a newer format this version does not read.` : '';
+    return `<div class="kept-row"><span><b>${escHtml(m.name)}</b>${here ? ' (open now)' : ''}<br>${refused ? '' : `${holds}<br>`}<small>${escHtml(new Date(m.saved).toLocaleString())} · ${sizeText(size)} · by ${escHtml(store.buildName(m.by))}</small>${warn ? `<br><span class="warn-sign">⚠</span> ${escHtml(warn)}` : ''}</span>
+      <button class="primary-outline" data-restore="${escHtml(m.id)}"${here || refused ? ' disabled' : ''} title="${here ? 'This model is open' : 'Open it with its painting and its seams as they were'}">Restore</button><button data-delete="${escHtml(m.id)}" data-name="${escHtml(m.name)}" title="Remove it from this browser's storage (it cannot be brought back)">Delete</button></div>`;
+  }).join('');
+  if (!storageBox.open) storageBox.showModal();
 }
-$('keptList').addEventListener('click', async (e) => {
+$('storage').addEventListener('click', () => storageShow());
+$('storageClose').addEventListener('click', () => storageBox.close());
+// a press on the page around it closes it
+storageBox.addEventListener('pointerdown', (e) => {
+  const b = storageBox.getBoundingClientRect();
+  if (e.target === storageBox && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)) storageBox.close();
+});
+$('storageList').addEventListener('click', async (e) => {
   const { restore, delete: gone, name } = e.target.closest('button')?.dataset ?? {};
   if (restore) {
+    // edits the browser does not keep (its storage full, or another tab's) would be lost
+    if (keep.state.stopped && (S.edited || edit?.changed) && !confirm('The edits of the part open are not kept in this browser. Restore this model and lose them?')) return;
     try {
       const o = store.opened(await store.all(kept, restore));
       await open(new File([o.data], o.model.name), o, true);
-    } catch (err) { status(`The model could not be restored: ${err.message ?? err}. It stays kept.`, 'error'); }
+    } catch (err) { storageBox.close(); status(`The model could not be restored: ${err.message ?? err}. It stays kept.`, 'error'); }
   } else if (gone) {
     if (!confirm(`Delete ${name} from this browser, with its painting and seams? It cannot be brought back.`)) return;
-    try { await store.forget(kept, gone); status(`Deleted: ${name} is no longer kept in this browser.`); } catch (err) { status(`${name} was not deleted: ${err.message ?? err}.`, 'error'); }
-    keptCard();
+    try { await keep.drop(gone); status(`Deleted: ${name} is no longer kept in this browser.`); } catch (err) { status(`${name} was not deleted: ${err.message ?? err}.`, 'error'); }
+    storageShow();
   }
 });
 // the page hidden or left: what changed saved at once
@@ -2761,4 +2784,4 @@ barriers = barrierState({ $, S, scene, camera, renderer, status, escHtml, lab, f
 stepButton();
 // started: the status says so (until now it read "Starting…", from the page)
 status('Ready: open an STL or OpenCTM file, or try the sample bracket.');
-keptCard();
+storageShow(true);

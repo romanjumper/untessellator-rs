@@ -2,7 +2,7 @@
 // gate's web step runs it). The browser's storage is a Map here, its transactions all or nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FORMATS, all, buildName, cornersHash, forget, isPacked, keeper, list, opened, pack, tale, unpack, write } from './store.js';
+import { FORMATS, all, buildName, cornersHash, forget, inspect, isPacked, keeper, opened, pack, tale, unpack, write } from './store.js';
 
 function memory() {
   let kept = new Map(), queue = Promise.resolve();
@@ -22,6 +22,7 @@ function memory() {
   };
 }
 const old = { version: '0.7.0', kind: 'release', tag: 'v0.7.0' }, late = { version: '0.8.0', kind: 'release', tag: 'v0.8.0' };
+const list = async (s) => (await inspect(s)).map((x) => x.model);
 const first = async (s) => (await list(s))[0];
 const keys = (s, id) => [...s.records.keys()].filter((k) => k.startsWith(`${id}/`)).map((k) => k.slice(id.length + 1)).sort();
 const rec = async (s, k) => s.records.get(`${(await first(s)).id}/${k}`);
@@ -77,6 +78,31 @@ test('several models are kept side by side, each deleted alone', async () => {
   await p.reopen(other);
   await p.save('painting');
   assert.equal((await list(s)).length, 2);
+});
+
+test('what is kept is told without opening it', async () => {
+  const s = memory(), a = page(s, old, part({ edited: true, seams: 2 }));
+  a.barriers = { format: 1, lines: [{}, {}] };
+  await a.save('painting');
+  let [it] = await inspect(s);
+  assert.deepEqual([it.painting, it.seams, it.size, it.newer, it.refused], ['hand', 2, 3, null, null]);
+  await later(s);
+  [it] = await inspect(s);
+  assert.deepEqual([it.painting, it.size, it.newer.format], ['hand', 4, 7]);
+  await s.run('readwrite', (t) => t.put(`${it.model.id}/model`, { ...it.model, format: 2 }));
+  assert.match((await inspect(s))[0].refused, /newer format/);
+});
+
+test('the model open, deleted, is kept anew with its next edit, and nobody else is blamed', async () => {
+  const s = memory(), p = page(s, old, part({ edited: true }));
+  await p.save('painting');
+  const { id } = await first(s);
+  await p.keep.drop(id);
+  assert.deepEqual([s.records.size, p.keep.state.kept, p.keep.state.stopped], [0, false, null]);
+  await p.save('painting');
+  assert.equal((await list(s)).length, 1);
+  assert.notEqual((await first(s)).id, id);
+  assert.deepEqual([keys(s, (await first(s)).id), p.said], [['file', 'model', 'painting/1'], []]);
 });
 
 test('a format not known is not read, not removed by edits, and said', async () => {
