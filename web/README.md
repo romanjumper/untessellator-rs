@@ -82,6 +82,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     `edit_stroke_end(kind)` (each region changed fitted again as its kind from its surface, `fit_ng::refit_region_why`
     then the search `fit_region_why`, a refusal keeping the old surface; a new region fitted as the kind chosen,
     refused: the stroke undone; Auto: the kind the NG walk reads on the stroke's facets alone), `edit_remove(region)`,
+    `edit_list(words)` (a buffer of u32 for the regions of an operation on several: `edit_merge(seed)`, those regions made one, fitted by Auto; `edit_remove_listed()`; `edit_retype_listed(kind, tol)`, each fitted as `kind`, the ones refused kept; each one step),
     `edit_retype(region, kind, seed, tol)` (a region made a patch fitted at `tol` mm, 0: its own; refused: why, nothing changed; the kinds 0 Auto, 1 plane to 5 torus, 6 a patch,
     which Auto never chooses; a patch that gains or loses facets is fitted again as a patch, refused: its patch kept,
     and said), `edit_patch_space(facet)` (the space a patch would take round the facet, `patch::space`: reached across
@@ -255,8 +256,17 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     applied. Entering leaves Surfaces and B-rep. The page draws one mesh of the input, each facet coloured as the bar's
     colouring asks (Plain, Group, Type, Deviation, Face distance, by each region's surface; a patch's by the distances
     the module gives, `edit_dist_*`, and in Type the report's colour for a patch), the facets an operation changed
-    coloured again. Tools: **Select** (the mouse paints nothing: a drag orbits, a click on a region says what it is; the
-    right-click menu as with any tool), **Bucket** (a click on an unpainted facet: one NG walk over the unpainted
+    coloured again. Tools: **Select** (the mouse paints nothing: a drag orbits, a click on a region selects it and says what it is;
+    with Shift or Ctrl the click adds the region to the selection or takes it out; a click off the regions, Escape or
+    another tool selects none; the regions selected are shown over the part whatever the colouring: a light tint, and each one's outline in
+    yellow edged black. A right click on a region not selected
+    selects it alone, and its menu is the region's, as with any tool; on one of several selected the menu is theirs:
+    their count, facets and worst deviation, **Merge into one region** (all their facets the region under the pointer,
+    the others gone, fitted by Auto: the kind the NG walk reads on them from the facet under the pointer, held within
+    the loosest of their tolerances; where no such surface holds them all it is said, the merge kept, to change its
+    type or undo; `edit_merge`), **Change type of all** (each fitted as the kind chosen, as Change type fits one; the
+    ones refused stay as they are, and are said; `edit_retype_listed`) and **Remove N regions** (Delete too;
+    `edit_remove_listed`), each one step to undo; the region a merge leaves stays selected), **Bucket** (a click on an unpainted facet: one NG walk over the unpainted
     facets, its facets a new region; on a painted facet it says whose), **Brush** (a left drag on the part paints the
     facets under a ring drawn on the part: those whose centroids lie within its radius of the point hit, reached from it
     across shared edges, so never the far side of a thin wall; pressed on a region it grows it, on unpainted facets or
@@ -294,7 +304,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     walks the Bucket's, stopped at the seams drawn, whatever the Pipeline select says (`edit_paint_rest`); the Edit
     state busy meanwhile, as long as a painting of those facets takes, with no progress and no cancel; disabled with
     nothing unpainted. Undo and redo (Ctrl+Z, Ctrl+Shift+Z, the buttons): a stroke, a fill, a patch, a removal, a
-    retype, Clear all, Discard edits, Remove demoted faces and Paint the rest are a step each. **Edit patch** (a patch
+    retype, a merge, a removal or a retype of several, Clear all, Discard edits, Remove demoted faces and Paint the rest are a step each. **Edit patch** (a patch
     region's menu): the Patch mode, its dashboard in Edit's place, "Patch N": **Add U curve** and **Add V curve**, each
     a click on an edge inside the patch (or on its border: a wall, below), tracked both ways as Barriers tracks a seam (the same clicks, base edges, stop
     flags and menu, `lines.js`) on the patch's facets alone, so it stops at the patch's border; a U curve is to be a

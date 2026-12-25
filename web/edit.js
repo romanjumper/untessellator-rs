@@ -12,6 +12,9 @@
 // Its tool Add patch lights the space under the pointer a patch would take (bounded by creases and the seams drawn),
 // and a click fits a patch, a B-spline surface, to it (web/wasm/src/patch.rs through edit.rs): a region like any
 // other, but the page cannot measure from a patch's numbers, so the module gives its facets' distances (`dist`).
+// Its tool Select keeps a selection of regions (a click, Shift or Ctrl to add or take out), lit over the part; the
+// right-click menu on several merges them into one (fitted by Auto), fits them all as one kind, or removes them, each
+// one step (edit_merge, edit_retype_listed, edit_remove_listed).
 // A patch region's menu offers Edit patch: the Patch mode, its dashboard in Edit's place ("Patch N"), where U and V
 // curves are drawn on the patch's facets as Barriers draws seams (lines.js's tools; the patch's facets read alone, so a
 // curve is tracked to the patch's border). Each change sends the curves to the module (edit_patch_guides through the
@@ -32,7 +35,7 @@ const SHADE_TITLE = {
 };
 // the dashboard's icons: lines.js's, which the Barriers state draws with too
 const TOOLS = {
-  select: 'Nothing is painted here: drag to orbit, click a region to read what it is. Right-click a region for its menu.',
+  select: 'Nothing is painted here: drag to orbit, click a region to select it and read what it is; Shift or Ctrl with the click adds it to the selection or takes it out. Right-click a selected region for the menu: of several, merge them into one, change the type of all, or remove them (Delete too). Escape, or a click off the regions, selects none.',
   bucket: 'Click an unpainted facet: one walk over the unpainted facets makes it a region. Right-click a region for its menu.',
   brush: 'Drag on the part to paint: pressed on a region it grows, on unpainted facets (or with Shift) a new region. [ and ] size the brush. Right-drag orbits, middle-drag pans; with Space held the left drag orbits.',
   eraser: 'Drag on the part to unpaint. [ and ] size the eraser. Right-drag orbits, middle-drag pans; with Space held the left drag orbits.',
@@ -142,9 +145,10 @@ export function editState(d) {
   // brush's stroke under way; `busy`: an operation waiting for its answer; `building`: the solid being built for Remove
   // demoted faces (busy meanwhile); `painting`: Paint the rest waiting for its answer; `dist`: each facet's six distances from its patch (patchOf), as last given;
   // `space`: the space Add patch lights ({ facets (a Set), mesh }), `hover` its requests (`at` the facet under the
-  // pointer, `want` the one to ask for next, `asking` a request under way)
+  // pointer, `want` the one to ask for next, `asking` a request under way); `sel`: the regions selected (the Select
+  // tool's; none with another tool), `selMesh` what shows them (selDraw)
   const E = { on: false, k: null, from: null, n: 0, owner: null, regions: new Map(), tool: 'bucket', kind: 0, slide: Math.round(SLIDE.steps * (-1.7 - SLIDE.from) / (SLIDE.to - SLIDE.from)),
-    said: '', error: false, building: false, painting: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [], dist: null, space: null, hover: { at: null, want: null, asking: false } };
+    said: '', error: false, building: false, painting: false, count: 0, unpainted: 0, undo: 0, redo: 0, changed: false, stroke: null, rays: [], busy: 0, gen: 0, whole: null, opening: false, leaving: null, geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, times: [], dist: null, space: null, hover: { at: null, want: null, asking: false }, sel: new Set(), selMesh: null };
   // the state, for the page's walk-throughs
   window.untessellatorEdit = E;
   const panel = $('editPanel'), menu = $('editMenu'), icon = lines.icon;
@@ -185,6 +189,8 @@ export function editState(d) {
     for (const k of ['count', 'unpainted', 'undo', 'redo']) if (i[k] != null) E[k] = i[k];
     if (i.changed != null) E.changed = i.changed;
     recolour(touched);
+    // the selection: the regions of it still there, their facets as they are now
+    if (E.sel.size) selDraw();
     // the Patch mode's patch: its curves and its drawing as the module has them now (after an undo, say)
     if (P.on) patchSync();
     // a patch refused: said as a refusal, nothing changed
@@ -222,11 +228,13 @@ export function editState(d) {
     E.dist = new Float32Array(6 * n).fill(NaN);
   }
   function unbuild() {
+    selDrop();
     group.traverse((o) => { o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach((m) => m.dispose()); });
     group.clear();
     E.faceGeo?.dispose();
-    Object.assign(E, { geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, owner: null, whole: null, dist: null, space: null, hover: { at: null, want: null, asking: false } });
+    Object.assign(E, { geo: null, faceGeo: null, mesh: null, pick: null, ring: null, edges: null, owner: null, whole: null, dist: null, space: null, hover: { at: null, want: null, asking: false }, selMesh: null, vid: null });
     E.regions = new Map();
+    E.sel = new Set();
   }
   // the facets `which` coloured again (all: null), as the bar's colouring says
   function recolour(which = null) {
@@ -268,7 +276,7 @@ export function editState(d) {
     const r = radius();
     const wait = E.opening ? 'Opening…' : E.leaving ? 'Applying the edits…' : E.building ? 'Building the solid, to find the faces it demotes…' : E.painting ? 'Painting the rest…' : '';
     panel.innerHTML = `<div class="dash-title"><b>Edit</b><span class="count">${E.opening ? '' : `${E.count} regions, ${E.unpainted} unpainted`}</span><button class="close" data-close title="Leave Edit: the edits applied, the painting edited shown">×</button></div>
-      <div class="edit-toolgrid" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click on a region says what it is')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${tool('patch', 'Add patch', 'Add patch: the space under the pointer, up to the creases and the seams drawn, is lit; a click fits a patch (a B-spline surface) to it')}</div>
+      <div class="edit-toolgrid" role="group" aria-label="Tool">${tool('select', 'Select', 'Select: the mouse paints nothing; a drag orbits, a click selects a region (Shift or Ctrl: several); the right-click menu merges, retypes or removes those selected')}${tool('bucket', 'Bucket', 'Bucket: click an unpainted facet, one walk makes a region')}${tool('brush', 'Brush', 'Brush: drag on the part to paint')}${tool('eraser', 'Eraser', 'Eraser: drag on the part to unpaint')}${tool('wipe', 'Region eraser', 'Region eraser: click a region to remove it whole (the right-click menu\'s Remove region); drag to remove each region the pointer crosses')}${tool('patch', 'Add patch', 'Add patch: the space under the pointer, up to the creases and the seams drawn, is lit; a click fits a patch (a B-spline surface) to it')}</div>
       <div class="edit-hint">${TOOLS[E.tool]}</div>
       <div class="dash-row"><label title="A brushed new region's kind: Auto reads it from the facets (the NG walk on them alone); Patch fits a B-spline surface to them">New region <select data-kind>${KINDS.map((k, i) => `<option value="${i}"${i === E.kind ? ' selected' : ''}>${k[0].toUpperCase()}${k.slice(1)}</option>`).join('')}</select></label></div>
       <div class="dash-row${E.tool === 'brush' || E.tool === 'eraser' ? '' : ' edit-idle'}"><label class="edit-size" title="The brush's and the eraser's radius ([ and ] too)">Size <input type="range" data-size min="0" max="${SLIDE.steps}" value="${E.slide}"></label><span class="n">${fmt(r)} mm</span></div>
@@ -310,7 +318,7 @@ export function editState(d) {
     if (!b || b.disabled) return;
     const v = b.dataset;
     if (v.close !== undefined) { leave(); return; }
-    if (v.tool) { E.tool = v.tool; wiping = false; E.ring && (E.ring.visible = false); if (E.tool !== 'patch') unlight(); render(); return; }
+    if (v.tool) { E.tool = v.tool; wiping = false; if (E.tool !== 'select') unselect(); E.ring && (E.ring.visible = false); if (E.tool !== 'patch') unlight(); render(); return; }
     if (v.undo !== undefined) op({ kind: 'editUndo' });
     else if (v.redo !== undefined) op({ kind: 'editRedo' });
     else if (v.clear !== undefined) op({ kind: 'editClear' });
@@ -429,22 +437,96 @@ export function editState(d) {
   // the space `facets` lit over the facets' own colours
   function light(facets) {
     unlight();
-    const from = E.geo.getAttribute('position'), pos = new Float32Array(9 * facets.size);
+    E.space = { facets, mesh: lit(facets, facets.size, 0xffffff, 0.4) };
+  }
+  // the `n` facets `facets` drawn over their own colours in `color`: the mesh, added to the state's
+  function lit(facets, n, color, opacity) {
+    const from = E.geo.getAttribute('position'), pos = new Float32Array(9 * n);
     let w = 0;
     for (const f of facets) for (let q = 0; q < 9; q++) pos[w++] = from.array[9 * f + q];
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
     mesh.raycast = () => {};
     mesh.renderOrder = 3;
     group.add(mesh);
-    E.space = { facets, mesh };
+    return mesh;
   }
   function unlight() {
     if (!E.space) return;
     group.remove(E.space.mesh);
     E.space.mesh.geometry.dispose(); E.space.mesh.material.dispose();
     E.space = null;
+  }
+
+  // ── the selection (the Select tool's) ────────────────────────────────────
+  // the regions selected lit, those gone meanwhile (removed, merged away, undone) selected no more
+  // (`selMesh`: their facets under a light tint, and each one's outline, a yellow line edged black, whatever the
+  // colouring; `vid`: each facet corner's vertex, the corners at one place welded, read once)
+  function selDraw() {
+    selDrop();
+    for (const r of [...E.sel]) if (!E.regions.has(r)) E.sel.delete(r);
+    if (!E.sel.size || !E.geo) return;
+    const pos = E.geo.getAttribute('position').array;
+    if (!E.vid) {
+      const ids = new Map();
+      E.vid = new Uint32Array(3 * E.n);
+      for (let c = 0; c < 3 * E.n; c++) {
+        const key = `${pos[3 * c]},${pos[3 * c + 1]},${pos[3 * c + 2]}`;
+        let id = ids.get(key);
+        if (id === undefined) { id = ids.size; ids.set(key, id); }
+        E.vid[c] = id;
+      }
+      E.vids = ids.size;
+    }
+    // a region's outline: its facets' sides that no other facet of it shares
+    const facets = [], sides = new Map();
+    for (let f = 0; f < E.n; f++) {
+      const r = E.owner[f];
+      if (!E.sel.has(r)) continue;
+      facets.push(f);
+      for (let k = 0; k < 3; k++) {
+        const a = E.vid[3 * f + k], b = E.vid[3 * f + (k + 1) % 3], key = Math.min(a, b) * E.vids + Math.max(a, b);
+        let of = sides.get(key);
+        if (!of) sides.set(key, of = []);
+        const at = of.findIndex((x) => x.r === r);
+        if (at >= 0) of[at].n++; else of.push({ r, n: 1, c: 3 * f + k, d: 3 * f + (k + 1) % 3 });
+      }
+    }
+    const seg = [];
+    for (const of of sides.values()) for (const x of of) if (x.n === 1) seg.push(pos[3 * x.c], pos[3 * x.c + 1], pos[3 * x.c + 2], pos[3 * x.d], pos[3 * x.d + 1], pos[3 * x.d + 2]);
+    E.selMesh = new THREE.Group();
+    group.add(E.selMesh);
+    E.selMesh.add(lit(facets, facets.length, 0xffffff, 0.28));
+    if (seg.length) E.selMesh.add(wideSegments(seg, new THREE.Color(0x000000), 6, 4), wideSegments(seg, new THREE.Color(0xffd23f), 3, 5));
+    E.selFacets = facets.length;
+  }
+  function selDrop() {
+    if (!E.selMesh) return;
+    for (const c of E.selMesh.children) { if (c.userData.wide) wideLines.delete(c.userData.wide); c.geometry.dispose(); c.material.dispose(); }
+    group.remove(E.selMesh);
+    E.selMesh = null; E.selFacets = 0;
+  }
+  function unselect() { if (!E.sel.size && !E.selMesh) return; E.sel.clear(); selDraw(); }
+  // the selection's facets and its worst deviation
+  function selSum() {
+    let facets = 0, worst = 0;
+    for (const r of E.sel) { const v = E.regions.get(r); facets += v?.facets ?? 0; if (v?.worst > worst) worst = v.worst; }
+    return { facets, worst };
+  }
+  // what is selected, said
+  function selSay() {
+    const n = E.sel.size;
+    if (!n) { say('Nothing selected.', false); return; }
+    if (n === 1) { const r = [...E.sel][0], v = E.regions.get(r); say(`${name(r)}: ${v.facets} facets, worst deviation ${fmt(v.worst)} mm.`, false); return; }
+    const { facets, worst } = selSum();
+    say(`${n} regions selected: ${facets} facets, worst deviation ${fmt(worst)} mm. Right-click one of them to merge them, change their type or remove them.`, false);
+  }
+  // one operation on the regions selected (`msg` with them), `wait` said until its answer
+  function selOp(msg, wait) {
+    if (!E.sel.size || !E.on || E.opening || E.leaving || E.stroke || E.busy) return;
+    say(wait, false);
+    op({ ...msg, regions: [...E.sel] });
   }
 
 
@@ -512,7 +594,7 @@ export function editState(d) {
     const v = E.regions.get(r);
     if (!E.on || P.on || !v || v.kind !== 'patch' || E.opening || E.leaving || E.stroke || E.busy) return;
     Object.assign(P, { on: true, region: r, M: null, of: null, border: null, chosen: null, arm: false, hover: null, menu: null, said: '', error: false, data: null, sending: false });
-    unlight(); ringAt(null); hideMenu();
+    unlight(); unselect(); ringAt(null); hideMenu();
     P.group.visible = P.show.visible = true;
     renderer.domElement.style.cursor = 'crosshair';
     patchSync(true);
@@ -660,8 +742,10 @@ export function editState(d) {
     if (!P.on || !P.data?.info) return;
     drawPatch(P.data, SURFACE_MAT.clone(), { ...P.boxes, into: P.show });
   }
-  // Escape: the menu closed, else Add let go, else no curve active, else the mode left; true when it took the key
+  // Escape: the menu closed, else Add let go, else no curve active, else the mode left; in Edit itself, with regions
+  // selected, none selected; true when it took the key (false: the view is framed, as ever)
   function escape() {
+    if (E.on && !P.on && E.sel.size) { hideMenu(); unselect(); selSay(); return true; }
     if (!E.on || !P.on) return false;
     if (P.menu) PT.closeMenu();
     else if (P.arm) PT.arm(false);
@@ -837,12 +921,20 @@ export function editState(d) {
     down = null;
     if (!was || was.button !== e.button || Math.hypot(e.clientX - was.x, e.clientY - was.y) > 4) return;
     if (e.button === 2) { openMenu(e); return; }
-    // Select: nothing changes; the region clicked said
+    // Select: nothing changes; the region clicked is the selection (with Shift or Ctrl: added to it, or taken out),
+    // and said; a click off the regions selects none
     if (e.button === 0 && E.tool === 'select' && !navOn(e)) {
-      const hit = hitAt(e.clientX, e.clientY);
-      if (!hit) return;
-      const r = E.owner[hit.facet], v = E.regions.get(r);
-      say(v ? `${name(r)}: ${v.facets} facets, worst deviation ${fmt(v.worst)} mm.` : `Facet ${hit.facet} is unpainted.`, false);
+      const hit = hitAt(e.clientX, e.clientY), r = hit ? E.owner[hit.facet] : NONE, more = e.shiftKey || e.ctrlKey || e.metaKey;
+      if (!E.regions.has(r)) {
+        const had = E.sel.size;
+        if (!more) unselect();
+        if (hit) say(`Facet ${hit.facet} is unpainted.${more && had ? ' The selection is kept.' : ''}`, false);
+        else if (had && !more) selSay();
+        return;
+      }
+      if (!more) { E.sel.clear(); E.sel.add(r); } else if (!E.sel.delete(r)) E.sel.add(r);
+      selDraw();
+      selSay();
       return;
     }
     if (e.button === 0 && E.tool === 'patch' && !navOn(e)) {
@@ -866,7 +958,17 @@ export function editState(d) {
     if (!hit) return;
     const r = E.owner[hit.facet], v = E.regions.get(r);
     if (!v) { say(`Facet ${hit.facet} is unpainted: no region to change.`, false); return; }
-    menu.innerHTML = `<div class="edit-menu-head"><b>${escHtml(name(r))}</b><br>${v.facets} facets, worst deviation ${fmt(v.worst)} mm</div>
+    // Select: a right click on a region not selected selects it alone
+    if (E.tool === 'select' && !E.sel.has(r)) { E.sel.clear(); E.sel.add(r); selDraw(); }
+    const many = E.sel.size > 1 && E.sel.has(r), n = E.sel.size;
+    if (many) {
+      const { facets, worst } = selSum(), kinds = new Set([...E.sel].map((q) => E.regions.get(q)?.kind)), same = kinds.size === 1 ? [...kinds][0] : null;
+      menu.innerHTML = `<div class="edit-menu-head"><b>${n} regions selected</b><br>${facets} facets, worst deviation ${fmt(worst)} mm</div>
+      <button data-merge title="One region of them all, the one under the pointer: fitted by Auto (the kind read on their facets, walked from the facet under the pointer), the others gone. One step to undo; change its type after if the kind read is not the one meant">${icon('merge')}<span>Merge into one region</span></button>
+      <div class="edit-menu-sub">Change type of all</div>
+      <div class="edit-menu-kinds">${KINDS.slice(1).concat('auto').map((k) => `<button data-retypeall="${KINDS.indexOf(k)}"${k === same ? ' aria-pressed="true"' : ''} title="Each of the ${n} fitted as ${k === 'auto' ? 'the kind read on its facets' : `a ${k}`}; one that is refused stays as it is, and is said. One step to undo">${k[0].toUpperCase()}${k.slice(1)}</button>`).join('')}</div>
+      <button class="danger" data-removeall title="The ${n} regions removed, their facets unpainted (Delete too). One step to undo">${icon('clear')}<span>Remove ${n} regions</span></button>`;
+    } else menu.innerHTML = `<div class="edit-menu-head"><b>${escHtml(name(r))}</b><br>${v.facets} facets, worst deviation ${fmt(v.worst)} mm</div>
       <div class="edit-menu-sub">Change type</div>
       <div class="edit-menu-kinds">${KINDS.slice(1).concat('auto').map((k) => `<button data-retype="${KINDS.indexOf(k)}"${k === v.kind ? ' aria-pressed="true"' : ''}>${k[0].toUpperCase()}${k.slice(1)}</button>`).join('')}</div>
       ${v.kind === 'patch' ? `<button data-patchedit title="The Patch mode: draw U and V curves on the patch, which its surface then follows (each a line of one parameter); its surface, control net and knot lines drawn over the part">${icon('pencil')}<span>Edit patch${v.guides?.length ? ` (${v.guides.length} curve${v.guides.length === 1 ? '' : 's'})` : ''}</span></button>` : ''}
@@ -887,6 +989,9 @@ export function editState(d) {
     if (b.dataset.patchedit !== undefined) patchEnter(region);
     else if (b.dataset.remove !== undefined) op({ kind: 'editRemove', region });
     else if (b.dataset.retype !== undefined) op({ kind: 'editRetype', region, type: +b.dataset.retype, facet });
+    else if (b.dataset.merge !== undefined) selOp({ kind: 'editMerge', facet }, `Merging ${E.sel.size} regions…`);
+    else if (b.dataset.removeall !== undefined) selOp({ kind: 'editRemoveListed' }, `Removing ${E.sel.size} regions…`);
+    else if (b.dataset.retypeall !== undefined) selOp({ kind: 'editRetypeListed', type: +b.dataset.retypeall }, `Fitting ${E.sel.size} regions as ${KINDS[+b.dataset.retypeall]}…`);
   });
   const canvas = renderer.domElement;
   canvas.addEventListener('pointerdown', pointerDown);
@@ -913,6 +1018,12 @@ export function editState(d) {
       E.slide = Math.max(0, Math.min(SLIDE.steps, E.slide + (e.key === ']' ? 50 : -50)));
       render();
     } else if (e.key === 'Escape') hideMenu();
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && E.tool === 'select' && E.sel.size) {
+      e.preventDefault();
+      hideMenu();
+      const n = E.sel.size;
+      selOp({ kind: 'editRemoveListed' }, n === 1 ? `Removing ${name([...E.sel][0])}…` : `Removing ${n} regions…`);
+    }
   });
 
   // where facet `f`'s centroid is on the screen (client pixels), and whether that facet is the one seen there: for the

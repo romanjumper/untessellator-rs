@@ -71,6 +71,13 @@
 //!   the info, headed `region`, and `patch_control`, `patch_grid`, `patch_lines`); nothing changed, no step;
 //! - `edit_remove(region)`, `edit_retype(region, kind, seed, tol)` (a region made a patch fitted at `tol`, 0: its own; refused: nothing changed, why said), `edit_clear()`,
 //!   `edit_discard()` (back to the painting as it was opened), `edit_undo()`, `edit_redo()`;
+//! - on several regions at once, their numbers written by the page in `edit_list(words)`'s buffer (u32 each; one that
+//!   is no region: an error, nothing changed), each call one step to undo: `edit_merge(seed)` (two or more made one:
+//!   all their facets the region of facet `seed`, or of their first facet where `seed` is not theirs, the others gone,
+//!   fitted by Auto, the kind the NG walk reads on them from `seed`, held within the loosest of their tolerances; a
+//!   hand's region from then on, with no group and no guides; its farthest corner past that tolerance is said, the
+//!   merge kept), `edit_remove_listed()` (each removed, its facets unpainted), `edit_retype_listed(kind, tol)` (each
+//!   fitted as `kind` as `edit_retype` fits one, from its first facet; the ones refused left as they were, and said);
 //! - `edit_remove_demoted()`: the faces the solid of the painting opened demoted to facets (brep's demotions: faces
 //!   on a surface whose neighbours' surfaces do not meet near the mesh) unpainted, as the eraser unpaints them, each
 //!   region that lost facets fitted again, one left with none gone. Only a face whose facets are all still in the
@@ -1763,25 +1770,34 @@ pub extern "C" fn edit_retype(region: f64, kind: u32, seed: f64, tol: f64) -> u3
 fn retype(mesh: &Mesh, ed: &mut Editor, region: f64, kind: u32, seed: f64, tol: f64) -> Result<Done, String> {
     no_stroke(ed)?;
     let r = region_at(ed, region)?;
-    let Some(v) = ed.regions[r].clone() else { return Err(format!("no region {region}")) };
     let tris = ed.facets_of(r);
     let Some(&head) = tris.first() else { return Err("the region has no facets".into()) };
     let seed = facet_at(seed, mesh.count).ok().filter(|&t| ed.owner[t] == r).unwrap_or(head);
-    let asked = Asked::of(kind);
+    let mut step = Step::default();
+    match retyped(mesh, ed, r, &tris, Asked::of(kind), seed, tol, &mut step) {
+        (true, said) => Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None }),
+        (false, why) => Ok(Done::said(format!("{why}; nothing changed"))),
+    }
+}
+
+/// Region `r`, holding `tris`, fitted as `asked` from `seed` (see [`retype`]), its change kept in `step`: whether it
+/// was, and what is said of it (refused: why, the region as it was).
+#[allow(clippy::too_many_arguments, reason = "a region, its facets and what it is asked to be, as retype has them")]
+fn retyped(mesh: &Mesh, ed: &mut Editor, r: usize, tris: &[usize], asked: Asked, seed: usize, tol: f64, step: &mut Step) -> (bool, String) {
+    let Some(Some(v)) = ed.regions.get(r).cloned() else { return (false, format!("no region {r}")) };
     let name = name_of(r, Some(&v));
     let tol = if matches!(asked, Asked::Patch) && v.patch.is_none() && tol.is_finite() && tol > 0.0 { tol } else { v.tol };
     let got = match asked {
-        Asked::Patch if !v.guides.is_empty() || v.by_hand => patch_on(mesh, &tris, tol, &v.guides, v.by_hand)
+        Asked::Patch if !v.guides.is_empty() || v.by_hand => patch_on(mesh, tris, tol, &v.guides, v.by_hand)
             .map(|l| (None, Some(Arc::new(l.fit.patch.surface)), l.fit.patch.worst, l.fit.uses, l.gone))
             .map_err(|r| r.why()),
-        _ => fitted(mesh, &tris, asked, seed, tol, ed.face).map(|(s, p, w, gone)| (s, p, w, Vec::new(), gone)),
+        _ => fitted(mesh, tris, asked, seed, tol, ed.face).map(|(s, p, w, gone)| (s, p, w, Vec::new(), gone)),
     };
     match got {
         Ok((surface, patch, worst, uses, gone)) => {
-            let mut step = Step::default();
             let is_patch = patch.is_some();
-            ed.set_region(r, Some(Region { surface, patch, worst, uses, tol, ..v }), &mut step);
-            let unpainted = let_go(ed, &gone, &mut step);
+            ed.set_region(r, Some(Region { surface, patch, worst, uses, tol, ..v }), step);
+            let unpainted = let_go(ed, &gone, step);
             let now = name_of(r, ed.regions[r].as_ref());
             let said = if !is_patch {
                 format!("{name} now {now}")
@@ -1790,11 +1806,192 @@ fn retype(mesh: &Mesh, ed: &mut Editor, region: f64, kind: u32, seed: f64, tol: 
             } else {
                 format!("{name} now {now}, the vertices within {worst:.3e} mm (its tolerance {tol:.3e} mm){unpainted}")
             };
-            Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None })
+            (true, said)
         }
-        Err(why) if matches!(asked, Asked::Patch) => Ok(Done::said(format!("{name} is no patch at {tol:.3e} mm: {why}; nothing changed"))),
-        Err(why) => Ok(Done::said(format!("{name} is no {}: {why}; nothing changed", asked.name()))),
+        Err(why) if matches!(asked, Asked::Patch) => (false, format!("{name} is no patch at {tol:.3e} mm: {why}")),
+        Err(why) => (false, format!("{name} is no {}: {why}", asked.name())),
     }
+}
+
+/// A buffer of `words` u32 for the regions `edit_merge`, `edit_remove_listed` and `edit_retype_listed` take (see the
+/// module): its address in the module's memory (the page writes their numbers there). The call takes it.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_list(words: usize) -> usize {
+    let mut st = state();
+    st.edit_list = vec![0; words];
+    st.edit_list.as_mut_ptr() as usize
+}
+
+/// The regions the page listed (`edit_list`'s buffer), each once, in the order given. One that is no region: an error.
+fn listed(ed: &Editor, list: &[u32]) -> Result<Vec<usize>, String> {
+    let mut seen = vec![false; ed.regions.len()];
+    let mut out = Vec::with_capacity(list.len().min(ed.regions.len()));
+    for &x in list {
+        let r = region_at(ed, f64::from(x))?;
+        if !std::mem::replace(&mut seen[r], true) {
+            out.push(r);
+        }
+    }
+    Ok(out)
+}
+
+/// Regions by their names: the first three, and how many more.
+fn named(ed: &Editor, regions: &[usize]) -> String {
+    let mut parts: Vec<String> = regions.iter().take(3).map(|&r| name_of(r, ed.regions.get(r).and_then(Option::as_ref))).collect();
+    if regions.len() > 3 {
+        parts.push(format!("{} more", regions.len() - 3));
+    }
+    parts.join(", ")
+}
+
+/// Which regions are among `regions`, by number.
+fn among(ed: &Editor, regions: &[usize]) -> Vec<bool> {
+    let mut member = vec![false; ed.regions.len()];
+    for &r in regions {
+        member[r] = true;
+    }
+    member
+}
+
+/// The regions listed made one, fitted by Auto (see the module): one step.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_merge(seed: f64) -> u32 {
+    let list = std::mem::take(&mut state().edit_list);
+    with_editor(|m, ed| merge(m, ed, &list, seed))
+}
+
+fn merge(mesh: &Mesh, ed: &mut Editor, list: &[u32], seed: f64) -> Result<Done, String> {
+    no_stroke(ed)?;
+    let regions = listed(ed, list)?;
+    if regions.len() < 2 {
+        return Ok(Done::said("a merge takes two regions or more; nothing changed"));
+    }
+    let member = among(ed, &regions);
+    let tris: Vec<usize> = (0..ed.owner.len()).filter(|&t| member.get(ed.owner[t]).copied().unwrap_or(false)).collect();
+    let Some(&head) = tris.first() else { return Err("the regions have no facets".into()) };
+    let seed = facet_at(seed, mesh.count).ok().filter(|t| tris.binary_search(t).is_ok()).unwrap_or(head);
+    // the region that stays is the seed's; held within the loosest of their tolerances
+    let into = ed.owner[seed];
+    let tol = regions.iter().filter_map(|&r| ed.regions[r].as_ref()).map(|v| v.tol).fold(0.0, f64::max);
+    let tol = if tol > 0.0 { tol } else { mesh.exact() };
+    let were = named(ed, &regions);
+    let surface = fit_as(mesh, &tris, None, seed, tol, ed.face)?;
+    let worst = worst_of(mesh, &tris, &surface);
+    let mut step = Step::default();
+    for &t in &tris {
+        ed.set_owner(t, into, &mut step);
+    }
+    for &r in &regions {
+        if r != into {
+            ed.set_region(r, None, &mut step);
+        }
+    }
+    let one = Region { surface: Some(surface), patch: None, tol, worst, group: None, guides: Vec::new(), uses: Vec::new(), by_hand: false };
+    ed.set_region(into, Some(one), &mut step);
+    let far = if worst > tol { format!(", past its tolerance of {tol:.3e} mm: no one surface found holds them all") } else { String::new() };
+    let said = format!(
+        "{} regions ({were}) merged into {}: {} facets, worst deviation {worst:.3e} mm{far}",
+        regions.len(),
+        name_of(into, ed.regions[into].as_ref()),
+        tris.len()
+    );
+    Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None })
+}
+
+/// The regions listed removed, their facets unpainted: one step.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_remove_listed() -> u32 {
+    let list = std::mem::take(&mut state().edit_list);
+    with_editor(|_, ed| remove_listed(ed, &list))
+}
+
+fn remove_listed(ed: &mut Editor, list: &[u32]) -> Result<Done, String> {
+    no_stroke(ed)?;
+    let regions = listed(ed, list)?;
+    if regions.is_empty() {
+        return Ok(Done::said("no region listed; nothing changed"));
+    }
+    let member = among(ed, &regions);
+    let were = named(ed, &regions);
+    let mut step = Step::default();
+    for t in 0..ed.owner.len() {
+        if member.get(ed.owner[t]).copied().unwrap_or(false) {
+            ed.set_owner(t, NONE, &mut step);
+        }
+    }
+    for &r in &regions {
+        ed.set_region(r, None, &mut step);
+    }
+    let said = if regions.len() == 1 { format!("{were} removed") } else { format!("{} regions removed ({were})", regions.len()) };
+    Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None })
+}
+
+/// Each region listed fitted as `kind` (as `edit_retype` fits one, from its first facet; `tol` a new patch's, 0: the
+/// region's own), those refused left as they were and said: one step.
+#[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_retype_listed(kind: u32, tol: f64) -> u32 {
+    let list = std::mem::take(&mut state().edit_list);
+    with_editor(|m, ed| retype_listed(m, ed, &list, kind, tol))
+}
+
+fn retype_listed(mesh: &Mesh, ed: &mut Editor, list: &[u32], kind: u32, tol: f64) -> Result<Done, String> {
+    no_stroke(ed)?;
+    let regions = listed(ed, list)?;
+    if regions.is_empty() {
+        return Ok(Done::said("no region listed; nothing changed"));
+    }
+    // each region's facets, in one pass
+    let mut slot = vec![NONE; ed.regions.len()];
+    for (i, &r) in regions.iter().enumerate() {
+        slot[r] = i;
+    }
+    let mut of: Vec<Vec<usize>> = vec![Vec::new(); regions.len()];
+    for (t, &r) in ed.owner.iter().enumerate() {
+        if let Some(&i) = slot.get(r).filter(|&&i| i != NONE) {
+            of[i].push(t);
+        }
+    }
+    let asked = Asked::of(kind);
+    let mut step = Step::default();
+    let (mut done, mut last, mut refused) = (0usize, String::new(), Vec::new());
+    for (i, &r) in regions.iter().enumerate() {
+        let Some(&head) = of[i].first() else {
+            refused.push(format!("{} has no facets", name_of(r, ed.regions[r].as_ref())));
+            continue;
+        };
+        match retyped(mesh, ed, r, &of[i], asked, head, tol, &mut step) {
+            (true, said) => {
+                done += 1;
+                last = said;
+            }
+            (false, why) => refused.push(why),
+        }
+    }
+    let n = regions.len();
+    let mut said = match (n, done) {
+        (1, 1) => last,
+        (1, _) => String::new(),
+        _ if done == n => format!("{n} regions fitted as {}", asked.name()),
+        _ => format!("{done} of {n} regions fitted as {}", asked.name()),
+    };
+    let more = refused.len().saturating_sub(3);
+    for why in refused.into_iter().take(3) {
+        if !said.is_empty() {
+            said.push_str("; ");
+        }
+        said.push_str(&why);
+    }
+    if more > 0 {
+        said.push_str(&format!("; {more} more refused"));
+    }
+    if done == 0 {
+        said.push_str("; nothing changed");
+    }
+    Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None })
 }
 
 /// Every region removed, every facet unpainted (one step).
@@ -3376,5 +3573,61 @@ mod tests {
         assert!(built.info.contains(&format!("\"demotions\":[{{\"group\":{g},\"kind\":\"patch\",\"facets\":")), "{}", built.info);
         assert!(built.info.contains("\"patchFaces\":0,"), "{}", built.info);
         assert_eq!(ed.regions[r].as_ref().map(|v| v.tol), Some(2e-4));
+    }
+
+    /// Several regions at once: the two largest planes and the largest cylinder merged are one region holding all their
+    /// facets, the others gone; removed together, all their facets unpainted; fitted as planes together, the planes
+    /// planes still. Each one step to undo. A region gone in the list is an error and changes nothing.
+    #[test]
+    fn several_regions_are_merged_removed_and_retyped_in_one_step() {
+        let out = sample();
+        let k = &out.kept;
+        let mut ed = opened_on(k);
+        let cyl = largest(&ed, Kind::Cylinder);
+        let plane = largest(&ed, Kind::Plane);
+        let other = (0..ed.regions.len())
+            .filter(|&r| r != plane && kind_of(&ed, r) == Some(Kind::Plane))
+            .max_by_key(|&r| ed.counts[r])
+            .expect("a second plane");
+        let list = [plane as u32, cyl as u32, other as u32, cyl as u32];
+        let all = ed.counts[plane] + ed.counts[cyl] + ed.counts[other];
+        let (alive, unpainted) = (ed.alive(), ed.unpainted);
+        let before = snapshot(&ed);
+
+        let seed = ed.facets_of(cyl)[0];
+        let done = merge(&k.mesh, &mut ed, &list, seed as f64).expect("merged");
+        assert!(done.said.starts_with("3 regions (") && done.said.contains(&format!("{all} facets")), "{}", done.said);
+        assert_eq!((ed.counts[cyl], ed.counts[plane], ed.counts[other]), (all, 0, 0));
+        assert!(ed.regions[plane].is_none() && ed.regions[other].is_none());
+        let v = ed.regions[cyl].as_ref().expect("the merged region");
+        assert!(v.surface.is_some() && v.group.is_none() && v.worst.is_finite());
+        assert_eq!((ed.alive(), ed.unpainted, ed.undo.len()), (alive - 2, unpainted, 1));
+        undoes(&mut ed, &before);
+
+        // one region is no merge; a region gone is an error
+        let done = merge(&k.mesh, &mut ed, &[cyl as u32, cyl as u32], -1.0).expect("said");
+        assert!(done.said.ends_with("nothing changed") && snapshot(&ed) == before, "{}", done.said);
+        assert!(merge(&k.mesh, &mut ed, &[cyl as u32, u32::MAX], -1.0).is_err() && snapshot(&ed) == before);
+
+        let done = remove_listed(&mut ed, &list).expect("removed");
+        assert!(done.said.starts_with("3 regions removed"), "{}", done.said);
+        assert_eq!((ed.alive(), ed.unpainted), (alive - 3, unpainted + all));
+        assert!(list.iter().all(|&r| ed.regions[r as usize].is_none() && ed.counts[r as usize] == 0));
+        assert!(remove_listed(&mut ed, &list).is_err(), "they are gone");
+        undoes(&mut ed, &before);
+
+        // as planes: the planes stay planes, the cylinder is one or is refused and kept; one step either way
+        let done = retype_listed(&k.mesh, &mut ed, &list, 1, 0.0).expect("retyped");
+        assert!(done.said.contains("regions fitted as plane"), "{}", done.said);
+        assert_eq!((kind_of(&ed, plane), kind_of(&ed, other)), (Some(Kind::Plane), Some(Kind::Plane)));
+        assert!(matches!(kind_of(&ed, cyl), Some(Kind::Plane | Kind::Cylinder)));
+        assert_eq!((ed.alive(), ed.unpainted), (alive, unpainted));
+        if kind_of(&ed, cyl) == Some(Kind::Plane) {
+            assert_eq!(ed.undo.len(), 1);
+            undoes(&mut ed, &before);
+        }
+        // one listed is said as edit_retype says it
+        let done = retype_listed(&k.mesh, &mut ed, &[plane as u32], 1, 0.0).expect("retyped");
+        assert!(done.said.contains(" now Plane "), "{}", done.said);
     }
 }

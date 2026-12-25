@@ -250,6 +250,8 @@ struct State {
     // when it is opened), and the buffer the page writes a patch region's guides in (`edit_guides`)
     patch_guides: Vec<(usize, edit::Guides)>,
     edit_guides: Vec<u32>,
+    // the buffer the page writes the regions of an operation on several in (`edit_list`)
+    edit_list: Vec<u32>,
     // the debug build's recording (debug.rs)
     #[cfg(feature = "steps")]
     steps: Vec<u8>,
@@ -303,6 +305,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     kept_serial: 0,
     patch_guides: Vec::new(),
     edit_guides: Vec::new(),
+    edit_list: Vec::new(),
     #[cfg(feature = "steps")]
     steps: Vec::new(),
     #[cfg(feature = "steps")]
@@ -333,6 +336,7 @@ impl State {
         self.gap_vectors = Vec::new();
         self.patch_guides = Vec::new();
         self.edit_guides = Vec::new();
+        self.edit_list = Vec::new();
     }
 }
 
