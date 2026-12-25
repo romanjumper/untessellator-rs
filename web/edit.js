@@ -137,7 +137,7 @@ export function splitGeometry(pos) {
 export function editState(d) {
   const { $, S, scene, root, camera, renderer, keptRun, newWorker, wasmModule, ONE, solidKeep, solidAgain, solidBuild, finish, status, escHtml, fmt, lab,
     facetsGeometry, groupColorOf, planeColor, typeColor, heatAt, HEAT, PREVIEW, NO_SURFACE, fieldNum, flowAsked, meetLeave, brep, debugApplies, setMode, barState, seamPairs, seamsShown, edgeLook,
-    seam, lines, wideSegments, wideLines, DISC, navKey, partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS, edited = () => {} } = d;
+    seam, curve, lines, wideSegments, wideLines, DISC, navKey, partSize, drawPatch, SURFACE_MAT, KNOT_COLOURS, edited = () => {} } = d;
   // the left button given to the view (Alt, or Space held: app.js): no tool takes its press or its click
   const navOn = (e) => e.altKey || navKey();
   const group = new THREE.Group();
@@ -560,15 +560,18 @@ export function editState(d) {
   // the painting, `border` its border and what lies beside it (lines.readBorder), for the curves along it (walls), `pick` the mesh to pick them on; `model`, `res`, `chosen`, `arm` (with `way`, the curves Add makes:
   // 'u' or 'v'), `hover`, `menu`, `drawn`: the lines' (lines.js's lineTools); `data`: the patch drawn (edit_patch_drawn:
   // { info, grid, control, lines }, or { error }); `boxes`: what of it is drawn; `sending`: the curves sent, the answer
-  // awaited (one at a time)
+  // awaited (one at a time); `fit`: the next curve is one through vertices (lines.js), `tol` the tolerance typed for such
+  // (null: the patch's own), `wait` those the module has not got: of one point yet, or off the mesh (lines.curveTaken)
   const P = { on: false, region: null, M: null, of: null, border: null, pick: null, model: { lines: [], next: 1 }, res: [], chosen: null, arm: false, way: 'u', hover: null, menu: null, since: null,
-    undo: [], redo: [], drawn: { lines: [], hover: [] }, said: '', error: false, data: null, boxes: { surface: true, net: false, knots: true }, sending: false,
+    undo: [], redo: [], drawn: { lines: [], hover: [] }, said: '', error: false, data: null, boxes: { surface: true, net: false, knots: true }, sending: false, fit: false, tol: null, wait: [],
     group: new THREE.Group(), show: new THREE.Group() };
   P.group.visible = P.show.visible = false;
   scene.add(P.group, P.show);
   E.patch = P;
   const PHELP = {
-    first: 'Click an edge inside the patch: the curve is tracked from it both ways, up to the patch\'s border (or a crease). Or click an edge of its border: that wall, from corner to corner (or, on a border without corners, to where the face beside it changes), becomes the curve. Escape, or a right click and Cancel, ends Add.',
+    first: 'Click an edge inside the patch: the curve is tracked from it both ways, up to the patch\'s border (or a crease). Or click an edge of its border: that wall, from corner to corner (or, on a border without corners, to where the face beside it changes), becomes the curve. Escape, or a right click and Cancel, ends Add. Where no edges run along it, a right click\'s menu has Fit curve through vertices.',
+    firstFit: 'Click the vertices the curve passes by, one after the other: a smooth curve is fitted through them over the facets, held to them and to the mesh within its tolerance. It ends at the first and the last: end it on the border to run right across. A right click for the menu: Track edges goes back to edges.',
+    fitted: 'A click on a vertex adds a point where it lies along the curve; on a point again: takes it away. A right click for the menu: Apply (done), Cancel, and what can be done with the point or the curve under the pointer (a curvature break too).',
     drawing: 'Click more edges the curve must run along; a click on one of them again takes it away. A right click for the menu: Apply (this curve done, the next click begins another), Cancel (this curve dropped), and what can be done with the edge under the pointer.',
     chosen: 'A click on an edge adds it to the active curve, which then runs along it (on one of its base edges again: takes it away). A right click for the menu: Apply (done), Cancel (what was done to the curve since it became active undone), and what can be done with the edge or the curve under the pointer (a curvature break too, but for a wall). Escape: no curve active.',
     sweptFirst: 'Click an edge that runs along the sweep, inside the extrusion or on its border.',
@@ -582,9 +585,11 @@ export function editState(d) {
   const curveName = (id) => { const l = P.model.lines.find((x) => x.id === id); return swept() && l?.way !== 'u' ? `Sweep line ${id}` : `${(l?.way ?? P.way).toUpperCase()} curve ${id}`; };
   // the tracker, with the curves along the border run along it
   const PSEAM = { ...seam, REASONS: { ...seam.REASONS, ...lines.WALL_REASONS }, solve: (M, model) => lines.solveCurves(M, P.border, seam, model) };
-  const isWall = (l) => !!P.border && l.bases.every((p) => P.border.place[p.e] >= 0);
-  const PT = lines.lineTools(P, { THREE, group: P.group, camera, renderer, wideSegments, wideLines, DISC, seam: PSEAM, partSize, menuEl: $('patchMenu'), name: curveName, get word() { return swept() ? 'sweep line' : 'curve'; },
-    add: () => (swept() ? 'Add sweep line' : `Add ${P.way.toUpperCase()} curve`), first: () => (swept() ? PHELP.sweptFirst : PHELP.first),
+  const isWall = (l) => !!P.border && lines.onBorder(P.border, l);
+  // a fitted curve's tolerance: typed, else the patch's own (single precision, as the module keeps it)
+  const patchCurveTol = () => Math.fround(P.tol ?? E.regions.get(P.region)?.tol ?? E.tol);
+  const PT = lines.lineTools(P, { THREE, group: P.group, camera, renderer, wideSegments, wideLines, DISC, seam: PSEAM, curve, curveTol: patchCurveTol, parts: false, loops: false, partSize, menuEl: $('patchMenu'), name: curveName, get word() { return swept() ? 'sweep line' : 'curve'; },
+    add: () => (swept() ? 'Add sweep line' : `Add ${P.way.toUpperCase()} curve`), first: () => (P.fit ? PHELP.firstFit : swept() ? PHELP.sweptFirst : PHELP.first),
     // the menu begins a curve of either way (an extrusion's: a sweep line, a V curve)
     kinds: () => (swept() ? [{ key: 'v', label: 'sweep line', add: 'Add sweep line' }] : ['u', 'v'].map((w) => ({ key: w, label: `${w.toUpperCase()} curve`, add: `Add ${w.toUpperCase()} curve` }))), kind: (w) => { P.way = w === 'v' ? 'v' : 'u'; },
     on: () => E.on && P.on, busy: () => !!(E.busy || P.sending || E.opening || E.leaving), say, render: () => render(),
@@ -624,7 +629,7 @@ export function editState(d) {
   function patchEnter(r) {
     const v = E.regions.get(r);
     if (!E.on || P.on || !v || !splined(v.kind) || E.opening || E.leaving || E.stroke || E.busy) return;
-    Object.assign(P, { on: true, region: r, M: null, of: null, border: null, chosen: null, arm: false, hover: null, menu: null, said: '', error: false, data: null, sending: false });
+    Object.assign(P, { on: true, region: r, M: null, of: null, border: null, chosen: null, arm: false, hover: null, menu: null, said: '', error: false, data: null, sending: false, fit: false, tol: null, wait: [] });
     unlight(); unselect(); ringAt(null); hideMenu();
     P.group.visible = P.show.visible = true;
     patchSync(true);
@@ -666,8 +671,11 @@ export function editState(d) {
     if (swept()) P.way = 'v';
     const old = P.model.lines.find((l) => l.id === P.chosen) ?? null, at = old ? P.model.lines.indexOf(old) : -1, mine = P.since?.id === P.chosen, again = M0 !== P.M;
     P.model = lines.curvesModel(P.M, P.of, seam, v.guides ?? [], P.border);
+    // those the module has not got come after its own, while the mesh they were clicked on is the one shown
+    if (again) P.wait = [];
+    for (const l of P.wait) P.model.lines.push({ ...l, id: P.model.next++ });
     PT.solve();
-    const like = (l) => !again && !!old && l.way === old.way && l.bases.length === old.bases.length && l.bases.every((p, k) => p.e === old.bases[k].e && !p.stop === !old.bases[k].stop);
+    const like = (l) => !again && !!old && l.way === old.way && String(l.points) === String(old.points) && l.tol === old.tol && l.bases.length === old.bases.length && l.bases.every((p, k) => p.e === old.bases[k].e && !p.stop === !old.bases[k].stop);
     const now = old ? (P.model.lines[at] && like(P.model.lines[at]) ? P.model.lines[at] : P.model.lines.find(like)) ?? null : null;
     P.chosen = now?.id ?? null;
     if (mine && now) P.since.id = now.id; else if (mine) P.since = null;
@@ -680,8 +688,21 @@ export function editState(d) {
   async function patchSend(model, said) {
     if (!P.on) return;
     if (E.busy || P.sending) { say(`Wait: the ${what()} is being fitted.`, true); return; }
-    const r = P.region, gen = E.gen, res = PSEAM.solve(P.M, model);
-    const words = lines.curveWords(P.M, P.of, seam, model, res, P.border);
+    const r = P.region, gen = E.gen, wordsOf = (m, res) => lines.curveWords(P.M, P.of, seam, m, res, P.border, curve);
+    // the module's curves first, in their order, then those it does not get yet
+    const res = PT.solved(model), waits = (l) => PT.isCurve(l) && !lines.curveTaken(l, res.find((x) => x.id === l.id)), had = P.wait;
+    const wait = model.lines.filter(waits);
+    model.lines = [...model.lines.filter((l) => !waits(l)), ...wait];
+    const words = wordsOf(model, res);
+    // nothing changed for the module (a curve's first point, one off the mesh): no fit, no step
+    if (String(words) === String(wordsOf(P.model, P.res))) {
+      Object.assign(P, { wait, model });
+      PT.solve();
+      PT.draw();
+      say(said(), wait.some((l) => l.id === P.chosen && l.points.length > 1));
+      return;
+    }
+    P.wait = wait;
     // the line chosen kept by its place among the curves (the module's numbers them again)
     const at = model.lines.findIndex((l) => l.id === P.chosen), sent = P.chosen, mine = P.since?.id === sent, since = P.since;
     P.sending = true;
@@ -690,12 +711,13 @@ export function editState(d) {
     if (E.gen !== gen) return;
     P.sending = false;
     if (!P.on || P.region !== r) return;
-    if (out.error) { say(out.error, true); return; }
+    if (out.error) { P.wait = had; say(out.error, true); return; }
     // what the tools said of the change, on the model sent (its line numbers)
     const before = P.model;
     P.model = model; P.res = res;
     const told = said();
     P.model = before;
+    if (out.info.refused != null) P.wait = had;
     // the active curve is the one sent at its place, unless another was made active meanwhile
     const still = P.chosen === sent;
     take(out, true);
@@ -789,25 +811,28 @@ export function editState(d) {
   function renderPatch() {
     const r = P.region, i = P.data?.info, n = P.model.lines.length, own = E.regions.get(r)?.tol ?? null;
     const reg = E.regions.get(r), shade = lines.fitShade(reg?.worst, E.tol);
-    const auto = E.regions.get(r)?.auto !== false, lost = (E.regions.get(r)?.guides?.length ?? 0) - n, sw = swept(), it = what();
+    const auto = E.regions.get(r)?.auto !== false, lost = (E.regions.get(r)?.guides?.length ?? 0) - (n - P.wait.length), sw = swept(), it = what();
     const rows = P.res.map((x) => {
       const l = P.model.lines.find((q) => q.id === x.id), edges = x.edges.filter((e) => e >= 0).length, way = l?.way ?? 'u';
-      const used = l?.use == null ? 'not fitted yet' : l.use === 'used' ? 'followed' : `not followed: ${l.why}`;
+      const off = PT.isCurve(l) && !lines.curveTaken(l, x), runs = PT.isCurve(l) ? `fitted through ${l.points.length} ${l.points.length === 1 ? 'vertex' : 'vertices'}` : `${edges} edges (${l?.bases.length ?? 0} base)`;
+      const used = off ? (l.points.length < 2 ? 'click its next vertex' : `not taken: ${x.why}`) : l?.use == null ? 'not fitted yet' : l.use === 'used' ? 'followed' : `not followed: ${l.why}`;
       return `<div class="barp-line${x.id === P.chosen ? ' chosen' : ''}" data-curve="${x.id}" title="${escHtml(PT.lineText(x))}"><span class="chip" style="background:${l?.use && l.use !== 'used' ? '#9a9aa4' : WAY_COLOUR[way]}">${sw && way === 'v' ? 'S' : way.toUpperCase()}${x.id}</span>
-        <span class="txt"><span class="n">${x.wall ? '<b title="Along the patch\'s border: that side of it is laid along one parameter">a wall</b>, ' : ''}${x.length.toFixed(1)} mm, ${edges} edges (${l?.bases.length ?? 0} base)${l?.jump ? ', <b title="Its curvature may jump across it: a double knot along it">a curvature break</b>' : ''}</span><br><span class="${l?.use && l.use !== 'used' ? 'note' : 'ends'}">${escHtml(used)}</span></span>
+        <span class="txt"><span class="n">${x.wall ? '<b title="Along the patch\'s border: that side of it is laid along one parameter">a wall</b>, ' : ''}${x.length.toFixed(1)} mm, ${runs}${l?.jump ? ', <b title="Its curvature may jump across it: a double knot along it">a curvature break</b>' : ''}</span><br><span class="${off || (l?.use && l.use !== 'used') ? 'note' : 'ends'}">${escHtml(used)}</span></span>
         <button class="danger" data-unc="${x.id}" title="Remove ${curveName(x.id)}">${icon('clear')}</button></div>`;
     }).join('');
     const box = (k, label, title) => `<label title="${title}"><input type="checkbox" data-pbox="${k}"${P.boxes[k] ? ' checked' : ''}> ${label}</label>`;
     const nums = !P.data ? `<div class="edit-hint">Drawing the ${it}…</div>` : P.data.error ? `<div class="error">${escHtml(P.data.error)}</div>`
       : `<div>${sw ? `A profile of degree ${i.degree[0]} with ${i.net[0]} control points (${i.breaks[0].length - 2} inner knots), swept straight` : `B-spline, degree ${i.degree.join(' × ')}, a net of ${i.net.join(' × ')} control points (${i.breaks[0].length - 2} and ${i.breaks[1].length - 2} inner knots)`}</div>
         <div>${i.facets} facets, ${i.vertices} vertices: worst ${fmt(i.worst)} mm, RMS ${fmt(i.rms)} mm from it; tolerance ${fmt(i.tol)} mm</div>`;
-    const help = P.arm ? (P.chosen === null ? PHELP.first : PHELP.drawing) : P.chosen !== null ? PHELP.chosen : PHELP.none;
+    const chosen = P.model.lines.find((l) => l.id === P.chosen), fitting = PT.isCurve(chosen), curveTol = fitting ? chosen.tol : patchCurveTol();
+    const help = fitting ? PHELP.fitted : P.arm && P.chosen === null && P.fit ? PHELP.firstFit : P.arm ? (P.chosen === null ? PHELP.first : PHELP.drawing) : P.chosen !== null ? PHELP.chosen : PHELP.none;
     const add = (w) => `<button data-padd="${w}" aria-pressed="${P.arm && P.way === w}" title="Add ${w.toUpperCase()} curve: click an edge inside the patch, and the curve is tracked both ways from it to the patch's border; or an edge of the border, and it is that wall. It becomes a line of one ${w === 'u' ? 'v (running along u)' : 'u (running along v)'} of the surface. More clicks add the edges it must run along; a right click opens the menu: Apply (the curve done), Cancel (the curve dropped)">${icon(w)}<span>Add ${w.toUpperCase()} curve</span></button>`;
     const word = sw ? 'sweep line' : 'curve';
     const addSwept = `<button data-padd="v" data-sweep aria-pressed="${P.arm}" title="Add sweep line: click an edge that runs along the sweep, inside the extrusion or on its border, and the line is tracked both ways from it. The extrusion's direction is then the line's, exactly. More clicks add the edges it must run along; a right click opens the menu">${icon('v')}<span>Add sweep line</span></button>`;
     panel.innerHTML = `<div class="dash-title"><b>${escHtml(name(r))}</b><span class="count">${n} ${word}${n === 1 ? '' : 's'}</span><button class="close" data-pdone title="Done: back to Edit (Escape too)">×</button></div>
       <div class="edit-actions edit-tools" role="group" aria-label="${sw ? 'Sweep lines' : 'Curves'}">${sw ? addSwept : add('u') + add('v')}</div>
-      ${sw ? '' : `<div class="edit-hint">${help}</div>`}
+      ${sw && !fitting && !P.fit ? '' : `<div class="edit-hint">${help}</div>`}
+      ${P.fit || fitting ? `<div class="dash-row"><label title="How far (mm) a fitted curve may pass from the vertices between its ends, and from the mesh. Empty: the ${it}'s tolerance">Curve tolerance <input type="number" min="0" step="any" data-pcurvetol value="${Number(curveTol.toPrecision(3))}"${P.sending ? ' disabled' : ''}> mm</label></div>` : ''}
       <div class="barp-lines">${rows || `<div class="edit-hint">${sw ? 'No sweep lines yet: the direction is found from the facets.' : auto ? 'No curves yet: the patch is fitted as Add patch fits it.' : 'No curves yet, and the automatic layout is off: the border is laid evenly round a circle, its corners not found, and nothing turns it. Draw curves or mark walls to lay it.'}</div>`}${lost > 0 ? `<div class="edit-hint">${lost} ${word}${lost === 1 ? '' : 's'} no longer on the ${it}'s facets: not followed, and dropped at the next change of the ${word}s (Undo takes that back).</div>` : ''}</div>
       ${sw ? '' : `<div class="dash-row"><label title="On: what your curves do not lay, the patch lays itself: the corners of its border are found and joined by straight sides, and with no curve its longest side runs along u. Off: only your curves lay it (walls, and curves drawn inside); the rest of the border lies evenly round a circle. One step to undo"><input type="checkbox" data-pauto${auto ? ' checked' : ''}${P.sending ? ' disabled' : ''}> Automatic layout</label></div>`}
       <div class="dash-row">${box('surface', 'Surface', `The ${it}'s surface over the part`)}${box('net', 'Control net', 'Its control points, joined along both ways')}${box('knots', 'Knot lines', 'Its knot lines, where one polynomial piece meets the next: red those of one u (running along v), blue those of one v')}</div>
@@ -832,6 +857,14 @@ export function editState(d) {
   });
   panel.addEventListener('change', (e) => {
     if (P.on && e.target.dataset?.pauto !== undefined) { patchAuto(e.target.checked); return; }
+    if (P.on && e.target.dataset?.pcurvetol !== undefined) {
+      const text = e.target.value.trim(), given = Number(text), l = P.model.lines.find((x) => x.id === P.chosen);
+      if (e.target.validity?.badInput || (text && !(given > 0 && Number.isFinite(given)))) { say(`A curve's tolerance is a positive number of millimetres (empty: the ${what()}'s).`, true); return; }
+      P.tol = text ? given : null;
+      if (PT.isCurve(l)) PT.change(l.id, { tol: patchCurveTol() }, () => PT.lineText(PT.lineOf(l.id)));
+      else say(`The next curves are fitted within ${Number(patchCurveTol().toPrecision(3))} mm.`, false);
+      return;
+    }
     const k = e.target.dataset?.pbox;
     if (!P.on || k === undefined) return;
     P.boxes[k] = e.target.checked;

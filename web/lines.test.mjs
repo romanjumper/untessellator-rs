@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as seam from './seam.js';
 import * as curve from './curve.js';
-import { regionFacets, edgePair, curveWords, curvesModel, curveRefuses, readBorder, solveCurves, fitShade, menuPlan, lineTools } from './lines.js';
+import { regionFacets, edgePair, curveWords, curvesModel, curveRefuses, readBorder, solveCurves, fitShade, menuPlan, lineTools, onBorder } from './lines.js';
 
 // a gently curved sheet of n x n cells, two facets a cell, in the painting's order (nine numbers a facet), and a
 // strip of walls round it (other facets, another region)
@@ -85,6 +85,33 @@ test('curves to words and back: the module reads what the page drew, and the pag
   const back = curvesModel(M, R.of, seam, got.map((c, k) => ({ way: c.way, jump: c.jump, bases: c.bases, use: k ? 'loose' : 'used', why: k ? 'not followed' : 'used' })));
   assert.deepEqual(back, { lines: model.lines.map((l, k) => ({ ...l, use: k ? 'loose' : 'used', why: k ? 'not followed' : 'used' })), next: 3 });
   assert.deepEqual(seam.solve(M, back).map((r) => r.edges), res.map((r) => r.edges));
+});
+
+test('a fitted curve to words and back; one of a single point, or off the mesh, is left out', () => {
+  const s = sheet(12), R = regionFacets(s.pos, s.owner, 0), M = seam.readMesh(R.pos);
+  const v = (x, y) => { for (let q = 0; q < M.V; q++) if (M.vx[3 * q] === x && M.vx[3 * q + 1] === y) return q; return -1; };
+  const tol = Math.fround(0.02), fitted = { id: 1, way: 'v', jump: true, bases: [], points: [v(0, 3), v(5, 5), v(12, 8)], closed: false, tol };
+  const c = curve.fitCurve(M, fitted.points, tol);
+  assert.ok(c.ok, c.why);
+  const model = { lines: [fitted, { ...fitted, id: 2, points: [v(1, 1)] }, { ...fitted, id: 3 }], next: 4 };
+  const res = [{ id: 1, curve: c, why: null }, { id: 2, curve: null, why: 'one' }, { id: 3, curve: c, why: 'off the mesh' }];
+  const w = curveWords(M, R.of, seam, model, res, null, curve), f = new Float32Array(w.buffer);
+  const [n, way, p, x] = w;
+  assert.deepEqual([n, way, p, f[4]], [1, 4 + 2 + 1, 3, tol]);
+  assert.equal(w.length, 5 + 2 * p + 6 * x);
+  // each point a facet of the region and its corner; each crossing on its side, near the curve's place
+  const corner = (t, k) => [0, 1, 2].map((q) => s.pos[9 * t + 3 * (k % 3) + q]);
+  const points = [0, 1, 2].map((i) => [w[5 + 2 * i], w[6 + 2 * i]]);
+  assert.deepEqual(points.map(([t, k]) => corner(t, k).slice(0, 2)), [[0, 3], [5, 5], [12, 8]]);
+  for (let i = 0; i < x; i++) {
+    const o = 5 + 2 * p + 6 * i, [t, k, share] = [w[o], w[o + 1], f[o + 2]], a = corner(t, k), b = corner(t, k + 1);
+    assert.ok(s.owner[t] === 0 && k < 3 && share >= 0 && share <= 1);
+    assert.ok(Math.hypot(...a.map((q, j) => q + share * (b[j] - q) - f[o + 3 + j])) < 0.1);
+  }
+  const back = curvesModel(M, R.of, seam, [{ way: 'v', jump: true, points, tol, bases: [], use: 'used', why: 'used' }]);
+  assert.deepEqual(back, { lines: [{ ...fitted, use: 'used', why: 'used' }], next: 2 });
+  // it is no wall, though it has no base edge off the border
+  assert.equal(onBorder({ place: [] }, fitted), false);
 });
 
 test('a curve whose base edges left the region is dropped; none: no words but the count', () => {

@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readMesh } from './seam.js';
-import { fitCurve, partedBy, placeOn, smooth, splineAt, sheets } from './curve.js';
+import { crossings, fitCurve, partedBy, placeOn, smooth, splineAt, sheets } from './curve.js';
 
 const random = (seed) => () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
 const len = (a) => Math.hypot(...a);
@@ -132,6 +132,30 @@ test('a point goes in where it lies along the curve', () => {
   const M = grid(flat, 20, 20, 3), at = (x) => nearest(M, [x, 10, 0]), c = fitCurve(M, [at(4), at(10), at(16)], 0.5);
   assert.deepEqual([1, 7, 13, 19].map((x) => placeOn(M, c, at(x))), [0, 1, 2, 3]);
 });
+test('as a guide it is a chain of crossings, each two in a row on one facet, near the curve', () => {
+  let most = 0;
+  for (let seed = 1; seed <= 60; seed++) for (const g of [flat, roll]) {
+    const M = grid(g, 14, 14, seed), tol = 0.05;
+    const verts = [[0, 0.3], [0.35, 0.45], [0.7, 0.4], [1, 0.7]].map(([u, v]) => nearest(M, g(u, v)));
+    const c = fitCurve(M, verts, tol);
+    if (!c.ok) continue;
+    const X = crossings(M, c);
+    assert.ok(X.length > 14, `seed ${seed}: ${X.length}`);
+    const at = (x) => { const a = P(M, M.corner[3 * x.f + x.k]), b = P(M, M.corner[3 * x.f + (x.k + 1) % 3]); return a.map((y, i) => y + x.t * (b[i] - y)); };
+    // the facets a crossing is on: a vertex's, or an edge's two
+    const on = (x) => { const v = M.corner[3 * x.f + x.k], w = M.corner[3 * x.f + (x.k + 1) % 3], out = new Set(); for (let f = 0; f < M.n; f++) { const t = [0, 1, 2].map((k) => M.corner[3 * f + k]); if (t.includes(v) && (x.t === 0 || t.includes(w))) out.add(f); } return out; };
+    X.forEach((x, i) => {
+      most = Math.max(most, len(sub(at(x), x.p)));
+      if (i) { const before = on(X[i - 1]); assert.ok([...on(x)].some((f) => before.has(f)), `seed ${seed}: a gap at ${i}`); }
+    });
+    assert.deepEqual([X[0], X[X.length - 1]].map((x) => [M.corner[3 * x.f + x.k], x.t]), [[verts[0], 0], [verts[3], 0]]);
+    // no edge crossed twice in a row
+    X.forEach((x, i) => { if (i && x.t > 0 && X[i - 1].t > 0) assert.notEqual(M.fedge[3 * x.f + x.k], M.fedge[3 * X[i - 1].f + X[i - 1].k]); });
+  }
+  // the crossing lies off the smooth curve by no more than the curve lies off the facets
+  assert.ok(most < 0.4, `${most}`);
+});
+
 test('what is no curve says why', () => {
   const M = grid(flat, 4, 4);
   for (const [v, tol, closed, why] of [[[1], 1, false, /two points/], [[1, 2], 1, true, /three points/], [[1, 2, 1], 1, false, /twice/], [[1, 2], 0, false, /tolerance/]]) {

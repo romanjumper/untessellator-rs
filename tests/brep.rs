@@ -3722,6 +3722,7 @@ fn a_patch_with_a_curvature_break_is_a_solid() {
         way: patch::Way::V,
         points: (0..=24).map(|j| [0.5 * SIDE, at(j), patched::rising(0.5 * SIDE, at(j))]).collect(),
         jump,
+        on: Vec::new(),
     };
     assert!(patch::fit(&b.mesh, &top, b.mesh.exact(), &w).is_err(), "unguided, a patch holds the top");
     assert!(patch::fit_guided(&b.mesh, &top, b.mesh.exact(), &[seam(false)], &w).is_err(), "guided, unmarked, a patch holds the top");

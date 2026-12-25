@@ -317,7 +317,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     one the fit did not follow, its row saying why. The right-click menu is Barriers' (Apply and Cancel for the curve
     tracked, then what is under the pointer; **New U curve from this edge** and **New V curve from this edge** on an
     edge on no curve, **Add U curve** and **Add V curve** with nothing tracked; a Cancel that puts a curve back fits
-    the patch again, one step). A curve's menu also has **Curvature breaks here** (and
+    the patch again, one step). **Fit curve through vertices** (and back, **Track edges**), as in Barriers: the next curve
+    is a smooth one through the vertices clicked, over the facets, where no edges run along it (`curve.js`, RFC 0008);
+    its tolerance the patch's own unless one is typed. A curve's menu also has **Curvature breaks here** (and
     back, **Smooth here**): the surface's curvature may jump across that curve, as where a flat runs tangent into a
     fillet, and the fit gives its level a double knot (the patch C1 there); such a curve is edged white, its row says
     "a curvature break". A click on an edge of the patch's outer border makes that **wall** the curve: from corner to
@@ -410,7 +412,7 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   alone and its curves to the module's words and back; no imports (three.js and seam.js handed to it), so Node tests
   it (`lines.test.mjs`, in the gate).
 - `curve.js`: curves fitted through vertices of the mesh where no line of edges runs along a border, and the facets each
-  parts (RFC 0008); no imports, tested in the gate (`curve.test.mjs`). Barriers draws them: a right click, **Fit curve
+  parts, or the edges it crosses, as a patch's guide (RFC 0008); no imports, tested in the gate (`curve.test.mjs`). Barriers and the Patch mode draw them: a right click, **Fit curve
   through vertices**, then clicks on vertices; **Track edges** switches back.
 - `hints.js`: the pointer held on a button for two seconds opens a card: what the button does, when to use it and,
   where it is disabled, why (a finger held on it does too, and lifting it then does not press it). The browser's own

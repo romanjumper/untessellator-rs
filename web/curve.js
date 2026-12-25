@@ -337,3 +337,56 @@ export function partedBy(M, c) {
   }
   return out;
 }
+
+// ── as a patch's guide ──────────────────────────────────────────────────────
+// Where curve `c` crosses the mesh's edges, in order along it from its first point to its last, each { f, k (side k of
+// facet f, from its corner k to the next), t (the share of the way along it; 0: that corner), p (the smooth curve's own
+// place there) }; two in a row lie on one facet. The ends are the vertices it ends at. An edge crossed and at once
+// crossed back is not crossed: the curve ran along it within its feet's noise. null: it jumps between facets that do
+// not meet (over a crease)
+export function crossings(M, c) {
+  const S = c.samples, out = [];
+  // a crossing of a vertex `v` (at facet f's corner k) or, with v < 0, of an edge `e`
+  const holdsE = (e, v) => M.ea[e] === v || M.eb[e] === v;
+  const push = (x) => {
+    const top = out[out.length - 1];
+    if (top && x.v < 0 && top.v < 0 && x.e === top.e) { out.pop(); return; }
+    if (top && x.v >= 0 && x.v === top.v) return;
+    // beside a vertex it passes over, an edge from that vertex is met there, not crossed
+    if (top && x.v < 0 && top.v >= 0 && holdsE(x.e, top.v)) return;
+    if (x.v >= 0) while (out.length && out[out.length - 1].v < 0 && holdsE(out[out.length - 1].e, x.v)) out.pop();
+    if (x.v >= 0 && out.length && out[out.length - 1].v === x.v) return;
+    out.push(x);
+  };
+  const atVertex = (f, k, p) => ({ v: M.corner[3 * f + k], e: -1, f, k, t: 0, p });
+  // how far q lies from side k of facet f, and the share of the way along it of its foot there
+  const beside = (f, k, q) => {
+    const a = at3(M, M.corner[3 * f + k]), e = sub(at3(M, M.corner[3 * f + (k + 1) % 3]), a), l2 = dot(e, e), t = l2 > 0 ? dot(sub(q, a), e) / l2 : 0;
+    return { d: len(sub(q, a.map((x, i) => x + t * e[i]))), t };
+  };
+  const between = (x, y, deep) => {
+    if (x.f === y.f) return true;
+    const k = [0, 1, 2].find((i) => across(M, x.f, i) === y.f);
+    const i = y.i, u0 = x.i === y.i ? x.u : 0;
+    if (k !== undefined) {
+      // the two facets laid flat: the straight way from foot to foot meets the edge between them
+      const a = beside(x.f, k, x.q), b = beside(x.f, k, y.q), s = a.d + b.d > 0 ? a.d / (a.d + b.d) : 0.5;
+      push({ v: -1, e: M.fedge[3 * x.f + k], f: x.f, k, t: Math.max(0, Math.min(1, a.t + s * (b.t - a.t))), p: splineAt(c.spline, i, u0 + s * (y.u - u0)).p });
+      return true;
+    }
+    if (deep < HALVINGS) {
+      const u = (u0 + y.u) / 2, p = splineAt(c.spline, i, u).p, w = walk(M, x.f, p), m = { i, u, f: w.f, q: w.q };
+      return between(x, m, deep + 1) && between(m, y, deep + 1);
+    }
+    const j = [0, 1, 2].find((q) => holds(M, y.f, M.corner[3 * x.f + q]));
+    if (j === undefined) return false;
+    push(atVertex(x.f, j, splineAt(c.spline, i, y.u).p));
+    return true;
+  };
+  // the corner of its facet an end lies on
+  const end = (x) => { const d = [0, 1, 2].map((k) => len(sub(at3(M, M.corner[3 * x.f + k]), x.p))); return atVertex(x.f, d.indexOf(Math.min(...d)), x.p); };
+  push(end(S[0]));
+  for (let i = 1; i < S.length; i++) if (!between(S[i - 1], S[i], 0)) return null;
+  push(end(S[S.length - 1]));
+  return out.map(({ f, k, t, p }) => ({ f, k, t, p }));
+}

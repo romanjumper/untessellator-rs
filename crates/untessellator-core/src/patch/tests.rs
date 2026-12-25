@@ -372,7 +372,7 @@ fn a_surface_waving_between_the_vertices_fails_the_check() {
     }
     let inner: Vec<f64> = (1..60).map(|k| -5.5 + 11.0 * k as f64 / 60.0).collect();
     let knots = [clamped(-5.5, 5.5, &inner), clamped(-5.5, 5.5, &inner)];
-    let control = fit_net(&knots, &uv, &x, [false; 2], &w).unwrap();
+    let control = fit_net(&knots, &uv, Points::of(&x), [false; 2], &w).unwrap();
     let surface = Nurbs::new([3, 3], [63, 63], control, knots, &w).unwrap();
     let wave = Patch { surface, worst: 0.0, at: [0.0; 3], rms: 0.0, vertices: 121 };
     let (on, off) = distances(&s, &wave);
@@ -389,7 +389,7 @@ fn grid(g: &dyn Fn(f64, f64) -> V3, a: [f64; 2], b: [f64; 2], n: [usize; 2], i: 
 
 /// A guide of `way` through the grid vertices `cells`, in order.
 fn guide_on(g: &dyn Fn(f64, f64) -> V3, a: [f64; 2], b: [f64; 2], n: [usize; 2], way: Way, cells: &[(usize, usize)]) -> Guide {
-    Guide { way, points: cells.iter().map(|&(i, j)| grid(g, a, b, n, i, j)).collect(), jump: false }
+    Guide { way, points: cells.iter().map(|&(i, j)| grid(g, a, b, n, i, j)).collect(), jump: false, on: Vec::new() }
 }
 
 /// Grid vertices from (i0, j0) by steps (di, dj), `count` steps.
@@ -442,6 +442,7 @@ fn no_guides_fit_as_fit_does() {
         way: Way::U,
         points: (0..=20).map(|i| add(grid(&f, [-5.0, 5.0], [-5.0, 5.0], [20, 20], i, 10), [0.0, 0.0, 3.0])).collect(),
         jump: false,
+        on: Vec::new(),
     };
     let none = fit_guided(&s.mesh, &all(&s.mesh), tol, &[off], &w).unwrap();
     assert_eq!(none.patch, plain);
@@ -517,7 +518,7 @@ fn guides_that_cannot_be_followed_say_why() {
     let s = sheet(&saddle_z, SQ, SQ, N40, &|_, _| true);
     let tol = s.sag;
     let u = guide_on(&saddle_z, SQ, SQ, N40, Way::U, &walk(0, 13, 1, 0, 40));
-    let off = Guide { way: Way::V, points: u.points.iter().map(|&p| add(p, [0.0, 0.0, 5.0])).collect(), jump: false };
+    let off = Guide { way: Way::V, points: u.points.iter().map(|&p| add(p, [0.0, 0.0, 5.0])).collect(), jump: false, on: Vec::new() };
     let crossing = guide_on(&saddle_z, SQ, SQ, N40, Way::U, &walk(20, 0, 0, 1, 40));
     let along = guide_on(&saddle_z, SQ, SQ, N40, Way::V, &walk(5, 13, 1, 0, 10));
     let mut hairpin = walk(6, 24, 1, 0, 24);
@@ -657,7 +658,7 @@ fn diameter(g: &dyn Fn(f64, f64) -> V3, rho: f64, rings: usize, spokes: usize, w
     };
     let mut points: Vec<V3> = (0..=rings).rev().map(|k| at(k, j + spokes / 2)).collect();
     points.extend((1..=rings).map(|k| at(k, j)));
-    Guide { way, points, jump: false }
+    Guide { way, points, jump: false, on: Vec::new() }
 }
 
 /// Guides help where the natural map's axes lie skew to the way the surface bends: a disc of a cylinder and a disc of
@@ -861,8 +862,10 @@ fn guided_fits_of_freeform_faces() {
         let s = Sheet { mesh, between: shape.between.clone(), sag: 0.0 };
         let file = shape.file.trim_end_matches(".stl");
         for (k, (set, lines)) in shape.sets.iter().enumerate() {
-            let guides: Vec<Guide> =
-                lines.iter().map(|l| Guide { way: if l.u { Way::U } else { Way::V }, points: l.points.clone(), jump: l.jump }).collect();
+            let guides: Vec<Guide> = lines
+                .iter()
+                .map(|l| Guide { way: if l.u { Way::U } else { Way::V }, points: l.points.clone(), jump: l.jump, on: Vec::new() })
+                .collect();
             for (t, tol) in [s.mesh.exact(), 1e-4 * s.mesh.diagonal].into_iter().enumerate() {
                 let (plain, got) = rowed(&format!("{} ({}, {} facets), {set}", shape.name, shape.file, s.mesh.count), &s, &guides, tol);
                 if let Ok(p) = &plain {
@@ -1094,8 +1097,10 @@ fn walls_on_freeform_faces() {
         let tols = [s.mesh.exact(), 1e-4 * s.mesh.diagonal];
         let plains = tols.map(|tol| fit(&s.mesh, &every, tol, &w));
         for (k, (set, lines)) in shape.sets.iter().enumerate() {
-            let guides: Vec<Guide> =
-                lines.iter().map(|l| Guide { way: if l.u { Way::U } else { Way::V }, points: l.points.clone(), jump: l.jump }).collect();
+            let guides: Vec<Guide> = lines
+                .iter()
+                .map(|l| Guide { way: if l.u { Way::U } else { Way::V }, points: l.points.clone(), jump: l.jump, on: Vec::new() })
+                .collect();
             for (t, (tol, plain)) in tols.into_iter().zip(&plains).enumerate() {
                 let found = fit_guided(&s.mesh, &every, tol, &guides, &w);
                 let drawn = fit_drawn(&s.mesh, &every, tol, &guides, &w);
@@ -1176,7 +1181,7 @@ fn walls_that_cannot_be_laid_say_why() {
     // three walls of one way, none beside another
     let six = super::shapes::six_walls();
     let mesh = Mesh::new(six.tris.iter().flatten().flatten().copied().collect()).unwrap();
-    let guides: Vec<Guide> = six.sets[0].1.iter().map(|l| Guide { way: Way::U, points: l.points.clone(), jump: false }).collect();
+    let guides: Vec<Guide> = six.sets[0].1.iter().map(|l| Guide { way: Way::U, points: l.points.clone(), jump: false, on: Vec::new() }).collect();
     for fit in [fit_guided, fit_drawn] {
         let got = fit(&mesh, &all(&mesh), 1e-3 * mesh.diagonal, &guides, &w).unwrap();
         assert_eq!(got.uses, vec![Use::Used, Use::Used, Use::Sides]);
@@ -1198,7 +1203,7 @@ fn a_map_laid_by_hand_finds_nothing_itself() {
     let every = all(&s.mesh);
     let plain = fit_drawn(&s.mesh, &every, tol, &[], &w).unwrap();
     assert!(plain.uses.is_empty() && plain.patch.worst <= tol && plain.patch != fit(&s.mesh, &every, tol, &w).unwrap());
-    let off = Guide { way: Way::U, points: vec![[90.0; 3], [91.0; 3]], jump: false };
+    let off = Guide { way: Way::U, points: vec![[90.0; 3], [91.0; 3]], jump: false, on: Vec::new() };
     let none = fit_drawn(&s.mesh, &every, tol, &[off], &w).unwrap();
     assert!(none.uses == vec![Use::Outside] && none.patch == plain.patch);
     for cells in [walk(8, 28, 1, 0, 24), walk(0, 13, 1, 0, 40)] {
@@ -1242,7 +1247,7 @@ fn walls_anywhere_on_the_border() {
                 .map(|_| {
                     let (a, n) = (pick(m), 1 + pick(m / 2));
                     let points = (0..=n).map(|d| border[(a + d) % m]).collect();
-                    Guide { way: if pick(2) == 0 { Way::U } else { Way::V }, points, jump: pick(12) == 0 }
+                    Guide { way: if pick(2) == 0 { Way::U } else { Way::V }, points, jump: pick(12) == 0, on: Vec::new() }
                 })
                 .collect();
             let both = [fit_guided(&s.mesh, &all(&s.mesh), tol, &guides, &w), fit_drawn(&s.mesh, &all(&s.mesh), tol, &guides, &w)];
