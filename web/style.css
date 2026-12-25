@@ -379,3 +379,13 @@ dialog.ask button.danger:focus-visible { outline: 2px solid var(--error); outlin
 /* the Edit state's Patch mode: its patch's numbers under its curves (edit.js) */
 .patch-numbers { margin: 4px 0; color: var(--text); }
 .patch-numbers .error { color: var(--error, #d33); }
+/* a button's hint (hints.js): beside the button, over everything, never in the pointer's way */
+.hint-card { position: fixed; inset: auto; margin: 0; width: max-content; max-width: min(330px, calc(100vw - 16px)); padding: 12px 16px; pointer-events: none; z-index: 10; background: var(--panel); color: var(--text); border: 1.5px solid var(--muted); border-radius: 14px; box-shadow: 0 8px 28px rgba(20, 15, 40, .22); font-size: 12.5px; line-height: 1.5; white-space: normal; animation: hint-in .14s ease-out; }
+.hint-card[hidden] { display: none; }
+.hint-card > b { display: block; font-size: 14px; }
+.hint-card p { margin: 4px 0 0; }
+.hint-card .hint-when { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--soft); }
+.hint-card .hint-when b { color: var(--hi); }
+.hint-card .hint-off { margin-top: 8px; padding: 5px 10px; border-radius: 8px; background: color-mix(in srgb, var(--error) 10%, var(--panel)); color: var(--error); }
+@keyframes hint-in { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .hint-card { animation: none; } }
