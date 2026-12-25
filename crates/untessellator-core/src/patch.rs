@@ -2,8 +2,9 @@
 //! without crossing a seam they drew, a crease, or an edge that is not between exactly two facets), its vertices laid
 //! flat by Floater's mean-value parameterisation (M. S. Floater, "Mean value coordinates", 2003: each inner vertex a
 //! weighted mean of its neighbours with positive weights, so with the border on a convex polygon the map folds
-//! nowhere), and a bicubic surface fitted to them by least squares with a little thin-plate fairing, its net made
-//! finer where a vertex lies off it, until every vertex lies within the tolerance.
+//! nowhere; a hole closed for it by a vertex at its middle, so the hole keeps its shape in the map), and a bicubic
+//! surface fitted to them by least squares with a little thin-plate fairing, its net made finer where a vertex lies
+//! off it, until every vertex lies within the tolerance.
 
 use super::geom::*;
 use super::hashing::HashMap;
@@ -258,13 +259,22 @@ fn region(mesh: &Mesh, facets: &[usize], watch: &Watch) -> Result<Region, Refuse
 struct Shape {
     loops: Vec<Vec<u32>>,
     angles: Vec<f64>,
-    /// Each vertex's neighbours with the weights of the mean-value map, as (vertex, neighbour, weight), sorted.
+    /// Each vertex's neighbours with the weights of the mean-value map, as (vertex, neighbour, weight), sorted. A
+    /// hole is closed for the map: a vertex at its middle (numbered after the region's own, `fills` of them, with no
+    /// point and no parameters of its own) and a facet from each edge of its loop to it, so a vertex on the hole's
+    /// border has neighbours all round as an inner one has, and lies where they put it.
     weights: Vec<(u32, u32, f64)>,
+    fills: usize,
 }
 
 /// The facets' corner angle at corner k of `tri`.
 fn corner_angle(points: &[V3], tri: [u32; 3], k: usize) -> (f64, f64) {
-    let p = |i: usize| points.get(tri[i % 3] as usize).copied().unwrap_or_default();
+    corner_of(tri.map(|v| points.get(v as usize).copied().unwrap_or_default()), k)
+}
+
+/// The angle at corner k of the triangle `p`, and what the mean-value weight takes of it.
+fn corner_of(p: [V3; 3], k: usize) -> (f64, f64) {
+    let p = |i: usize| p[i % 3];
     let (a, b) = (sub(p(k + 1), p(k)), sub(p(k + 2), p(k)));
     let c = norm(cross(a, b));
     let d = dot(a, b);
@@ -415,7 +425,6 @@ fn shape(r: &Region, watch: &Watch) -> Result<Shape, Refused> {
         }
     }
     watch.check()?;
-    weights.sort_by_key(|e| (e.0, e.1));
     // a hole whose loop does not turn round within the surface (pi less the angle sum at each of its vertices, summed:
     // -2 pi round a hole in a plane, 0 round a tube's end) has the surface going round it: under half a turn, refused
     for lp in watch.watched(loops.iter().skip(1)) {
@@ -425,7 +434,45 @@ fn shape(r: &Region, watch: &Watch) -> Result<Shape, Refused> {
         }
     }
     watch.check()?;
-    Ok(Shape { loops, angles, weights })
+    // each hole closed for the map (see `Shape::weights`): without it a vertex on a hole's border is the mean of the
+    // neighbours on one side of it only, the hole is laid out of shape, and the surface has to undo that (a flat face
+    // with holes would be no plane in its parameters). A hole whose middle makes a facet of no area is left open
+    let mut fills = 0usize;
+    for lp in watch.watched(loops.iter().skip(1)) {
+        let m = lp.len();
+        let Ok(centre) = u32::try_from(nv + fills) else { break };
+        let mut middle = [0.0; 3];
+        for &v in watch.watched(lp) {
+            middle = add(middle, r.points[v as usize]);
+        }
+        let middle = scale(middle, 1.0 / m.max(1) as f64);
+        let before = weights.len();
+        let mut sound = m >= 3;
+        for i in watch.indices(m) {
+            let ends = [lp[i], lp[(i + 1) % m]];
+            let tri = [ends[0], ends[1], centre];
+            let p = [r.points[ends[0] as usize], r.points[ends[1] as usize], middle];
+            for k in 0..3 {
+                let half = corner_of(p, k).1;
+                for j in [(k + 1) % 3, (k + 2) % 3] {
+                    let w = half / norm(sub(p[j], p[k])).max(f64::MIN_POSITIVE);
+                    sound &= w > 0.0 && w.is_finite();
+                    weights.push((tri[k], tri[j], w));
+                }
+            }
+        }
+        if held.set(map_bytes(&edges) + vec_bytes(&weights) + vec_bytes(&angles)) {
+            break;
+        }
+        if sound {
+            fills += 1;
+        } else {
+            weights.truncate(before);
+        }
+    }
+    watch.check()?;
+    weights.sort_by_key(|e| (e.0, e.1));
+    Ok(Shape { loops, angles, weights, fills })
 }
 
 /// The natural map, before its turn: each vertex's parameters, the turn that lays the polygon's longest side along u
@@ -508,11 +555,11 @@ fn natural(r: &Region, s: &Shape, found: bool, steps: usize, watch: &Watch) -> R
         }
     }
     watch.check()?;
-    // the unknowns: every vertex off the outer border
-    let mut unknown = vec![NONE; nv];
+    // the unknowns: every vertex off the outer border, and the middles of the holes
+    let mut unknown = vec![NONE; nv + s.fills];
     let mut free: Vec<u32> = Vec::new();
-    for v in watch.indices(nv) {
-        if uv[v][0].is_nan() {
+    for v in watch.indices(nv + s.fills) {
+        if uv.get(v).is_none_or(|p| p[0].is_nan()) {
             unknown[v] = free.len() as u32;
             free.push(v as u32);
         }
@@ -521,7 +568,9 @@ fn natural(r: &Region, s: &Shape, found: bool, steps: usize, watch: &Watch) -> R
     if !free.is_empty() {
         let solved = solve_mean_value(s, &uv, &unknown, free.len(), steps, watch)?;
         for (k, &v) in watch.watched(free.iter().enumerate()) {
-            uv[v as usize] = solved[k];
+            if let Some(p) = uv.get_mut(v as usize) {
+                *p = solved[k];
+            }
         }
         watch.check()?;
     }
@@ -1014,7 +1063,7 @@ type Corrected = (Nurbs, Vec<f64>, Vec<[f64; 2]>, Vec<f64>);
 /// # Errors
 /// What [`Refused`] says, with `Refused::Stopped` once the watch stopped.
 pub fn fit(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> Result<Patch, Refused> {
-    fit_stepped(mesh, facets, tol, true, SOLVER_STEPS, MAX_UNKNOWNS, watch)
+    fit_stepped(mesh, facets, tol, false, true, SOLVER_STEPS, MAX_UNKNOWNS, watch)
 }
 
 /// The most unknowns a fit of `vertices` may take, and whether that is `most` (rather than half the vertices, and at
@@ -1036,8 +1085,19 @@ fn region_held<'w, 'a>(r: &Region, s: &Shape, watch: &'w Watch<'a>) -> Result<Ch
     Ok(kept)
 }
 
-/// [`fit`], made as tight as its net holds the vertices or not (`tight`), its solver's steps and its cap given.
-pub(super) fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, tight: bool, steps: usize, most: usize, watch: &Watch) -> Result<Patch, Refused> {
+/// [`fit`], made as tight as its net holds the vertices or not (`tight`), its solver's steps and its cap given; with
+/// `near`, the finest net reached where none holds the vertices within `tol` ([`halved`]).
+#[allow(clippy::too_many_arguments, reason = "the fit's arguments and the solver's bounds, for the tests to set")]
+pub(super) fn fit_stepped(
+    mesh: &Mesh,
+    facets: &[usize],
+    tol: f64,
+    near: bool,
+    tight: bool,
+    steps: usize,
+    most: usize,
+    watch: &Watch,
+) -> Result<Patch, Refused> {
     if !(tol > 0.0 && tol.is_finite()) {
         return Err(Refused::NoTolerance);
     }
@@ -1046,7 +1106,7 @@ pub(super) fn fit_stepped(mesh: &Mesh, facets: &[usize], tol: f64, tight: bool, 
     let _kept = region_held(&r, &s, watch)?;
     let uv = parameters(&r, &s, steps, watch)?;
     let (cap, whole) = cap(r.points.len(), most);
-    let f = halved(&r.points, &r.tris, uv, &[], tol, cap, whole, watch)?;
+    let f = halved(&r.points, &r.tris, uv, &[], tol, near, cap, whole, watch)?;
     let f = if tight { tightened(&r.points, &r.tris, &[], f, watch)? } else { f };
     finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch).map(|(p, _)| p)
 }
@@ -1171,13 +1231,15 @@ fn tightened(x: &[V3], tris: &[[u32; 3]], lines: &[guides::Line], mut f: Fitted,
 /// `lines` held: none, none), from one span each way (each curvature break's level a double knot from the start), the
 /// spans holding a point farther out halved each time, under the cap, and along each way under the rows of the
 /// facets `tris` across it ([`rows_of`]): a span is halved along a way only while the net keeps fewer control points
-/// along it than there are rows (the spans whose vertices lie farthest out first).
+/// along it than there are rows (the spans whose vertices lie farthest out first). Where no finer net is allowed and
+/// the points are not held, refused as loose, or (`near`) the finest net reached is the answer, its worst past `tol`.
 fn halved(
     x: &[V3],
     tris: &[[u32; 3]],
     mut uv: Vec<[f64; 2]>,
     lines: &[guides::Line],
     tol: f64,
+    near: bool,
     cap: usize,
     whole: bool,
     watch: &Watch,
@@ -1257,6 +1319,9 @@ fn halved(
         watch.check()?;
         let next = [halved[0].len() + DEGREE + 1, halved[1].len() + DEGREE + 1];
         if next[0].saturating_mul(next[1]) > cap || next == net {
+            if near {
+                return Ok(Fitted { surface, d, uv, worst, at, levels, knots, rows });
+            }
             return Err(Refused::Loose { worst, at: x.get(at).copied().unwrap_or_default(), net, whole });
         }
         inner = halved;
@@ -1287,9 +1352,11 @@ fn finished(surface: Nurbs, r: &Region, d: &[f64], uv: &[[f64; 2]], worst: f64, 
 
 mod found;
 mod guides;
+mod pinch;
 mod walls;
-pub use found::{fit_found, guides_found};
-pub use guides::{Guide, Guided, Use, Way, fit_drawn, fit_guided};
+pub use found::{fit_found, fit_found_near, guides_found};
+pub use guides::{Guide, Guided, Use, Way, fit_drawn, fit_drawn_near, fit_guided, fit_guided_near};
+pub use pinch::unpinched;
 
 #[cfg(test)]
 mod shapes;

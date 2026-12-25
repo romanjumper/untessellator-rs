@@ -175,6 +175,37 @@ pub fn fit_guided(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], wat
     guided_stepped(mesh, facets, tol, guides, Layout::Found, true, SOLVER_STEPS, MAX_UNKNOWNS, watch)
 }
 
+/// As [`fit_guided`], but where that is refused as loose (no net under the cap holds every vertex within `tol`) the
+/// answer is the nearest fit: every guide the map can lay followed, on the finest net reached, made as tight as that
+/// net holds the vertices. Its `worst` is then past `tol`, which is how a caller tells: a draft to mend (more guides,
+/// seams, a larger tolerance), not a face within its tolerance.
+///
+/// # Errors
+/// As [`fit_guided`], but for `Refused::Loose`.
+pub fn fit_guided_near(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], watch: &Watch) -> Result<Guided, Refused> {
+    match fit_guided(mesh, facets, tol, guides, watch) {
+        Err(Refused::Loose { .. }) => nearest(mesh, facets, tol, guides, Layout::Found, watch),
+        fitted => fitted,
+    }
+}
+
+/// As [`fit_drawn`], with the nearest fit where that is refused as loose (see [`fit_guided_near`]).
+///
+/// # Errors
+/// As [`fit_drawn`], but for `Refused::Loose`.
+pub fn fit_drawn_near(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], watch: &Watch) -> Result<Guided, Refused> {
+    match fit_drawn(mesh, facets, tol, guides, watch) {
+        Err(Refused::Loose { .. }) => nearest(mesh, facets, tol, guides, Layout::Drawn, watch),
+        fitted => fitted,
+    }
+}
+
+/// The nearest fit of `facets` with `guides` laid by `layout`: no guide is let go for being loose, and the finest net
+/// reached is the answer.
+pub(super) fn nearest(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], layout: Layout, watch: &Watch) -> Result<Guided, Refused> {
+    guided_loose(mesh, facets, tol, true, guides, layout, SOLVER_STEPS, MAX_UNKNOWNS, watch)?.closed(true, watch)
+}
+
 /// As [`fit_guided`], but laid by the guides alone: no corners of the border found, no side of them laid along u. The
 /// border lies on the unit circle by its length, but for the walls among the guides (their sides straight along their
 /// axes) and the guides crossing from border to border (their ends at one level); the map is turned by the walls, else
@@ -196,6 +227,14 @@ pub(super) enum Layout {
     Drawn,
     /// Between a rectangle (0) and the border's own shape about the walls (4), in quarters.
     Shaped(u8),
+    /// The border in its own shape about the walls, and that is all the walls do: none is held on a line of one
+    /// parameter through the fit. The walls straight along their sides as `Shaped(4)` lays them, or with `bent` in
+    /// their own shape too (patch/walls.rs, `Squared::bent`), each wall's direction along its side. A wall that is
+    /// not straight (a side that runs on round a blend) still says which way the face lies, and a flat face laid with
+    /// its walls bent is its own plane in its parameters, the lines of one parameter straight along its sides.
+    Own {
+        bent: bool,
+    },
 }
 
 /// A guide on the region: its way, its vertices (the region's, in order), whether it is a wall (its edges the outer
@@ -248,6 +287,31 @@ impl Loose {
         (self.f.surface.clone(), self.uses.clone())
     }
 
+    /// How far its surface is from flat in its parameters: the thin plate's energy (|Suu|^2 + 2 |Suv|^2 + |Svv|^2, each
+    /// derivative taken as over a domain one wide each way, so that the domain's own size does not count), summed over
+    /// each span's middle and the middles of its quarters. Nothing for a surface whose points are placed evenly over
+    /// its domain (a plane laid without stretch, its lines of one parameter straight and evenly apart); the more the
+    /// lines crowd, spread and turn, the more. Infinite once stopped.
+    pub(super) fn bend(&self, watch: &Watch) -> f64 {
+        let s = &self.f.surface;
+        let breaks = [s.breaks(0, watch), s.breaks(1, watch)];
+        let dom = s.domain();
+        let wide = [dom[0][1] - dom[0][0], dom[1][1] - dom[1][0]];
+        let spans = [breaks[0].len().saturating_sub(1), breaks[1].len().saturating_sub(1)];
+        let mut sum = 0.0;
+        for q in watch.indices(spans[0] * spans[1]) {
+            let (i, j) = (q / spans[1], q % spans[1]);
+            let (Some(u), Some(v)) = (breaks[0].get(i..i + 2), breaks[1].get(j..j + 2)) else { continue };
+            let share = (u[1] - u[0]) * (v[1] - v[0]) / (wide[0] * wide[1]);
+            for (a, b) in [(0.5, 0.5), (0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                let d = s.derivs([u[0] + a * (u[1] - u[0]), v[0] + b * (v[1] - v[0])]);
+                let (uu, uv, vv) = (scale(d.duu, wide[0] * wide[0]), scale(d.duv, wide[0] * wide[1]), scale(d.dvv, wide[1] * wide[1]));
+                sum += 0.2 * share * (dot(uu, uu) + 2.0 * dot(uv, uv) + dot(vv, vv));
+            }
+        }
+        if watch.stopped() || !sum.is_finite() { f64::INFINITY } else { sum }
+    }
+
     /// The bytes it holds of the region's size.
     pub(super) fn bytes(&self) -> usize {
         vec_bytes(&self.r.points) + vec_bytes(&self.r.tris) + vec_bytes(&self.f.d) + vec_bytes(&self.f.uv)
@@ -287,16 +351,18 @@ pub(super) fn guided_stepped(
     most: usize,
     watch: &Watch,
 ) -> Result<Guided, Refused> {
-    guided_loose(mesh, facets, tol, guides, layout, steps, most, watch)?.closed(tight, watch)
+    guided_loose(mesh, facets, tol, false, guides, layout, steps, most, watch)?.closed(tight, watch)
 }
 
 /// [`guided_stepped`]'s fit before it is finished ([`Loose::closed`]): several are compared by their nets before one
-/// is kept and made tight.
+/// is kept and made tight. With `near`, the finest net reached where none holds the vertices within `tol` (`halved`),
+/// so no guide is let go as loose.
 #[allow(clippy::too_many_arguments, reason = "the two fits' arguments and the solver's bounds, for the tests to set")]
 pub(super) fn guided_loose(
     mesh: &Mesh,
     facets: &[usize],
     tol: f64,
+    near: bool,
     guides: &[Guide],
     layout: Layout,
     steps: usize,
@@ -328,7 +394,8 @@ pub(super) fn guided_loose(
             &runs,
             &mut uses,
             match layout {
-                Layout::Shaped(q) => Some(0.25 * f64::from(q.min(4))),
+                Layout::Shaped(q) => Some(walls::Squared { share: 0.25 * f64::from(q.min(4)), bent: false }),
+                Layout::Own { bent } => Some(walls::Squared { share: 1.0, bent }),
                 _ => None,
             },
             steps,
@@ -337,12 +404,17 @@ pub(super) fn guided_loose(
         else {
             // none used: the natural map turned as ever, the fit as `fit` makes it
             let uv = turned(&nat.uv, nat.turn, watch)?;
-            let f = match halved(&r.points, &r.tris, uv, &[], tol, cap, whole, watch) {
+            let f = match halved(&r.points, &r.tris, uv, &[], tol, near, cap, whole, watch) {
                 Err(e @ Refused::Loose { .. }) => return Err(nearest.unwrap_or(e)),
                 f => f?,
             };
             return Ok(Loose { r, f, lines: Vec::new(), ids: Vec::new(), uses });
         };
+        // the walls lay the border and no more: the fit is the plain one on this map, loose or not
+        if matches!(layout, Layout::Own { .. }) {
+            let f = halved(&r.points, &r.tris, uv, &[], tol, near, cap, whole, watch)?;
+            return Ok(Loose { r, f, lines: Vec::new(), ids: Vec::new(), uses });
+        }
         // the guides used, held through the fit
         let used: Vec<&Run> = watch.watched(&runs).filter(|run| uses.get(run.guide) == Some(&Use::Used)).collect();
         // a break's level the map's: its vertices tied to one value (or the border's, where it reaches the border)
@@ -352,7 +424,7 @@ pub(super) fn guided_loose(
             Line { held: run.way.held(), verts: run.verts.clone(), knot: if jump { level } else { None } }
         });
         watch.check()?;
-        let f = match halved(&r.points, &r.tris, uv, &lines, tol, cap, whole, watch) {
+        let f = match halved(&r.points, &r.tris, uv, &lines, tol, near, cap, whole, watch) {
             Ok(f) => f,
             Err(e @ Refused::Loose { .. }) => {
                 if !found {
@@ -554,7 +626,7 @@ pub(super) fn guided_map(
     nat: &Natural,
     runs: &[Run],
     uses: &mut [Use],
-    squared: Option<f64>,
+    squared: Option<walls::Squared>,
     steps: usize,
     watch: &Watch,
 ) -> Result<Option<Vec<[f64; 2]>>, Refused> {
@@ -576,7 +648,9 @@ pub(super) fn guided_map(
                 continue;
             }
         };
-        let uv = match tied(r, s, &border, runs, &live, steps, watch) {
+        // walls that keep their shape lay the border and no more: no vertex of theirs is tied to a level in the map
+        let tie: &[usize] = if squared.is_some_and(|q| q.bent) { &[] } else { &live };
+        let uv = match tied(r, s, &border, runs, tie, steps, watch) {
             Ok(uv) => uv,
             Err(Refused::Unsolved) => {
                 uses[runs[last].guide] = Use::Unsolved;
@@ -584,7 +658,7 @@ pub(super) fn guided_map(
             }
             Err(e) => return Err(e),
         };
-        if folds(r, &uv, runs, &live, watch)? {
+        if folds(r, &uv, runs, tie, watch)? {
             uses[runs[last].guide] = Use::Folds;
             continue;
         }
@@ -768,8 +842,10 @@ fn tied(r: &Region, s: &Shape, border: &[[f64; 2]], runs: &[Run], live: &[usize]
     let outer = |v: u32| border.get(v as usize).is_some_and(|p| p[0].is_finite());
     let mut held = watch.charge("a patch's guided classes");
     for k in 0..2 {
+        // the middles of the holes (`Shape::weights`) are unknowns of their own, after the region's vertices
         let mut value: Vec<f64> = watch.map(border, |p| p[k]);
-        let mut class = vec![NONE; nv];
+        value.resize(value.len() + s.fills, f64::NAN);
+        let mut class = vec![NONE; nv + s.fills];
         if held.set(vec_bytes(&value) + vec_bytes(&class) + vec_bytes(&uv)) {
             watch.check()?;
         }
@@ -799,7 +875,7 @@ fn tied(r: &Region, s: &Shape, border: &[[f64; 2]], runs: &[Run], live: &[usize]
             }
         }
         watch.check()?;
-        for v in watch.indices(nv.min(value.len())) {
+        for v in watch.indices(class.len().min(value.len())) {
             if value[v].is_nan() && class[v] == NONE {
                 class[v] = n;
                 n += 1;
