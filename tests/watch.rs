@@ -476,7 +476,7 @@ fn a_patch_stops_when_told() {
     }
     let m = Mesh::new(flat).unwrap();
     let all: Vec<usize> = (0..m.count).collect();
-    stops_at_any_ask("a patch's space", 3, &|w| patch::space(&m, 0, None, w).map(|s| s.len()));
+    stops_at_any_ask("a patch's space", 3, &|w| patch::space(&m, 0, None, None, w).map(|s| s.len()));
     stops_at_any_ask("a patch's fit", 10, &|w| match patch::fit(&m, &all, m.exact(), w) {
         Ok(p) => Ok(p.surface.control().len()),
         Err(patch::Refused::Stopped(e)) => Err(e),

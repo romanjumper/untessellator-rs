@@ -150,11 +150,13 @@ fn key(a: u32, b: u32) -> (u32, u32) {
 
 /// The space round facet `seed`: the facets reached from it across the mesh's edges, never across one `barriers`
 /// shuts, one folded by the crease angle (`painting::BEND_MAX`) or more, or one that does not lie between exactly
-/// two facets (the corners welded as the mesh welds them). Sorted. Empty for a seed past the mesh.
+/// two facets (the corners welded as the mesh welds them). With `owner` (each facet's region, any number standing for
+/// none), never across an edge between facets of two owners either: what is painted bounds the space. Sorted. Empty for
+/// a seed past the mesh.
 ///
 /// # Errors
 /// Error::Cancelled once `watch` says so; Error::OverQuota past its memory quota.
-pub fn space(mesh: &Mesh, seed: usize, barriers: Option<&Barriers>, watch: &Watch) -> Result<Vec<usize>, Error> {
+pub fn space(mesh: &Mesh, seed: usize, barriers: Option<&Barriers>, owner: Option<&[usize]>, watch: &Watch) -> Result<Vec<usize>, Error> {
     let n = mesh.count;
     if seed >= n || mesh.adjacency.len() != n {
         return Ok(Vec::new());
@@ -195,7 +197,8 @@ pub fn space(mesh: &Mesh, seed: usize, barriers: Option<&Barriers>, watch: &Watc
         out.push(t);
         for (k, e) in mesh.adjacency[t].iter().enumerate() {
             let u = e.neighbor;
-            if u >= n || inside[u] || !(e.angle < BEND_MAX) || barriers.is_some_and(|b| b.shut(t, k)) {
+            let parted = owner.is_some_and(|o| o.get(t) != o.get(u));
+            if u >= n || inside[u] || parted || !(e.angle < BEND_MAX) || barriers.is_some_and(|b| b.shut(t, k)) {
                 continue;
             }
             if shared(t, u).and_then(|e| on.get(&e)) != Some(&2) {

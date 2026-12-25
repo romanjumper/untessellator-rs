@@ -21,8 +21,8 @@
 //!   or not a number: the mesh's), or as the kind the NG walk reads on the stroke's facets alone (`kind` 0, Auto; that
 //!   fit refused: the walk's own surface; Auto never makes a patch);
 //! - `edit_patch_space(facet)`: the space a patch would take round the facet (patch::space: reached across the
-//!   mesh's edges, never across a crease, a seam drawn (`seams`) or an edge of more than two facets), whoever holds
-//!   its facets: nothing changed, no step; the answer's facets are the space's, the info's `space` their count;
+//!   mesh's edges, never across a crease, a seam drawn (`seams`), an edge of more than two facets or a painted region's
+//!   border: over unpainted facets, or within the region the facet is in): nothing changed, no step; the answer's facets are the space's, the info's `space` their count;
 //! - `edit_patch(facet, tol)`: that space fitted as a patch ([`patch_on`] at `tol`, mm; 0, less or not a number: the
 //!   mesh's), a new region on it holding its facets, its own tolerance `tol`, taken from the regions that held them
 //!   (each fitted again as its kind, one left with none gone); refused: why said (info `refused` and `tol`), nothing
@@ -1124,7 +1124,8 @@ fn paint_rest(mesh: &Mesh, ed: &mut Editor, seams: &[(usize, usize)]) -> Result<
 }
 
 /// The space a patch would take round facet `facet` (patch::space: the facets reached from it across the mesh's edges,
-/// never across a crease, an edge the seams given (`seams`) shut, or one of more than two facets), whoever holds them.
+/// never across a crease, an edge the seams given (`seams`) shut, one of more than two facets, or a painted region's
+/// border: from an unpainted facet over unpainted ones alone, from a painted one within its region).
 /// It changes nothing and is no step to undo: the answer's facets (`edit_ptr`/`edit_len`) are the space's, each with
 /// its region now. Info adds `space`: their count.
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
@@ -1135,16 +1136,16 @@ pub extern "C" fn edit_patch_space(facet: f64) -> u32 {
 }
 
 /// The space round `facet` (see [`edit_patch_space`]).
-fn space_of(mesh: &Mesh, facet: f64, seams: &[(usize, usize)]) -> Result<Vec<usize>, String> {
+fn space_of(mesh: &Mesh, ed: &Editor, facet: f64, seams: &[(usize, usize)]) -> Result<Vec<usize>, String> {
     let seed = facet_at(facet, mesh.count)?;
     let watch = Watch::none();
     let barriers = super::barriers_of(mesh, seams, &watch)?;
-    patch::space(mesh, seed, barriers.as_ref(), &watch).map_err(|e| e.to_string())
+    patch::space(mesh, seed, barriers.as_ref(), Some(&ed.owner), &watch).map_err(|e| e.to_string())
 }
 
 fn patch_space(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]) -> Result<Done, String> {
     no_stroke(ed)?;
-    let space = space_of(mesh, facet, seams)?;
+    let space = space_of(mesh, ed, facet, seams)?;
     let n = space.len();
     let said = format!("the space round facet {facet}: {}", counted(n, "facet"));
     Ok(Done { step: Step::default(), said, extra: format!(",\"space\":{n}"), changed: true, listed: Some(space) })
@@ -1164,7 +1165,7 @@ pub extern "C" fn edit_patch(facet: f64, tol: f64) -> u32 {
 
 fn make_patch(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)], tol: f64) -> Result<Done, String> {
     no_stroke(ed)?;
-    let space = space_of(mesh, facet, seams)?;
+    let space = space_of(mesh, ed, facet, seams)?;
     let tol = asked_tol(mesh, tol);
     let (fit, gone) = match patch_on(mesh, &space, tol, &[], false) {
         Ok(l) => (l.fit.patch, l.gone),
@@ -2879,8 +2880,8 @@ mod tests {
         ed.regions.get(r)?.as_ref()?.patch.as_deref()
     }
 
-    /// The space of a top facet: the whole top (its border creases all round), whoever holds it; across a seam cut
-    /// over it, the seed's side alone. Nothing changes, no step to undo; the answer lists the space's facets.
+    /// The space of a top facet: the whole top (its border creases all round); across a seam cut over it, the seed's
+    /// side alone; with a side painted, the seed's alone too. Nothing changes, no step to undo; the answer lists the space's facets.
     #[test]
     fn the_space_is_the_face_and_changes_nothing() {
         let (mesh, mut ed) = waved_open(12);
@@ -2901,6 +2902,17 @@ mod tests {
         let half = done.listed.expect("listed");
         assert!(!half.is_empty() && half.len() < top.len() && half.iter().all(|&t| first(t) == first(seed)), "{}", half.len());
         assert!(snapshot(&ed) == before && ed.undo.is_empty());
+        // that side made a patch: with no seam any more, the space of either side is its own, and a patch on the other
+        // leaves the first as it is
+        make_patch(&mesh, &mut ed, seed as f64, &pairs, 0.0).expect("a patch");
+        let (r, other) = (ed.owner[seed], *top.iter().find(|&&t| first(t) != first(seed)).expect("the other side"));
+        assert!(half.iter().all(|&t| ed.owner[t] == r));
+        assert_eq!(patch_space(&mesh, &mut ed, seed as f64, &[]).expect("the space").listed.expect("listed").len(), half.len());
+        let rest = patch_space(&mesh, &mut ed, other as f64, &[]).expect("the space").listed.expect("listed");
+        assert!(rest.len() == top.len() - half.len() && rest.iter().all(|&t| ed.owner[t] == NONE), "{}", rest.len());
+        let kept = patch_of(&ed, r).expect("a patch").clone();
+        make_patch(&mesh, &mut ed, other as f64, &[], 0.0).expect("a second patch");
+        assert!(ed.owner[other] != r && ed.counts[r] == half.len() && patch_of(&ed, r) == Some(&kept));
     }
 
     /// A patch made on the top: one step, undone and done again exactly; its info and the distances of its facets.
@@ -2939,10 +2951,10 @@ mod tests {
         assert_eq!(patch_of(&ed, ed.owner[top[7]]), Some(&n));
     }
 
-    /// The top bucketed into regions first: a patch takes their facets, each region that lost facets fitted again or
-    /// gone, the side's region untouched; undone exactly.
+    /// The top bucketed into regions first: a patch from a facet of one takes that region's facets alone, the region
+    /// gone, every other one untouched; undone exactly.
     #[test]
-    fn a_patch_takes_the_facets_of_other_regions() {
+    fn a_patch_on_a_region_takes_that_region_alone() {
         let (mesh, mut ed) = waved_open(12);
         let top = tops(&mesh);
         for &t in &top {
@@ -2954,12 +2966,16 @@ mod tests {
         bucket(&mesh, &mut ed, side as f64, &[]).expect("filled");
         let held: Vec<usize> = (0..ed.regions.len()).filter(|&r| top.iter().any(|&t| ed.owner[t] == r)).collect();
         let side_region = (ed.owner[side], ed.regions[ed.owner[side]].clone());
+        let (owner, was) = (ed.owner.clone(), ed.owner[top[0]]);
+        let others: Vec<_> = held.iter().filter(|&&h| h != was).map(|&h| (h, ed.regions[h].clone())).collect();
+        assert!(!others.is_empty());
         let before = snapshot(&ed);
         let done = make_patch(&mesh, &mut ed, top[0] as f64, &[], 0.0).expect("a patch");
         println!("{} regions held the top: {}", held.len(), done.said);
         let r = ed.owner[top[0]];
-        assert!(patch_of(&ed, r).is_some() && top.iter().all(|&t| ed.owner[t] == r));
-        assert!(held.iter().all(|&h| ed.regions[h].is_none()), "every region held only top facets: gone");
+        assert!(patch_of(&ed, r).is_some() && ed.regions[was].is_none(), "{}", done.said);
+        assert!((0..mesh.count).all(|t| ed.owner[t] == if owner[t] == was { r } else { owner[t] }));
+        assert!(others.iter().all(|(h, v)| ed.regions[*h] == *v));
         assert_eq!((ed.owner[side], ed.regions[side_region.0].clone()), side_region);
         undoes(&mut ed, &before);
     }

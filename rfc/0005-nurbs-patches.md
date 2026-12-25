@@ -91,10 +91,11 @@ weights), of degree 3 x 3 as fitted; the type holds any degree up to `MAX_DEGREE
 
 ### 5.1 The space
 
-    pub fn space(mesh, seed, barriers: Option<&Barriers>, watch) -> Result<Vec<usize>, Error>
+    pub fn space(mesh, seed, barriers: Option<&Barriers>, owner: Option<&[usize]>, watch) -> Result<Vec<usize>, Error>
 
 The facets reached from `seed` across the mesh's edges, never across one the barriers shut (`Barriers::shut`), one
-folded by the crease angle or more, or one that does not lie between exactly two facets. The crease angle is the
+folded by the crease angle or more, or one that does not lie between exactly two facets; with `owner` (each
+facet's region), never across an edge between two owners either, so painted regions bound the space. The crease angle is the
 core's own (the one `borders.rs` cuts its chains at, 30 degrees): one constant, not a second copy. Sorted.
 
 ### 5.2 The parameters

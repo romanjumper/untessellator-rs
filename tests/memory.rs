@@ -488,7 +488,7 @@ fn a_patch_is_counted() {
         Err(e) => panic!("refused: {}", e.why()),
     };
     let runs: [(&str, Run); 8] = [
-        ("space", Box::new(|w: &Watch| patch::space(&m, 0, None, w).map(|s| s.len()))),
+        ("space", Box::new(|w: &Watch| patch::space(&m, 0, None, None, w).map(|s| s.len()))),
         ("fit", Box::new(fitted)),
         ("guided fit", Box::new(guided)),
         ("fit laid by hand", Box::new(drawn)),
