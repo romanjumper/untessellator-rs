@@ -292,6 +292,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     goes; a new region whose kind is refused undoes the stroke. A right click (no drag) on a region opens its menu: its
     name, facets and worst deviation; Change type (Plane to Torus, Patch, or Auto; refused: why, nothing changed) and
     Remove region. The ring's size: a logarithmic slider, `[` and `]` (greyed with a tool that has no ring).
+    The seams drawn in Barriers are shown over the part, pink on a dark halo as there, in the Patch mode too: the lines
+    the Bucket, Paint the rest and Add patch stop at. The box **Barriers** (on; there once a seam is drawn) hides them.
     Every tool and action button carries an icon (`ICONS` in `lines.js`; Barriers' and the menus' too), the tools three
     to a row. **Remove demoted faces** (over Clear all; with
     the painting's solid known, its count in brackets) unpaints the faces the solid demoted to facets, B-rep's row
