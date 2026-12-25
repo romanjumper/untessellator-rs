@@ -23,7 +23,8 @@ const EXPLORE_CLOUDS: [usize; 2] = [16, 32];
 
 /// Why an exploring fit (fit_grown) came out as it did, on the level last fitted on (a cloud of EXPLORE_CLOUDS points, by
 /// its points; none: the region's facets): `outcome` 0 held every level's facets, 1 too few to tell (Rejected::TooFew),
-/// 2 off the level's own facets, 3 refuted otherwise (Rejected::Misfit: it cuts through a facet).
+/// 2 off the level's own facets, 3 refuted otherwise (Rejected::Misfit: it cuts through a facet), 4 off another facet of
+/// the region.
 fn explore_fit_why(outcome: u8, cloud: Option<usize>) -> &'static str {
     match (outcome, cloud) {
         (0, Some(16)) => "held: fitted on the 16-point cloud, every level's facets on it",
@@ -35,6 +36,7 @@ fn explore_fit_why(outcome: u8, cloud: Option<usize>) -> &'static str {
         (2, Some(16)) => "misfit: off the 16-point cloud it was fitted on",
         (2, Some(_)) => "misfit: off the 32-point cloud it was fitted on",
         (2, None) => "misfit: off the region's facets it was fitted on",
+        (4, _) => "misfit: it holds the cloud it was fitted on, not every facet of the region",
         (_, Some(16)) => "misfit: it cuts through a facet of the 16-point cloud",
         (_, Some(_)) => "misfit: it cuts through a facet of the 32-point cloud",
         (_, None) => "misfit: it cuts through a facet of the region",
@@ -252,7 +254,37 @@ fn explore_cloud(t: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, plan
                     checked.push(u);
                 }
             }
-            verdict = (Some(s), farthest, 0, level.len());
+            // a region past the clouds' levels is held to every facet of it too, not to the clouds' points alone: some off
+            // the fit, the kind fitted again on the cloud and the farthest of them, as many again (a few points may
+            // leave a right surface a little off far from them), and refused where that does not hold them all either. By
+            // their corners alone: a sliver with its corners on the surface may face any way, and tells nothing against it
+            let mut off: Vec<(f64, usize)> = Vec::new();
+            if cloud {
+                let farthest_first = |off: &mut Vec<(f64, usize)>| {
+                    off.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+                    off.truncate(level.len());
+                };
+                for (d, u) in watch.watched(&grown.facets).map(|&u| (corner_dist(u, mesh, &s), u)).filter(|o| o.0 > reach(kind)) {
+                    off.push((d, u));
+                    if off.len() >= 2 * level.len() {
+                        farthest_first(&mut off);
+                    }
+                }
+                farthest_first(&mut off);
+            }
+            let (s, farthest, on) = if off.is_empty() {
+                (s, farthest, level.len())
+            } else {
+                let wider: Vec<usize> = level.iter().copied().chain(off.iter().map(|o| o.1)).collect();
+                let again = fitted(kind, &wider).ok().filter(|(s, ..)| watch.watched(&grown.facets).all(|&u| corner_dist(u, mesh, s) <= reach(kind)));
+                let Some((s, far, _)) = again else {
+                    why.0 = 4;
+                    verdict = (None, off.first().map_or(farthest, |o| o.0), off.len(), wider.len());
+                    break;
+                };
+                (s, far, wider.len())
+            };
+            verdict = (Some(s), farthest, 0, on);
             why.0 = 0;
             break;
         }
@@ -609,5 +641,24 @@ mod tests {
             .collect();
         regions.sort_by_key(|r| r.1[0]);
         assert_eq!(regions, vec![(Kind::Plane, (0..4).collect()), (Kind::Cylinder, (4..16).collect()), (Kind::Plane, (16..20).collect())],);
+    }
+
+    #[test]
+    fn a_region_holds_every_facet_not_its_cloud_alone() {
+        // a flat sheet of 20 x 20 squares, one vertex raised past the tolerance: few facets, among many
+        let m = |raised: (usize, usize)| {
+            let at = |i: usize, j: usize| [i as f64, j as f64, if (i, j) == raised { 0.05 } else { 0.0 }];
+            let square = |i: usize, j: usize| [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i, j + 1)];
+            let mut m = Mesh::new((0..400).flat_map(|k| square(k / 20, k % 20)).flatten().collect()).unwrap();
+            m.on_rel = 0.01 / m.diagonal;
+            m
+        };
+        for raised in [(5, 5), (10, 10), (13, 7), (16, 15)] {
+            let m = m(raised);
+            let e = Classic.explore(0, &m, &vec![usize::MAX; m.count], FaceTol::Chord, m.exact(), &Watch::none());
+            let far = e.facets.iter().map(|&t| corner_dist(t, &m, &e.surface)).fold(0.0, f64::max);
+            assert!(far <= SHORT_REACH * m.exact(), "{raised:?}: {} on {} facets, one {far} off", e.surface.kind().name(), e.facets.len());
+            assert!(e.facets.len() > 100, "{raised:?}: {} facets", e.facets.len());
+        }
     }
 }
