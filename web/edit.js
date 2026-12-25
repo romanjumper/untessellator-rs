@@ -21,6 +21,8 @@
 // worker), which fits the patch again with each a line of one parameter (a U curve one of v, a V curve one of u) and
 // says which it followed; one step of Edit's to undo. Its surface, control net and knot lines are drawn over the part
 // as Surfaces draws a patch (app.js's drawPatch, from edit_patch_drawn). Done or Escape goes back to Edit.
+// A linear extrusion's menu offers Edit extrusion: the same mode, without the curves and the automatic layout (its
+// direction and profile are found: RFC 0007).
 import * as THREE from 'three';
 
 const NONE = 0xffffffff;
@@ -569,6 +571,7 @@ export function editState(d) {
     first: 'Click an edge inside the patch: the curve is tracked from it both ways, up to the patch\'s border (or a crease). Or click an edge of its border: that wall, from corner to corner (or, on a border without corners, to where the face beside it changes), becomes the curve. Escape, or a right click and Cancel, ends Add.',
     drawing: 'Click more edges the curve must run along; a click on one of them again takes it away. A right click for the menu: Apply (this curve done, the next click begins another), Cancel (this curve dropped), and what can be done with the edge under the pointer.',
     chosen: 'A click on an edge adds it to the active curve, which then runs along it (on one of its base edges again: takes it away). A right click for the menu: Apply (done), Cancel (what was done to the curve since it became active undone), and what can be done with the edge or the curve under the pointer (a curvature break too, but for a wall). Escape: no curve active.',
+    swept: 'Coarser and Finer change how many control points the profile has; Reset fits it again at the painting\'s tolerance. The boxes choose what is drawn over the part.',
     none: 'Add U curve or Add V curve, then click an edge inside the patch, or a wall (an edge of its border): a U curve becomes a line of one v of the surface (running along u), a V curve a line of one u. Each change fits the patch again. A right click on an edge or a curve for its menu.',
   };
   // a curve's colour: its knot lines' (app.js's KNOT_COLOURS: those of one u red, of one v blue), so a U curve (one v)
@@ -583,7 +586,7 @@ export function editState(d) {
     add: () => `Add ${P.way.toUpperCase()} curve`, first: () => PHELP.first,
     // the menu begins a curve of either way
     kinds: () => ['u', 'v'].map((w) => ({ key: w, label: `${w.toUpperCase()} curve`, add: `Add ${w.toUpperCase()} curve` })), kind: (w) => { P.way = w === 'v' ? 'v' : 'u'; },
-    on: () => E.on && P.on, busy: () => !!(E.busy || P.sending || E.opening || E.leaving), say, render: () => render(),
+    on: () => E.on && P.on && !swept(), busy: () => !!(E.busy || P.sending || E.opening || E.leaving), say, render: () => render(),
     look: (r, active) => {
       const l = P.model.lines.find((x) => x.id === r.id), off = l?.use && l.use !== 'used';
       const color = off ? '#9a9aa4' : WAY_COLOUR[l?.way ?? 'u'];
@@ -612,16 +615,19 @@ export function editState(d) {
     return [x, y, q.z <= 1 ? hitAt(x, y)?.facet ?? -1 : -1];
   };
 
-  // the mode entered on patch region `r` (its menu's Edit patch): its facets read alone, its curves the module's
+  // whether the region the mode is on is a linear extrusion: no curves, no layout; what the mode calls it
+  const swept = () => E.regions.get(P.region)?.kind === 'extrusion';
+  const what = () => (swept() ? 'extrusion' : 'patch');
+  const idle = () => (swept() ? PHELP.swept : PHELP.none);
+  // the mode entered on patch or extrusion region `r` (its menu's Edit patch, Edit extrusion): its facets read alone, its curves the module's
   function patchEnter(r) {
     const v = E.regions.get(r);
-    if (!E.on || P.on || !v || v.kind !== 'patch' || E.opening || E.leaving || E.stroke || E.busy) return;
+    if (!E.on || P.on || !v || !splined(v.kind) || E.opening || E.leaving || E.stroke || E.busy) return;
     Object.assign(P, { on: true, region: r, M: null, of: null, border: null, chosen: null, arm: false, hover: null, menu: null, said: '', error: false, data: null, sending: false });
     unlight(); unselect(); ringAt(null); hideMenu();
     P.group.visible = P.show.visible = true;
-    renderer.domElement.style.cursor = 'crosshair';
     patchSync(true);
-    say(`${name(r)}: ${PHELP.none}`, false);
+    say(`${name(r)}: ${idle()}`, false);
   }
   // back to Edit (Done, Escape; `quiet`: the editing ends)
   function patchLeave(quiet = false) {
@@ -640,7 +646,10 @@ export function editState(d) {
   // what the fit made of it), drawn, its drawing asked for. The region no more a patch: the mode left
   function patchSync(read = false) {
     const r = P.region, v = E.regions.get(r), M0 = P.M;
-    if (!v || v.kind !== 'patch') { patchLeave(true); say(`${name(r)} is no more a patch: back to Edit.`, true); return; }
+    if (!v || !splined(v.kind)) { patchLeave(true); say(`${name(r)} is no more a patch or an extrusion: back to Edit.`, true); return; }
+    // an extrusion takes no curves (an undo may have made the patch one)
+    if (swept()) P.arm = false;
+    renderer.domElement.style.cursor = swept() ? '' : 'crosshair';
     const R = lines.regionFacets(E.geo.getAttribute('position').array, E.owner, r);
     if (read || !P.of || R.of.length !== P.of.length || R.of.some((f, i) => f !== P.of[i])) {
       P.M = seam.readMesh(R.pos); P.of = R.of;
@@ -656,7 +665,7 @@ export function editState(d) {
     // menu's Cancel keeps (`since`) goes with it
     PT.closeMenu();
     const old = P.model.lines.find((l) => l.id === P.chosen) ?? null, at = old ? P.model.lines.indexOf(old) : -1, mine = P.since?.id === P.chosen, again = M0 !== P.M;
-    P.model = lines.curvesModel(P.M, P.of, seam, v.guides ?? [], P.border);
+    P.model = lines.curvesModel(P.M, P.of, seam, v.kind === 'patch' ? v.guides ?? [] : [], P.border);
     PT.solve();
     const like = (l) => !again && !!old && l.way === old.way && l.bases.length === old.bases.length && l.bases.every((p, k) => p.e === old.bases[k].e && !p.stop === !old.bases[k].stop);
     const now = old ? (P.model.lines[at] && like(P.model.lines[at]) ? P.model.lines[at] : P.model.lines.find(like)) ?? null : null;
@@ -701,10 +710,10 @@ export function editState(d) {
   // the patch fitted again at the tolerance `tol` (mm; 0: the painting's), one step; refused, nothing changes
   async function patchTol(tol) {
     if (!P.on) return;
-    if (E.busy || P.sending) { say('Wait: the patch is being fitted.', true); return; }
+    if (E.busy || P.sending) { say(`Wait: the ${what()} is being fitted.`, true); return; }
     const r = P.region, gen = E.gen;
     P.sending = true;
-    say(`Fitting the patch at ${tol > 0 ? `${fmt(tol)} mm` : `the painting's tolerance (${fmt(E.tol)} mm)`}…`, false);
+    say(`Fitting the ${what()} at ${tol > 0 ? `${fmt(tol)} mm` : `the painting's tolerance (${fmt(E.tol)} mm)`}…`, false);
     const out = await run({ kind: 'editPatchTol', region: r, tol });
     if (E.gen !== gen) return;
     P.sending = false;
@@ -716,7 +725,7 @@ export function editState(d) {
   // the patch's net one step finer or coarser, its tolerance found by the module, one step; no such net, nothing changes
   async function patchStep(finer) {
     if (!P.on) return;
-    if (E.busy || P.sending) { say('Wait: the patch is being fitted.', true); return; }
+    if (E.busy || P.sending) { say(`Wait: the ${what()} is being fitted.`, true); return; }
     const r = P.region, gen = E.gen;
     P.sending = true;
     say(`Looking for the next ${finer ? 'finer' : 'coarser'} net…`, false);
@@ -731,7 +740,7 @@ export function editState(d) {
   // the automatic layout switched on or off, the patch fitted again so, one step; refused, nothing changes
   async function patchAuto(auto) {
     if (!P.on) return;
-    if (E.busy || P.sending) { say('Wait: the patch is being fitted.', true); return; }
+    if (E.busy || P.sending) { say(`Wait: the ${what()} is being fitted.`, true); return; }
     const r = P.region, gen = E.gen;
     P.sending = true;
     say(auto ? 'Fitting the patch with the automatic layout…' : 'Fitting the patch laid by your curves alone…', false);
@@ -780,7 +789,7 @@ export function editState(d) {
   function renderPatch() {
     const r = P.region, i = P.data?.info, n = P.model.lines.length, own = E.regions.get(r)?.tol ?? null;
     const reg = E.regions.get(r), shade = lines.fitShade(reg?.worst, E.tol);
-    const auto = E.regions.get(r)?.auto !== false, lost = (E.regions.get(r)?.guides?.length ?? 0) - n;
+    const auto = E.regions.get(r)?.auto !== false, lost = (E.regions.get(r)?.guides?.length ?? 0) - n, sw = swept(), it = what();
     const rows = P.res.map((x) => {
       const l = P.model.lines.find((q) => q.id === x.id), edges = x.edges.filter((e) => e >= 0).length, way = l?.way ?? 'u';
       const used = l?.use == null ? 'not fitted yet' : l.use === 'used' ? 'followed' : `not followed: ${l.why}`;
@@ -789,21 +798,21 @@ export function editState(d) {
         <button class="danger" data-unc="${x.id}" title="Remove ${curveName(x.id)}">${icon('clear')}</button></div>`;
     }).join('');
     const box = (k, label, title) => `<label title="${title}"><input type="checkbox" data-pbox="${k}"${P.boxes[k] ? ' checked' : ''}> ${label}</label>`;
-    const nums = !P.data ? '<div class="edit-hint">Drawing the patch…</div>' : P.data.error ? `<div class="error">${escHtml(P.data.error)}</div>`
-      : `<div>B-spline, degree ${i.degree.join(' × ')}, a net of ${i.net.join(' × ')} control points (${i.breaks[0].length - 2} and ${i.breaks[1].length - 2} inner knots)</div>
+    const nums = !P.data ? `<div class="edit-hint">Drawing the ${it}…</div>` : P.data.error ? `<div class="error">${escHtml(P.data.error)}</div>`
+      : `<div>${sw ? `A profile of degree ${i.degree[0]} with ${i.net[0]} control points (${i.breaks[0].length - 2} inner knots), swept straight` : `B-spline, degree ${i.degree.join(' × ')}, a net of ${i.net.join(' × ')} control points (${i.breaks[0].length - 2} and ${i.breaks[1].length - 2} inner knots)`}</div>
         <div>${i.facets} facets, ${i.vertices} vertices: worst ${fmt(i.worst)} mm, RMS ${fmt(i.rms)} mm from it; tolerance ${fmt(i.tol)} mm</div>`;
     const help = P.arm ? (P.chosen === null ? PHELP.first : PHELP.drawing) : P.chosen !== null ? PHELP.chosen : PHELP.none;
     const add = (w) => `<button data-padd="${w}" aria-pressed="${P.arm && P.way === w}" title="Add ${w.toUpperCase()} curve: click an edge inside the patch, and the curve is tracked both ways from it to the patch's border; or an edge of the border, and it is that wall. It becomes a line of one ${w === 'u' ? 'v (running along u)' : 'u (running along v)'} of the surface. More clicks add the edges it must run along; a right click opens the menu: Apply (the curve done), Cancel (the curve dropped)">${icon(w)}<span>Add ${w.toUpperCase()} curve</span></button>`;
-    panel.innerHTML = `<div class="dash-title"><b>${escHtml(name(r))}</b><span class="count">${n} curve${n === 1 ? '' : 's'}</span><button class="close" data-pdone title="Done: back to Edit (Escape too)">×</button></div>
-      <div class="edit-actions edit-tools" role="group" aria-label="Curves">${add('u')}${add('v')}</div>
+    panel.innerHTML = `<div class="dash-title"><b>${escHtml(name(r))}</b>${sw ? '' : `<span class="count">${n} curve${n === 1 ? '' : 's'}</span>`}<button class="close" data-pdone title="Done: back to Edit (Escape too)">×</button></div>
+      ${sw ? `<div class="edit-hint">${PHELP.swept}</div>` : `<div class="edit-actions edit-tools" role="group" aria-label="Curves">${add('u')}${add('v')}</div>
       <div class="edit-hint">${help}</div>
       <div class="barp-lines">${rows || `<div class="edit-hint">${auto ? 'No curves yet: the patch is fitted as Add patch fits it.' : 'No curves yet, and the automatic layout is off: the border is laid evenly round a circle, its corners not found, and nothing turns it. Draw curves or mark walls to lay it.'}</div>`}${lost > 0 ? `<div class="edit-hint">${lost} curve${lost === 1 ? '' : 's'} no longer on the patch's facets: not followed, and dropped at the next change of the curves (Undo takes that back).</div>` : ''}</div>
-      <div class="dash-row"><label title="On: what your curves do not lay, the patch lays itself: the corners of its border are found and joined by straight sides, and with no curve its longest side runs along u. Off: only your curves lay it (walls, and curves drawn inside); the rest of the border lies evenly round a circle. One step to undo"><input type="checkbox" data-pauto${auto ? ' checked' : ''}${P.sending ? ' disabled' : ''}> Automatic layout</label></div>
-      <div class="dash-row">${box('surface', 'Surface', 'The patch\'s surface over the part')}${box('net', 'Control net', 'Its control points, joined along both ways')}${box('knots', 'Knot lines', 'Its knot lines, where one polynomial piece meets the next: red those of one u (running along v), blue those of one v')}</div>
-      <div class="dash-row patch-res" title="The patch's resolution: how many control points its net has. Coarser and Finer fit it again with the next net that has fewer or more, and the tolerance is found, not asked: how far the vertices lie from that net (one step to undo; no such net, nothing changes)"><span>Resolution</span><button data-pstep="0" title="Coarser: the next net with fewer control points"${P.sending ? ' disabled' : ''}>−</button><button data-pstep="1" title="Finer: the next net with more control points"${P.sending ? ' disabled' : ''}>+</button>${shade ? `<span class="fit-shade" style="background:${shade.colour}" title="${escHtml(SHADE_TITLE[shade.band])} The vertices lie within ${fmt(reg?.worst)} mm of the patch; the painting's tolerance is ${fmt(E.tol)} mm (${shade.ratio.toFixed(2)} of it)">${fmt(reg?.worst)} mm · ${SHADE_NAME[shade.band]}</span>` : ''}<span class="grow"></span><button data-pptolback title="This patch fitted again at the painting's tolerance (${fmt(E.tol)} mm)"${own == null || own === E.tol || P.sending ? ' disabled' : ''}>Reset</button></div>
+      <div class="dash-row"><label title="On: what your curves do not lay, the patch lays itself: the corners of its border are found and joined by straight sides, and with no curve its longest side runs along u. Off: only your curves lay it (walls, and curves drawn inside); the rest of the border lies evenly round a circle. One step to undo"><input type="checkbox" data-pauto${auto ? ' checked' : ''}${P.sending ? ' disabled' : ''}> Automatic layout</label></div>`}
+      <div class="dash-row">${box('surface', 'Surface', `The ${it}'s surface over the part`)}${box('net', 'Control net', 'Its control points, joined along both ways')}${box('knots', 'Knot lines', 'Its knot lines, where one polynomial piece meets the next: red those of one u (running along v), blue those of one v')}</div>
+      <div class="dash-row patch-res" title="The ${it}'s resolution: how many control points its net has. Coarser and Finer fit it again with the next net that has fewer or more, and the tolerance is found, not asked: how far the vertices lie from that net (one step to undo; no such net, nothing changes)"><span>Resolution</span><button data-pstep="0" title="Coarser: the next net with fewer control points"${P.sending ? ' disabled' : ''}>−</button><button data-pstep="1" title="Finer: the next net with more control points"${P.sending ? ' disabled' : ''}>+</button>${shade ? `<span class="fit-shade" style="background:${shade.colour}" title="${escHtml(SHADE_TITLE[shade.band])} The vertices lie within ${fmt(reg?.worst)} mm of the ${it}; the painting's tolerance is ${fmt(E.tol)} mm (${shade.ratio.toFixed(2)} of it)">${fmt(reg?.worst)} mm · ${SHADE_NAME[shade.band]}</span>` : ''}<span class="grow"></span><button data-pptolback title="This ${it} fitted again at the painting's tolerance (${fmt(E.tol)} mm)"${own == null || own === E.tol || P.sending ? ' disabled' : ''}>Reset</button></div>
       <div class="patch-numbers">${nums}</div>
       <div class="edit-actions"><button data-undo title="Undo (Ctrl+Z): Edit's last step"${E.undo ? '' : ' disabled'}>${icon('undo')}<span>Undo</span></button><button data-redo title="Redo (Ctrl+Shift+Z)"${E.redo ? '' : ' disabled'}>${icon('redo')}<span>Redo</span></button><button data-pdone title="Back to Edit (Escape too)">${icon('done')}<span>Done</span></button></div>
-      <div class="edit-said${P.error ? ' error' : ''}">${escHtml(P.sending ? 'Fitting the patch to the curves…' : P.said || PHELP.none)}</div>`;
+      <div class="edit-said${P.error ? ' error' : ''}">${escHtml(P.sending ? (sw ? 'Fitting the extrusion…' : 'Fitting the patch to the curves…') : P.said || idle())}</div>`;
   }
   panel.addEventListener('click', (e) => {
     if (!P.on) return;
@@ -814,7 +823,7 @@ export function editState(d) {
     if (v.pptolback !== undefined) { patchTol(0); return; }
     if (v.pstep !== undefined) { patchStep(v.pstep === '1'); return; }
     // the curves are not touched while the patch is fitted to them (their numbers change with the answer)
-    if ((v.padd !== undefined || v.unc !== undefined || (row && !b)) && (E.busy || P.sending)) { say('Wait: the patch is being fitted.', true); return; }
+    if ((v.padd !== undefined || v.unc !== undefined || (row && !b)) && (E.busy || P.sending)) { say(`Wait: the ${what()} is being fitted.`, true); return; }
     if (v.padd !== undefined) { if (P.arm && P.way === v.padd) PT.arm(false); else { P.way = v.padd; PT.arm(true); } return; }
     if (v.unc !== undefined) { PT.removeLine(+v.unc); return; }
     if (row && !b) PT.choose(+row.dataset.curve);
@@ -994,7 +1003,7 @@ export function editState(d) {
     } else menu.innerHTML = `<div class="edit-menu-head"><b>${escHtml(name(r))}</b><br>${v.facets} facets, worst deviation ${fmt(v.worst)} mm</div>
       <div class="edit-menu-sub">Change type</div>
       <div class="edit-menu-kinds">${KINDS.slice(1).concat('auto').map((k) => `<button data-retype="${KINDS.indexOf(k)}"${k === v.kind ? ' aria-pressed="true"' : ''}>${k[0].toUpperCase()}${k.slice(1)}</button>`).join('')}</div>
-      ${v.kind === 'patch' ? `<button data-patchedit title="The Patch mode: draw U and V curves on the patch, which its surface then follows (each a line of one parameter); its surface, control net and knot lines drawn over the part">${icon('pencil')}<span>Edit patch${v.guides?.length ? ` (${v.guides.length} curve${v.guides.length === 1 ? '' : 's'})` : ''}</span></button>` : ''}
+      ${v.kind === 'extrusion' ? `<button data-patchedit="extrusion" title="The extrusion\'s resolution and tolerance; its surface, control net and knot lines drawn over the part">${icon('pencil')}<span>Edit extrusion</span></button>` : ''}${v.kind === 'patch' ? `<button data-patchedit title="The Patch mode: draw U and V curves on the patch, which its surface then follows (each a line of one parameter); its surface, control net and knot lines drawn over the part">${icon('pencil')}<span>Edit patch${v.guides?.length ? ` (${v.guides.length} curve${v.guides.length === 1 ? '' : 's'})` : ''}</span></button>` : ''}
       <button class="danger" data-remove>${icon('clear')}<span>Remove region</span></button>`;
     menu.dataset.region = r; menu.dataset.facet = hit.facet;
     const box = menu.parentElement.getBoundingClientRect();

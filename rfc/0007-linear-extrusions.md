@@ -1,6 +1,7 @@
 # RFC 0007: Linear extrusions: a profile swept straight, painted by hand and written to STEP
 
-- Status: implemented 2026-12-25, manual editing only.
+- Status: implemented 2026-12-25, manual editing only. Section 7 (edited as a patch is): 7.1 implemented the same day,
+  7.2 to do.
 - Depends on: patches (RFC 0005), the Edit state (`web/wasm/src/edit.rs`, `web/edit.js`), the solid (`brep.rs`) and
   its STEP (`untessellator-export`).
 - Not ported from the studio: there is no JavaScript source for it.
@@ -15,8 +16,9 @@ direction, needs more control points than the profile does, and reaches a modell
 
 In Edit, **Extrusion** is a kind beside Patch: in New region (the brush) and in a region's Change type. The direction is
 found, not asked. The region is "Extrusion N"; it is fitted again as an extrusion when a stroke changes its facets, and
-is one still when undone, applied, saved or opened again. What is no extrusion within the tolerance is refused with its
-reason, nothing changed. The Patch mode (curves, layout, net steps) is not for it.
+is one still when undone, applied, saved or opened again. Where no extrusion holds the facets within the tolerance the
+nearest is made, a draft, as a patch's is; facets on one plane are refused, nothing changed. **Edit extrusion** in its
+menu opens it as a patch is opened (section 7).
 
 Auto never chooses it, and no pipeline and no command-line flag makes one.
 
@@ -45,8 +47,8 @@ gave.
 - **The facets' normals** are held against the surface's at each facet's middle (30 degrees, the core's crease), those
   too low to tell left out.
 
-The shapes a patch refuses are refused: several pieces, closed, all round, tangled. No draft past the tolerance is
-kept, as a patch's is: there are no curves to mend it with.
+The shapes a patch refuses are refused: several pieces, closed, all round, tangled. `fit_extruded` refuses as loose what
+no profile holds; `fit_extruded_near`, which the page uses, gives the nearest then (7.1).
 
 ## 5. The solid and its STEP
 
@@ -61,8 +63,35 @@ kept, as a patch's is: there are no curves to mend it with.
 ## 6. Not in this round
 
 - A profile closed all round (a tube): cut it with two seams.
-- The direction given by hand, or taken from a neighbour's axis or normal.
+- The direction given by hand (7.2), or taken from a neighbour's axis or normal.
 - A sharp corner within one profile: a crease ends the region, as for a patch.
-- A profile's curvature break (a line running into an arc) as a double knot: such a profile needs more knots there.
-- An extrusion's own tolerance on the page: it takes the painting's, or keeps the region's.
+- A profile's curvature break (a line running into an arc) as a double knot (7.2): such a profile needs more knots there.
 - Reading an extrusion automatically.
+
+## 7. Edited as a patch is
+
+The Patch mode serves an extrusion too, less what it has no use for. Of a patch's two ways of curve only V is one for it
+(a line of one u, running along v: the direction). A U curve, a line of one v, is a section square to the direction, which
+the direction already sets, and a slanted end of the face is no line of one v at all. So U is dropped and V kept, called
+a **sweep line**. The automatic layout is dropped too: there is no map to lay.
+
+### 7.1 The mode, its resolution and drafts (done)
+
+- A region's menu has **Edit extrusion**: its surface, control net and knot lines drawn over the part, its numbers,
+  **Resolution** (coarser, finer), **Reset** to the painting's tolerance, undo and redo. `edit_patch_step`,
+  `edit_patch_tol` and `edit_patch_drawn` take an extrusion as a patch and fit it again as an extrusion.
+- `patch::fit_extruded_near`: where no profile holds every vertex within the tolerance, the nearest of those tried, the
+  one with the fewest control points that no finer one brings nearer by more than 2 %: a face that is no extrusion is
+  brought no nearer by a finer profile, only waved. Its normals are still held against the facets', and one that runs
+  another way is refused; so are flat facets. The solid judges a draft as it judges a patch's.
+- Coarser stops where the next profile would no more run as the facets do.
+
+### 7.2 Sweep lines (to do)
+
+- **Add sweep line**: tracked, listed, undone, kept and applied as a patch's V curve is; a wall along the sweep may be
+  one. The fit gets them (`fit_extruded` with guides, all `Way::V`).
+- A line drawn **fixes the direction**: the straight direction that fits it best (several: that fits them all best),
+  exactly, D no more an unknown of the least squares. The vertices may then lie a little farther out, which the numbers
+  show.
+- **Curvature breaks here** on a line: a double knot of the profile at its u, as where a line runs into an arc.
+- A line not straight along the direction within the tolerance is not followed, and its row says why.

@@ -291,7 +291,7 @@ td { padding: 1px 6px 1px 0; vertical-align: top; }
 .edit-hint { color: var(--muted); margin: 2px 0 4px; }
 .edit-size { display: flex; align-items: center; gap: 6px; flex: 1; }
 .edit-size input { flex: 1; min-width: 0; }
-.patch-res { align-items: center; gap: 6px; }
+.patch-res { align-items: center; gap: 6px; flex-wrap: wrap; }
 .patch-res button[data-pstep] { min-width: 28px; font-weight: 600; }
 .fit-shade { padding: 2px 8px; border-radius: 10px; color: #fff; font-size: 12px; white-space: nowrap; text-shadow: 0 0 2px rgba(0, 0, 0, 0.45); }
 .dash-row .grow { flex: 1; }

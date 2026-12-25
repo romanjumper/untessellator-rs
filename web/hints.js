@@ -89,10 +89,10 @@ export const HINTS = [
   ['[data-unc]', { name: 'Remove curve', what: 'Removes this curve, and the patch is fitted without it.', when: 'The curve bends the patch the wrong way.' }],
   ['[data-padd="u"]', { what: 'Click an edge in the patch: a curve is tracked from it to the patch\'s border, and the surface is laid along it in its U direction. Right-click, then Apply, when it is done.', when: 'The patch does not follow the shape. Draw the curve along a line you see on the part.' }],
   ['[data-padd="v"]', { what: 'Click an edge in the patch: a curve is tracked from it to the patch\'s border, and the surface is laid along it in its V direction. Right-click, then Apply, when it is done.', when: 'The patch needs guiding across the U curves too.' }],
-  ['[data-pdone]', { name: 'Done', what: 'Leaves the patch and returns to Edit (Escape too).', when: 'The patch follows the part as you want it.' }],
-  ['[data-pstep="0"]', { name: 'Coarser', what: 'Fits the patch again with fewer control points.', when: 'The patch ripples, or a simpler surface is close enough.', off: 'The patch is being fitted.' }],
-  ['[data-pstep="1"]', { name: 'Finer', what: 'Fits the patch again with more control points.', when: 'The patch lies too far from the mesh.', off: 'The patch is being fitted.' }],
-  ['[data-pptolback]', { name: 'Reset resolution', what: 'Fits the patch again at the painting\'s own tolerance.', when: 'Coarser or Finer did not help.', off: 'The patch is at the painting\'s tolerance already, or is being fitted.' }],
+  ['[data-pdone]', { name: 'Done', what: 'Leaves the patch or extrusion and returns to Edit (Escape too).', when: 'The surface follows the part as you want it.' }],
+  ['[data-pstep="0"]', { name: 'Coarser', what: 'Fits the surface again with fewer control points.', when: 'The surface ripples, or a simpler one is close enough.', off: 'The surface is being fitted.' }],
+  ['[data-pstep="1"]', { name: 'Finer', what: 'Fits the surface again with more control points.', when: 'The surface lies too far from the mesh.', off: 'The surface is being fitted.' }],
+  ['[data-pptolback]', { name: 'Reset resolution', what: 'Fits the surface again at the painting\'s own tolerance.', when: 'Coarser or Finer did not help.', off: 'The surface is at the painting\'s tolerance already, or is being fitted.' }],
 
   // ── Edit: a region's menu ──
   ['[data-merge]', { what: 'Joins the selected regions into one, on a surface fitted to them all.', when: 'One face was painted as several regions.' }],
@@ -102,6 +102,8 @@ export const HINTS = [
   ['[data-removeall]', { what: 'Removes the selected regions; their facets become unpainted (Delete too).', when: 'They are wrong and you want to paint that place again.' }],
   ['[data-retype="7"]', { what: 'Fits this region again as a profile swept straight along one direction, which is found for you.', when: 'The face is curved one way and straight the other, but no cylinder or cone: a moulding or a cam, for example. It is simpler than a patch.' }],
   ['[data-retype]', { what: 'Fits this region again as this kind of surface.', when: 'The region has the right facets but was read as the wrong kind.' }],
+  // (a linear extrusion's, before a patch's)
+  ['[data-patchedit="extrusion"]', { what: 'Opens the extrusion to make its profile simpler or finer, and to see its surface and control points.', when: 'The extrusion ripples, lies too far from the mesh, or has more control points than it needs.' }],
   ['[data-patchedit]', { what: 'Opens the patch to guide its surface with curves you draw.', when: 'The patch does not follow the shape of the part well enough.' }],
   ['#editMenu [data-remove]', { what: 'Removes this region; its facets become unpainted.', when: 'The region is wrong and you want to paint that place again.' }],
 

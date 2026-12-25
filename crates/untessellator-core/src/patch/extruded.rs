@@ -14,8 +14,8 @@ use super::super::nurbs::{Nurbs, basis, ders};
 use super::super::painting::BEND_MAX;
 use super::super::watch::{Watch, vec_bytes};
 use super::{
-    Banded, DEGREE, FAIR, GAUSS, GUIDED_CORRECTIONS, MARGIN, MAX_HALVINGS, Patch, Refused, Region, clamped, finished, region, region_held, rows_of,
-    shape, worst_of,
+    Banded, DEGREE, FAIR, GAIN, GAUSS, GUIDED_CORRECTIONS, MARGIN, MAX_HALVINGS, Patch, Refused, Region, clamped, finished, region, region_held,
+    rows_of, shape, worst_of,
 };
 
 /// The most control points a profile may have: far past any a mesh's rows of facets ask for, and few enough that a loop
@@ -43,6 +43,22 @@ struct Solved {
 /// `Flat` for facets on one plane; `Loose` where no extrusion holds them, with `Refused::Stopped` once the watch
 /// stopped.
 pub fn fit_extruded(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> Result<Patch, Refused> {
+    extruded(mesh, facets, tol, false, watch)
+}
+
+/// As [`fit_extruded`], but where that is refused as loose the answer is the nearest extrusion found: of the profiles
+/// tried, the one of the fewest control points that no finer one brings nearer by more than [`GAIN`] of its distance (a
+/// face that is no extrusion is brought no nearer by a finer profile, which would only wave). Its `worst` is then past
+/// `tol`, which is how a caller tells: a draft to mend, not a face within its tolerance.
+///
+/// # Errors
+/// As [`fit_extruded`], but for `Refused::Loose`; `Unsolved` where the nearest does not run as the facets do.
+pub fn fit_extruded_near(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> Result<Patch, Refused> {
+    extruded(mesh, facets, tol, true, watch)
+}
+
+/// [`fit_extruded`], or with `near` [`fit_extruded_near`].
+fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, near: bool, watch: &Watch) -> Result<Patch, Refused> {
     if !(tol > 0.0 && tol.is_finite()) {
         return Err(Refused::NoTolerance);
     }
@@ -67,6 +83,9 @@ pub fn fit_extruded(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> R
     let cap = own.min(MAX_PROFILE);
     let mut dir = dir;
     let mut inner: Vec<f64> = Vec::new();
+    // the nearest so far, its worst distance and that vertex (`near` only)
+    let mut best: Option<(Solved, f64, usize)> = None;
+    let mut held = watch.charge("an extrusion's nearest fit");
     for _ in 0..=MAX_HALVINGS {
         let knots = clamped(lo, hi, &inner);
         let mut now = solved(&r.points, &uv, dir, &knots, rows, watch)?;
@@ -105,12 +124,24 @@ pub fn fit_extruded(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> R
         let mut order: Vec<usize> = (0..far.len()).filter(|&k| far[k] > 0.0).collect();
         order.sort_by(|&a, &b| cmp_f64(far[b], far[a]).then(a.cmp(&b)));
         order.truncate(room);
-        if order.is_empty() {
+        let last = order.is_empty();
+        let next = (now.uv.clone(), now.dir);
+        if near && best.as_ref().is_none_or(|b| worst < (1.0 - GAIN) * b.1) {
+            if held.set(vec_bytes(&now.d) + vec_bytes(&now.uv) + size_of_val(now.surface.control())) {
+                watch.check()?;
+            }
+            best = Some((now, worst, at));
+        }
+        if last {
+            if let Some((s, worst, at)) = best {
+                faces_along(&s.surface, &r, &s.uv, worst, watch)?;
+                return finished(s.surface, &r, &s.d, &s.uv, worst, at, watch).map(|(p, _)| p);
+            }
             return Err(Refused::Loose { worst, at: r.points.get(at).copied().unwrap_or_default(), net: [net, 2], whole: cap < own });
         }
         inner.extend(order.iter().map(|&k| 0.5 * (breaks[k] + breaks[k + 1])));
         inner.sort_unstable_by(|a, b| cmp_f64(*a, *b));
-        (uv, dir) = (now.uv, now.dir);
+        (uv, dir) = next;
     }
     Err(Refused::Unsolved)
 }
@@ -424,6 +455,32 @@ mod tests {
         let wave = sheet(&|s, h| [s, h, (0.9 * s).sin()], [20, 2], 5.0);
         assert_eq!(fit(&wave, 0.0), Err(Refused::NoTolerance));
         assert_eq!(fit_extruded(&wave, &[], TOL, &Watch::none()), Err(Refused::Empty));
+    }
+
+    /// Within the tolerance the nearest is the fit itself; past it, a draft that is an extrusion still, its worst the
+    /// farthest vertex's, its profile no finer than brings it nearer. What has no direction or no border is refused.
+    #[test]
+    fn the_nearest_extrusion_is_a_draft() {
+        let near = |m: &Mesh, tol: f64| fit_extruded_near(m, &(0..m.count).collect::<Vec<_>>(), tol, &Watch::none());
+        let wave = sheet(&|s, h| [s, h, (0.9 * s).sin()], [60, 4], 10.0);
+        assert_eq!(near(&wave, TOL), fit(&wave, TOL));
+        let shapes: [(&str, Mesh); 2] = [
+            ("a wave growing along it", sheet(&|s, h| [s, h, (0.6 + 0.02 * h) * (0.9 * s).sin()], [24, 24], 10.0)),
+            ("an arc drafted a little", sheet(&|s, h| [(8.0 + 0.02 * h) * (0.2 * s).cos(), h, (8.0 + 0.02 * h) * (0.2 * s).sin()], [30, 6], 10.0)),
+        ];
+        for (name, m) in &shapes {
+            assert!(fit(m, TOL).is_err(), "{name}");
+            let p = near(m, TOL).unwrap_or_else(|e| panic!("{name}: {}", e.why()));
+            println!("{name}: net {:?}, worst {:.2e}", p.surface.count(), p.worst);
+            assert!(p.surface.extrusion().is_some() && p.worst > TOL && p.worst < 0.3, "{name}: {}", p.worst);
+            let far = (0..m.count).flat_map(|t| [0, 1, 2].map(|k| p.surface.distance(m.corner(t, k)).abs())).fold(0.0, f64::max);
+            assert!((far - p.worst).abs() <= 1e-6, "{name}: {far} for {}", p.worst);
+            assert!(p.surface.count()[0] < 24, "{name}: {:?}", p.surface.count());
+            assert_eq!(near(m, TOL).unwrap(), p, "{name}: not the same twice");
+        }
+        assert_eq!(near(&sheet(&|s, h| [s, h, 0.0], [10, 10], 10.0), TOL), Err(Refused::Flat));
+        let tube = sheet(&|s, h| [2.0 * (0.2 * std::f64::consts::PI * s).cos(), h, 3.0 * (0.2 * std::f64::consts::PI * s).sin()], [40, 4], 10.0);
+        assert_eq!(near(&tube, TOL), Err(Refused::Round));
     }
 
     /// A patch's net is no extrusion, one with a leg moved is none, one turned over still is.

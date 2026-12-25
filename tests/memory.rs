@@ -540,46 +540,51 @@ fn a_patch_is_counted() {
 }
 
 /// A linear extrusion's fit (patch::fit_extruded) on a wave of 7200 facets skew to its grid: its ledger follows the
-/// heap, at its peak it gives what it gives with no quota, and below it it stops over the quota.
+/// heap, at its peak it gives what it gives with no quota, and below it it stops over the quota. So the nearest
+/// (patch::fit_extruded_near) on a wave growing along it, which no extrusion holds.
 #[test]
 fn an_extrusion_is_counted() {
     use untessellator::patch;
     let _alone = alone();
     let n = 60;
-    let at = |i: usize, j: usize| {
-        let (a, b) = (10.0 * i as f64 / n as f64, 10.0 * j as f64 / n as f64);
-        [a, b, (0.9 * (a + 0.2 * b)).sin()]
-    };
-    let mut flat = Vec::new();
-    for i in 0..n {
-        for j in 0..n {
-            for tri in [[at(i, j), at(i + 1, j), at(i, j + 1)], [at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]] {
-                flat.extend(tri.iter().flatten());
+    for (name, grow, near) in [("fit", 0.0, false), ("nearest fit", 0.03, true)] {
+        let at = |i: usize, j: usize| {
+            let (a, b) = (10.0 * i as f64 / n as f64, 10.0 * j as f64 / n as f64);
+            [a, b, (1.0 + grow * b) * (0.9 * (a + 0.2 * b)).sin()]
+        };
+        let mut flat = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                for tri in [[at(i, j), at(i + 1, j), at(i, j + 1)], [at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]] {
+                    flat.extend(tri.iter().flatten());
+                }
             }
         }
-    }
-    let m = Mesh::new(flat).unwrap();
-    let all: Vec<usize> = (0..m.count).collect();
-    let run = |w: &Watch| match patch::fit_extruded(&m, &all, m.exact(), w) {
-        Ok(p) => Ok(p.surface.control().len()),
-        Err(patch::Refused::Stopped(e)) => Err(e),
-        Err(e) => panic!("refused: {}", e.why()),
-    };
-    let start = NOW.load(Relaxed);
-    PEAK.store(start, Relaxed);
-    let watch = Watch::none();
-    let plain = run(&watch).unwrap();
-    let real = PEAK.load(Relaxed) - start;
-    let ledger = watch.peak();
-    let ratio = real as f64 / ledger as f64;
-    println!("an extrusion's fit: heap {real} bytes, ledger {ledger}: {ratio:.2}");
-    assert!((0.5..=2.0).contains(&ratio), "the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
-    assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), plain);
-    for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
-        let quota = (ledger as f64 * share) as usize;
-        match run(&Watch::none().with_quota(quota)) {
-            Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{used} held, quota {q}"),
-            other => panic!("quota {quota} of a peak {ledger}: {other:?}"),
+        let m = Mesh::new(flat).unwrap();
+        let all: Vec<usize> = (0..m.count).collect();
+        let fit = if near { patch::fit_extruded_near } else { patch::fit_extruded };
+        let run = |w: &Watch| match fit(&m, &all, m.exact(), w) {
+            Ok(p) if near != (p.worst > m.exact()) => panic!("{name}: {} from it", p.worst),
+            Ok(p) => Ok(p.surface.control().len()),
+            Err(patch::Refused::Stopped(e)) => Err(e),
+            Err(e) => panic!("refused: {}", e.why()),
+        };
+        let start = NOW.load(Relaxed);
+        PEAK.store(start, Relaxed);
+        let watch = Watch::none();
+        let plain = run(&watch).unwrap();
+        let real = PEAK.load(Relaxed) - start;
+        let ledger = watch.peak();
+        let ratio = real as f64 / ledger as f64;
+        println!("an extrusion's {name}: heap {real} bytes, ledger {ledger}: {ratio:.2}");
+        assert!((0.5..=2.0).contains(&ratio), "the heap's peak {real} is {ratio:.2} x the ledger's {ledger}");
+        assert_eq!(run(&Watch::none().with_quota(ledger)).unwrap(), plain);
+        for share in [0.0, 0.1, 0.5, 0.9, 0.999] {
+            let quota = (ledger as f64 * share) as usize;
+            match run(&Watch::none().with_quota(quota)) {
+                Err(Error::OverQuota { used, quota: q, .. }) => assert!(used > q && q == quota, "{used} held, quota {q}"),
+                other => panic!("quota {quota} of a peak {ledger}: {other:?}"),
+            }
         }
     }
 }
