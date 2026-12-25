@@ -178,6 +178,9 @@ if [[ -z $only ]]; then
   node --test --test-reporter=dot web/seam.test.mjs || fail "web/seam.test.mjs: the seam tracker's tests"
   # a patch's curves as the Edit state's Patch mode hands them to the module (lines.js)
   node --test --test-reporter=dot web/lines.test.mjs || fail "web/lines.test.mjs: a patch's curves' tests"
+  # the release picker of the site on GitHub Pages: its script, and the site of every release as it is laid out
+  node --input-type=commonjs --check <web/versions/versions.js || fail "web/versions/versions.js does not parse as a script"
+  python3 web/versions/assemble_test.py || fail "web/versions/assemble_test.py: the site of every release"
   tests "web page: its crate (the debug build: the steps feature)" 120 --manifest-path "$web" --features steps --
 else
   step "build"

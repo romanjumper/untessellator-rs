@@ -1,6 +1,8 @@
 """The page's development server (web/dev.sh): serves web/, watches the page and the Rust, rebuilds the module when
 the Rust changes, and tells the open pages to reload (server-sent events at /__reload, a script added to index.html)."""
-import functools, http.server, os, subprocess, sys, threading, time
+import functools, http.server, json, os, subprocess, sys, threading, time
+
+from build_info import info
 
 WEB = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(WEB)
@@ -93,7 +95,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if path == '/pkg/build.json':
+            return self.build_info()
         return super().do_GET()
+
+    def build_info(self):
+        """The commit and the changes as they are now (a change to the page, or a commit, builds nothing); when the
+        module was built stays as build.sh wrote it."""
+        b = info()
+        try:
+            with open(os.path.join(WEB, 'pkg', 'build.json'), encoding='utf-8') as f:
+                b['built'] = json.load(f)['built']
+        except (OSError, ValueError, KeyError):
+            pass
+        body = json.dumps(b).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def events(self):
         self.send_response(200)

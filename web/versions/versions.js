@@ -1,0 +1,51 @@
+// The release picker on GitHub Pages, beside the page's title. It belongs to the site, not to a release:
+// web/versions/assemble.py puts one copy at the site's root and its script tag into every release's page (so a page
+// released before the picker has it too), with the release's tag (or `master`) in `data-version`. The list
+// is versions.json beside this file. A page served or opened any other way (web/dev.sh, the one-file page) has no picker.
+(() => {
+  const script = document.currentScript;
+  const root = new URL('./', script.src), current = script.dataset.version;
+
+  function show({ latest, versions }) {
+    const title = document.getElementById('build');
+    if (!title || !versions.some((v) => v.tag === current)) return;
+    const pick = document.createElement('select');
+    pick.id = 'version';
+    pick.autocomplete = 'off';
+    pick.setAttribute('aria-label', 'Release');
+    pick.title = current === latest ? 'The release of this page: choose another to open its page'
+      : `${current === 'master' ? "This page is master's, not a release" : 'The release of this page'} (the latest is ${latest}): choose another to open its page`;
+    pick.style.cssText = 'font: inherit; padding: 2px 4px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--text);';
+    // the releases, then master's build, named by its commit
+    const name = (v) => (v.kind === 'master' ? `master · ${v.commit.slice(0, 7)}` : v.tag);
+    for (const [label, kind] of [['Releases', 'release'], ['Not released', 'master']]) {
+      const group = Object.assign(document.createElement('optgroup'), { label });
+      for (const v of versions.filter((x) => x.kind === kind)) {
+        group.append(new Option(name(v) + (v.tag === latest ? ' (latest)' : v.prerelease ? ' (pre-release)' : ''), v.tag));
+      }
+      if (group.children.length) pick.append(group);
+    }
+    pick.value = current;
+    pick.addEventListener('change', () => {
+      const to = versions.find((v) => v.tag === pick.value);
+      // each release is a page of its own: what is open in this one does not go along
+      const open = !document.body.classList.contains('empty');
+      if (!to || (open && !confirm(`Open the page of ${name(to)}? The part open here, its painting and its edits are not carried over.`))) {
+        pick.value = current;
+        return;
+      }
+      // the latest is the site's root, the address to keep
+      location.assign(to.tag === latest ? root : new URL(to.path, root));
+    });
+    // back from another release, the page kept by the browser: the picker names this one again
+    addEventListener('pageshow', () => { pick.value = current; });
+    // in place of the page's own label (a page from before the label has none)
+    document.getElementById('buildKind')?.remove();
+    title.after(pick);
+  }
+
+  fetch(new URL('versions.json', root), { cache: 'no-cache' })
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`versions.json: ${r.status}`))))
+    .then(show)
+    .catch((e) => console.warn('no release picker:', e));
+})();
