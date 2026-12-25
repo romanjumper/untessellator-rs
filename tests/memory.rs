@@ -541,16 +541,17 @@ fn a_patch_is_counted() {
 
 /// A linear extrusion's fit (patch::fit_extruded) on a wave of 7200 facets skew to its grid: its ledger follows the
 /// heap, at its peak it gives what it gives with no quota, and below it it stops over the quota. So the nearest
-/// (patch::fit_extruded_near) on a wave growing along it, which no extrusion holds.
+/// (patch::fit_extruded_near) on a wave growing along it, which no extrusion holds, and the fit along lines drawn on one
+/// square to its grid (patch::fit_extruded_along).
 #[test]
 fn an_extrusion_is_counted() {
     use untessellator::patch;
     let _alone = alone();
     let n = 60;
-    for (name, grow, near) in [("fit", 0.0, false), ("nearest fit", 0.03, true)] {
+    for (name, grow, skew, near) in [("fit", 0.0, 0.2, false), ("nearest fit", 0.03, 0.2, true), ("fit along lines", 0.0, 0.0, false)] {
         let at = |i: usize, j: usize| {
             let (a, b) = (10.0 * i as f64 / n as f64, 10.0 * j as f64 / n as f64);
-            [a, b, (1.0 + grow * b) * (0.9 * (a + 0.2 * b)).sin()]
+            [a, b, (1.0 + grow * b) * (0.9 * (a + skew * b)).sin()]
         };
         let mut flat = Vec::new();
         for i in 0..n {
@@ -562,8 +563,20 @@ fn an_extrusion_is_counted() {
         }
         let m = Mesh::new(flat).unwrap();
         let all: Vec<usize> = (0..m.count).collect();
-        let fit = if near { patch::fit_extruded_near } else { patch::fit_extruded };
-        let run = |w: &Watch| match fit(&m, &all, m.exact(), w) {
+        let lines: Vec<patch::Guide> = [20, 40]
+            .iter()
+            .filter(|_| skew == 0.0)
+            .map(|&i| patch::Guide { way: patch::Way::V, points: (0..=n).map(|j| at(i, j)).collect(), jump: i == 20 })
+            .collect();
+        let fit = |w: &Watch| match (near, lines.is_empty()) {
+            (true, _) => patch::fit_extruded_near(&m, &all, m.exact(), w),
+            (false, true) => patch::fit_extruded(&m, &all, m.exact(), w),
+            (false, false) => patch::fit_extruded_along(&m, &all, m.exact(), &lines, w).map(|g| {
+                assert_eq!(g.uses, [patch::Use::Used, patch::Use::Used]);
+                g.patch
+            }),
+        };
+        let run = |w: &Watch| match fit(w) {
             Ok(p) if near != (p.worst > m.exact()) => panic!("{name}: {} from it", p.worst),
             Ok(p) => Ok(p.surface.control().len()),
             Err(patch::Refused::Stopped(e)) => Err(e),

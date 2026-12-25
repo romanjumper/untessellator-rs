@@ -128,7 +128,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     the facets it changed (`edit_ptr`/`edit_len`: two u32 a facet, its number and its region now) and the info (the
     regions changed: kind, surface numbers, tolerance, facets, worst deviation; the counts; what it did). A patch
     region's `kind` is "patch" ("extrusion" for a linear extrusion, its `surface` with a `direction` too; it takes no
-    guides or layout; `edit_patch_step`, `edit_patch_tol` and `edit_patch_drawn` take it as they do a patch), its `p` empty and its `surface` its `degree`, `net` and `domain`: the page cannot
+    layout; `edit_patch_step`, `edit_patch_tol`, `edit_patch_drawn` and `edit_patch_guides` take it as they do a patch, its V guides
+    lines along the sweep that fix its direction, a U guide not followed), its `p` empty and its `surface` its `degree`, `net` and `domain`: the page cannot
     measure from it, so `edit_dist_*` gives, for every facet of each patch region the info lists (none for a brush's
     call: it changes no surface), 28 bytes: its number (u32) and the signed distances from the patch (mm) of its corners
     0, 1, 2 and the middles of its sides 0-1, 1-2, 2-0 (six f32, NaN where not found): Deviation colours by the
@@ -333,7 +334,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     at four times it and beyond). **Reset** fits it again at the painting's tolerance (`edit_patch_tol`). The boxes **Surface**, **Control net** and **Knot lines** draw the patch over the part as Surfaces draws
     one (`edit_patch_drawn`), with its numbers (its tolerance the patch's own); **Done** or Escape (after letting go
     of Add, then of the curve chosen) goes back to Edit. **Edit extrusion** (a linear extrusion's menu) is
-    the same mode without the curves and the automatic layout: its resolution, Reset, the boxes and its numbers. Navigation while editing: a right drag orbits, the middle button pans and the
+    the same mode without U curves and the automatic layout, its V curves called sweep lines: **Add sweep line** tracks one
+    from an edge along the sweep, and the extrusion's direction is then the line's; **Curvature breaks here** as a curve's. Navigation while editing: a right drag orbits, the middle button pans and the
     wheel zooms as ever; a left drag orbits too, but pressed on the part with the Brush or an eraser it paints (unless
     Space or Alt is held: then it orbits, the ring hidden, and no click changes anything). Leaving (its ×, ← Back, Surfaces, B-rep or STEP) applies the
     edits: the painting edited becomes the painting shown and kept, as a painting does (its summary says how many

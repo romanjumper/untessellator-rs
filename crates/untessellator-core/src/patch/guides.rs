@@ -129,6 +129,11 @@ pub enum Use {
     Unsolved,
     /// With it no surface under the net's cap holds the vertices within the tolerance, though one does without it.
     Loose,
+    /// A linear extrusion's only: a U guide. Its sections square to its direction are set by the direction.
+    Section,
+    /// A linear extrusion's only: it does not run straight along the direction (its own best, or one with the
+    /// lines before it) within the tolerance.
+    Bent,
 }
 
 impl Use {
@@ -149,6 +154,8 @@ impl Use {
             Use::Folds => "with it the parameters fold: a curve that turns back on itself, or curves too close together",
             Use::Unsolved => "with it the parameters could not be solved",
             Use::Loose => "no surface within the tolerance follows it: the patch is fitted without it",
+            Use::Section => "it is a U curve, across an extrusion: only a line along its direction guides it",
+            Use::Bent => "it does not run straight along one direction with the lines before it, within the tolerance",
         })
     }
 }
@@ -243,7 +250,7 @@ pub(super) struct Run {
     pub(super) way: Way,
     pub(super) verts: Vec<u32>,
     pub(super) wall: bool,
-    guide: usize,
+    pub(super) guide: usize,
 }
 
 /// A guide as the fit holds it: the parameter it holds (0 u, 1 v), its vertices, and for a curvature break its level
