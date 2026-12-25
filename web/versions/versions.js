@@ -6,7 +6,7 @@
   const script = document.currentScript;
   const root = new URL('./', script.src), current = script.dataset.version;
 
-  function show({ latest, versions }) {
+  function show({ latest, versions, offline }) {
     const title = document.getElementById('build');
     if (!title || !versions.some((v) => v.tag === current)) return;
     const pick = document.createElement('select');
@@ -14,7 +14,8 @@
     pick.autocomplete = 'off';
     pick.setAttribute('aria-label', 'Release');
     pick.title = current === latest ? 'The release of this page: choose another to open its page'
-      : `${current === 'master' ? "This page is master's, not a release" : 'The release of this page'} (the latest is ${latest}): choose another to open its page`;
+      : `${current === 'master' ? "This page is master's, not a release" : 'The release of this page'} (the latest is ${latest || 'not kept here'}): choose another to open its page`;
+    if (offline) pick.title += '. No network: only the releases kept in this browser are listed (each opened online once)';
     pick.style.cssText = 'font: inherit; padding: 2px 4px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--text);';
     // the releases, then master's build, named by its commit
     const name = (v) => (v.kind === 'master' ? `master · ${v.commit.slice(0, 7)}` : v.tag);
@@ -45,6 +46,18 @@
     // in place of the page's own label (a page from before the label has none)
     document.getElementById('buildKind')?.remove();
     title.after(pick);
+  }
+
+  // the page kept for use without a network (offline.js, the site's service worker), once it has loaded
+  const worker = navigator.serviceWorker, folder = new URL('./', location.href).href.slice(root.href.length);
+  if (worker && script.dataset.build && !navigator.connection?.saveData) {
+    worker.addEventListener('message', (e) => {
+      const title = document.getElementById('build');
+      if (e.data?.kept === folder && title && !/without a network/.test(title.title)) title.title += '\nkept in this browser: opens without a network too';
+    });
+    const ask = () => worker.register(new URL('offline.js', root), { scope: root.href, updateViaCache: 'none' }).then(() => worker.ready)
+      .then((r) => r.active.postMessage({ keep: folder, build: script.dataset.build })).catch((e) => console.warn('not kept for use without a network:', e));
+    if (document.readyState === 'complete') ask(); else addEventListener('load', ask);
   }
 
   fetch(new URL('versions.json', root), { cache: 'no-cache' })

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The site of every release as assemble.py lays it out, on small made-up pages: python3 web/versions/assemble_test.py
 (the gate's web step runs it)."""
+import hashlib
 import json
 import pathlib
 import sys
@@ -27,6 +28,34 @@ class Assemble(unittest.TestCase):
         (self.sites / tag / 'index.html').write_text(html.format(tag))
         (self.sites / tag / 'pkg' / 'build.json').write_text(json.dumps({'tag': tag, 'commit': 'abc1234def', 'date': '2026-04-02T10:00:00Z'}))
 
+    def pages(self):
+        return json.loads((self.out / 'offline.json').read_text())['pages']
+
+    def test_kept_without_a_network(self):
+        for tag in ('v1.0.0', 'v1.1.0', 'master'):
+            self.site(tag)
+            (self.sites / tag / 'untessellator.html').write_text('all in one')
+            (self.sites / tag / '.nojekyll').touch()
+        releases = [release('v1.0.0', '2026-02-01'), release('v1.1.0', '2026-03-01', latest=True)]
+        assemble(self.sites, releases, self.out)
+        self.assertTrue((self.out / 'offline.js').is_file())
+        pages = self.pages()
+        self.assertEqual(set(pages), {'', 'v1.0.0/', 'v1.1.0/', 'master/'})
+        for folder, page in pages.items():
+            # every file the page loads, as the site serves it, and no other page's
+            self.assertEqual(set(page['files']), {f'{folder}index.html', f'{folder}pkg/build.json', 'versions.js', 'versions.json'})
+            for path, sha in page['files'].items():
+                self.assertEqual(hashlib.sha256((self.out / path).read_bytes()).hexdigest(), sha, path)
+        # a build is told by what its files hold: the latest's the same at the root, another's another
+        self.assertEqual(pages['']['build'], pages['v1.1.0/']['build'])
+        self.assertEqual(len({p['build'] for p in pages.values()}), 3)
+        (self.sites / 'v1.0.0' / 'pkg' / 'build.json').write_text('{}')
+        again = self.out.with_name('again')
+        assemble(self.sites, releases, again)
+        now = json.loads((again / 'offline.json').read_text())['pages']
+        self.assertNotEqual(now['v1.0.0/']['build'], pages['v1.0.0/']['build'])
+        self.assertEqual(now['']['build'], pages['']['build'])
+
     def test_layout(self):
         for tag in ('v1.0.0', 'v1.1.0', 'v2.0.0-rc1'):
             self.site(tag)
@@ -43,10 +72,10 @@ class Assemble(unittest.TestCase):
         self.assertTrue((self.out / 'versions.js').is_file())
         # the latest at the root, each release under its tag, every page with the site's one picker
         self.assertEqual((self.out / 'index.html').read_text(),
-                         '<body>v1.1.0<script src="versions.js" data-version="v1.1.0"></script>\n</body>\n</html>\n')
+                         f'<body>v1.1.0<script src="versions.js" data-version="v1.1.0" data-build="{self.pages()[""]["build"]}"></script>\n</body>\n</html>\n')
         for v in listed['versions']:
             page = (self.out / v['path'] / 'index.html').read_text()
-            self.assertIn(f'<script src="../versions.js" data-version="{v["tag"]}"></script>', page)
+            self.assertIn(f'<script src="../versions.js" data-version="{v["tag"]}" data-build="{self.pages()[v["path"]]["build"]}"></script>', page)
             self.assertEqual(page.count('versions.js'), 1)
             self.assertEqual(json.loads((self.out / v['path'] / 'pkg' / 'build.json').read_text())['tag'], v['tag'])
 
