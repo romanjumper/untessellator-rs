@@ -2,7 +2,7 @@ gallery (small): 67 parts (0 not annotated: their STEP is a mesh or has no faces
 
 to review (8):
   00002311_011     clean  97.4%  whole 111/133 groups 343  doubtful 0.000%  wrong 0.000%  no surface 0.000%
-  00006879_006     clean  98.8%  whole  22/26  groups 209  doubtful 0.000%  wrong 0.000%  no surface 0.000%
+  00006879_006     clean  98.4%  whole  22/26  groups 209  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00003819_009     clean  99.1%  whole  24/26  groups 387  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00006774_036     clean  99.4%  whole  22/34  groups 184  doubtful 0.000%  wrong 0.000%  no surface 0.000%
   00001745_008     clean  99.9%  whole  66/68  groups  82  doubtful 0.000%  wrong 0.000%  no surface 0.000%

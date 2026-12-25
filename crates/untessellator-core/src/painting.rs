@@ -2143,8 +2143,11 @@ const ARC_SEGMENTS: usize = 2;
 /// flat pieces: [`flat_pieces`]; a quad's two halves one, though on a cone they span a little apart), round its centre
 /// (a cylinder's or a cone's axis; a torus's axis and its tube, each; a sphere's centre), the arc of each (the angle its
 /// corners span round it), the largest seen on at least ARC_SEGMENTS of them, give or take ARC_NEAR
-/// ([`largest_repeats`]). Uneven faceting passes (a step split by a vertex in two
-/// smaller arcs); one arc wider than the rest does not.
+/// ([`largest_repeats`]). Uneven faceting passes (a step split by a vertex in two smaller arcs); one arc wider than the
+/// rest does not. Round a torus's axis, where the largest does not repeat, it may on the segments facing off the axis:
+/// the less the surface turns (towards the crown of the ring), the further round a segment goes within the tolerance,
+/// as one over the root of how far it faces off the axis, so where that alone makes it longer than ARC_NEAR allows, one
+/// wider than the rest is no flat face.
 fn arcs_seen(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool {
     // the angle round `axis` (through `at`) of point `q` (degrees), from a direction across it
     let round = |axis: V3, at: V3| {
@@ -2157,16 +2160,18 @@ fn arcs_seen(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool {
     };
     match *s {
         Surface::Plane { .. } => true,
-        Surface::Cylinder { axis, point, .. } => largest_repeats(&segment_arcs(tris, mesh, round(axis, point), watch), watch),
-        Surface::Cone { axis, apex, .. } => largest_repeats(&segment_arcs(tris, mesh, round(axis, apex), watch), watch),
+        Surface::Cylinder { axis, point, .. } => largest_repeats(&segment_arcs(tris, mesh, round(axis, point), |_| true, watch), watch),
+        Surface::Cone { axis, apex, .. } => largest_repeats(&segment_arcs(tris, mesh, round(axis, apex), |_| true, watch), watch),
         Surface::Torus { axis, center, major, .. } => {
             let tube = |q: V3| {
                 let d = sub(q, center);
                 let z = dot(d, axis);
                 z.atan2(norm(sub(d, scale(axis, z))) - major).to_degrees()
             };
-            largest_repeats(&segment_arcs(tris, mesh, round(axis, center), watch), watch)
-                && largest_repeats(&segment_arcs(tris, mesh, tube, watch), watch)
+            let across = |n: V3| norm(cross(n, axis)) >= (1.0 - ARC_NEAR) * (1.0 - ARC_NEAR);
+            (largest_repeats(&segment_arcs(tris, mesh, round(axis, center), |_| true, watch), watch)
+                || largest_repeats(&segment_arcs(tris, mesh, round(axis, center), across, watch), watch))
+                && largest_repeats(&segment_arcs(tris, mesh, tube, |_| true, watch), watch)
         }
         Surface::Sphere { center, .. } => largest_repeats(&flat_arcs(tris, mesh, center, watch), watch),
     }
@@ -2248,11 +2253,15 @@ fn flat_pieces(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Vec<Vec<usize>> {
 }
 
 /// The arcs (degrees) of the segments the facets of `tris` lie on (their flat pieces: [`flat_pieces`]), `angle` giving
-/// each corner's angle round the centre: each piece's span of its corners' angles.
-fn segment_arcs(tris: &[usize], mesh: &Mesh, angle: impl Fn(V3) -> f64, watch: &Watch) -> Vec<f64> {
+/// each corner's angle round the centre: each piece's span of its corners' angles, of the pieces whose normal (their
+/// first facet's) `counts`.
+fn segment_arcs(tris: &[usize], mesh: &Mesh, angle: impl Fn(V3) -> f64, counts: impl Fn(V3) -> bool, watch: &Watch) -> Vec<f64> {
     let wrap = |d: f64| d - 360.0 * (d / 360.0).round();
     let mut arcs = Vec::new();
     for piece in flat_pieces(tris, mesh, watch) {
+        if !piece.first().is_some_and(|&t| counts(mesh.normals[t])) {
+            continue;
+        }
         let a: Vec<f64> = piece.iter().flat_map(|&t| [0, 1, 2].map(|k| angle(mesh.corner(t, k)))).collect();
         let Some(&first) = a.first() else { continue };
         let (lo, hi) = a.iter().fold((0.0f64, 0.0f64), |(lo, hi), &x| (lo.min(wrap(x - first)), hi.max(wrap(x - first))));
@@ -2952,6 +2961,31 @@ mod tests {
             6e-5 * ((h % 100_003) as f64 / 50_001.5 - 1.0)
         };
         assert_eq!(widened(&noise), 2, "a rough flat sheet");
+    }
+
+    #[test]
+    fn a_torus_wide_and_flat_on_its_crown_is_seen() {
+        // an eighth of a ring, `rows` of the 16 steps of its tube from its outer side in, one astride the crown: there the
+        // facets are of one plane all the way round, elsewhere each step is its own
+        let seen = |rows: std::ops::Range<usize>, tol: f64| {
+            let at = |i: usize, j: usize| {
+                let (a, b) = (i as f64 * std::f64::consts::TAU / 64.0, (j as f64 + 0.5) * std::f64::consts::TAU / 16.0);
+                let r = 2.0 + 0.5 * b.cos();
+                [r * a.cos(), r * a.sin(), 0.5 * b.sin()]
+            };
+            let quads = (0..8).flat_map(|i| rows.clone().map(move |j| (i, j)));
+            let quads = quads.flat_map(|(i, j)| [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
+            let mut m = Mesh::new(quads.flatten().collect()).unwrap();
+            m.on_rel = tol / m.diagonal;
+            let all: Vec<usize> = (0..m.count).collect();
+            let own = Surface::Torus { axis: [0.0, 0.0, 1.0], center: [0.0; 3], major: 2.0, minor: 0.5 };
+            arcs_seen(&own, &all, &m, &Watch::none())
+        };
+        for tol in [1e-5, 0.003, 0.007] {
+            assert!(seen(0..7, tol), "tolerance {tol}");
+        }
+        // the crown's row alone: flat, no step round the axis in it
+        assert!(!seen(3..4, 1e-5), "the crown alone");
     }
 
     /// A unit cube's 12 triangles.
