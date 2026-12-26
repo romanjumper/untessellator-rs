@@ -16,13 +16,12 @@ use untessellator_core::surface::Surface;
 use untessellator_core::watch::Watch;
 use untessellator_core::{bends, pipeline};
 
-/// The mesh opened, its face tolerance, each facet's region (usize::MAX: none yet; no seed taken on it), the one a walk
-/// stops at (none where only weak regions hold it: painting::Region::weak) and the regions made.
+/// The mesh opened, its face tolerance, each facet's region (usize::MAX: none yet; no seed taken on it, and the
+/// walks stop at it unless they overlap) and the regions made.
 struct Manual {
     mesh: Mesh,
     face: FaceTol,
     owner: Vec<usize>,
-    walls: Vec<usize>,
     regions: usize,
 }
 
@@ -64,8 +63,7 @@ pub extern "C" fn manual_open(tol: f64, face: f64) -> u32 {
 fn open(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result<(Manual, String), String> {
     let Opened { mesh, settings, said, .. } = opened(data, tol, face)?;
     let owner = vec![usize::MAX; mesh.count];
-    let walls = owner.clone();
-    Ok((Manual { face: settings.face_tol(), mesh, owner, walls, regions: 0 }, said))
+    Ok((Manual { face: settings.face_tol(), mesh, owner, regions: 0 }, said))
 }
 
 /// A mesh opened to be painted by hand, at the flow's tolerances: the settings with its face tolerance, how a reader says
@@ -107,8 +105,7 @@ pub(crate) fn opened(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result
 }
 
 /// Explores from facet `seed` with explorer `which` (0: the classic walk, 1: the NG walk, 2: the NG walk
-/// taking the facets of earlier walks too; with 4 added, weak regions leave their facets open, else they fence as the others), the facets earlier walks took left
-/// out but for 2 (and but those only weak regions took, with 4: open to later walks, though no seed is taken on them); its facets a new region. `record` (the debug build
+/// taking the facets of earlier walks too), the facets earlier walks took left out but for 2; its facets a new region. `record` (the debug build
 /// only; 0: not): the walk recorded event by event (steps, step_lists, step_times; the info's fields as `steps`'s).
 /// 0 when explored (manual and info set: the region, the kind, the surface and its numbers `p`, the facets, the
 /// seconds), 1 on an error
@@ -131,11 +128,9 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
     if m.owner[t] != usize::MAX {
         return fail(format!("facet {t} is region {}'s already", m.owner[t]));
     }
-    let fences = which & 4 == 0;
-    let which = which & 3;
     let explorer: &dyn Explorer = match which {
-        1 => &ExplorerNg { overlap: false, weak_fences: fences, barriers: None },
-        2 => &ExplorerNg { overlap: true, weak_fences: fences, barriers: None },
+        1 => &ExplorerNg { overlap: false, barriers: None },
+        2 => &ExplorerNg { overlap: true, barriers: None },
         _ => &Classic,
     };
     let name = if matches!(which, 1 | 2) { "ng" } else { "classic" };
@@ -146,13 +141,10 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
     let region = m.regions;
     let mut mine = Vec::with_capacity(got.facets.len());
     for &f in &got.facets {
-        let (Some(o), Some(w)) = (m.owner.get_mut(f), m.walls.get_mut(f)) else { continue };
-        let open = *w == usize::MAX;
-        if *o == usize::MAX {
+        let Some(o) = m.owner.get_mut(f) else { continue };
+        let open = *o == usize::MAX;
+        if open {
             *o = region;
-        }
-        if open && (!got.weak || fences) {
-            *w = region;
         }
         if open || which == 2 {
             mine.push(f);
@@ -162,12 +154,11 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
     let mut st = state();
     st.manual = mine.iter().flat_map(|&f| (f as u32).to_le_bytes()).collect();
     st.info = format!(
-        "{{\"region\":{region},\"seed\":{t},\"explorer\":\"{name}\",\"kind\":\"{}\",\"surface\":{},\"p\":[{}],\"facets\":{},\"weak\":{},\"seconds\":{secs}{fields}}}",
+        "{{\"region\":{region},\"seed\":{t},\"explorer\":\"{name}\",\"kind\":\"{}\",\"surface\":{},\"p\":[{}],\"facets\":{},\"seconds\":{secs}{fields}}}",
         got.surface.kind().name(),
         surface_json(&got.surface),
         numbers(&got.surface).iter().map(|&x| num(x)).collect::<Vec<_>>().join(","),
-        mine.len(),
-        got.weak
+        mine.len()
     )
     .into_bytes();
     0
@@ -196,13 +187,13 @@ fn walk(explorer: &dyn Explorer, t: usize, m: &Manual, record: bool) -> (paintin
     use untessellator_core::steps::{Steps, Window};
     use untessellator_core::watch::Progress;
     if !record {
-        return (explorer.explore(t, &m.mesh, &m.walls, m.face, m.mesh.exact(), &Watch::none()), String::new());
+        return (explorer.explore(t, &m.mesh, &m.owner, m.face, m.mesh.exact(), &Watch::none()), String::new());
     }
     // the clock read at every event: a walk's are few, and each then stands where it was made
     let recorder = Steps::new(Window::ALL, 1, 5_000_000);
     let (never, told) = (|| false, |_: Progress<'_>| {});
     let watch = Watch::new(&never, &told).with_clock(&page_clock).with_steps(&recorder);
-    let got = explorer.explore(t, &m.mesh, &m.walls, m.face, m.mesh.exact(), &watch);
+    let got = explorer.explore(t, &m.mesh, &m.owner, m.face, m.mesh.exact(), &watch);
     drop(watch);
     let recorded = recorder.into_recorded();
     let fields = super::debug::kept(&mut state(), &recorded);
@@ -212,7 +203,7 @@ fn walk(explorer: &dyn Explorer, t: usize, m: &Manual, record: bool) -> (paintin
 /// The walk (no recording in this build).
 #[cfg(not(feature = "steps"))]
 fn walk(explorer: &dyn Explorer, t: usize, m: &Manual, _record: bool) -> (painting::Explored, String) {
-    (explorer.explore(t, &m.mesh, &m.walls, m.face, m.mesh.exact(), &Watch::none()), String::new())
+    (explorer.explore(t, &m.mesh, &m.owner, m.face, m.mesh.exact(), &Watch::none()), String::new())
 }
 
 /// Every region of manual painting let go: each facet free again.
@@ -221,7 +212,6 @@ fn walk(explorer: &dyn Explorer, t: usize, m: &Manual, _record: bool) -> (painti
 pub extern "C" fn manual_reset() {
     if let Some(m) = manual().as_mut() {
         m.owner.fill(usize::MAX);
-        m.walls.fill(usize::MAX);
         m.regions = 0;
     }
     state().manual = Vec::new();

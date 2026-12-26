@@ -479,10 +479,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
     crate's `steps` feature, `debug.rs`, built by `build.sh` beside the other): `steps(tol, face, flow, from, to, sample,
     most)`, the events in `steps_ptr`/`steps_len` (40 bytes each), their facet lists and the clock's readings, and the
     info with the names the events are read by (codes, kinds, refusals, the hypotheses' changes).
-  - **regions overlap**, **weak regions fence** (switches, NG only, painting and manual): the NG walks may take the
-    facets other regions hold (`ExplorerNg::overlap`); the weak regions fence the walks after them (on by default,
-    `ExplorerNg::weak_fences`). They go to the module in `flow`: 0 Classic, 1 NG, 2 NG overlapping, plus 4 when weak
-    regions do not fence.
+  - **regions overlap** (a switch, NG only, painting and manual): the NG walks may take the facets other regions hold
+    (`ExplorerNg::overlap`). It goes to the module in `flow`: 0 Classic, 1 NG, 2 NG overlapping.
 
 The painting runs on one thread, as the CLI's does; WebAssembly makes it somewhat slower.
 

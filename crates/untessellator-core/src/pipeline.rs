@@ -778,12 +778,9 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
     let step = watch.begin("4", "regions");
     let regions = match options.flow {
         Flow::Classic => painting::surfaces_set(&mesh, watch, &settings)?,
-        Flow::Ng => painting::surfaces_ng(
-            &mesh,
-            settings.face_tol(),
-            painting::ExplorerNg { overlap: settings.overlap, weak_fences: settings.weak_fences, barriers: options.barriers },
-            watch,
-        )?,
+        Flow::Ng => {
+            painting::surfaces_ng(&mesh, settings.face_tol(), painting::ExplorerNg { overlap: settings.overlap, barriers: options.barriers }, watch)?
+        }
     };
     step.done(|| format!("{} regions", regions.len()));
 
@@ -1003,14 +1000,7 @@ mod tests {
             let regions: Vec<Region> = wider.regions[b.regions.clone()]
                 .iter()
                 .take(2)
-                .map(|r| Region {
-                    surface: r.surface,
-                    support: b.own(&r.support, &none),
-                    tol: r.tol,
-                    kept: r.kept,
-                    cloud: b.own(&r.cloud, &none),
-                    weak: r.weak,
-                })
+                .map(|r| Region { surface: r.surface, support: b.own(&r.support, &none), tol: r.tol, kept: r.kept, cloud: b.own(&r.cloud, &none) })
                 .collect();
             assert!(regions.iter().all(|r| r.support.len() == 2), "{flow:?}");
             let painted = painting::painted(&b.mesh, &regions, &none).unwrap();

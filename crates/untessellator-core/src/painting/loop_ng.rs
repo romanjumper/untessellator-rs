@@ -3,9 +3,7 @@
 //! most curved first; each no region has yet is explored from by the NG walk ([`ExplorerNg`]),
 //! and what the walk wins is a region as it stands: no planes found first, no passes, nothing merged, claimed or fitted
 //! again after. The regions may overlap if asked ([`ExplorerNg::overlap`]): a walk is still seeded only where nothing is painted,
-//! but takes what its surface holds, painted or not. A region whose surface was possible at most when it won is weak
-//! (painting::Region::weak): no seed is taken on its facets; by default its facets stop the walks after it as any other
-//! region's, else they may spread into them ([`ExplorerNg::weak_fences`]). No walk steps across an edge the caller shut
+//! but takes what its surface holds, painted or not. No walk steps across an edge the caller shut
 //! ([`ExplorerNg::barriers`], barrier_ng.rs). Last, a region another holds every facet of is dropped (cover_ng.rs). The painting gives a facet of several to one of them (painting::painted).
 //!
 //! The loop may start from facets painted already ([`surfaces_ng_over`]): no seed is taken on them, and no region it
@@ -15,7 +13,7 @@ use super::cover_ng::uncovered;
 use super::likeness_ng::best_first;
 use super::*;
 
-/// What `owner` and `walls` say of a facet painted before the loop began (surfaces_ng_over): above every region's
+/// What `owner` says of a facet painted before the loop began (surfaces_ng_over): above every region's
 /// number the loop gives (fewer than the facets), and not usize::MAX, which the walks read as open.
 const HELD: usize = usize::MAX - 1;
 
@@ -68,12 +66,10 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
 
     let step = watch.begin("4.3", "the loop: a walk from each facet no region has");
     let mut charge = watch.charge("the NG loop: each facet's region");
-    charge.set(2 * mesh.count * std::mem::size_of::<usize>());
+    charge.set(mesh.count * std::mem::size_of::<usize>());
     watch.check()?;
-    // the region each facet is painted by first, which no seed is taken on; and the one a walk stops at: none where only weak
-    // regions hold it, unless they fence
+    // the region each facet is painted by first: no seed is taken on it, and the walks stop at it unless they overlap
     let mut owner = vec![usize::MAX; mesh.count];
-    let mut walls = vec![usize::MAX; mesh.count];
     // the seeds to walk from: those not painted before
     let mut seeds = order.len();
     if let Some(before) = before {
@@ -81,7 +77,6 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
             for t in span {
                 if before.get(t).is_some_and(|&r| r != usize::MAX) {
                     owner[t] = HELD;
-                    walls[t] = HELD;
                 }
             }
         }
@@ -98,19 +93,19 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
             continue;
         }
         watch.progress(Stage::Painting, done, seeds);
-        let Explored { surface, facets, weak, .. } = explorer.explore(seed, mesh, &walls, face_tol, mesh.exact(), watch);
+        let Explored { surface, facets, .. } = explorer.explore(seed, mesh, &owner, face_tol, mesh.exact(), watch);
         // a walk stopped: its result is none
         watch.check()?;
         let region = regions.len();
         // a facet painted before the loop is in no region, even where the walks overlap
         let mut support: Vec<usize> =
-            watch.watched(facets).filter(|&t| walls.get(t).is_some_and(|&o| o != HELD && (explorer.overlap || o == usize::MAX))).collect();
+            watch.watched(facets).filter(|&t| owner.get(t).is_some_and(|&o| o != HELD && (explorer.overlap || o == usize::MAX))).collect();
         // a walk holds its seed; were one not to, the seed on its own plane, so the loop ends
-        let (surface, weak) = if support.contains(&seed) {
-            (surface, weak)
+        let surface = if support.contains(&seed) {
+            surface
         } else {
             support = vec![seed];
-            (Surface::Plane { origin: mesh.centroids[seed], normal: mesh.normals[seed] }, false)
+            Surface::Plane { origin: mesh.centroids[seed], normal: mesh.normals[seed] }
         };
         support.sort_unstable();
         for &t in watch.watched(&support) {
@@ -118,17 +113,13 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
                 owner[t] = region;
                 done += 1;
             }
-            // a weak region's facets stay open to the walks after, unless weak regions fence; any other's close
-            if (!weak || explorer.weak_fences) && walls[t] == usize::MAX {
-                walls[t] = region;
-            }
         }
         held += support.len();
         let far = worst_distance(&support, mesh, &surface, f64::INFINITY, watch);
         // as the classic flow's regions: the measurement counts a facet farther off than this as off its surface, however
         // wide the walk's own limit was
         let tol = clamped(WIDEN_MARGIN * far, mesh.exact(), SHORT_REACH * mesh.exact());
-        let v = Region { surface, support, tol, kept: false, cloud: Vec::new(), weak };
+        let v = Region { surface, support, tol, kept: false, cloud: Vec::new() };
         watch.record_coarse(|| Event::RegionAdded { region, kind: v.surface.kind(), facets: v.support.clone() });
         surfaced(watch, Some(region), &v, mesh);
         regions.push(v);
@@ -202,7 +193,7 @@ mod tests {
     #[test]
     fn nothing_held_is_the_whole_loop() {
         let m = cube(3);
-        let shown = |r: &[Region]| r.iter().map(|v| format!("{:?} {:?} {} {}", v.surface, v.support, v.tol, v.weak)).collect::<Vec<_>>();
+        let shown = |r: &[Region]| r.iter().map(|v| format!("{:?} {:?} {}", v.surface, v.support, v.tol)).collect::<Vec<_>>();
         let whole = surfaces_ng(&m, FaceTol::Chord, ExplorerNg::default(), &Watch::none()).unwrap();
         let over = surfaces_ng_over(&m, FaceTol::Chord, ExplorerNg::default(), &vec![usize::MAX; m.count], &Watch::none()).unwrap();
         assert_eq!(whole.len(), 6);

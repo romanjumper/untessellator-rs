@@ -51,9 +51,6 @@ pub struct Region {
     /// Its sparse cloud (cloud.rs): a few of its facets spread evenly over it, kept as it filled (Fill); empty for a
     /// region that never filled.
     pub cloud: Vec<usize>,
-    /// Whether it is weak: its surface possible at most (possible or very unlikely) when it won its walk (certainty.rs). No seed is taken on its facets, but a
-    /// later walk may still spread into them.
-    pub weak: bool,
 }
 
 /// Facets between two progress reports.
@@ -103,14 +100,12 @@ pub struct Explored {
     pub surface: Surface,
     pub facets: Vec<usize>,
     pub cloud: Cloud,
-    /// Whether its surface was possible at most when it won (a weak region, [`Region::weak`]).
-    pub weak: bool,
 }
 
 impl Explored {
     /// What a seed the mesh has none of gives: no facets, on a plane that holds nothing.
     pub fn none() -> Explored {
-        Explored { surface: Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, 1.0] }, facets: Vec::new(), cloud: Cloud::default(), weak: false }
+        Explored { surface: Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, 1.0] }, facets: Vec::new(), cloud: Cloud::default() }
     }
 }
 
@@ -154,8 +149,6 @@ pub struct Settings {
     pub explorer: Exploring,
     /// Whether the NG flow's regions may overlap ([`ExplorerNg::overlap`]; by default not). The classic flow's never do.
     pub overlap: bool,
-    /// Whether the NG flow's weak regions fence the walks after them ([`ExplorerNg::weak_fences`]; by default they do).
-    pub weak_fences: bool,
 }
 
 impl Settings {
@@ -184,7 +177,6 @@ impl Default for Settings {
             planes: true,
             explorer: Exploring::Classic,
             overlap: false,
-            weak_fences: true,
         }
     }
 }
@@ -425,7 +417,7 @@ impl Taken<'_> {
         for &f in watch.watched(&support) {
             self.held[f] = true;
         }
-        let v = Region { surface, support, tol: own, kept, cloud: Vec::new(), weak: false };
+        let v = Region { surface, support, tol: own, kept, cloud: Vec::new() };
         self.regions_held += region_bytes(&v);
         watch.hold(Holder::Regions, self.regions_held)?;
         watch.hold(Holder::Mesh, self.mesh.bytes())?;
@@ -1234,7 +1226,7 @@ impl Game {
         let far = watch.watched(&seed).map(|&u| corner_dist(u, mesh, &surface)).fold(0.0, f64::max);
         let start = clamped(WIDEN_MARGIN * far, tol, SHORT_REACH * tol);
         // the surface as explored, not fitted again: refitted as claims and merges change its facets
-        let v = Region { surface, support: Vec::new(), tol: start, kept: false, cloud: Vec::new(), weak: false };
+        let v = Region { surface, support: Vec::new(), tol: start, kept: false, cloud: Vec::new() };
         Some(self.fill.add_still(v, &seed, seed.len(), Some(cloud).filter(|c| !c.facets.is_empty()), mesh, watch))
     }
 
@@ -1493,7 +1485,7 @@ impl Game {
             } else {
                 let tol = mesh.exact();
                 let surface = Surface::Plane { origin: mesh.centroids[t], normal: mesh.normals[t] };
-                let v = Region { surface, support: Vec::new(), tol, kept: false, cloud: Vec::new(), weak: false };
+                let v = Region { surface, support: Vec::new(), tol, kept: false, cloud: Vec::new() };
                 self.fill.add(v, &[t], 1, mesh, watch);
             }
             self.run(mesh, charge, watch);

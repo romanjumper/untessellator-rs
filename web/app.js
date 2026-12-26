@@ -393,7 +393,8 @@ async function reopen(o) {
   if (asked) {
     for (const id of ['tol', 'face']) $(id).value = asked[id] || '';
     $('flow').value = asked.flow & 3 ? '1' : '0';
-    if (asked.flow > 1) { labShown(true); $('labOverlap').checked = (asked.flow & 3) === 2; $('labWeakFence').checked = !(asked.flow & 4); }
+    // (a painting kept by an older page may have 4 added, a choice since removed)
+    if (asked.flow > 1) { labShown(true); $('labOverlap').checked = (asked.flow & 3) === 2; }
   }
   let seams = null, failed = null;
   if (o.barriers) { try { seams = await barriers.load(o.barriers); } catch (err) { seams = { error: err.message ?? String(err) }; } }
@@ -612,7 +613,7 @@ for (const id of ['tol', 'face']) {
   // Enter in a tolerance field paints
   $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter' && S.bytes && !S.running) { e.preventDefault(); paintAsked(); } });
 }
-for (const id of ['flow', 'labOverlap', 'labWeakFence', 'labDebug']) $(id).addEventListener('change', paintButton);
+for (const id of ['flow', 'labOverlap', 'labDebug']) $(id).addEventListener('change', paintButton);
 $('paint').addEventListener('click', () => {
   if (S.running) {
     // a painting of the whole part ran in a worker of its own: the painting shown before is still kept, and the page
@@ -2270,12 +2271,11 @@ function showLikeBorders({ info, secs, ...out }) {
 }
 
 // the pipeline asked for, as the module numbers it (web/wasm/src/lib.rs, asked): 0 the classic, 1 NG, 2 NG with regions
-// that may overlap; 4 added: NG's weak regions leave their facets open to the walks after them, else they fence them (the
-// experimental bar's choices, the defaults while the bar is hidden)
+// that may overlap (the experimental bar's choice, off while the bar is hidden)
 function flowAsked() {
   const flow = Number($('flow').value), lab = !$('lab').hidden;
   if (flow !== 1 || !lab) return flow;
-  return ($('labOverlap').checked ? 2 : 1) + ($('labWeakFence').checked ? 0 : 4);
+  return $('labOverlap').checked ? 2 : 1;
 }
 
 // Manual painting (experimental): the mesh opened once in a worker of its own (its tolerances found as the flow finds
@@ -2409,7 +2409,7 @@ async function manualClick(e) {
   const rec = out.steps ? { steps: out.steps, lists: out.lists, times: out.times ?? new ArrayBuffer(0), info: { ...out.info, facets: manual.owner.length } } : null;
   manual.regions[region] = { ...out.info, trace, rec, before, s: { ...surfOf(out.info.kind, p), on: manual.opened.tol } };
   manualRepaint();
-  labStatus(`Manual: region ${region + 1}, ${out.info.weak ? 'weak ' : ''}${out.info.kind} on ${facets.length} facets from facet ${seed} (${out.info.explorer}), ${out.info.seconds.toFixed(3)} s${trace ? `, ${trace.length} events` : ''}.`);
+  labStatus(`Manual: region ${region + 1}, ${out.info.kind} on ${facets.length} facets from facet ${seed} (${out.info.explorer}), ${out.info.seconds.toFixed(3)} s${trace ? `, ${trace.length} events` : ''}.`);
   manualPanel();
 }
 // the manual mesh coloured as the bar's colouring asks (Plain, Group, Type, Deviation, Face distance): each region by its

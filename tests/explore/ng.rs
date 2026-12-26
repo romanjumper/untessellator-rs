@@ -99,7 +99,7 @@ fn ng_steps_across_no_barrier() {
     let open: usize = seeds.iter().map(|&t| across(ExplorerNg::default(), t)).sum();
     assert!(open > 0, "no walk took a facet of the other face: nothing for a barrier to stop");
     for overlap in [false, true] {
-        let shut = ExplorerNg { overlap, barriers: Some(&all), ..ExplorerNg::default() };
+        let shut = ExplorerNg { overlap, barriers: Some(&all) };
         for &t in &seeds {
             assert_eq!(across(shut, t), 0, "from {t}, overlap {overlap}: across the barrier");
         }
@@ -295,7 +295,7 @@ fn ng_keeps_two_sheets_on_one_surface_facing_opposite_ways_apart() {
 }
 
 /// On faces joined the regions overlap where the surfaces of both hold a facet; each facet is painted once all the same, the
-/// largest region's that holds it. Kept apart, no two regions share one but where one is weak (a later walk may take its facets).
+/// largest region's that holds it. Kept apart, no two regions share one.
 /// A plane joined tangent to a cylinder cut in fine chords: the first strip of chords beside the plane lies within the
 /// tolerance of both (its far rows off the plane by the radius x (1 - cos of the chord's angle)).
 #[test]
@@ -310,8 +310,7 @@ fn regions_overlap_and_are_painted_each_facet_once() {
         for overlap in [true, false] {
             let regions = surfaces_ng(&m, FaceTol::Chord, ExplorerNg { overlap, ..ExplorerNg::default() }, &Watch::none()).unwrap();
             let held: usize = regions.iter().map(|v| v.support.len()).sum();
-            let strong: usize = regions.iter().filter(|v| !v.weak).map(|v| v.support.len()).sum();
-            assert!(held >= m.count && (overlap || strong <= m.count), "{name}, overlap {overlap}: {held} held of {}", m.count);
+            assert!(held >= m.count && (overlap || held == m.count), "{name}, overlap {overlap}: {held} held of {}", m.count);
             shared += held - m.count;
             let p = painted(&m, &regions, &Watch::none()).unwrap();
             assert_eq!(p.groups.iter().map(|g| g.tris.len()).sum::<usize>(), m.count, "{name}, overlap {overlap}");

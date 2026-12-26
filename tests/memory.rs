@@ -203,7 +203,6 @@ fn the_bodies_painted_apart_are_counted() {
                     tol: r.tol,
                     kept: r.kept,
                     cloud: b.own(&r.cloud, &none),
-                    weak: r.weak,
                 })
                 .collect();
             let painted = painting::painted(&b.mesh, &regions, &none).unwrap();
