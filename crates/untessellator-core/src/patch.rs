@@ -1064,7 +1064,8 @@ fn worst_of(d: &[f64], watch: &Watch) -> (f64, usize) {
 
 /// The surface on `knots` fitted to the points at `uv`, then its parameters corrected (each moved to its foot and
 /// fitted again, the guides `lines` held as [`measure`] holds them) while the worst distance falls and is past `tol`:
-/// the surface, the distances, the parameters and the guides' levels.
+/// the surface, the distances, the parameters and the guides' levels. Under `fairing` ([`FAIR`]).
+#[allow(clippy::too_many_arguments, reason = "the fit's arguments and its fairing")]
 fn fit_corrected(
     knots: &[Vec<f64>; 2],
     x: Points,
@@ -1072,13 +1073,14 @@ fn fit_corrected(
     uv: &[[f64; 2]],
     lines: &[guides::Line],
     tol: f64,
+    fairing: f64,
     watch: &Watch,
 ) -> Result<Corrected, Refused> {
     let count = [knots[0].len() - DEGREE - 1, knots[1].len() - DEGREE - 1];
     let free = rows.map(|r| r < (DEGREE + 1) as f64);
     let held = [0, 1].map(|k| count[k] as f64 >= rows[k]);
     let make = |uv: &[[f64; 2]], x: Points| -> Result<Nurbs, Refused> {
-        let control = fit_net(knots, uv, x, free, FAIR, watch)?;
+        let control = fit_net(knots, uv, x, free, fairing, watch)?;
         Nurbs::new([DEGREE; 2], count, control, knots.clone(), watch).ok_or_else(|| match watch.check() {
             Err(e) => Refused::Stopped(e),
             Ok(()) => Refused::Unsolved,
@@ -1161,7 +1163,7 @@ pub(super) fn fit_stepped(
     let (cap, whole) = cap(r.points.len(), most);
     let f = halved(Points::of(&r.points), &r.tris, uv, &[], tol, near, cap, whole, watch)?;
     let f = if tight {
-        tightened(Points::of(&r.points), &r.tris, &[], f, watch).and_then(|f| even::evened(Points::of(&r.points), &[], f, watch))?
+        tightened(Points::of(&r.points), &r.tris, &[], f, watch).and_then(|f| even::evened(Points::of(&r.points), &[], f, tol, watch))?
     } else {
         f
     };
@@ -1259,7 +1261,7 @@ fn tightened(x: Points, tris: &[[u32; 3]], lines: &[guides::Line], mut f: Fitted
     let first = f.worst;
     let mut base: Option<Nurbs> = None;
     for _ in 0..TIGHTENINGS {
-        let (surface, d, uv, levels) = match fit_corrected(&f.knots, x, f.rows, &f.uv, lines, 0.0, watch) {
+        let (surface, d, uv, levels) = match fit_corrected(&f.knots, x, f.rows, &f.uv, lines, 0.0, FAIR, watch) {
             Ok(c) => c,
             Err(Refused::Stopped(e)) => return Err(Refused::Stopped(e)),
             Err(_) => break,
@@ -1319,7 +1321,7 @@ fn halved(
     for _ in 0..=MAX_HALVINGS {
         let knots = [clamped(lo[0], hi[0], &inner[0]), clamped(lo[1], hi[1], &inner[1])];
         let net = [inner[0].len() + DEGREE + 1, inner[1].len() + DEGREE + 1];
-        let (surface, d, feet, levels) = fit_corrected(&knots, x, rows, &uv, lines, tol, watch)?;
+        let (surface, d, feet, levels) = fit_corrected(&knots, x, rows, &uv, lines, tol, FAIR, watch)?;
         uv = feet;
         let (worst, at) = worst_of(&d, watch);
         if worst <= tol {

@@ -3,7 +3,8 @@
 //! its border cut skew to the fillet, doubly curved pieces with an L-shaped and a six-sided border and with a hole, two
 //! twisted ruled faces (a helicoid's piece and a loft between differently curved rails), an S-shaped sweep, a local
 //! bump on a flat, a long narrow strip and a three-sided face; and on their own ([`staggered`]) bent strips whose
-//! middle row and bottom arc are staggered against the top arc. Each is a triangulated face and the sets of guides a
+//! middle row and bottom arc are staggered against the top arc. One more strip is a mesher's own
+//! ([`meshed`]). Each is a triangulated face and the sets of guides a
 //! person would draw on it, each guide a chain of the mesh's edges (a CAD tessellation has its feature lines as such
 //! chains: the meshes here are built so).
 //!
@@ -715,4 +716,79 @@ pub fn six_walls() -> Shape {
     let s = sides(&shape.tris, [0.0; 3]);
     let set = [0, 2, 4].iter().filter_map(|&k| s.get(k)).map(|p| Line { u: true, points: p.clone(), jump: false }).collect();
     Shape { sets: vec![("every other wall along U", set)], ..shape }
+}
+
+/// A narrow strip bent by 18 degrees as a mesher left it, taken off a mesh whole (no true surface known, so no points
+/// between its vertices): two sides half a millimetre apart and one row between them, staggered against both by half a
+/// step and stopping short of the ends, so no edge between the ends runs straight across. The guide sets: its two
+/// ends, its two sides, and all four.
+pub fn meshed() -> Shape {
+    const AT: [[f32; 3]; 24] = [
+        [128.18358, 116.50044, 24.263338],
+        [128.1812, 117.000435, 24.263338],
+        [128.36952, 116.75179, 23.928318],
+        [128.40813, 117.002205, 23.859318],
+        [128.56935, 116.75427, 23.608065],
+        [128.65337, 117.00566, 23.476473],
+        [128.7813, 116.75804, 23.300945],
+        [128.91599, 117.011116, 23.1119],
+        [129.00484, 116.76329, 23.00533],
+        [129.19499, 117.01889, 22.762697],
+        [129.34198, 116.77364, 22.601133],
+        [129.48947, 117.0293, 22.425957],
+        [129.69995, 116.78787, 22.212234],
+        [129.79843, 117.04264, 22.09878],
+        [130.0772, 116.80647, 21.833921],
+        [130.45598, 117.07945, 21.46149],
+        [130.14882, 116.560036, 21.77826],
+        [130.4883, 116.58049, 21.46149],
+        [129.82208, 116.543205, 22.09878],
+        [129.50906, 116.52968, 22.425957],
+        [129.21072, 116.519135, 22.762697],
+        [128.92804, 116.51126, 23.1119],
+        [128.66197, 116.50574, 23.476473],
+        [128.41348, 116.502235, 23.859318],
+    ];
+    const TRIS: [[usize; 3]; 29] = [
+        [0, 1, 2],
+        [2, 1, 3],
+        [2, 3, 4],
+        [4, 3, 5],
+        [4, 5, 6],
+        [6, 5, 7],
+        [6, 7, 8],
+        [8, 7, 9],
+        [8, 9, 10],
+        [10, 9, 11],
+        [10, 11, 12],
+        [12, 11, 13],
+        [12, 13, 14],
+        [14, 13, 15],
+        [14, 15, 16],
+        [16, 15, 17],
+        [16, 18, 14],
+        [14, 18, 12],
+        [18, 19, 12],
+        [12, 19, 10],
+        [19, 20, 10],
+        [10, 20, 8],
+        [20, 21, 8],
+        [8, 21, 6],
+        [21, 22, 6],
+        [6, 22, 4],
+        [22, 23, 4],
+        [4, 23, 2],
+        [23, 0, 2],
+    ];
+    let p = |k: usize| AT[k].map(f64::from);
+    let line = |u: bool, at: &[usize]| Line { u, points: at.iter().map(|&k| p(k)).collect(), jump: false };
+    let ends = || vec![line(false, &[0, 1]), line(false, &[17, 15])];
+    let sides = || vec![line(true, &[1, 3, 5, 7, 9, 11, 13, 15]), line(true, &[0, 23, 22, 21, 20, 19, 18, 16, 17])];
+    Shape {
+        name: "a narrow bent strip as a mesher left it",
+        file: "strip-meshed.stl",
+        tris: TRIS.iter().map(|t| t.map(p)).collect(),
+        between: Vec::new(),
+        sets: vec![("its ends along V", ends()), ("its sides along U", sides()), ("its whole border", ends().into_iter().chain(sides()).collect())],
+    }
 }

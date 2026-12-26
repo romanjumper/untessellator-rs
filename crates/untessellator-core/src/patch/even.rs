@@ -13,6 +13,10 @@ use super::{DEGREE, FAIR, Fitted, Points, Refused, domain_of, fit_corrected, fit
 /// The fairing the vertices slide under, beside the data as [`FAIR`] is: as heavy as the data.
 const SLIDING: f64 = 1e4 * FAIR;
 
+/// How many times farther off the farthest point may end, within the tolerance, for a net's lines straight along a way
+/// its points do not decide: what the zigzag won is mostly the mesh's own rounding.
+const LOOSER: f64 = 3.0;
+
 /// The share by which an evened surface's bend may be greater, the lines being laid otherwise on the same shape. Waves
 /// between the points are far more.
 const WAVE: f64 = 0.01;
@@ -21,14 +25,20 @@ const WAVE: f64 = 0.01;
 /// long leaning facets no more even than it was.
 const SLIDES: usize = 10;
 
-/// The fit `f` of the points `x` with its net evened, where that leaves the farthest point no farther off and the
-/// surface waving no more between the points (its [`bend`] no more than [`WAVE`] greater); else `f` as it was. The
-/// net's knots are the same, and the parameters' box, which the fairing would draw in. A fit with a curvature break is
-/// left alone: its points lie on a knot's level.
+/// The fit `f` of the points `x`, asked for within `tol`, with its net evened, where that leaves the farthest point no
+/// farther off and the surface waving no more between the points (its [`bend`] no more than [`WAVE`] greater); else `f`
+/// as it was. The net's knots are the same, and the parameters' box, which the fairing would draw in. A fit with a
+/// curvature break is left alone: its points lie on a knot's level.
+///
+/// Along a way with fewer rows of facets than the net has control points the points leave a zigzag of the net free: the
+/// last fit turns the lines by whatever brings the points nearer by next to nothing. There the last fit is under the
+/// heaviest fairing (from [`SLIDING`] down, a tenth each time) that leaves the farthest point within `tol` and
+/// [`LOOSER`] times as far off as it was: the fairing holds that way alone, the bend along the other left to the
+/// points ([`fit_net`]).
 ///
 /// # Errors
 /// `Refused::Stopped` once the watch stopped.
-pub(super) fn evened(x: Points, lines: &[Line], f: Fitted, watch: &Watch) -> Result<Fitted, Refused> {
+pub(super) fn evened(x: Points, lines: &[Line], f: Fitted, tol: f64, watch: &Watch) -> Result<Fitted, Refused> {
     if lines.iter().any(|l| l.start().is_some()) {
         return Ok(f);
     }
@@ -37,22 +47,39 @@ pub(super) fn evened(x: Points, lines: &[Line], f: Fitted, watch: &Watch) -> Res
     if held.set(2 * vec_bytes(&f.uv)) {
         watch.check()?;
     }
-    let slid = match slid(x, lines, &f, watch) {
-        Ok(uv) => fit_corrected(&f.knots, x, f.rows, &uv, lines, 0.0, watch),
-        Err(e) => Err(e),
-    };
-    let (surface, d, uv, levels) = match slid {
-        Ok(c) => c,
+    let uv = match slid(x, lines, &f, watch) {
+        Ok(uv) => uv,
         Err(Refused::Stopped(e)) => return Err(Refused::Stopped(e)),
         Err(_) => {
             watch.check()?;
             return Ok(f);
         }
     };
-    let (worst, at) = worst_of(&d, watch);
-    let better = worst <= f.worst && bend(&surface, watch) <= (1.0 + WAVE) * bend(&f.surface, watch);
-    watch.check()?;
-    Ok(if better { Fitted { surface, d, uv, worst, at, levels, knots: f.knots, rows: f.rows } } else { f })
+    let free = f.rows.iter().any(|&r| r < (DEGREE + 1) as f64);
+    let loose = f.worst.max(tol.min(LOOSER * f.worst));
+    let bent = (1.0 + WAVE) * bend(&f.surface, watch);
+    let mut fairing = if free { SLIDING } else { FAIR };
+    loop {
+        // (the last: as any fit is)
+        let last = fairing < 2.0 * FAIR;
+        let (fairs, most) = if last { (FAIR, f.worst) } else { (fairing, loose) };
+        match fit_corrected(&f.knots, x, f.rows, &uv, lines, 0.0, fairs, watch) {
+            Ok((surface, d, uv, levels)) => {
+                let (worst, at) = worst_of(&d, watch);
+                let better = worst <= most && bend(&surface, watch) <= bent;
+                watch.check()?;
+                if better {
+                    return Ok(Fitted { surface, d, uv, worst, at, levels, knots: f.knots, rows: f.rows });
+                }
+            }
+            Err(Refused::Stopped(e)) => return Err(Refused::Stopped(e)),
+            Err(_) => watch.check()?,
+        }
+        if last {
+            return Ok(f);
+        }
+        fairing /= 10.0;
+    }
 }
 
 /// The parameters of the points `x`, from the fit `f`'s, slid ([`SLIDES`] rounds) under the strong fairing: both ways,

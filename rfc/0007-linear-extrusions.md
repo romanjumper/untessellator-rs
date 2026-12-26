@@ -126,3 +126,9 @@ a **sweep line** (U came back later, for an end of the face: 7.3). The automatic
   for 18; with holes cut through 0.015 degrees for 0.32.
 - Lines across the sweep alone (7.3) start from that direction too, since a line all but straight only squares it.
 - It is about 2.3 times the work of a fit before it; a direction fixed by lines along the sweep takes none of it.
+
+### 7.5 A face flat within its tolerance (done)
+
+- Facets within the tolerance of a plane were refused as flat. At a loose tolerance that took in faces that plainly bend
+  (a strip 2.8 mm long turning 18 degrees, at 0.17 mm). Now they are refused only where their normals tell no direction
+  either: root mean square, no more than 1 degree of turning about it, or less than three times their lean along it.
