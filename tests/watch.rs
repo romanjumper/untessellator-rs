@@ -487,6 +487,18 @@ fn a_patch_stops_when_told() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => Err(Error::from(e.why())),
     });
+    // the same with an L of its facets left out: a hole its middle does not see all of, closed between its own vertices
+    let holed: Vec<usize> = (0..m.count)
+        .filter(|&t| {
+            let (a, b) = (m.centroids[t][0], m.centroids[t][1]);
+            !((-3.0..3.0).contains(&a) && (-3.0..-2.0).contains(&b) || (-3.0..-2.0).contains(&a) && (-3.0..3.0).contains(&b))
+        })
+        .collect();
+    stops_at_any_ask("a patch's fit round a hole", 10, &|w| match patch::fit(&m, &holed, m.exact(), w) {
+        Ok(p) => Ok(p.surface.control().len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => Err(Error::from(e.why())),
+    });
     // with a U guide and a V guide crossing it, from border to border
     let guides = [
         patch::Guide { way: patch::Way::U, points: (0..=n).map(|i| at(i, 20)).collect(), jump: false, on: Vec::new() },

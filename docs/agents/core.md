@@ -95,7 +95,8 @@ pipeline and no command-line flag makes one.
   an edge of other than two facets) and `fit` (the region's vertices given parameters by Floater's mean-value map
   onto a convex polygon, then least squares with a small fairing term, spans halved where a vertex lies past the
   tolerance until every vertex is held: the coarsest net; three rounds of parameter correction; its normal turned
-  the way the facets face). A hole is closed for the map by a vertex at its middle, so its border's vertices have
+  the way the facets face). A hole is closed for the map by a vertex at its middle
+  (one that does not see the whole outline: by triangles between the hole's vertices, `patch/fill.rs`), so its border's vertices have
   neighbours all round (a flat face with holes is a plane in its parameters). Refused with a reason (`Refused::why`):
   empty, apart, closed, round as a tube, tangled, unsolved, past the net's cap.
 - The `_near` fits (`fit_found_near`, `fit_guided_near`, `fit_drawn_near`): where the fit is refused as loose, the

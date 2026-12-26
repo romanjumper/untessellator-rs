@@ -2,7 +2,7 @@
 //! without crossing a seam they drew, a crease, or an edge that is not between exactly two facets), its vertices laid
 //! flat by Floater's mean-value parameterisation (M. S. Floater, "Mean value coordinates", 2003: each inner vertex a
 //! weighted mean of its neighbours with positive weights, so with the border on a convex polygon the map folds
-//! nowhere; a hole closed for it by a vertex at its middle, so the hole keeps its shape in the map), and a bicubic
+//! nowhere; a hole closed for it, by a vertex at its middle or between its own vertices (patch/fill.rs), so the hole keeps its shape in the map), and a bicubic
 //! surface fitted to them by least squares with a little thin-plate fairing, its net made finer where a vertex lies
 //! off it, until every vertex lies within the tolerance.
 
@@ -269,7 +269,8 @@ struct Shape {
     /// Each vertex's neighbours with the weights of the mean-value map, as (vertex, neighbour, weight), sorted. A
     /// hole is closed for the map: a vertex at its middle (numbered after the region's own, `fills` of them, with no
     /// point and no parameters of its own) and a facet from each edge of its loop to it, so a vertex on the hole's
-    /// border has neighbours all round as an inner one has, and lies where they put it.
+    /// border has neighbours all round as an inner one has, and lies where they put it. A hole its middle does not see
+    /// all of the outline of is closed by triangles between its own vertices instead (patch/fill.rs), no unknown added.
     weights: Vec<(u32, u32, f64)>,
     fills: usize,
 }
@@ -475,6 +476,29 @@ fn shape(r: &Region, watch: &Watch) -> Result<Shape, Refused> {
         }
         let middle = scale(middle, 1.0 / m.max(1) as f64);
         let before = weights.len();
+        // one the middle does not see all of is closed between its own vertices (patch/fill.rs)
+        let outline: Vec<V3> = watch.map(lp, |&v| r.points[v as usize]);
+        if held.set(map_bytes(&edges) + vec_bytes(&weights) + vec_bytes(&angles) + 2 * vec_bytes(&outline)) {
+            break;
+        }
+        if let Some(tris) = fill::filled(&outline, middle, watch) {
+            let mut sound = true;
+            for t in watch.watched(&tris) {
+                let p = t.map(|i| outline[i as usize]);
+                for k in 0..3 {
+                    let half = corner_of(p, k).1;
+                    for j in [(k + 1) % 3, (k + 2) % 3] {
+                        let w = half / norm(sub(p[j], p[k])).max(f64::MIN_POSITIVE);
+                        sound &= w > 0.0 && w.is_finite();
+                        weights.push((lp[t[k] as usize], lp[t[j] as usize], w));
+                    }
+                }
+            }
+            if sound {
+                continue;
+            }
+            weights.truncate(before);
+        }
         let mut sound = m >= 3;
         for i in watch.indices(m) {
             let ends = [lp[i], lp[(i + 1) % m]];
@@ -1381,6 +1405,7 @@ fn finished(surface: Nurbs, r: &Region, d: &[f64], uv: &[[f64; 2]], worst: f64, 
 
 mod cut;
 mod extruded;
+mod fill;
 mod found;
 mod guides;
 mod pinch;

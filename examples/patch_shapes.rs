@@ -30,6 +30,21 @@ fn dot(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// The face as a plate cut out straight down (along z), `below` giving the bottom's point under each of the top's: its
+/// facets and the bottom's, turned over, and two facets a border edge for the sides, every one of them upright.
+fn cut_out(tris: &[[P3; 3]], below: impl Fn(P3) -> P3) -> Vec<[P3; 3]> {
+    let bits = |p: P3| p.map(f64::to_bits);
+    let edges: HashMap<_, _> =
+        tris.iter().flat_map(|t| [0, 1, 2].map(|k| (t[k], t[(k + 1) % 3]))).map(|(a, b)| ((bits(a), bits(b)), (a, b))).collect();
+    let mut out: Vec<[P3; 3]> = tris.iter().flat_map(|t| [*t, [below(t[0]), below(t[2]), below(t[1])]]).collect();
+    let mut border: Vec<_> = edges.iter().filter(|((a, b), _)| !edges.contains_key(&(*b, *a))).collect();
+    border.sort_unstable_by_key(|e| *e.0);
+    for (_, &(a, b)) in border {
+        out.extend([[b, a, below(a)], [b, below(a), below(b)]]);
+    }
+    out
+}
+
 /// The face's facets made a closed plate: its vertices welded, each moved inward along its normal (the facets' normals
 /// summed, weighted by area) for the bottom, the bottom's facets turned over, two facets a border edge for the sides;
 /// all turned over if the plate's volume comes out negative (the face's facets turned inward).
@@ -116,8 +131,15 @@ fn main() {
             None => all.push(w),
         }
     }
+    all.extend(shapes::strips());
+    all.extend(shapes::strips_cut());
     for s in all {
-        let solid = plate(&s.tris);
+        // (a strip cut through: its bottom on the cylinder about the same axis, THICK under it)
+        let solid = if s.file.ends_with("-cut.stl") {
+            cut_out(&s.tris, |p| [p[0], p[1], ((20.0 - THICK).powi(2) - p[0] * p[0]).sqrt()])
+        } else {
+            plate(&s.tris)
+        };
         std::fs::write(dir.join(s.file), stl(&solid)).expect("file written");
         let _ = writeln!(said, "{}: {} ({} facets on the face, {} in all)", s.file, s.name, s.tris.len(), solid.len());
         for (set, lines) in &s.sets {

@@ -1546,3 +1546,90 @@ fn a_border_touching_itself_is_let_go() {
     let progress = |_: super::super::watch::Progress<'_>| {};
     assert_eq!(unpinched(&plain, &every, &Watch::new(&stop, &progress)).err(), Some(Error::Cancelled));
 }
+
+/// A bent strip whose middle row and bottom arc are staggered against its top arc (`shapes::staggered`), so that no inner
+/// edge need run along the way it does not bend, as a patch and as an extrusion, over a grid of offsets, with no guide
+/// and with each set of its own. An extrusion with no guide is asked for at the coarser tolerance only: long leaning
+/// facets tell the sweep's direction to half a degree or so, and at the finer one the farthest offsets are refused.
+#[test]
+fn a_strip_with_staggered_rows() {
+    let w = Watch::none();
+    for (middle, bottom) in [0.5, 1.0, 1.5, 2.0, 3.0, 4.0].into_iter().flat_map(|m| [0.0, 0.25, 0.5, 0.75].map(|b| (m, b))) {
+        let shape = super::shapes::staggered("", "", middle, bottom);
+        let mesh = Mesh::new(shape.tris.iter().flatten().flatten().copied().collect()).unwrap();
+        // no facet over another: together as large as the strip, but for the sag of its steps
+        let (area, real) = (mesh.areas.iter().sum::<f64>(), 8.0 * 20.0 * 30f64.to_radians());
+        assert!((area / real - 1.0).abs() < 1e-3, "{middle} {bottom}: {area} of {real}");
+        let every = all(&mesh);
+        let s = Sheet { mesh, between: shape.between.clone(), sag: 0.0 };
+        let far = |p: &Patch| s.between.iter().map(|&q| p.surface.distance(q).abs()).fold(0.0, f64::max);
+        for tol in [0.01, 0.001] {
+            for (set, lines) in [("no guide", Vec::new())].iter().chain(&shape.sets) {
+                let what = format!("middle {middle}, bottom {bottom}, {set}, {tol}");
+                let guides: Vec<Guide> = lines
+                    .iter()
+                    .map(|l| Guide { way: if l.u { Way::U } else { Way::V }, points: l.points.clone(), jump: l.jump, on: Vec::new() })
+                    .collect();
+                let followed = |g: &Guided| g.uses.len() == guides.len() && g.uses.iter().all(|u| *u == Use::Used);
+                let g = fit_guided(&s.mesh, &every, tol, &guides, &w).unwrap_or_else(|e| panic!("patch, {what}: {}", e.why()));
+                assert!(g.patch.worst <= tol && far(&g.patch) <= 0.002 && followed(&g), "patch, {what}: {} {:?}", far(&g.patch), g.uses);
+                if guides.is_empty() && tol < 0.01 {
+                    continue;
+                }
+                let g = super::fit_extruded_along(&s.mesh, &every, tol, &guides, &w).unwrap_or_else(|e| panic!("extrusion, {what}: {}", e.why()));
+                let d = normalize(g.patch.surface.extrusion().expect("an extrusion"));
+                let off = d[0].hypot(d[2]);
+                // (the middle row, short of the ends, is all but straight at the coarser tolerance: it only squares the
+                // direction the facets tell, where the ends and the arcs fix it)
+                let told = guides.is_empty() || (set.contains("middle") && tol > 0.001);
+                let (most, near) = if told { (0.01, 0.006) } else { (1e-6, 0.001) };
+                assert!(off < most && far(&g.patch) <= near, "extrusion, {what}: {off} off the axis, {} between", far(&g.patch));
+                assert!(g.patch.worst <= tol && followed(&g), "extrusion, {what}: {:?}", g.uses);
+            }
+        }
+    }
+}
+
+/// The same strips with a "+" and a "<" cut through them, side by side (`shapes::strips_cut`), as a patch and as
+/// an extrusion, with no guide and with each set of the strip's border: the holes' outlines, their corners turned in and
+/// out, and the slivers beside them trouble neither, the patch no farther off than the uncut strip's. The strip with
+/// the longest facets says too little of its sweep for an extrusion with no guide, and is not asked for one.
+#[test]
+fn a_strip_with_a_plus_and_a_less_cut_through() {
+    let w = Watch::none();
+    for shape in super::shapes::strips_cut() {
+        let mesh = Mesh::new(shape.tris.iter().flatten().flatten().copied().collect()).unwrap();
+        // seen from above, the strip less the two outlines, none of its facets turned over: 5.4 and 4.4
+        let above: Vec<f64> = (0..mesh.count).map(|t| mesh.areas[t] * mesh.normals[t][2]).collect();
+        let real = 8.0 * 2.0 * 20.0 * 15f64.to_radians().sin() - 5.4 - 4.4;
+        assert!(above.iter().all(|a| *a > 0.0) && (above.iter().sum::<f64>() - real).abs() < 1e-6, "{}", shape.file);
+        let every = all(&mesh);
+        let s = Sheet { mesh, between: shape.between.clone(), sag: 0.0 };
+        let far = |g: &Guided| s.between.iter().map(|&q| g.patch.surface.distance(q).abs()).fold(0.0, f64::max);
+        let (_, patch) = super::fit_found(&s.mesh, &every, 0.001, 0, &w).unwrap_or_else(|e| panic!("patch, {}: {}", shape.file, e.why()));
+        assert!(patch.patch.worst <= 0.001 && far(&patch) <= 0.004, "patch, {}: {} {}", shape.file, patch.patch.worst, far(&patch));
+        for (set, lines) in [("no guide", Vec::new())].iter().chain(&shape.sets) {
+            let what = format!("{}, {set}", shape.file);
+            let guides: Vec<Guide> = lines
+                .iter()
+                .map(|l| Guide { way: if l.u { Way::U } else { Way::V }, points: l.points.clone(), jump: l.jump, on: Vec::new() })
+                .collect();
+            let patch = fit_guided(&s.mesh, &every, 0.005, &guides, &w).unwrap_or_else(|e| panic!("patch, {what}: {}", e.why()));
+            assert!(far(&patch) <= 0.005 && patch.uses.iter().all(|u| *u == Use::Used), "patch, {what}: {} {:?}", far(&patch), patch.uses);
+            if guides.is_empty() && shape.file.contains("-m4-") {
+                continue;
+            }
+            // (that strip has a sliver beside a hole 0.046 high and 58 degrees askew: an extrusion is held to run as its
+            // facets do but for those under eight tolerances high)
+            let tol = if shape.file.contains("-m4-") { 0.006 } else { 0.005 };
+            let swept = super::fit_extruded_along(&s.mesh, &every, tol, &guides, &w).unwrap_or_else(|e| panic!("extrusion, {what}: {}", e.why()));
+            let d = normalize(swept.patch.surface.extrusion().expect("an extrusion"));
+            let off = d[0].hypot(d[2]);
+            let far = far(&swept);
+            assert!(swept.patch.worst <= tol && far <= 0.005, "{what}: {} at the vertices, {far} between", swept.patch.worst);
+            assert!(swept.uses.len() == guides.len() && swept.uses.iter().all(|u| *u == Use::Used), "{what}: {:?}", swept.uses);
+            // the facets alone tell the sweep to a quarter of a degree, a side of the border fixes it
+            assert!(off < if guides.is_empty() { 0.005 } else { 1e-6 }, "{what}: {off} off the axis");
+        }
+    }
+}
