@@ -21,7 +21,8 @@ const WHOLE = inSite('.whole');
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
-// the caches complete, by folder: the one kept last
+// the caches complete, by folder: the one kept last (of two kept in one millisecond the one made later: `keys` lists
+// them as they were made)
 async function pages() {
   const out = new Map();
   for (const name of await caches.keys()) {
@@ -29,7 +30,7 @@ async function pages() {
     const mark = await (await caches.open(name)).match(WHOLE);
     if (!mark) continue;
     const at = Number(await mark.text()), folder = folderOf(name);
-    if (!(out.get(folder)?.at >= at)) out.set(folder, { name, at });
+    if (!(out.get(folder)?.at > at)) out.set(folder, { name, at });
   }
   return out;
 }
