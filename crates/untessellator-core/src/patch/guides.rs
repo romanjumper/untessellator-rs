@@ -57,7 +57,7 @@ use super::super::painting::BEND_MAX;
 use super::super::watch::{Watch, map_bytes, vec_bytes};
 use super::cut::{Crossing, cut};
 use super::{
-    Fitted, MAX_UNKNOWNS, NONE, Natural, Patch, Points, Refused, Region, Rows, SOLVER_STEPS, Shape, bicgstab, cap, finished, fit, halved, key,
+    Fitted, MAX_UNKNOWNS, NONE, Natural, Patch, Points, Refused, Region, Rows, SOLVER_STEPS, Shape, bicgstab, cap, even, finished, fit, halved, key,
     natural, region, region_held, shape, stopped, tightened, turned, walls, worst_of,
 };
 use std::f64::consts::{PI, TAU};
@@ -305,29 +305,9 @@ impl Loose {
         (self.f.surface.clone(), self.uses.clone())
     }
 
-    /// How far its surface is from flat in its parameters: the thin plate's energy (|Suu|^2 + 2 |Suv|^2 + |Svv|^2, each
-    /// derivative taken as over a domain one wide each way, so that the domain's own size does not count), summed over
-    /// each span's middle and the middles of its quarters. Nothing for a surface whose points are placed evenly over
-    /// its domain (a plane laid without stretch, its lines of one parameter straight and evenly apart); the more the
-    /// lines crowd, spread and turn, the more. Infinite once stopped.
+    /// How far its surface is from flat in its parameters ([`even::bend`]).
     pub(super) fn bend(&self, watch: &Watch) -> f64 {
-        let s = &self.f.surface;
-        let breaks = [s.breaks(0, watch), s.breaks(1, watch)];
-        let dom = s.domain();
-        let wide = [dom[0][1] - dom[0][0], dom[1][1] - dom[1][0]];
-        let spans = [breaks[0].len().saturating_sub(1), breaks[1].len().saturating_sub(1)];
-        let mut sum = 0.0;
-        for q in watch.indices(spans[0] * spans[1]) {
-            let (i, j) = (q / spans[1], q % spans[1]);
-            let (Some(u), Some(v)) = (breaks[0].get(i..i + 2), breaks[1].get(j..j + 2)) else { continue };
-            let share = (u[1] - u[0]) * (v[1] - v[0]) / (wide[0] * wide[1]);
-            for (a, b) in [(0.5, 0.5), (0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
-                let d = s.derivs([u[0] + a * (u[1] - u[0]), v[0] + b * (v[1] - v[0])]);
-                let (uu, uv, vv) = (scale(d.duu, wide[0] * wide[0]), scale(d.duv, wide[0] * wide[1]), scale(d.dvv, wide[1] * wide[1]));
-                sum += 0.2 * share * (dot(uu, uu) + 2.0 * dot(uv, uv) + dot(vv, vv));
-            }
-        }
-        if watch.stopped() || !sum.is_finite() { f64::INFINITY } else { sum }
+        even::bend(&self.f.surface, watch)
     }
 
     /// The bytes it holds of the region's size.
@@ -335,11 +315,17 @@ impl Loose {
         vec_bytes(&self.r.points) + vec_bytes(&self.r.tris) + vec_bytes(&self.tail) + vec_bytes(&self.f.d) + vec_bytes(&self.f.uv)
     }
 
-    /// The fit finished: made as tight as its net holds the vertices (`tight`; `tightened`), turned the way the facets
+    /// The fit finished: made as tight as its net holds the vertices and its net evened (`tight`; `tightened`,
+    /// [`even::evened`]), turned the way the facets
     /// face, each guide's level said.
     pub(super) fn closed(self, tight: bool, watch: &Watch) -> Result<Guided, Refused> {
         let Loose { r, tail, f, lines, ids, uses } = self;
-        let mut f = if tight { tightened(Points { own: &r.points, tail: &tail }, &r.tris, &lines, f, watch)? } else { f };
+        let mut f = if tight {
+            tightened(Points { own: &r.points, tail: &tail }, &r.tris, &lines, f, watch)
+                .and_then(|f| even::evened(Points { own: &r.points, tail: &tail }, &lines, f, watch))?
+        } else {
+            f
+        };
         if !tail.is_empty() {
             // the patch's numbers are its vertices'
             f.d.truncate(r.points.len());

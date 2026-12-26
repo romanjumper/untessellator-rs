@@ -167,6 +167,16 @@ with the border on a convex polygon the map folds nowhere, however the region be
 
 No constant is tuned to a part; each has its reason on its line.
 
+**The net evened** (`patch/even.rs`). The fit asks where the surface lies, not where on it a parameter falls, so a turn or
+a stretch the map gave the vertices (uneven facets, a hole) stayed in the net though every vertex was held: on a strip
+bent one way, the lines across the bend up to 0.5 degrees off its axis, 9 with holes cut through. So once tight, the
+vertices are let slide: ten rounds of a fit under a fairing as heavy as the data, each vertex moved to its foot, the
+parameters' box kept; then the fit as ever from there. It is kept where no vertex ends farther off than the farthest
+did and the surface bends no more than 1% more (waves between the vertices would cost far more). The knots are the
+same. On those strips: within 0.15 degrees both ways, with holes 0.2 across the bend and 0.7 along it, and the
+vertices nearer (0.7 to 0.8 of the distance, with holes 0.2). On a face bent both ways it mostly ends farther off, and
+the fit stays as it was.
+
 ### 5.4 The rules that always apply
 
 `AGENTS.md`'s: no panic outside tests, floats compared with `geom::cmp_f64` / `total_cmp`, every loop past 1000

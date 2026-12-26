@@ -372,7 +372,7 @@ fn a_surface_waving_between_the_vertices_fails_the_check() {
     }
     let inner: Vec<f64> = (1..60).map(|k| -5.5 + 11.0 * k as f64 / 60.0).collect();
     let knots = [clamped(-5.5, 5.5, &inner), clamped(-5.5, 5.5, &inner)];
-    let control = fit_net(&knots, &uv, Points::of(&x), [false; 2], &w).unwrap();
+    let control = fit_net(&knots, &uv, Points::of(&x), [false; 2], super::FAIR, &w).unwrap();
     let surface = Nurbs::new([3, 3], [63, 63], control, knots, &w).unwrap();
     let wave = Patch { surface, worst: 0.0, at: [0.0; 3], rms: 0.0, vertices: 121 };
     let (on, off) = distances(&s, &wave);
@@ -1547,6 +1547,19 @@ fn a_border_touching_itself_is_let_go() {
     assert_eq!(unpinched(&plain, &every, &Watch::new(&stop, &progress)).err(), Some(Error::Cancelled));
 }
 
+/// The most any line of a strip's net turns, in degrees: those across its bend from its axis (y), and those along it from
+/// square to the axis.
+fn skew(s: &Nurbs) -> [f64; 2] {
+    let (n, c) = (s.count(), s.control());
+    let off = |a: V3, b: V3| (a[0] - b[0]).hypot(a[2] - b[2]).atan2((a[1] - b[1]).abs()).to_degrees();
+    let cells = || (0..n[0]).flat_map(|i| (0..n[1]).map(move |j| (i, j)));
+    let u: Vec<f64> = cells().filter(|&(i, _)| i > 0).map(|(i, j)| off(c[i * n[1] + j], c[(i - 1) * n[1] + j])).collect();
+    let v: Vec<f64> = cells().filter(|&(_, j)| j > 0).map(|(i, j)| off(c[i * n[1] + j], c[i * n[1] + j - 1])).collect();
+    let most = |l: &[f64]| l.iter().copied().fold(0.0, f64::max);
+    let (across, along) = if most(&u) < most(&v) { (u, v) } else { (v, u) };
+    [most(&across), 90.0 - along.into_iter().fold(90.0, f64::min)]
+}
+
 /// A bent strip whose middle row and bottom arc are staggered against its top arc (`shapes::staggered`), so that no inner
 /// edge need run along the way it does not bend, as a patch and as an extrusion, over a grid of offsets, with no guide
 /// and with each set of its own. Its long leaning facets tell the sweep's direction to half a degree or so; the vertices
@@ -1573,6 +1586,9 @@ fn a_strip_with_staggered_rows() {
                 let followed = |g: &Guided| g.uses.len() == guides.len() && g.uses.iter().all(|u| *u == Use::Used);
                 let g = fit_guided(&s.mesh, &every, tol, &guides, &w).unwrap_or_else(|e| panic!("patch, {what}: {}", e.why()));
                 assert!(g.patch.worst <= tol && far(&g.patch) <= 0.002 && followed(&g), "patch, {what}: {} {:?}", far(&g.patch), g.uses);
+                // its net as the strip lies: the lines across the bend along its axis, those along it square to that
+                let turned = skew(&g.patch.surface);
+                assert!(turned.iter().all(|a| *a < 0.15), "patch, {what}: its net turned by {turned:?} degrees");
                 let g = super::fit_extruded_along(&s.mesh, &every, tol, &guides, &w).unwrap_or_else(|e| panic!("extrusion, {what}: {}", e.why()));
                 let d = normalize(g.patch.surface.extrusion().expect("an extrusion"));
                 let off = d[0].hypot(d[2]);
@@ -1604,6 +1620,8 @@ fn a_strip_with_a_plus_and_a_less_cut_through() {
         let far = |g: &Guided| s.between.iter().map(|&q| g.patch.surface.distance(q).abs()).fold(0.0, f64::max);
         let (_, patch) = super::fit_found(&s.mesh, &every, 0.001, 0, &w).unwrap_or_else(|e| panic!("patch, {}: {}", shape.file, e.why()));
         assert!(patch.patch.worst <= 0.001 && far(&patch) <= 0.004, "patch, {}: {} {}", shape.file, patch.patch.worst, far(&patch));
+        let turned = skew(&patch.patch.surface);
+        assert!(turned[0] < 0.2 && turned[1] < 0.7, "patch, {}: its net turned by {turned:?} degrees", shape.file);
         for (set, lines) in [("no guide", Vec::new())].iter().chain(&shape.sets) {
             let what = format!("{}, {set}", shape.file);
             let guides: Vec<Guide> = lines
@@ -1612,6 +1630,8 @@ fn a_strip_with_a_plus_and_a_less_cut_through() {
                 .collect();
             let patch = fit_guided(&s.mesh, &every, 0.005, &guides, &w).unwrap_or_else(|e| panic!("patch, {what}: {}", e.why()));
             assert!(far(&patch) <= 0.005 && patch.uses.iter().all(|u| *u == Use::Used), "patch, {what}: {} {:?}", far(&patch), patch.uses);
+            let turned = skew(&patch.patch.surface);
+            assert!(turned[0] < 0.2 && turned[1] < 0.7, "patch, {what}: its net turned by {turned:?} degrees");
             // (that strip has a sliver beside a hole 0.046 high and 58 degrees askew: an extrusion is held to run as its
             // facets do but for those under eight tolerances high)
             let tol = if shape.file.contains("-m4-") { 0.006 } else { 0.005 };

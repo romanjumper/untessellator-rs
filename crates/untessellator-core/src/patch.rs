@@ -911,14 +911,14 @@ impl Banded {
     }
 }
 
-/// The net fitted to the points `x` at parameters `uv` on these knots: least squares, and FAIR of thin-plate
-/// fairing; where one way is left free by the data (`free`: fewer rows of facets across it than a cubic has control
+/// The net fitted to the points `x` at parameters `uv` on these knots: least squares, and `fairing` ([`FAIR`]) of
+/// thin-plate fairing; where one way is left free by the data (`free`: fewer rows of facets across it than a cubic has control
 /// points), the fairing keeps the bend along that way and the twist and leaves out the bend along the other, so
 /// between the rows the surface runs straight along the free way, as the facets do, and the curve the rows draw along
 /// the other way is the data's (the thin plate would flatten it, the rows being far apart). None for a system not
 /// positive definite (Unsolved), or once stopped.
 #[allow(clippy::needless_range_loop)] // the two ways' basis rows and the net's numbers, indexed together
-fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: Points, free: [bool; 2], watch: &Watch) -> Result<Vec<V3>, Refused> {
+fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: Points, free: [bool; 2], fairing: f64, watch: &Watch) -> Result<Vec<V3>, Refused> {
     let count = [knots[0].len() - DEGREE - 1, knots[1].len() - DEGREE - 1];
     // the unknowns numbered along the way with fewer first, so the band is narrowest
     let inner_v = count[1] <= count[0];
@@ -992,7 +992,7 @@ fn fit_net(knots: &[Vec<f64>; 2], uv: &[[f64; 2]], x: Points, free: [bool; 2], w
     }
     watch.check()?;
     let (td, tf) = (data.diagonal_sum(watch), fair.diagonal_sum(watch));
-    let lambda = if tf > 0.0 && td > 0.0 { FAIR * td / tf } else { 0.0 };
+    let lambda = if tf > 0.0 && td > 0.0 { fairing * td / tf } else { 0.0 };
     for span in watch.spans(data.a.len()) {
         for i in span {
             data.a[i] += lambda * fair.a[i];
@@ -1078,7 +1078,7 @@ fn fit_corrected(
     let free = rows.map(|r| r < (DEGREE + 1) as f64);
     let held = [0, 1].map(|k| count[k] as f64 >= rows[k]);
     let make = |uv: &[[f64; 2]], x: Points| -> Result<Nurbs, Refused> {
-        let control = fit_net(knots, uv, x, free, watch)?;
+        let control = fit_net(knots, uv, x, free, FAIR, watch)?;
         Nurbs::new([DEGREE; 2], count, control, knots.clone(), watch).ok_or_else(|| match watch.check() {
             Err(e) => Refused::Stopped(e),
             Ok(()) => Refused::Unsolved,
@@ -1111,7 +1111,7 @@ type Corrected = (Nurbs, Vec<f64>, Vec<[f64; 2]>, Vec<f64>);
 /// One surface fitted to the facets `facets` of `mesh` (section 5 of RFC 0005): their corners welded, laid flat by
 /// the mean-value map, and the coarsest bicubic net found that holds every vertex within `tol` (from one span each
 /// way, the spans holding a vertex farther out halved each time), then made as tight as that net holds the vertices
-/// (`tightened`), its normal turned the way the facets face.
+/// (`tightened`) and its net evened (patch/even.rs), its normal turned the way the facets face.
 ///
 /// # Errors
 /// What [`Refused`] says, with `Refused::Stopped` once the watch stopped.
@@ -1160,7 +1160,11 @@ pub(super) fn fit_stepped(
     let uv = parameters(&r, &s, steps, watch)?;
     let (cap, whole) = cap(r.points.len(), most);
     let f = halved(Points::of(&r.points), &r.tris, uv, &[], tol, near, cap, whole, watch)?;
-    let f = if tight { tightened(Points::of(&r.points), &r.tris, &[], f, watch)? } else { f };
+    let f = if tight {
+        tightened(Points::of(&r.points), &r.tris, &[], f, watch).and_then(|f| even::evened(Points::of(&r.points), &[], f, watch))?
+    } else {
+        f
+    };
     finished(f.surface, &r, &f.d, &f.uv, f.worst, f.at, watch).map(|(p, _)| p)
 }
 
@@ -1404,6 +1408,7 @@ fn finished(surface: Nurbs, r: &Region, d: &[f64], uv: &[[f64; 2]], worst: f64, 
 }
 
 mod cut;
+mod even;
 mod extruded;
 mod fill;
 mod found;
