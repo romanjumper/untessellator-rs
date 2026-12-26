@@ -454,14 +454,22 @@ const editMoved = (out) => [out.changes, out.dist, out.glb, out.clouds, out.over
 let meeting = null;
 async function meetWith(module, a) {
   meeting ??= (await WebAssembly.instantiate(module, { env: { now: () => performance.now() / 1000, tell: () => {} } })).exports;
-  const w = meeting, met = [];
+  return { id: a.id, met: metBy(meeting, a) };
+}
+// the same on the instance that keeps the painting, for pairs with a patch or an extrusion of it (which only it has)
+function meetKeptWith(a) {
+  if (!painted) return { error: 'no painting kept: paint again' };
+  try { return { met: metBy(painted, a) }; } catch (err) { painted = null; return { error: String(err?.message ?? err), broken: true }; }
+}
+function metBy(w, a) {
+  const met = [];
   for (const { data, reach } of a.jobs) {
     const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength), at = w.input(bytes.length);
     new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
     w.meet(a.tol, reach);
     met.push(JSON.parse(new TextDecoder().decode(new Uint8Array(w.memory.buffer, w.info_ptr(), w.info_len()).slice())));
   }
-  return { id: a.id, met };
+  return met;
 }
 
 // an experiment (or the facets, `triangles`) by its kind: its answer, and the buffers to hand over
@@ -487,6 +495,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
         self.postMessage(out, patchMoved(out));
         return;
       }
+      if (kind === 'meetKept') { self.postMessage(meetKeptWith(e.data)); return; }
       if (kind === 'solid' || kind === 'faults' || kind === 'gaps') {
         const out = kind === 'solid' ? solidWith(e.data.name, e.data.budget) : kind === 'gaps' ? gapsWith() : faultsWith();
         self.postMessage(out, solidMoved(out));
@@ -524,6 +533,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   self.untessellatorGaps = gapsWith;
   self.untessellatorBody = bodyWith;
   self.untessellatorPatch = patchWith;
+  self.untessellatorMeetKept = meetKeptWith;
   // (not untessellatorEdit: that is the Edit state's own, edit.js)
   self.untessellatorEditing = async (a) => editWith({ ...a, module: a.kind === 'editOpen' || a.kind === 'editRestore' ? await moduleOf(a.module) : null });
   // a new file: the painting kept on the page's thread let go

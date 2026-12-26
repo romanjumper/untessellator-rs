@@ -3650,6 +3650,39 @@ fn a_box_with_an_extruded_top_is_a_solid() {
     }
 }
 
+/// Where an extrusion meets the planes beside it, along the mesh's border: across the sweep its profile, along it a
+/// straight run, each within the tolerance of both surfaces from one end to the other, whichever is given first. With
+/// itself it meets in no curve, and one point is too few.
+#[test]
+fn an_extrusion_meets_the_planes_beside_it() {
+    let (tol, none) = (1e-3, Watch::none());
+    let wave = |t: f64| 5.0 + 0.8 * (0.9 * t).sin();
+    let b = patched::waved(&|x, _| wave(x), 48);
+    let (_, fitted) = patched::with_top(&b, vec![(b.facets(Side::Top, |_| true), Paint::Extrusion, patched::plane(Side::Top))]);
+    let n = &fitted[0].surface;
+    assert!(n.extrusion().is_some());
+    let at = |k: usize| SIDE * k as f64 / 48.0;
+    let across: Vec<V3> = (0..=48).map(|k| [at(k), 0.0, wave(at(k))]).collect();
+    let along: Vec<V3> = (0..=48).map(|k| [0.0, at(k), wave(0.0)]).collect();
+    let top = brep::On::Patch(n);
+    for (name, side, points) in [("across", Side::Y0, &across), ("along", Side::X0, &along)] {
+        let plane = brep::On::Fitted(patched::plane(side));
+        for on in [[top, plane], [plane, top]] {
+            let m = brep::meeting_on(on, points, tol, 0.1, &none).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let path = m.curve.drawn(m.points[m.points.len() - 1], &none);
+            for &p in &path {
+                let off = n.distance(p).abs().max(patched::plane(side).distance(p).abs());
+                assert!(off <= 1.5 * tol, "{name}: {off:.2e} off at {p:?}");
+            }
+            for (end, want) in [(path[0], points[0]), (path[path.len() - 1], points[48])] {
+                assert!(norm(sub(end, want)) < 0.01, "{name}: ends at {end:?}, not {want:?}");
+            }
+        }
+        assert_eq!(brep::meeting_on([top, plane], &points[..1], tol, 0.1, &none).err(), Some(brep::Unmet::TooFew), "{name}");
+    }
+    assert_eq!(brep::meeting_on([top, top], &across, tol, 0.1, &none).err(), Some(brep::Unmet::Same));
+}
+
 /// The same top as two patches across a seam where the surface is smooth (x = SIDE / 2): two patch faces, the seam an
 /// edge between them.
 #[test]
