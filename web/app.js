@@ -2408,8 +2408,17 @@ async function manualClick(e) {
   const p = out.info.p ?? [];
   const rec = out.steps ? { steps: out.steps, lists: out.lists, times: out.times ?? new ArrayBuffer(0), info: { ...out.info, facets: manual.owner.length } } : null;
   manual.regions[region] = { ...out.info, trace, rec, before, s: { ...surfOf(out.info.kind, p), on: manual.opened.tol } };
+  // then the facets that went to the region beside theirs, as the NG flow has it
+  const claimed = out.info.claimed ?? [];
+  for (const [f, to, from] of claimed) {
+    manual.owner[f] = to;
+    manual.regions[to].facets++;
+    if (from != null) manual.regions[from].facets--;
+  }
+  const gained = claimed.filter((c) => c[1] === region).length, lost = claimed.filter((c) => c[2] === region).length;
+  const moved = (gained ? `, ${gained} claimed beside it` : '') + (lost ? `, ${lost} claimed by regions beside it` : '');
   manualRepaint();
-  labStatus(`Manual: region ${region + 1}, ${out.info.kind} on ${facets.length} facets from facet ${seed} (${out.info.explorer}), ${out.info.seconds.toFixed(3)} s${trace ? `, ${trace.length} events` : ''}.`);
+  labStatus(`Manual: region ${region + 1}, ${out.info.kind} on ${facets.length} facets from facet ${seed} (${out.info.explorer})${moved}, ${out.info.seconds.toFixed(3)} s${trace ? `, ${trace.length} events` : ''}.`);
   manualPanel();
 }
 // the manual mesh coloured as the bar's colouring asks (Plain, Group, Type, Deviation, Face distance): each region by its

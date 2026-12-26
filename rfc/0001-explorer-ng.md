@@ -418,6 +418,29 @@ explore(seed):
   region, for now. Measured on 324 parts with it on: turns 5310 to 5072, perimeter ÷ diagonal 4589.8 to 4555.6, area on its
   surface 99.786% to 99.606%, misplaced 3762 to 5067, CPU +40%; painted by the first region to take it: turns 5802, perimeter
   4665.9, 99.701%, misplaced 5865.
+- **Claims** (2026-12-26, `painting/claim_ng.rs`, always on but with overlap). Whichever walk comes first takes what lies
+  within the tolerance: a plane the first strips of the round it runs into. So as each region is added, facets on its border
+  go from the region that curves less to the one beside it that curves more (a plane; a cylinder or a cone; a sphere or a
+  torus), whichever of the two is the new one, before the next walk. The facets from the border on that lie nearer the
+  claimer are taken together, then all it may hold: single ones standing out dropped, holes filled, then in connected
+  parts, each only where the two outlines are together no rougher and the region left stays in as many pieces. Where the
+  outlines are as rough, the part must lie on average at least twice as near the claimer and face as it does better; where
+  they are smoother for it, it need only lie no farther by more than a quarter of the tolerance and face no worse than the
+  rounding tells. A region of
+  too few facets to tell its surface (no more than the numbers that fix one of its kind: a facet alone, a plane) fits them
+  perfectly whatever they are of, so its fit counts for nothing: any region that tells its own, a plane too, may claim them,
+  each within the mesh's tolerance and bent from it as its surface is, or, two of its sides on the claimer, bent smoothly; a
+  needle no higher than the tolerance however it stands; and one leads on to the next. Measured on 324 parts: 83 changed;
+  regions 19958 to 19454, turns 5657 to 5433 (71
+  parts better, 12 worse, by 3 at most: where a small region goes, corners of three regions, which count no turn, become
+  corners of two), perimeter ÷ diagonal 4542.0 to 4526.4 (no part worse), misplaced 1617 to 1477 (34 better, 3 worse by
+  one), RMS, summed, 4.55e-4 to 4.40e-4, on its surface the same, instructions +0.44%. Tried: each facet judged alone (a noisy mesh's sphere and the
+  cylinder it ends lie so close that every other facet failed, and the single ones left were too rough to go: turns 5539,
+  misplaced 1508); twice as near asked for always (5512, 1484), or nearer where smoother (5498, 1470: patches stayed for
+  differences far under the noise); a tenth of the tolerance (5491, 1467, a noisy part's spheres not whole); a facet only a
+  little nearer (it moved where neither surface suited it); the border's length in place of its roughness (half strips
+  went, their diagonal as long as their side: 63 turns to 92 on a gear). Manual painting on the page claims alike, by the
+  same function, and tries the facets beside its region that nobody has clicked, which the flow comes to walk from.
 - **The flow** (2026-12-16): `painting::surfaces_ng`, the NG pipeline's loop, walks from each facet no region has, the most
   curved first; what wins is a region as it stands. A region's tolerance is capped at `SHORT_REACH` × the mesh's, as the
   classic flow's, so facets a walk held by a wider limit count as off their surface.

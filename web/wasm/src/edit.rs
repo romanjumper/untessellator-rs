@@ -6,7 +6,8 @@
 //! each one step to undo:
 //! - `edit_bucket(facet)`: one NG walk from an unpainted facet over the unpainted facets (painting::ExplorerNg, as
 //!   manual painting's walk), its facets a new region on the walk's surface; the seams the page drew (`seams`) are
-//!   barriers it steps across nowhere (painting::Barriers);
+//!   barriers it steps across nowhere (painting::Barriers); then it and the regions beside it claim facets of one
+//!   another as in a painting (painting::claims), a patch's excepted;
 //! - `edit_paint_rest()`: the unpainted facets painted as a whole painting paints them, the regions there left as they
 //!   are (none fitted again, no facet of theirs taken): the NG loop over the facets no region holds
 //!   (painting::surfaces_ng_over, its walks the bucket's, stopped at the seams drawn; the NG loop whatever flow the page
@@ -1193,7 +1194,7 @@ fn no_stroke(ed: &Editor) -> Result<(), String> {
 }
 
 /// One NG walk from unpainted facet `facet` over the unpainted facets, its facets a new region on the walk's surface
-/// (the mesh's tolerance). On a painted facet: whose it is said, nothing changed.
+/// (the mesh's tolerance), then the claims between it and those beside it (bucket_claims). On a painted facet: whose it is said, nothing changed.
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
 pub extern "C" fn edit_bucket(facet: f64) -> u32 {
@@ -1236,9 +1237,66 @@ fn bucket(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]) ->
     for &t in &tris {
         ed.set_owner(t, r, &mut step);
     }
+    let name = name_of(r, ed.regions[r].as_ref());
+    let claimed = bucket_claims(mesh, ed, r, barriers.as_ref(), &mut step);
     let shut = barriers.map_or(String::new(), |b| format!("; {} shut to the walk by the seams drawn", counted(b.edges(), "edge")));
-    let said = format!("{} from facet {seed}: {} facets{shut}", name_of(r, ed.regions[r].as_ref()), tris.len());
+    let said = format!("{name} from facet {seed}: {} facets{claimed}{shut}", tris.len());
     Ok(Done { step: record(ed, step), said, extra: String::new(), changed: true, listed: None })
+}
+
+/// The claims region `new`, the bucket's just made, brings about (manual.rs's `claim`, as the NG flow's), in the same
+/// `step`: the facets go with no surface fitted again, a region left with none is gone. A patch's facets stay its own.
+/// What is said of them (nothing of none).
+fn bucket_claims(mesh: &Mesh, ed: &mut Editor, new: usize, barriers: Option<&painting::Barriers>, step: &mut Step) -> String {
+    // the regions with a surface, numbered apart; a patch's facets are another's, but of no region the claims see
+    const PATCHED: usize = NONE - 1;
+    let mut at = vec![PATCHED; ed.regions.len()];
+    let mut numbers = Vec::new();
+    let mut regions: Vec<painting::Region> = Vec::new();
+    for (r, v) in ed.regions.iter().enumerate() {
+        if let Some((v, surface)) = v.as_ref().and_then(|v| Some((v, v.surface.filter(|_| v.patch.is_none())?))) {
+            at[r] = regions.len();
+            numbers.push(r);
+            regions.push(painting::Region { surface, support: Vec::new(), tol: v.tol, kept: false, cloud: Vec::new() });
+        }
+    }
+    let mut owner: Vec<usize> = ed.owner.iter().map(|&r| if r == NONE { NONE } else { at[r] }).collect();
+    for (t, &r) in owner.iter().enumerate() {
+        if let Some(v) = regions.get_mut(r) {
+            v.support.push(t);
+        }
+    }
+    let went = super::manual::claim(mesh, ed.face, &mut regions, &mut owner, barriers, at[new]);
+    let (mut gained, mut lost) = (0, 0);
+    let mut touched = Vec::new();
+    for (t, to, was) in went {
+        touched.extend([Some(to), was].into_iter().flatten());
+        gained += usize::from(to == at[new]);
+        lost += usize::from(was == Some(at[new]));
+        ed.set_owner(t, numbers[to], step);
+    }
+    touched.sort_unstable();
+    touched.dedup();
+    let mut gone = 0;
+    for i in touched {
+        let (r, v) = (numbers[i], &regions[i]);
+        let to = ed.regions[r].clone().filter(|_| !v.support.is_empty());
+        gone += usize::from(to.is_none());
+        // its own tolerance kept, unless a facet it claimed asks for more
+        let to = to.map(|was| Region { tol: was.tol.max(v.tol), worst: worst_of(mesh, &v.support, &v.surface), ..was });
+        ed.set_region(r, to, step);
+    }
+    let mut said = String::new();
+    if gained > 0 {
+        said += &format!("; {} claimed beside it", counted(gained, "facet"));
+    }
+    if lost > 0 {
+        said += &format!("; {} claimed from it", counted(lost, "facet"));
+    }
+    if gone > 0 {
+        said += &format!("; {} left with no facets: gone", counted(gone, "region"));
+    }
+    said
 }
 
 /// The facets no region holds painted as a whole painting paints them (painting::surfaces_ng_over: the NG loop, its
@@ -2756,6 +2814,45 @@ mod tests {
             Ok(b) => assert!(b.info.contains(&format!("\"facetFaces\":{removed}")) || b.info.contains("\"facetFaces\":"), "{}", b.info),
             Err(e) => panic!("no solid: {}", e.why),
         }
+    }
+
+    /// The bucket's region claims facets of the one filled before it, the fill and its claims one step to undo; a patch's
+    /// facets stay its own.
+    #[test]
+    fn a_bucket_s_region_claims_from_those_beside_it() {
+        let stl = super::super::manual::tests::fine_chords();
+        let Opened { mesh, settings, .. } = opened(&stl, None, None).expect("opened");
+        let n = mesh.count;
+        let fresh = || {
+            let mut ed = Editor::new(None, n, settings.face_tol(), Basis::default());
+            ed.seal();
+            ed
+        };
+        // the plane's first facet, then the round's last
+        let mut ed = fresh();
+        bucket(&mesh, &mut ed, 0.0, &[]).expect("filled");
+        let plane = ed.counts[0];
+        assert!(plane > 8, "the plane takes none of the round's: {plane}");
+        let before = snapshot(&ed);
+        let mut patched = ed.regions[0].clone();
+        let done = bucket(&mesh, &mut ed, (n - 1) as f64, &[]).expect("filled");
+        assert!(done.said.contains("claimed beside it") && ed.counts[0] < plane, "{}", done.said);
+        for r in 0..2 {
+            assert_eq!(ed.counts[r], ed.owner.iter().filter(|&&o| o == r).count(), "region {r}");
+            let v = ed.regions[r].as_ref().expect("there");
+            assert!(v.worst <= v.tol, "region {r}: {} past {}", v.worst, v.tol);
+        }
+        undoes(&mut ed, &before);
+        // the same facets a patch's: none goes
+        let tris: Vec<usize> = (0..n).filter(|&t| ed.owner[t] == 0).collect();
+        let laid = patch_on(&mesh, &tris, mesh.exact(), &[], false).expect("a patch");
+        if let Some(v) = &mut patched {
+            v.surface = None;
+            v.patch = Some(Arc::new(laid.fit.patch.surface));
+        }
+        ed.regions[0] = patched;
+        bucket(&mesh, &mut ed, (n - 1) as f64, &[]).expect("filled");
+        assert_eq!(ed.counts[0], plane, "a patch's facets went");
     }
 
     #[test]

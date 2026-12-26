@@ -3,12 +3,15 @@
 //! most curved first; each no region has yet is explored from by the NG walk ([`ExplorerNg`]),
 //! and what the walk wins is a region as it stands: no planes found first, no passes, nothing merged, claimed or fitted
 //! again after. The regions may overlap if asked ([`ExplorerNg::overlap`]): a walk is still seeded only where nothing is painted,
-//! but takes what its surface holds, painted or not. No walk steps across an edge the caller shut
+//! but takes what its surface holds, painted or not. Once a walk's region is added, facets on its border
+//! go to the region beside them whose surface curves more, where it is clearly theirs (claim_ng.rs; not where the regions
+//! may overlap: there a walk takes them itself). No walk steps across an edge the caller shut
 //! ([`ExplorerNg::barriers`], barrier_ng.rs). Last, a region another holds every facet of is dropped (cover_ng.rs). The painting gives a facet of several to one of them (painting::painted).
 //!
 //! The loop may start from facets painted already ([`surfaces_ng_over`]): no seed is taken on them, and no region it
 //! makes holds one.
 
+use super::claim_ng::claims;
 use super::cover_ng::uncovered;
 use super::likeness_ng::best_first;
 use super::*;
@@ -16,6 +19,12 @@ use super::*;
 /// What `owner` says of a facet painted before the loop began (surfaces_ng_over): above every region's
 /// number the loop gives (fewer than the facets), and not usize::MAX, which the walks read as open.
 const HELD: usize = usize::MAX - 1;
+
+/// The tolerance region `v` holds its facets within, as the classic flow's regions': a little past its farthest corner. The
+/// measurement counts a facet farther off than this as off its surface, however wide the walk's own limit was.
+pub fn region_tol(v: &Region, mesh: &Mesh, watch: &Watch) -> f64 {
+    clamped(WIDEN_MARGIN * worst_distance(&v.support, mesh, &v.surface, f64::INFINITY, watch), mesh.exact(), SHORT_REACH * mesh.exact())
+}
 
 /// The regions of `mesh` as `explorer` walks them, the largest first, every facet but the degenerate ones in one (at least,
 /// where they may overlap). Each one's tolerance is a little past its farthest corner (WIDEN_MARGIN), at least the mesh's and at most SHORT_REACH x it.
@@ -87,6 +96,8 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
     let mut regions: Vec<Region> = Vec::new();
     // the facets painted, and the regions' facets in all: more, where they overlap
     let (mut done, mut held) = (0, 0);
+    // the facets that went to a region beside theirs
+    let mut claimed = 0;
     watch.record_coarse(|| Event::FillBegun);
     for &seed in watch.watched(&order) {
         if owner.get(seed) != Some(&usize::MAX) {
@@ -115,14 +126,14 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
             }
         }
         held += support.len();
-        let far = worst_distance(&support, mesh, &surface, f64::INFINITY, watch);
-        // as the classic flow's regions: the measurement counts a facet farther off than this as off its surface, however
-        // wide the walk's own limit was
-        let tol = clamped(WIDEN_MARGIN * far, mesh.exact(), SHORT_REACH * mesh.exact());
-        let v = Region { surface, support, tol, kept: false, cloud: Vec::new() };
+        let mut v = Region { surface, support, tol: 0.0, kept: false, cloud: Vec::new() };
+        v.tol = region_tol(&v, mesh, watch);
         watch.record_coarse(|| Event::RegionAdded { region, kind: v.surface.kind(), facets: v.support.clone() });
         surfaced(watch, Some(region), &v, mesh);
         regions.push(v);
+        if !explorer.overlap {
+            claimed += claims(region, &mut regions, &mut owner, explorer.barriers, mesh, watch)?.len();
+        }
         // the ledger: the facets' regions and the regions' facets
         charge.set((mesh.count + held) * std::mem::size_of::<usize>() + regions.len() * std::mem::size_of::<Region>());
         watch.check()?;
@@ -130,6 +141,9 @@ fn regions_ng(mesh: &Mesh, face_tol: FaceTol, explorer: ExplorerNg, before: Opti
     watch.check()?;
     watch.progress(Stage::Painting, seeds, seeds);
     let held_before = before.map_or(String::new(), |_| format!(" over the {seeds} facets not painted before"));
+    // those the claims left nothing of
+    regions.retain(|v| !v.support.is_empty());
+    let held_before = format!("{held_before}, {claimed} facets claimed by a region beside theirs");
     step.done(|| match explorer.barriers {
         Some(b) => {
             format!("{} regions{held_before}; {} barrier edge{} shut to the walks", regions.len(), b.edges(), if b.edges() == 1 { "" } else { "s" })
