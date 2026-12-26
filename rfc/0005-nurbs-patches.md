@@ -239,6 +239,13 @@ have no line or circle in common. So:
   face distances are measured against the patch, from the feet. Nothing new is written for a painting with no
   patch.
 
+**An edge bends as its face does.** Under a loose tolerance (0.17 mm) a strip's sides, 3.6 mm long and bowing some 0.12,
+were lines: all their points lay within the tolerance of one. An edge with a patch on either side now keeps to both faces
+within 0.4% of its length (an arc turning some 2 degrees), and no nearer than a twentieth of the tolerance or twice what its
+own vertices are off, below which a bow is the fit's unevenness and no shape. Points are added between its vertices to that
+measure, and a line, an arc or a thinned B-spline is taken only within it. Where the surfaces do not meet so nearly, the
+tolerance alone holds, as it does between fitted surfaces.
+
 ### 6.3 `measurements.rs`
 
 A patch's group is measured against its surface, each corner's distance to its foot, and judged by its tolerance
