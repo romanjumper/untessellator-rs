@@ -287,6 +287,8 @@ pub(super) struct Loose {
     lines: Vec<Line>,
     ids: Vec<usize>,
     uses: Vec<Use>,
+    /// The tolerance it was fitted to.
+    tol: f64,
 }
 
 impl Loose {
@@ -319,10 +321,10 @@ impl Loose {
     /// [`even::evened`]), turned the way the facets
     /// face, each guide's level said.
     pub(super) fn closed(self, tight: bool, watch: &Watch) -> Result<Guided, Refused> {
-        let Loose { r, tail, f, lines, ids, uses } = self;
+        let Loose { r, tail, f, lines, ids, uses, tol } = self;
         let mut f = if tight {
             tightened(Points { own: &r.points, tail: &tail }, &r.tris, &lines, f, watch)
-                .and_then(|f| even::evened(Points { own: &r.points, tail: &tail }, &lines, f, watch))?
+                .and_then(|f| even::evened(Points { own: &r.points, tail: &tail }, &lines, f, tol, watch))?
         } else {
             f
         };
@@ -432,14 +434,14 @@ pub(super) fn guided_loose(
                 Err(e @ Refused::Loose { .. }) => return Err(nearest.unwrap_or(e)),
                 f => f?,
             };
-            return Ok(Loose { r, tail: Vec::new(), f, lines: Vec::new(), ids: Vec::new(), uses });
+            return Ok(Loose { r, tail: Vec::new(), f, lines: Vec::new(), ids: Vec::new(), uses, tol });
         };
         // the walls lay the border and no more: the fit is the plain one on this map, loose or not
         if matches!(layout, Layout::Own { .. }) {
             let mut uv = uv;
             uv.truncate(r.points.len());
             let f = halved(Points::of(&r.points), &r.tris, uv, &[], tol, near, cap, whole, watch)?;
-            return Ok(Loose { r, tail: Vec::new(), f, lines: Vec::new(), ids: Vec::new(), uses });
+            return Ok(Loose { r, tail: Vec::new(), f, lines: Vec::new(), ids: Vec::new(), uses, tol });
         }
         // the guides used, held through the fit
         let used: Vec<&Run> = watch.watched(&runs).filter(|run| uses.get(run.guide) == Some(&Use::Used)).collect();
@@ -473,7 +475,7 @@ pub(super) fn guided_loose(
             Err(e) => return Err(e),
         };
         let ids = used.iter().map(|run| run.guide).collect();
-        return Ok(Loose { r, tail, f, lines, ids, uses });
+        return Ok(Loose { r, tail, f, lines, ids, uses, tol });
     }
 }
 

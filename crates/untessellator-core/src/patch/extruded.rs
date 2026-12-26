@@ -44,6 +44,11 @@ const TELLING: f64 = 8.0;
 /// this many degrees more than to their own: past that it is a slanted end of the face, no section of the sweep.
 const SLANT: f64 = 3.0;
 
+/// Facets within the tolerance of a plane still tell a direction where their normals turn about it by more than this
+/// many degrees, root mean square, and TELLS times as far as they lean along it.
+const TURNED: f64 = 1.0;
+const TELLS: f64 = 3.0;
+
 /// What a fit holds through its rounds: the direction as given (`fixed`, no unknown), each curvature break's place along
 /// the profile with the vertices on it (their parameter along the profile is that place), and the facets' `rows` across
 /// the profile.
@@ -290,7 +295,8 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
 }
 
 /// The direction the facets' normals are most nearly square to (each weighted by its area). Refused (Flat) for facets
-/// within `tol` of one plane: every direction in it would do.
+/// within `tol` of one plane whose normals tell none, every direction in it doing as well: a face that turns one way
+/// ([`TURNED`]) has its direction however loose the tolerance.
 fn direction(r: &Region, tol: f64, watch: &Watch) -> Result<V3, Refused> {
     let mut m = [0.0; 6];
     let mut total = 0.0;
@@ -308,14 +314,15 @@ fn direction(r: &Region, tol: f64, watch: &Watch) -> Result<V3, Refused> {
     if !(total > 0.0 && total.is_finite()) {
         return Err(Refused::Empty);
     }
-    let (_, axes) = eigen3(m.map(|x| x / total));
+    let (values, axes) = eigen3(m.map(|x| x / total));
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for &p in watch.watched(&r.points) {
         let h = dot(p, axes[2]);
         (lo, hi) = (lo.min(h), hi.max(h));
     }
     watch.check()?;
-    if hi - lo <= 2.0 * tol {
+    let least = TURNED.to_radians().sin().powi(2).max(TELLS * TELLS * values[0]);
+    if hi - lo <= 2.0 * tol && !(values[1] > least) {
         return Err(Refused::Flat);
     }
     let dir = normalize(axes[0]);

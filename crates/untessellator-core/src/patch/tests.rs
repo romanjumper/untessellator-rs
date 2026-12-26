@@ -1603,6 +1603,39 @@ fn a_strip_with_staggered_rows() {
     }
 }
 
+/// A strip off a mesh as its mesher left it (`shapes::meshed`), as a patch and as an extrusion, with no guide and with
+/// each set of its own: every vertex held, the net no finer than the bend needs.
+#[test]
+fn a_strip_as_a_mesher_left_it() {
+    let w = Watch::none();
+    let shape = super::shapes::meshed();
+    let mesh = Mesh::new(shape.tris.iter().flatten().flatten().copied().collect()).unwrap();
+    let every = all(&mesh);
+    for (set, lines) in [("no guide", Vec::new())].iter().chain(&shape.sets) {
+        let guides: Vec<Guide> =
+            lines.iter().map(|l| Guide { way: if l.u { Way::U } else { Way::V }, points: l.points.clone(), jump: l.jump, on: Vec::new() }).collect();
+        let patch = fit_guided(&mesh, &every, 0.001, &guides, &w).unwrap_or_else(|e| panic!("patch, {set}: {}", e.why()));
+        assert!(patch.patch.worst <= 0.001 && patch.patch.surface.count() == [4, 4], "patch, {set}: {}", patch.patch.worst);
+        // the lines across the bend side by side, but for the ends' own turn of 3.4 degrees
+        let (n, c) = (patch.patch.surface.count(), patch.patch.surface.control());
+        let legs = |k: usize| -> Vec<V3> {
+            let step = [n[1], 1][k];
+            let from = (0..n[0] * n[1]).filter(|q| [q / n[1] + 1 < n[0], q % n[1] + 1 < n[1]][k]);
+            from.map(|q| normalize(sub(c[q + step], c[q]))).collect()
+        };
+        let apart = |l: &[V3]| l.iter().flat_map(|a| l.iter().map(|b| dot(*a, *b).clamp(-1.0, 1.0).acos().to_degrees())).fold(0.0, f64::max);
+        let turned = apart(&legs(0)).min(apart(&legs(1)));
+        assert!(turned < 6.0, "patch, {set}: its net's lines {turned} degrees apart");
+        assert!(patch.uses.len() == guides.len() && patch.uses.iter().all(|u| *u == Use::Used), "patch, {set}: {:?}", patch.uses);
+    }
+    // (its ends are not parallel: as an extrusion it follows no set)
+    // also at a tolerance the whole strip lies within of a plane: it bends one way all the same
+    for tol in [0.2, 0.003, 0.001] {
+        let swept = super::fit_extruded_along(&mesh, &every, tol, &[], &w).unwrap_or_else(|e| panic!("extrusion, {tol}: {}", e.why()));
+        assert!(swept.patch.worst <= tol && swept.patch.surface.count()[0] <= 5, "extrusion, {tol}: {}", swept.patch.worst);
+    }
+}
+
 /// The same strips with a "+" and a "<" cut through them, side by side (`shapes::strips_cut`), as a patch and as
 /// an extrusion, with no guide and with each set of the strip's border: the holes' outlines, their corners turned in and
 /// out, and the slivers beside them trouble neither, the patch no farther off than the uncut strip's.

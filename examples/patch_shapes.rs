@@ -133,6 +133,7 @@ fn main() {
     }
     all.extend(shapes::strips());
     all.extend(shapes::strips_cut());
+    all.push(shapes::meshed());
     for s in all {
         // (a strip cut through: its bottom on the cylinder about the same axis, THICK under it)
         let solid = if s.file.ends_with("-cut.stl") {

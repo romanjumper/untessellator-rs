@@ -177,6 +177,12 @@ same. On those strips: within 0.15 degrees both ways, with holes 0.2 across the 
 vertices nearer (0.7 to 0.8 of the distance, with holes 0.2). On a face bent both ways it mostly ends farther off, and
 the fit stays as it was.
 
+Along a way with fewer rows of facets than the net has control points (three rows and a cubic's four) the points leave a
+zigzag of the net free, and the last fit takes it for a fraction of a micrometre: on a strip a mesher left (three rows,
+the middle one staggered) the lines across it lay 29 degrees apart. There the last fit is under the heaviest fairing that
+leaves the farthest vertex within the tolerance and three times as far off as it was, on that way alone. On that strip
+the lines are within 3.7 degrees, its ends being 3.4 apart themselves, and the farthest vertex 0.0009 mm off for 0.0007.
+
 ### 5.4 The rules that always apply
 
 `AGENTS.md`'s: no panic outside tests, floats compared with `geom::cmp_f64` / `total_cmp`, every loop past 1000
