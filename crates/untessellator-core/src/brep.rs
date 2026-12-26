@@ -2485,10 +2485,45 @@ fn snap(x0: V3, on: &[On], tol: f64, reach: f64) -> Option<V3> {
     (finite3(x) && now <= tol && norm(sub(x, x0)) <= reach).then_some(x)
 }
 
+/// How far an edge on a patch may bow from its chord, as a share of its length, and be drawn straight: an arc turning
+/// some 2 degrees in all.
+const STRAIGHT: f64 = 0.004;
+
+/// The share of the tolerance below which a bow is the fit's own unevenness, not the face's shape.
+const UNEVEN: f64 = 0.05;
+
+/// How near an edge's curve through `p` keeps to its surfaces. A patch bends by itself, and under a loose tolerance a
+/// short edge on it bows less than that altogether: there no more than a [`STRAIGHT`] share of its length, so that it
+/// bends as its face does; but no nearer than twice what its own points are off or an [`UNEVEN`] share of `tol`, nor farther than `tol`.
+fn nearness(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> f64 {
+    if !on.iter().any(|f| matches!(f, On::Patch(_))) {
+        return tol;
+    }
+    let length: f64 = watch.watched(p.windows(2)).map(|w| norm(sub(w[1], w[0]))).sum();
+    let least = (STRAIGHT * length).max(UNEVEN * tol);
+    if least >= tol {
+        return tol;
+    }
+    let off = watch.watched(p).flat_map(|&q| on.iter().map(move |f| f.distance(q).abs())).fold(0.0, f64::max);
+    least.max(2.0 * off).min(tol)
+}
+
 /// Points along an edge on both surfaces: between each two, while the chord's middle strays from either by more
-/// than `tol`, the middle moved onto both (at most a quarter of the chord away: a curve farther off is not this
+/// than `tol` (on a patch, [`nearness`]), the middle moved onto both (at most a quarter of the chord away: a curve farther off is not this
 /// boundary). None when that fails.
 fn refine(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> Option<Vec<V3>> {
+    // nearer than the tolerance asks where the surfaces allow it; where they do not (all but tangent), as it asks
+    let near = nearness(p, on, tol, watch);
+    if near < tol
+        && let Some(out) = refined(p, on, near, watch)
+    {
+        return Some(out);
+    }
+    refined(p, on, tol, watch)
+}
+
+/// [`refine`]'s points, to within `tol` as it is given.
+fn refined(p: &[V3], on: &[On; 2], tol: f64, watch: &Watch) -> Option<Vec<V3>> {
     // each split a tick: a recursion as long as the edge is
     fn split(a: V3, b: V3, on: &[On; 2], tol: f64, depth: u32, out: &mut Vec<V3>, watch: &Watch) -> Option<()> {
         if watch.ticks(1) {
@@ -2674,10 +2709,11 @@ fn known_curve(k: &Curve, p: &[V3], watch: &Watch) -> Option<EdgeCurve> {
     })
 }
 
-/// The curve through `p` in order: a line or a circle when every point is within `tol` of one, else a cubic
-/// B-spline through them. None for fewer than two points.
+/// The curve through `p` in order: a line or a circle when every point is within `tol` of one (on a patch,
+/// [`nearness`]), else a cubic B-spline through them. None for fewer than two points.
 fn curve_through(p: &[V3], on: Option<&[On; 2]>, tol: f64, watch: &Watch) -> Option<EdgeCurve> {
     let (&a, &z) = (p.first()?, p.last()?);
+    let tol = on.map_or(tol, |on| nearness(p, on, tol, watch));
     let d = sub(z, a);
     let len = norm(d);
     if len > tol && watch.watched(p).all(|&q| norm(cross(sub(q, a), d)) / len <= tol) {
@@ -4114,5 +4150,74 @@ mod tests {
             let q = add(nearest_on_triangle(t(p)), p);
             assert!(norm(sub(q, want)) < 1e-12, "{p:?}: {q:?}");
         }
+    }
+
+    /// A strip `long` along an arc turning `turn` degrees in all, half a unit wide along z, as an extrusion or (`rows` of
+    /// 3) as any other patch, with its corners: the arc's start and end at z = 0.
+    fn strip(long: f64, turn: f64, rows: usize) -> (Nurbs, [V3; 2]) {
+        let a = turn.to_radians();
+        let r = long / a;
+        let at = |t: f64| [r * (t - 0.5 * a).sin(), r * (t - 0.5 * a).cos() - r, 0.0];
+        let along = |t: f64| [(t - 0.5 * a).cos(), -(t - 0.5 * a).sin(), 0.0];
+        let k = 4.0 / 3.0 * (0.25 * a).tan() * r;
+        let profile = [at(0.0), add(at(0.0), scale(along(0.0), k)), sub(at(a), scale(along(a), k)), at(a)];
+        let step = 0.5 / (rows - 1) as f64;
+        let control = profile.iter().flat_map(|&c| (0..rows).map(move |j| add(c, [0.0, 0.0, step * j as f64]))).collect();
+        let ends = |d: usize| [vec![0.0; d + 1], vec![1.0; d + 1]].concat();
+        let n = Nurbs::new([3, rows - 1], [4, rows], control, [ends(3), ends(rows - 1)], &Watch::none()).unwrap();
+        assert_eq!(n.extrusion().is_some(), rows == 2);
+        (n, [at(0.0), at(a)])
+    }
+
+    /// The edge as a solid makes it of its border's vertices.
+    fn edge_of(p: &[V3], on: &[On; 2], tol: f64) -> EdgeCurve {
+        let fine = refine(p, on, tol, &Watch::none()).expect("on both");
+        curve_through(&fine, Some(on), tol, &Watch::none()).expect("a curve")
+    }
+
+    /// An edge on a patch bends as its face does, though it bows from its chord by less than a loose tolerance: with
+    /// vertices between its ends or none, on an extrusion or another patch, against a plane square to it or aslant.
+    #[test]
+    fn a_short_edge_on_a_bent_patch_is_no_line() {
+        for (long, turn) in [(3.6, 18.0), (3.6, 8.0), (2.45, 18.0), (1.2, 40.0)] {
+            for rows in [2, 3] {
+                let (n, [a, z]) = strip(long, turn, rows);
+                for lean in [0.0, 0.2] {
+                    let on = [On::Patch(&n), On::Fitted(plane([0.0, 0.0, 0.2], normalize([0.0, lean, 1.0])))];
+                    let put = |q: V3| snap(q, &on, TOL, 1.0).expect("on both");
+                    let middle = put(n.point([0.4, 0.3]));
+                    for p in [vec![put(a), put(z)], vec![put(a), middle, put(z)]] {
+                        for tol in [0.17, 0.05, TOL] {
+                            let e = edge_of(&p, &on, tol);
+                            let what = format!("{long} long, {turn} degrees, {rows} rows, lean {lean}, {} vertices, {tol}", p.len());
+                            assert!(!matches!(e, EdgeCurve::Line { .. }), "{what}: a line");
+                            let off = e.drawn(put(z), &Watch::none()).iter().map(|&q| n.distance(q).abs()).fold(0.0, f64::max);
+                            assert!(off <= tol.min((STRAIGHT * long).max(UNEVEN * tol)) * 1.1, "{what}: {off} off its face");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// An edge across the bend is a line still, its vertices a little off the faces too; so is one along a strip that
+    /// hardly bends, and one between fitted surfaces is held to the tolerance alone, as it was.
+    #[test]
+    fn a_straight_edge_on_a_patch_is_a_line() {
+        let line = |e: EdgeCurve| matches!(e, EdgeCurve::Line { .. });
+        for rows in [2, 3] {
+            let (n, [a, _]) = strip(3.6, 18.0, rows);
+            let along = n.derivs([0.0, 0.0]).du;
+            let on = [On::Patch(&n), On::Fitted(plane(a, normalize(along)))];
+            for off in [0.0, 0.004] {
+                let p = [add(a, [0.0, off, 0.0]), add(a, [0.0, -off, 0.5])];
+                assert!(line(edge_of(&p, &on, 0.17)), "{rows} rows, {off} off");
+            }
+            let (n, [a, z]) = strip(3.6, 1.0, rows);
+            assert!(line(edge_of(&[a, z], &[On::Patch(&n), On::Fitted(plane([0.0; 3], Z))], 0.17)), "{rows} rows, hardly bent");
+        }
+        let round = Surface::Cylinder { axis: Z, point: [0.0, -11.5, 0.0], radius: 11.5 };
+        let on = [On::Fitted(round), On::Fitted(plane([0.0; 3], Z))];
+        assert_eq!(nearness(&[[0.0; 3], [1.0, 0.0, 0.0]], &on, 0.17, &Watch::none()), 0.17);
     }
 }
