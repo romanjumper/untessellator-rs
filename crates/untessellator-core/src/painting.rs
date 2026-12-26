@@ -26,6 +26,7 @@ mod explore_classic;
 pub use explore_classic::Classic;
 mod barrier_ng;
 mod bend_ng;
+mod claim_ng;
 mod cover_ng;
 mod explore_ng;
 mod likeness_ng;
@@ -36,9 +37,10 @@ mod patch_tests;
 mod proof_ng;
 mod spread_ng;
 pub use barrier_ng::Barriers;
+pub use claim_ng::{Claim, claims, told};
 pub use explore_ng::{ExplorerNg, PHASES as EXPLORER_NG_PHASES};
 pub use likeness_ng::{Across, LIKE_LEAST, LikeGroup, Likeness, Perimeter, ROUGH_LEAST, across, likeness};
-pub use loop_ng::{surfaces_ng, surfaces_ng_over};
+pub use loop_ng::{region_tol, surfaces_ng, surfaces_ng_over};
 
 /// A painted region: its surface, the facets it holds (sorted), the tolerance (model units) it holds them within, and
 /// whether it is kept as it was taken (a plane the plane detection found: no pass fits it again).

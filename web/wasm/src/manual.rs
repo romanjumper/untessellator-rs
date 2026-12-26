@@ -9,20 +9,22 @@
 
 use super::{esc, mesh_of, page_clock, state};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use untessellator_core::measurements::FaceTol;
+use untessellator_core::measurements::{FaceTol, corner_dist};
 use untessellator_core::mesh::Mesh;
-use untessellator_core::painting::{self, Classic, Explorer, ExplorerNg};
+use untessellator_core::painting::{self, Barriers, Classic, Explorer, ExplorerNg, Region};
 use untessellator_core::surface::Surface;
 use untessellator_core::watch::Watch;
 use untessellator_core::{bends, pipeline};
 
 /// The mesh opened, its face tolerance, each facet's region (usize::MAX: none yet; no seed taken on it, and the
-/// walks stop at it unless they overlap) and the regions made.
+/// walks stop at it unless they overlap), the regions made, and whether
+/// any was made by a walk that may overlap (then its facets may be another's too, and none is claimed).
 struct Manual {
     mesh: Mesh,
     face: FaceTol,
     owner: Vec<usize>,
-    regions: usize,
+    regions: Vec<Region>,
+    overlapped: bool,
 }
 
 static MANUAL: Mutex<Option<Manual>> = Mutex::new(None);
@@ -63,7 +65,7 @@ pub extern "C" fn manual_open(tol: f64, face: f64) -> u32 {
 fn open(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result<(Manual, String), String> {
     let Opened { mesh, settings, said, .. } = opened(data, tol, face)?;
     let owner = vec![usize::MAX; mesh.count];
-    Ok((Manual { face: settings.face_tol(), mesh, owner, regions: 0 }, said))
+    Ok((Manual { face: settings.face_tol(), mesh, owner, regions: Vec::new(), overlapped: false }, said))
 }
 
 /// A mesh opened to be painted by hand, at the flow's tolerances: the settings with its face tolerance, how a reader says
@@ -108,7 +110,8 @@ pub(crate) fn opened(data: &[u8], tol: Option<f64>, face: Option<f64>) -> Result
 /// taking the facets of earlier walks too), the facets earlier walks took left out but for 2; its facets a new region. `record` (the debug build
 /// only; 0: not): the walk recorded event by event (steps, step_lists, step_times; the info's fields as `steps`'s).
 /// 0 when explored (manual and info set: the region, the kind, the surface and its numbers `p`, the facets, the
-/// seconds), 1 on an error
+/// seconds; `claimed`, after an NG walk that may not overlap: the facets that then changed hands across the region's
+/// border, each [facet, the region that claimed it, the one that had it; null: none, a facet beside it not painted]), 1 on an error
 /// (info: {"error": ...}).
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
 #[unsafe(no_mangle)]
@@ -138,7 +141,7 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
     let t0 = page_clock();
     let (got, fields) = walk(explorer, t, m, record != 0);
     let secs = page_clock() - t0;
-    let region = m.regions;
+    let region = m.regions.len();
     let mut mine = Vec::with_capacity(got.facets.len());
     for &f in &got.facets {
         let Some(o) = m.owner.get_mut(f) else { continue };
@@ -150,11 +153,25 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
             mine.push(f);
         }
     }
-    m.regions += 1;
+    let mut support = mine.clone();
+    support.sort_unstable();
+    let mut new = Region { surface: got.surface, support, tol: 0.0, kept: false, cloud: Vec::new() };
+    new.tol = painting::region_tol(&new, &m.mesh, &Watch::none());
+    m.regions.push(new);
+    m.overlapped |= which == 2;
+    // as the NG flow does once a walk's region is added (painting::claims), then of the facets beside it no region has
+    let claimed = if which == 1 && !m.overlapped {
+        let went = claim(&m.mesh, m.face, &mut m.regions, &mut m.owner, None, region);
+        let told: Vec<String> =
+            went.iter().map(|&(f, to, was)| format!("[{f},{to},{}]", was.map_or("null".to_string(), |w| w.to_string()))).collect();
+        told.join(",")
+    } else {
+        String::new()
+    };
     let mut st = state();
     st.manual = mine.iter().flat_map(|&f| (f as u32).to_le_bytes()).collect();
     st.info = format!(
-        "{{\"region\":{region},\"seed\":{t},\"explorer\":\"{name}\",\"kind\":\"{}\",\"surface\":{},\"p\":[{}],\"facets\":{},\"seconds\":{secs}{fields}}}",
+        "{{\"region\":{region},\"seed\":{t},\"explorer\":\"{name}\",\"kind\":\"{}\",\"surface\":{},\"p\":[{}],\"facets\":{},\"claimed\":[{claimed}],\"seconds\":{secs}{fields}}}",
         got.surface.kind().name(),
         surface_json(&got.surface),
         numbers(&got.surface).iter().map(|&x| num(x)).collect::<Vec<_>>().join(","),
@@ -162,6 +179,71 @@ pub extern "C" fn manual_explore(seed: f64, which: u32, record: u32) -> u32 {
     )
     .into_bytes();
     0
+}
+
+/// A facet that changed hands, the region it went to and the one that had it (None: none).
+pub(super) type Went = (usize, usize, Option<usize>);
+
+/// What region `region`, just added, brings about, as the NG flow has it: its claims and those on it (painting::claims),
+/// then those of the facets beside it that no region has (left_beside). `barriers`: the edges nothing goes across.
+pub(super) fn claim(
+    mesh: &Mesh,
+    face: FaceTol,
+    regions: &mut Vec<Region>,
+    owner: &mut [usize],
+    barriers: Option<&Barriers>,
+    region: usize,
+) -> Vec<Went> {
+    let claimed = painting::claims(region, regions, owner, barriers, mesh, &Watch::none()).unwrap_or_default();
+    let mut went: Vec<Went> = claimed.iter().map(|c| (c.facet, c.claimer, Some(c.was))).collect();
+    went.extend(left_beside(mesh, face, regions, owner, barriers, region));
+    went
+}
+
+/// The facets beside region `region` that no region has and that it, or one beside them, claims once they are painted: the
+/// flow comes to walk from each and the claims follow, here nobody may click them. Each on the region's surface is walked
+/// from; where that gives a region of too few facets to tell its surface (painting::told), those claimed of it stay with
+/// their claimers, and all else is left as it was.
+fn left_beside(mesh: &Mesh, face: FaceTol, regions: &mut Vec<Region>, owner: &mut [usize], barriers: Option<&Barriers>, region: usize) -> Vec<Went> {
+    let explorer = ExplorerNg { overlap: false, barriers };
+    let mut went = Vec::new();
+    let mut tried = vec![false; mesh.count];
+    let mut next = regions[region].support.clone();
+    while let Some(f) = next.pop() {
+        for (k, e) in mesh.adjacency[f].iter().enumerate() {
+            let t = e.neighbor;
+            if owner[t] != usize::MAX
+                || tried[t]
+                || barriers.is_some_and(|b| b.shut(f, k))
+                || corner_dist(t, mesh, &regions[region].surface) > mesh.exact()
+            {
+                continue;
+            }
+            let got = explorer.explore(t, mesh, owner, face, mesh.exact(), &Watch::none());
+            let support: Vec<usize> = got.facets.into_iter().filter(|&f| owner[f] == usize::MAX).collect();
+            tried[t] = true;
+            support.iter().for_each(|&f| tried[f] = true);
+            let mut small = Region { surface: got.surface, support, tol: 0.0, kept: false, cloud: Vec::new() };
+            if small.support.is_empty() || painting::told(&small) {
+                continue;
+            }
+            small.tol = painting::region_tol(&small, mesh, &Watch::none());
+            let new = regions.len();
+            small.support.iter().for_each(|&f| owner[f] = new);
+            regions.push(small);
+            for c in painting::claims(new, regions, owner, barriers, mesh, &Watch::none()).unwrap_or_default() {
+                went.push((c.facet, c.claimer, (c.was != new).then_some(c.was)));
+                if c.claimer == region {
+                    next.push(c.facet);
+                }
+            }
+            // what nobody claimed is left for a click
+            for f in regions.pop().map_or(Vec::new(), |v| v.support) {
+                owner[f] = usize::MAX;
+            }
+        }
+    }
+    went
 }
 
 /// A walk to be recorded walked (and recorded) once before, its recording dropped: the browser compiles each of the
@@ -212,7 +294,8 @@ fn walk(explorer: &dyn Explorer, t: usize, m: &Manual, _record: bool) -> (painti
 pub extern "C" fn manual_reset() {
     if let Some(m) = manual().as_mut() {
         m.owner.fill(usize::MAX);
-        m.regions = 0;
+        m.regions.clear();
+        m.overlapped = false;
     }
     state().manual = Vec::new();
 }
@@ -252,7 +335,7 @@ pub(crate) fn num(x: f64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -273,5 +356,73 @@ mod tests {
         manual_reset();
         assert_eq!(manual_explore(0.0, 0, 0), 0);
         assert_eq!(state().manual.len() / 4, first);
+    }
+
+    /// A plane running into a round of fine chords tangent to it, as a binary STL: the first of them lie within the
+    /// tolerance of the plane too.
+    pub(in super::super) fn fine_chords() -> Vec<u8> {
+        let at = |k: i32| {
+            let a = f64::from(k.max(0)).to_radians() * 0.3;
+            (if k < 0 { 2.5 * f64::from(k) } else { 10.0 * a.sin() }, 10.0 - 10.0 * a.cos())
+        };
+        let mut facets = Vec::new();
+        for k in -4..100 {
+            let ((x, z), (u, w)) = (at(k), at(k + 1));
+            let [a, b, c, d] = [[x, 0.0, z], [u, 0.0, w], [u, 10.0, w], [x, 10.0, z]];
+            facets.extend([[a, b, c], [a, c, d]]);
+        }
+        let mut stl = vec![0u8; 80];
+        stl.extend((facets.len() as u32).to_le_bytes());
+        for f in facets {
+            stl.extend([0u8; 12]);
+            stl.extend(f.iter().flatten().flat_map(|&x| (x as f32).to_le_bytes()));
+            stl.extend([0u8; 2]);
+        }
+        stl
+    }
+
+    /// Every facet walked from in turn, NG: each is in one region, the claims told lead from the walks' facets to the
+    /// regions' own, and none is made once a walk may overlap.
+    #[test]
+    fn regions_claim_facets_as_the_flow_s_do() {
+        let _alone = super::super::alone();
+        let mut went = 0;
+        let part = |name: &str| std::fs::read(format!("../../testdata/{name}.stl")).expect("a part");
+        for (name, stl) in [("strip-fillet-A", part("strip-fillet-A")), ("tangent-fillet", part("tangent-fillet")), ("fine chords", fine_chords())] {
+            state().input = stl;
+            assert_eq!(manual_open(0.0, 0.0), 0, "{}", String::from_utf8_lossy(&state().info));
+            let count = manual().as_ref().map_or(0, |m| m.mesh.count);
+            let mut told = vec![usize::MAX; count];
+            for t in 0..count {
+                if told[t] != usize::MAX {
+                    continue;
+                }
+                assert_eq!(manual_explore(t as f64, 1, 0), 0, "{name}, facet {t}");
+                let region = manual().as_ref().map_or(0, |m| m.regions.len() - 1);
+                for f in state().manual.as_chunks::<4>().0 {
+                    told[u32::from_le_bytes(*f) as usize] = region;
+                }
+                let info = String::from_utf8_lossy(&state().info).to_string();
+                let list = info.split("\"claimed\":[").nth(1).and_then(|s| s.split("],\"seconds\"").next()).expect("the claims");
+                for claim in list.split("],").filter(|s| !s.is_empty()) {
+                    let n: Vec<usize> = claim
+                        .trim_matches(['[', ']'])
+                        .split(',')
+                        .map(|x| if x == "null" { usize::MAX } else { x.parse().expect("a number") })
+                        .collect();
+                    assert_eq!(told[n[0]], n[2], "{name}: facet {} claimed from another", n[0]);
+                    told[n[0]] = n[1];
+                    went += 1;
+                }
+            }
+            let guard = manual();
+            let m = guard.as_ref().expect("opened");
+            assert_eq!(m.owner, told, "{name}");
+            for (r, v) in m.regions.iter().enumerate() {
+                assert!(v.support.iter().all(|&f| m.owner[f] == r), "{name}: region {r}");
+            }
+            assert_eq!(m.regions.iter().map(|v| v.support.len()).sum::<usize>(), count, "{name}");
+        }
+        assert!(went > 0, "no facet claimed");
     }
 }

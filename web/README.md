@@ -76,7 +76,8 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   - The Edit state's editor (`edit.rs`; the page's `edit.js`, below): `edit_from_painting()` opens the painting kept
     (each group on a surface or a patch a region: its surface or patch, its tolerance, its facets; the rest unpainted),
     `edit_open(tol, face)` the input with nothing painted (the mesh at the flow's tolerances, as `manual_open`). Then
-    each operation is one step to undo: `edit_bucket(facet)` (one NG walk over the unpainted facets, a new region),
+    each operation is one step to undo: `edit_bucket(facet)` (one NG walk over the unpainted facets, a new region, then the claims between it and the regions
+    beside it as in a painting, patches excepted),
     `edit_brush(facet, x, y, z, radius, target)` while a stroke lasts (the facets whose centroids lie within the radius,
     reached across shared edges from the facet hit, painted into a region, a new one, or unpainted) and
     `edit_stroke_end(kind)` (each region changed fitted again as its kind from its surface, `fit_ng::refit_region_why`
@@ -472,6 +473,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   - **Manual**: painting by hand (`manual.rs`): the mesh opened once (`manual_open(tol, face)`: its tolerances found as
     the flow finds them), then each facet clicked explored from (`manual_explore(facet, explorer, record)`: one walk,
     Classic or NG as chosen on the top bar), its facets a region of their own, left to the walks after it.
+    After an NG walk facets on its border go to the region beside them they are clearly cut from, as in the painting
+    (`painting::claims`; the info's `claimed`), those beside it not painted yet among them where a walk from them gives
+    too few facets to tell a surface; but not once a walk that may overlap was made.
     `manual_reset()` starts again. With debug mode each walk is recorded, listed, and can be played back in the debugger.
   - **Debug mode** (a switch, served pages only): Paint (reading Paint + debug; opening a file then paints nothing)
     records the painting decision by decision and plays it back

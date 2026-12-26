@@ -58,6 +58,14 @@ pub(super) struct Bend {
     pub rounding: f64,
 }
 
+impl Bend {
+    /// Whether the two bend there as the surface does, on a clean face: by no more otherwise than LEAST_BEND and what the
+    /// rounding may turn them.
+    pub fn as_surface(&self) -> bool {
+        self.excess <= LEAST_BEND + self.rounding
+    }
+}
+
 /// How facets `f` and `u`, side by side, bend against `s`: by how much their leans off it differ.
 pub(super) fn bend(f: usize, u: usize, mesh: &Mesh, s: &Surface) -> Bend {
     let rounding = turned_by_rounding(f, mesh) + turned_by_rounding(u, mesh);
