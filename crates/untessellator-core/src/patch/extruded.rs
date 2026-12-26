@@ -6,7 +6,8 @@
 //! The direction starts as the one the facets' normals are most nearly square to. Each vertex's place along the
 //! profile is walked over the facets, every edge its length square to the direction; the profile and the direction are
 //! then one linear least squares, q = C(u) + h D: the profile's control points and D the unknowns, h the vertex's
-//! height along the last direction.
+//! height along the last direction. Then the direction is leaned to where the vertices lie nearest the surface
+//! (`straightened`): long facets leaning across the sweep tell it to half a degree or so, the vertices far nearer.
 //!
 //! Lines a person draws along the sweep ([`fit_extruded_along`]: a patch's V guides, each a line of one u) or square
 //! across it (its U guides, each a line of one v: an end cut square) say what the
@@ -29,6 +30,11 @@ use super::{
 /// The most control points a profile may have: far past any a mesh's rows of facets ask for, and few enough that a loop
 /// over them needs no watch.
 const MAX_PROFILE: usize = 512;
+
+/// The lean (a tangent) by which `straightened` tells how each point's distance answers the direction: far over
+/// rounding, far under any bend of the profile; and the times it leans at the most.
+const LEAN: f64 = 1e-4;
+const LEANS: usize = 8;
 
 /// A facet's normal is compared with the surface's only where the facet is this many tolerances high: with its corners
 /// a tolerance off either way, a lower one may be turned by BEND_MAX and lie on the surface all the same.
@@ -134,8 +140,24 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
         if lines_held.set(4 * runs.iter().map(|run| vec_bytes(&run.verts)).sum::<usize>()) {
             watch.check()?;
         }
+        let without = dir;
+        // lines across the sweep alone may but square the direction to them: it is the vertices' own to begin with
+        if !runs.is_empty() && runs.iter().all(|run| run.way == Way::U) {
+            match extruded(mesh, facets, tol, &[], true, watch) {
+                Ok(g) => {
+                    let d = g.patch.surface.extrusion().map_or(dir, normalize);
+                    dir = if dot(d, dir) < 0.0 { scale(d, -1.0) } else { d };
+                }
+                Err(Refused::Stopped(e)) => return Err(Refused::Stopped(e)),
+                Err(_) => {}
+            }
+        }
         if let Some(d) = lines_direction(&r, dir, &place, &mut runs, &mut uses, tol, watch)? {
             dir = if dot(d, dir) < 0.0 { scale(d, -1.0) } else { d };
+        }
+        // (none followed: the fit is the one without them)
+        if runs.is_empty() {
+            dir = without;
         }
     }
     let along = profile_lengths(lined, dir, watch)?;
@@ -219,6 +241,10 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
             (now, worst, at) = (next, w, a);
         }
         watch.check()?;
+        if !hold.fixed {
+            now = straightened(&r.points, now, &knots, rows, watch)?;
+            (worst, at) = worst_of(&now.d, watch);
+        }
         if worst <= tol {
             faces_along(&now.surface, &r, &now.uv, tol, watch)?;
             return closed(now, worst, at, uses);
@@ -584,6 +610,73 @@ fn solved(x: &[V3], uv: &[[f64; 2]], tail: &[V3], dir: V3, knots: &[f64], hold: 
     });
     watch.check()?;
     Ok(Solved { surface, dir, d, uv: feet, tail })
+}
+
+/// The fit `now` with its direction turned to where the points `x` lie nearest its surface. In [`solved`] each point is
+/// held to its place along the profile, so a direction a little off is taken for places a little off, and the two settle
+/// slowly or not at all; here only the distances from the surface count. The direction is leaned a little each way
+/// square to it, the profile fitted again each time, and from how each point's distance changed the lean that brings them
+/// least is taken (Gauss-Newton), a few times over, while their mean square falls and the farthest is no farther.
+fn straightened(x: &[V3], mut now: Solved, knots: &[f64], rows: f64, watch: &Watch) -> Result<Solved, Refused> {
+    let hold = Held { fixed: true, breaks: Vec::new(), tail: Vec::new(), rows };
+    // the profile fitted along `dir`, each point's place corrected once, and each point's distance, signed
+    let along = |dir: V3, uv: &[[f64; 2]]| -> Result<(Solved, Vec<f64>), Refused> {
+        let first = solved(x, uv, &[], dir, knots, &hold, watch)?;
+        let s = solved(x, &first.uv, &[], dir, knots, &hold, watch)?;
+        let off = signed(&s, x, watch);
+        watch.check()?;
+        Ok((s, off))
+    };
+    let mut held = watch.charge("an extrusion's direction");
+    // four fits at once, and their signed distances
+    if held.set(4 * x.len() * (2 * size_of::<f64>() + size_of::<[f64; 2]>())) {
+        watch.check()?;
+    }
+    let square = |off: &[f64]| -> f64 { watch.watched(off).map(|d| d * d).sum() };
+    let (mut base, mut off) = along(now.dir, &now.uv)?;
+    for _ in 0..LEANS {
+        let dir = base.dir;
+        let a = normalize(cross(dir, if dir[0].abs() < 0.5 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
+        let ways = [a, cross(dir, a)];
+        let mut change: Vec<Vec<f64>> = Vec::with_capacity(2);
+        for w in ways {
+            let (_, leaned) = along(normalize(add(dir, scale(w, LEAN))), &base.uv)?;
+            change.push(leaned.iter().zip(&off).map(|(l, o)| (l - o) / LEAN).collect());
+        }
+        let sum = |a: &[f64], b: &[f64]| -> f64 { watch.watched(a).zip(b).map(|(a, b)| a * b).sum() };
+        let (aa, ab, bb) = (sum(&change[0], &change[0]), sum(&change[0], &change[1]), sum(&change[1], &change[1]));
+        let (ra, rb) = (sum(&change[0], &off), sum(&change[1], &off));
+        watch.check()?;
+        let det = aa * bb - ab * ab;
+        // points that do not tell one lean from another (all but on a plane) leave the direction as it is
+        if !(det > 1e-9 * (aa + bb) * (aa + bb)) {
+            break;
+        }
+        let lean = [(ab * rb - bb * ra) / det, (ab * ra - aa * rb) / det];
+        let to = normalize(add(dir, add(scale(ways[0], lean[0]), scale(ways[1], lean[1]))));
+        if !finite3(to) {
+            break;
+        }
+        let (next, closer) = along(to, &base.uv)?;
+        let (was, is) = (square(&off), square(&closer));
+        if !(is < was) {
+            break;
+        }
+        (base, off) = (next, closer);
+        if is > (1.0 - GAIN) * was {
+            break;
+        }
+    }
+    if worst_of(&base.d, watch).0 < worst_of(&now.d, watch).0 {
+        now = base;
+    }
+    watch.check()?;
+    Ok(now)
+}
+
+/// Each of the points `x`' distance from the surface of `s`, signed.
+fn signed(s: &Solved, x: &[V3], watch: &Watch) -> Vec<f64> {
+    watch.watched(x.iter().zip(&s.uv)).map(|(&p, &at)| s.surface.nearest(p, Some(at)).map_or(f64::INFINITY, |f| f.distance)).collect()
 }
 
 /// Whether the surface runs as the facets do, not only through their vertices: at each facet's middle its normal is
