@@ -23,8 +23,8 @@ use super::super::watch::{Watch, vec_bytes};
 use super::cut::cut;
 use super::guides::{Guide, Guided, Run, Use, Way, runs_of};
 use super::{
-    Banded, DEGREE, FAIR, GAIN, GAUSS, GUIDED_CORRECTIONS, MARGIN, MAX_HALVINGS, Patch, Refused, Region, clamped, finished, region, region_held,
-    rows_of, shape, worst_of,
+    Banded, DEGREE, FAIR, GAIN, GAUSS, GUIDED_CORRECTIONS, MARGIN, MAX_HALVINGS, Patch, Refused, Region, Shape, clamped, finished, region,
+    region_held, rows_of, shape, worst_of,
 };
 
 /// The most control points a profile may have: far past any a mesh's rows of facets ask for, and few enough that a loop
@@ -48,6 +48,18 @@ const SLANT: f64 = 3.0;
 /// many degrees, root mean square, and TELLS times as far as they lean along it.
 const TURNED: f64 = 1.0;
 const TELLS: f64 = 3.0;
+
+/// A border's edge is on a side along the sweep within this many degrees of it, and the sides are one direction where
+/// each lies within this many of their mean.
+const SIDE: f64 = 30.0;
+const BESIDE: f64 = 5.0;
+
+/// The places along a profile where its turning is held against the facets'.
+const LOOKS: usize = 64;
+
+/// Of the profiles that hold no face within the tolerance, a finer one is taken for a draft only where it brings the
+/// farthest vertex this many times as near: the right shape does by far more, one that only waves by less.
+const DRAFTED: f64 = 0.5;
 
 /// What a fit holds through its rounds: the direction as given (`fixed`, no unknown), each curvature break's place along
 /// the profile with the vertices on it (their parameter along the profile is that place), and the facets' `rows` across
@@ -84,7 +96,7 @@ pub fn fit_extruded(mesh: &Mesh, facets: &[usize], tol: f64, watch: &Watch) -> R
 }
 
 /// As [`fit_extruded`], but where that is refused as loose the answer is the nearest extrusion found: of the profiles
-/// tried, the one of the fewest control points that no finer one brings nearer by more than [`GAIN`] of its distance (a
+/// tried, the one of the fewest control points that no finer one brings nearer by half ([`DRAFTED`]; a
 /// face that is no extrusion is brought no nearer by a finer profile, which would only wave). Its `worst` is then past
 /// `tol`, which is how a caller tells: a draft to mend, not a face within its tolerance.
 ///
@@ -114,8 +126,25 @@ pub fn fit_extruded_along_near(mesh: &Mesh, facets: &[usize], tol: f64, guides: 
     extruded(mesh, facets, tol, guides, true, watch)
 }
 
-/// [`fit_extruded_along`], or with `near` [`fit_extruded_along_near`].
+/// [`fit_extruded_along`], or with `near` [`fit_extruded_along_near`]. With no line followed, the direction is the one
+/// the vertices tell, and on a face that bends little they tell it poorly: leaned by some degrees it holds them all but
+/// as well. So where the border has sides along the sweep ([`sides`]) and the extrusion along those holds the vertices
+/// within `tol` too, by no more control points, it is that one: it lies as the face does.
 fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: bool, watch: &Watch) -> Result<Guided, Refused> {
+    let (free, along) = extruded_from(mesh, facets, tol, guides, near, None, watch)?;
+    let Some(along) = along.filter(|_| free.patch.worst <= tol) else { return Ok(free) };
+    match extruded_from(mesh, facets, tol, &[], false, Some(along), watch) {
+        Ok((g, _)) if g.patch.surface.control().len() <= free.patch.surface.control().len() => Ok(Guided { patch: g.patch, ..free }),
+        Err(Refused::Stopped(e)) => Err(Refused::Stopped(e)),
+        _ => Ok(free),
+    }
+}
+
+/// An extrusion, and the direction of the border's sides along its sweep where no line fixed it.
+type Along = (Guided, Option<V3>);
+
+/// [`extruded`], its direction the vertices' own (or the lines'), or `given`.
+fn extruded_from(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: bool, given: Option<V3>, watch: &Watch) -> Result<Along, Refused> {
     if !(tol > 0.0 && tol.is_finite()) {
         return Err(Refused::NoTolerance);
     }
@@ -129,7 +158,10 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
     let lined = cut_along.as_ref().map_or(&r, |c| &c.region);
     let s = shape(lined, watch)?;
     let _kept = region_held(lined, &s, watch)?;
-    let mut dir = direction(&r, tol, watch)?;
+    let mut dir = match given {
+        Some(d) => d,
+        None => direction(&r, tol, watch)?,
+    };
     // the lines drawn: which are followed, and the direction they fix
     let mut uses = vec![Use::Used; guides.len()];
     // a line drawn over the facets is its curve, not its points on them, off it by their sag
@@ -148,8 +180,8 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
         let without = dir;
         // lines across the sweep alone may but square the direction to them: it is the vertices' own to begin with
         if !runs.is_empty() && runs.iter().all(|run| run.way == Way::U) {
-            match extruded(mesh, facets, tol, &[], true, watch) {
-                Ok(g) => {
+            match extruded_from(mesh, facets, tol, &[], true, None, watch) {
+                Ok((g, _)) => {
                     let d = g.patch.surface.extrusion().map_or(dir, normalize);
                     dir = if dot(d, dir) < 0.0 { scale(d, -1.0) } else { d };
                 }
@@ -165,6 +197,7 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
             dir = without;
         }
     }
+    let beside = if runs.is_empty() && given.is_none() { sides(&r, &s, dir, watch)? } else { None };
     let along = profile_lengths(lined, dir, watch)?;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for &u in watch.watched(&along) {
@@ -195,7 +228,7 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
     for (level, verts) in &breaks {
         tail.extend(watch.watched(verts).filter(|&&v| v as usize >= r.points.len()).map(|&v| (*level, place(v))));
     }
-    let hold = Held { fixed: !runs.is_empty(), breaks, tail, rows };
+    let hold = Held { fixed: !runs.is_empty() || given.is_some(), breaks, tail, rows };
     let mut tail: Vec<V3> = hold.tail.iter().map(|t| t.1).collect();
     let closed = |s: Solved, worst: f64, at: usize, uses: Vec<Use>| -> Result<Guided, Refused> {
         let mut levels = vec![None; uses.len()];
@@ -227,8 +260,8 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
         }
         Ok(Guided { patch, uses, levels })
     };
-    // the nearest so far, its worst distance and that vertex (`near` only)
-    let mut best: Option<(Solved, f64, usize)> = None;
+    // the nearest so far, its worst distance and that vertex, and whether its profile turns with the facets
+    let mut best: Option<(Solved, f64, usize, bool)> = None;
     let mut held = watch.charge("an extrusion's nearest fit");
     for _ in 0..=MAX_HALVINGS {
         let knots = clamped(lo, hi, &inner);
@@ -250,9 +283,10 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
             now = straightened(&r.points, now, &knots, rows, watch)?;
             (worst, at) = worst_of(&now.d, watch);
         }
-        if worst <= tol {
+        let turns = turns_along(&now.surface, &r, &now.uv, watch)?;
+        if worst <= tol && turns {
             faces_along(&now.surface, &r, &now.uv, tol, watch)?;
-            return closed(now, worst, at, uses);
+            return Ok((closed(now, worst, at, uses)?, beside));
         }
         let net = inner.len() + DEGREE + 1;
         // the spans holding a vertex past the tolerance, halved; the farthest first where the facets' rows across the
@@ -274,17 +308,23 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
         order.truncate(room);
         let last = order.is_empty();
         let next = (now.uv.clone(), now.dir, now.tail.clone());
-        if near && best.as_ref().is_none_or(|b| worst < (1.0 - GAIN) * b.1) {
+        // (a profile that turns with the facets before any that curls to come nearer)
+        if best.as_ref().is_none_or(|b| if turns == b.3 { worst < DRAFTED * b.1 } else { turns }) {
             if held.set(vec_bytes(&now.d) + vec_bytes(&now.uv) + size_of_val(now.surface.control())) {
                 watch.check()?;
             }
-            best = Some((now, worst, at));
+            best = Some((now, worst, at, turns));
         }
         if last {
-            if let Some((s, worst, at)) = best {
-                faces_along(&s.surface, &r, &s.uv, worst, watch)?;
-                return closed(s, worst, at, uses);
-            }
+            let (worst, at) = match best {
+                Some((s, worst, at, _)) if near => {
+                    faces_along(&s.surface, &r, &s.uv, worst, watch)?;
+                    return Ok((closed(s, worst, at, uses)?, beside));
+                }
+                // (within the tolerance only by curling: the nearest that does not says how far)
+                Some((_, far, on, true)) if worst <= tol => (far, on),
+                _ => (worst, at),
+            };
             return Err(Refused::Loose { worst, at: r.points.get(at).copied().unwrap_or_default(), net: [net, 2], whole: cap < own });
         }
         inner.extend(order.iter().map(|&k| 0.5 * (breaks[k] + breaks[k + 1])));
@@ -294,10 +334,9 @@ fn extruded(mesh: &Mesh, facets: &[usize], tol: f64, guides: &[Guide], near: boo
     Err(Refused::Unsolved)
 }
 
-/// The direction the facets' normals are most nearly square to (each weighted by its area). Refused (Flat) for facets
-/// within `tol` of one plane whose normals tell none, every direction in it doing as well: a face that turns one way
-/// ([`TURNED`]) has its direction however loose the tolerance.
-fn direction(r: &Region, tol: f64, watch: &Watch) -> Result<V3, Refused> {
+/// How the facets' normals lie: the spread of their squares along three axes square to each other, least first (each
+/// normal weighted by its area).
+fn turning(r: &Region, watch: &Watch) -> Result<([f64; 3], [V3; 3]), Refused> {
     let mut m = [0.0; 6];
     let mut total = 0.0;
     for tri in watch.watched(&r.tris) {
@@ -314,15 +353,26 @@ fn direction(r: &Region, tol: f64, watch: &Watch) -> Result<V3, Refused> {
     if !(total > 0.0 && total.is_finite()) {
         return Err(Refused::Empty);
     }
-    let (values, axes) = eigen3(m.map(|x| x / total));
+    Ok(eigen3(m.map(|x| x / total)))
+}
+
+/// Whether normals so spread ([`turning`]) tell a direction: they turn about it ([`TURNED`]).
+fn tells(values: [f64; 3]) -> bool {
+    values[1] > TURNED.to_radians().sin().powi(2).max(TELLS * TELLS * values[0])
+}
+
+/// The direction the facets' normals are most nearly square to (each weighted by its area). Refused (Flat) for facets
+/// within `tol` of one plane whose normals tell none, every direction in it doing as well: a face that turns one way
+/// has its direction however loose the tolerance.
+fn direction(r: &Region, tol: f64, watch: &Watch) -> Result<V3, Refused> {
+    let (values, axes) = turning(r, watch)?;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for &p in watch.watched(&r.points) {
         let h = dot(p, axes[2]);
         (lo, hi) = (lo.min(h), hi.max(h));
     }
     watch.check()?;
-    let least = TURNED.to_radians().sin().powi(2).max(TELLS * TELLS * values[0]);
-    if hi - lo <= 2.0 * tol && !(values[1] > least) {
+    if hi - lo <= 2.0 * tol && !tells(values) {
         return Err(Refused::Flat);
     }
     let dir = normalize(axes[0]);
@@ -346,6 +396,9 @@ fn lines_direction(
     watch: &Watch,
 ) -> Result<Option<V3>, Refused> {
     let leaning = tilt(r, dir, watch)? + SLANT.to_radians().sin();
+    // a line along which the facets turn more than across it runs along the bend, not along the sweep (where they tell)
+    let (values, _) = turning(r, watch)?;
+    let most = if tells(values) { (0.5 * (values[0] + values[1])).sqrt() } else { f64::INFINITY };
     let mut found: Option<V3> = None;
     // the lines followed so far, each with its vertices' middle, and the sum of their spreads about them: the U lines'
     // less the V lines', so that the direction is that of the least; and the U lines' vertices
@@ -381,7 +434,7 @@ fn lines_direction(
                     (if run.way == Way::U { h.abs() } else { norm(sub(q, scale(to, h))) }) <= tol
                 })
             })
-            && (!sections || tilt(r, to, watch)? <= leaning);
+            && if sections { tilt(r, to, watch)? <= leaning } else { tilt(r, to, watch)? <= most };
         watch.check()?;
         if holds {
             (found, spread, across) = (Some(to), with, wide);
@@ -394,6 +447,79 @@ fn lines_direction(
     }
     runs.extend(kept.into_iter().map(|(run, _)| run));
     Ok(found)
+}
+
+/// The direction of the border's sides along the sweep, `dir` being the vertices' own: the mean of the border's edges
+/// within [`SIDE`] of it, by length. None where they are not two sides or more, each straight that way within
+/// [`BESIDE`], or where the facets' normals are not square to it (as a U line's are asked to be: a slanted cut).
+fn sides(r: &Region, s: &Shape, dir: V3, watch: &Watch) -> Result<Option<V3>, Refused> {
+    let point = |v: u32| r.points.get(v as usize).copied().unwrap_or_default();
+    let Some(border) = s.loops.first() else { return Ok(None) };
+    let least = SIDE.to_radians().cos();
+    // each side's edges added up, turned `dir`'s way; the border read from an edge that is on no side
+    let edge = |k: usize| -> Option<V3> {
+        let (a, b) = (*border.get(k % border.len())?, *border.get((k + 1) % border.len())?);
+        let e = sub(point(b), point(a));
+        let c = dot(e, dir);
+        (c.abs() >= least * norm(e) && c != 0.0).then(|| if c < 0.0 { scale(e, -1.0) } else { e })
+    };
+    let Some(first) = watch.indices(border.len()).find(|&k| edge(k).is_none()) else { return Ok(None) };
+    let mut all: Vec<V3> = Vec::new();
+    let (mut held, mut open) = (watch.charge("an extrusion's sides"), false);
+    for k in watch.indices(border.len()) {
+        match (edge(first + k), all.last_mut()) {
+            (Some(e), Some(side)) if open => *side = add(*side, e),
+            (Some(e), _) => {
+                all.push(e);
+                open = true;
+            }
+            (None, _) => open = false,
+        }
+    }
+    if held.set(vec_bytes(&all)) {
+        watch.check()?;
+    }
+    let to = normalize(watch.watched(&all).fold([0.0; 3], |s, &e| add(s, e)));
+    let near = BESIDE.to_radians().cos();
+    let beside = all.len() > 1 && finite3(to) && watch.watched(&all).all(|&e| dot(normalize(e), to) >= near);
+    watch.check()?;
+    Ok((beside && tilt(r, to, watch)? <= tilt(r, dir, watch)? + SLANT.to_radians().sin()).then_some(to))
+}
+
+/// Whether the profile turns with the facets all along, its ends past them too: at [`LOOKS`] places along it, its
+/// normal within BEND_MAX of the mean one of the facets there (by area; past the first and the last facet, theirs).
+/// One that curls between or past the vertices comes nearer to them and is no nearer to the face.
+fn turns_along(s: &Nurbs, r: &Region, uv: &[[f64; 2]], watch: &Watch) -> Result<bool, Refused> {
+    let [[lo, hi], [v0, v1]] = s.domain();
+    let step = (hi - lo) / (LOOKS - 1) as f64;
+    let mut means = [[0.0; 3]; LOOKS];
+    for tri in watch.watched(&r.tris) {
+        let n = facet(r, tri).1;
+        let at = tri.map(|v| uv.get(v as usize).map_or(lo, |p| p[0]));
+        let (from, to) = (at[0].min(at[1]).min(at[2]), at[0].max(at[1]).max(at[2]));
+        let place = |u: f64| (((u - lo) / step).max(0.0) as usize).min(LOOKS - 1);
+        for m in means.iter_mut().take(place(to) + 1).skip(place(from)) {
+            *m = add(*m, n);
+        }
+    }
+    watch.check()?;
+    let there = |m: &V3| norm(*m) > 0.0;
+    let (Some(first), Some(last)) = (means.iter().position(there), means.iter().rposition(there)) else { return Ok(true) };
+    let least = BEND_MAX.to_radians().cos();
+    let (mut with, mut against) = (false, false);
+    let mut mean = means[first];
+    for k in 0..LOOKS {
+        if let Some(m) = means.get(k.clamp(first, last)).filter(|m| there(m)) {
+            mean = *m;
+        }
+        let turn = s.normal_at([lo + step * k as f64, 0.5 * (v0 + v1)]).map_or(0.0, |n| dot(n, normalize(mean)));
+        with |= turn >= least;
+        against |= turn <= -least;
+        if turn.abs() < least {
+            return Ok(false);
+        }
+    }
+    Ok(!(with && against))
 }
 
 /// How far the facets' normals are from square to `dir`: the sine of the angle, root mean square over their area.
