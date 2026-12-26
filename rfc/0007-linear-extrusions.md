@@ -114,3 +114,15 @@ a **sweep line** (U came back later, for an end of the face: 7.3). The automatic
   than 3 degrees (root mean square), so that a slanted end does not turn the sweep. One slanted by less than that may
   still be taken for square, and the deviation shows it.
 - A U curve kept from when the region was a patch is taken the same way.
+
+### 7.4 The direction from the vertices (done)
+
+- The facets' normals tell the direction to half a degree or so where long facets lean across the sweep, and the least
+  squares of section 4 hold each vertex to its place along the profile, so they hardly mend it: strips were refused that
+  fit once a line fixed the direction. Now after each net's fit the direction is leaned a little each way, the
+  profile fitted again, and the lean taken that brings the vertices nearest the surface, whatever their places
+  (`straightened`), while it brings them nearer.
+- On 50 bent strips with staggered rows, no line drawn: 0.006 degrees off at the most for 0.29, none refused at 0.001 mm
+  for 18; with holes cut through 0.015 degrees for 0.32.
+- Lines across the sweep alone (7.3) start from that direction too, since a line all but straight only squares it.
+- It is about 2.3 times the work of a fit before it; a direction fixed by lines along the sweep takes none of it.
