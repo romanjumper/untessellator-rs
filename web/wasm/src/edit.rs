@@ -3359,6 +3359,27 @@ mod tests {
         let plain = k.painted.groups.iter().find(|g| g.surface.is_some()).expect("a plane");
         assert!(super::super::patches::drawn(&k.mesh, &k.painted.groups, plain.id as f64).is_err());
         assert!(super::super::patches::drawn(&k.mesh, &k.painted.groups, 1e6).is_err());
+        // meet(tol, reach): the patch, by its group's id, and a plane beside it, along the border's vertices on both
+        let beside = k.painted.groups.iter().filter_map(|g| g.surface).find_map(|s| {
+            let mut on: Vec<V3> =
+                facets.iter().flat_map(|&t| [0, 1, 2].map(|c| k.mesh.corner(t, c))).filter(|&p| s.distance(p).abs() < 1e-6).collect();
+            on.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+            on.dedup();
+            (on.len() > 4).then_some((s, on))
+        });
+        let (plane, border) = beside.expect("a plane beside the patch");
+        let request = |id: f64| -> Vec<u8> {
+            let mut x = vec![5.0, id, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            // (a plane's kind)
+            x.push(0.0);
+            x.extend(super::super::manual::numbers(&plane));
+            x.extend(border.iter().flatten());
+            x.iter().flat_map(|v| v.to_le_bytes()).collect()
+        };
+        let met = super::super::meet::met(&request(g.id as f64), &k.painted.groups, 1e-3, 0.1).expect("they meet");
+        // (the wave is level there: a line, as long as the box)
+        assert!(met.starts_with("{\"curve\":\"line\",\"length\":9.99") || met.starts_with("{\"curve\":\"line\",\"length\":10"), "{met}");
+        assert!(super::super::meet::met(&request(plain.id as f64), &k.painted.groups, 1e-3, 0.1).is_err(), "a group on no patch");
         // gaps(): the patch's face measured, its gaps small
         let (_, _, info) = super::super::gap::gaps_of(&k.mesh, &built.solid.gaps).expect("gaps");
         assert!(info.contains("\"kind\":\"patch\",\"curved\":true,\"facets\":"), "{info}");

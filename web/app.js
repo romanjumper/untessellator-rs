@@ -1011,7 +1011,7 @@ function solidRow() {
     ? `${i.demoted > 0 || i.readBack == null || !i.closed || i.blockers?.length ? '<span class="warn-sign">⚠</span> ' : ''}${escHtml(i.solid)}${i.check?.kept && checkSaid(i) ? `; ${escHtml(checkSaid(i))}` : ''}; read back: ${escHtml(i.readBack ?? `failed (${i.readBackError})`)}${i.blockers?.length ? `; not a valid solid: ${escHtml(i.blockers.join('; '))}` : ''}`
     : k?.refused ? `none: ${escHtml(k.refused)}` : '';
 }
-// a request (`msg`: `kind` 'solid' with its `name`, 'faults', 'gaps', 'patch' with its `group`, or an edit's) to the worker kept (or here, on the page's thread),
+// a request (`msg`: `kind` 'solid' with its `name`, 'faults', 'gaps', 'patch' with its `group`, 'meetKept' with its `jobs` and `tol`, or an edit's) to the worker kept (or here, on the page's thread),
 // one after the other: { step, info, secs, ... } or { error, broken }. A body painted anew (`kind: 'body'`) tells what it is
 // doing meanwhile, as a painting does: the worker's events go to `told` (on the page's thread the module tells them
 // as that painting's were told)
@@ -1023,6 +1023,7 @@ function keptRun(k, msg, told = () => {}) {
         : msg.kind.startsWith('edit') ? self.untessellatorEditing && (() => self.untessellatorEditing(msg))
         : msg.kind === 'gaps' ? self.untessellatorGaps
         : msg.kind === 'patch' ? self.untessellatorPatch && (() => self.untessellatorPatch(msg.group))
+        : msg.kind === 'meetKept' ? self.untessellatorMeetKept && (() => self.untessellatorMeetKept(msg))
         : self.untessellatorFaults;
       if (!call) return Promise.resolve({ error: 'no painting kept on the page\'s thread' });
       // a moment for the status to show before the page is still
@@ -1391,7 +1392,7 @@ function surfaceGeometryOf(g) {
 // the part. Its selection is its own, apart from the group picked, and kept when the state is left
 // A patch chosen (a B-spline surface fitted by hand) is drawn from the module's `patch(group)` (its grid, its control
 // net, its knot lines), asked of the instance that keeps the painting once per patch per painting (`patches`, of the
-// painting kept `patchesOf`); it meets no other surface here
+// painting kept `patchesOf`); where it meets another surface is asked of that instance too (`meetKept`)
 const meet = { on: false, chosen: [], picked: new Map(), picking: null, worker: null, id: 0, shared: null, borders: new Map(), curves: new Map(), patches: new Map(), patchesOf: null };
 const MEET_KINDS = ['plane', 'cylinder', 'cone', 'sphere', 'torus'];
 const MEET_CURVE = new THREE.Color(0xe6007a);
@@ -1404,8 +1405,10 @@ function meetReset() {
   Object.assign(meet, { chosen: [], picking: null, shared: null, id: meet.id + 1, patchesOf: null });
   for (const m of [meet.picked, meet.borders, meet.curves, meet.patches]) m.clear();
 }
-// a surface as the module reads it: its kind and eight numbers (web/wasm/src/meet.rs); null with none
+// a surface as the module reads it: its kind and eight numbers (web/wasm/src/meet.rs), a patch's or an extrusion's 5 and
+// its group's id (the instance that keeps the painting has the rest); null with none
 function surfaceNumbers(g) {
+  if (splined(g?.type)) return [5, g.id, 0, 0, 0, 0, 0, 0, 0];
   const s = g?.surface, kind = MEET_KINDS.indexOf(g?.type);
   if (!s || kind < 0) return null;
   const n = [[s.origin, s.normal], [s.axis, s.point, s.radius], [s.axis, s.apex, THREE.MathUtils.degToRad(s.halfAngleDeg)], [s.center, s.radius], [s.axis, s.center, s.majorRadius, s.minorRadius]][kind].flat();
@@ -1560,10 +1563,10 @@ function patchBlock(id) {
     <div>Domain: u ${fmt(i.domain[0][0])} to ${fmt(i.domain[0][1])}, v ${fmt(i.domain[1][0])} to ${fmt(i.domain[1][1])}</div>
     <div>${i.facets} facets, ${i.vertices} vertices: worst ${fmt(i.worst)} mm, RMS ${fmt(i.rms)} mm from it; tolerance ${i.tol == null ? `${fmt(S.info?.tol)} mm (the mesh's)` : `${fmt(i.tol)} mm`}</div></div>`;
 }
-// the pairs of the groups chosen that have surfaces (a patch's among them, which meets none here: `patch`):
+// the pairs of the groups chosen that have surfaces (`patch`: one of the two is a patch or an extrusion):
 // { a, b, key, lines (each a list of points), side (they share a border), picked, patch }
 function meetPairs() {
-  const n = Math.round(Number($('meetPoints').value)), ids = meet.chosen.filter((id) => surfaceNumbers(groupOf(id)) || isPatch(id));
+  const n = Math.round(Number($('meetPoints').value)), ids = meet.chosen.filter((id) => surfaceNumbers(groupOf(id)));
   const pairs = [];
   for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
     const [a, b] = [ids[i], ids[j]], key = pairKey(a, b), picked = meet.picked.get(key);
@@ -1592,6 +1595,8 @@ async function meetRun(args) {
     worker.postMessage({ kind: 'meet', bytes, module, ...args });
   });
 }
+// the same of the instance that keeps the painting
+const meetKept = async (jobs) => (S.solid ? keptRun(S.solid, { kind: 'meetKept', jobs, tol: S.info.tol }) : { error: 'the painting is no longer kept: paint again' });
 // the chosen groups' surfaces drawn, then the curves each two of them meet in as the module answers
 function showSurface() {
   for (const c of surfaceShow.children) {
@@ -1619,23 +1624,26 @@ function showSurface() {
   const pairs = meetPairs();
   meet.curves.clear();
   meetPanel(pairs);
-  const jobs = [], of = [];
-  for (const p of pairs) for (const line of p.patch ? [] : p.lines) {
+  // those with a patch or an extrusion are asked of the instance that keeps the painting, the others of one of their own:
+  // each drawn as it is answered
+  const asks = [false, true].map((patch) => ({ patch, jobs: [], of: [] }));
+  for (const p of pairs) for (const line of p.lines) {
+    const { jobs, of } = asks[+p.patch];
     jobs.push({ data: Float64Array.from([...surfaceNumbers(groupOf(p.a)), ...surfaceNumbers(groupOf(p.b)), ...line.flat()]),
       // a border's vertex as far as a solid's edge may move it; a point picked lies as near the curve as a click does
       reach: p.picked ? 0.1 * S.report.diagonal : 100 * S.info.tol });
     of.push(p.key);
   }
-  if (!jobs.length) return;
-  meetRun({ id, jobs, tol: S.info.tol }).catch((err) => ({ error: err.message ?? String(err) })).then((out) => {
+  for (const { patch, jobs, of } of asks) if (jobs.length) (patch ? meetKept(jobs) : meetRun({ id, jobs, tol: S.info.tol })).catch((err) => ({ error: err.message ?? String(err) })).then((out) => {
     if (id !== meet.id) return;
     const met = out.met ?? jobs.map(() => ({ error: out.error ?? 'the module failed' }));
     met.forEach((m, k) => { if (!meet.curves.has(of[k])) meet.curves.set(of[k], []); meet.curves.get(of[k]).push(m); });
-    drawCurves(met);
+    drawCurves(met, new Set(of));
     meetPanel(pairs);
   });
 }
-function drawCurves(met) {
+// the curves `met`, the answers for the pairs `keys`
+function drawCurves(met, keys) {
   const seg = [], dots = [], picks = [];
   for (const m of met) {
     for (let i = 3; i < (m.path?.length ?? 0); i += 3) seg.push(...m.path.slice(i - 3, i + 3));
@@ -1646,7 +1654,7 @@ function drawCurves(met) {
   const line = (col, width, order) => { const l = wideSegments(seg, col, width, order); l.material.depthTest = false; l.material.transparent = true; surfaceShow.add(l); };
   if (seg.length) { line(new THREE.Color(0xffffff), 6, 10); line(MEET_CURVE, 3, 11); }
   // the points picked where they were clicked, when their pair has no curve to move them onto
-  for (const [key, p] of meet.picked) if (!(meet.curves.get(key) ?? []).some((m) => m.points)) picks.push(...p.flat());
+  for (const [key, p] of meet.picked) if (keys.has(key) && !(meet.curves.get(key) ?? []).some((m) => m.points)) picks.push(...p.flat());
   const all = [...dots, ...picks];
   if (!all.length) return;
   const pts = cloudPoints(), col = new Float32Array(all.length);
@@ -1666,7 +1674,6 @@ function meetPanel(pairs) {
     : `${m.curve === 'circle' ? `circle, radius ${fmt(m.radius)}` : m.curve === 'line' ? `line, ${fmt(m.length)} long` : `B-spline, ${m.control} control points`} · ${m.points.length / 3} points`);
   $('meetPairs').innerHTML = pairs.map((p) => {
     const met = meet.curves.get(p.key) ?? [], on = meet.picking === p.key;
-    if (p.patch) return `<div class="meet-pair"><div class="dash-row">${sw(p.a)}<span>${name(p.a)} × ${name(p.b)}</span>${sw(p.b)}</div>a patch: no meeting curve drawn (only between the fitted kinds; the solid's edge along a patch is made where they meet)</div>`;
     const what = p.lines.length ? (met.length ? met.map(said).join('<br>') : '…') : 'no shared border: pick points';
     return `<div class="meet-pair"><div class="dash-row">${sw(p.a)}<span>${name(p.a)} × ${name(p.b)}</span>${sw(p.b)}</div>${what}
       <div class="dash-row"><button data-pick="${p.key}" aria-pressed="${on}" title="Click points on the part near where the two meet, in order along it: the curve is made along them instead of the border's. One is enough for a circle">${on ? 'Picking…' : 'Pick points'}</button>${p.picked ? `<span></span><span>${p.picked} picked</span><button data-undo="${p.key}" title="Take the last point back">Undo</button><button data-unpick="${p.key}" title="Back to the border's points">Reset</button>` : ''}</div></div>`;

@@ -316,8 +316,10 @@ const NONE: usize = usize::MAX;
 /// A face's surface as the layout asks it: a fitted (analytic) one, or a patch, which is asked through its nearest
 /// point (nurbs.rs). A patch meets nothing in a known curve, and is the same as nothing but itself.
 #[derive(Clone, Copy, Debug)]
-enum On<'a> {
+pub enum On<'a> {
+    /// A fitted surface.
     Fitted(Surface),
+    /// A patch, or a linear extrusion: one straight along a direction.
     Patch(&'a Nurbs),
 }
 
@@ -2582,10 +2584,18 @@ pub enum Unmet {
 /// # Errors
 /// [`Unmet`]: why there is none.
 pub fn meeting(a: &Surface, b: &Surface, points: &[V3], tol: f64, reach: f64, watch: &Watch) -> Result<Meeting, Unmet> {
-    if coincide(a, b) {
+    meeting_on([On::Fitted(*a), On::Fitted(*b)], points, tol, reach, watch)
+}
+
+/// [`meeting`], either surface a patch or a linear extrusion too: with one of those no circle is known from the surfaces
+/// alone, so two points at least are needed, and the curve is the one through the points.
+///
+/// # Errors
+/// [`Unmet`]: why there is none.
+pub fn meeting_on(on: [On; 2], points: &[V3], tol: f64, reach: f64, watch: &Watch) -> Result<Meeting, Unmet> {
+    if same_on(&on[0], &on[1]) {
         return Err(Unmet::Same);
     }
-    let on = [On::Fitted(*a), On::Fitted(*b)];
     let mut p: Vec<V3> = Vec::with_capacity(points.len());
     for (k, &q) in watch.watched(points.iter().enumerate()) {
         let x = snap(q, &on, tol, reach).ok_or(Unmet::Apart(k))?;
@@ -2599,7 +2609,7 @@ pub fn meeting(a: &Surface, b: &Surface, points: &[V3], tol: f64, reach: f64, wa
     let (Some(&first), Some(&last)) = (p.first(), p.last()) else { return Err(Unmet::TooFew) };
     // stopped, a step below may find nothing for want of what it did not reach: the watch says why
     let failed = |e: Unmet| if watch.stopped() { Unmet::Stopped } else { e };
-    let curve = if let Some(k) = Curve::meeting(a, b, &p, tol, watch) {
+    let curve = if let Some(k) = meeting_curve(&on[0], &on[1], &p, tol, watch) {
         let k = k.through(first, last, tol).unwrap_or(k);
         if p.len() < 2 && matches!(k, Curve::Line { .. }) {
             return Err(Unmet::TooFew);

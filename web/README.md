@@ -213,15 +213,16 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   - **Surfaces** (the bar, the painting's view only): a selection state of its own with a dashboard on the right of the
     preview. While it is on, a click adds a group to those chosen or takes it out (the group picked for its details is
     apart); each one's whole fitted surface is drawn half transparent over any colouring, and for each two the curve
-    their surfaces meet in, as the core makes a solid's edge (`brep::meeting`): along the border the two share, or along
-    points picked on the part. The module's `meet(tol, reach)` (`meet.rs`), in a worker of its own. A patch chosen (a
+    their surfaces meet in, as the core makes a solid's edge (`brep::meeting_on`): along the border the two share, or along
+    points picked on the part. The module's `meet(tol, reach)` (`meet.rs`), in a worker of its own; for a
+    pair with a patch or a linear extrusion in it, on the instance that keeps the painting. A patch chosen (a
     B-spline surface made with Edit's Add patch) is drawn whole from its grid over its domain (the module's
     `patch(group)`, asked of the instance that keeps the painting once a patch a painting), half transparent like the
     others, with two boxes, both on at first: **Control net** (its control points, joined along both ways) and **Knot
     lines** (where one polynomial piece meets the next: red those of one u, blue those of one v). For each patch chosen
     a block under them: its degrees, its net, each way's knots (the distinct values with their multiplicities, folded
-    away past eight), its domain, its facets and vertices, their worst and RMS distance from it beside its tolerance. A
-    pair with a patch in it draws no meeting curve, and its row says so. Leaving it hides them and keeps the choice; a
+    away past eight), its domain, its facets and vertices, their worst and RMS distance from it beside its tolerance.
+    Leaving it hides them and keeps the choice; a
     new painting or Clear empties it.
   - **B-rep** (the bar, beside Surfaces; `brep.js`): what the solid is made of and where its making goes wrong, drawn
     over the part with a dashboard of its own under Surfaces' (both may be on). Enabled when the STEP button's painting
