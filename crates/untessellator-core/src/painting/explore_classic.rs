@@ -99,7 +99,7 @@ impl Explorer for Classic {
             return Explored::none();
         }
         let (surface, facets, cloud) = explore_cloud(seed, mesh, owner, face_tol, plane_tol, watch);
-        Explored { surface, facets, cloud, weak: false }
+        Explored { surface, facets, cloud }
     }
 }
 

@@ -116,7 +116,7 @@ pub fn painted(mesh: &Mesh, groups: &[(Vec<usize>, Paint, Surface)]) -> (Painted
     let mut fitted = Vec::new();
     for (facets, paint, surface) in groups {
         match paint {
-            Paint::Plane => regions.push(Region { surface: *surface, support: facets.clone(), tol, kept: false, cloud: facets.clone(), weak: false }),
+            Paint::Plane => regions.push(Region { surface: *surface, support: facets.clone(), tol, kept: false, cloud: facets.clone() }),
             Paint::Patch | Paint::Extrusion => {
                 let fit = if matches!(paint, Paint::Patch) { patch::fit } else { patch::fit_extruded };
                 let p = fit(mesh, facets, tol, &w).unwrap_or_else(|e| panic!("a patch: {}", e.why()));
@@ -144,7 +144,7 @@ pub fn with_guided_top(b: &Boxed, guides: &[patch::Guide]) -> (Painted, patch::G
     let tol = b.mesh.exact();
     let regions: Vec<Region> = [Side::X0, Side::X1, Side::Y0, Side::Y1, Side::Bottom]
         .into_iter()
-        .map(|s| Region { surface: plane(s), support: b.facets(s, |_| true), tol, kept: false, cloud: b.facets(s, |_| true), weak: false })
+        .map(|s| Region { surface: plane(s), support: b.facets(s, |_| true), tol, kept: false, cloud: b.facets(s, |_| true) })
         .collect();
     let facets = b.facets(Side::Top, |_| true);
     let g = patch::fit_guided(&b.mesh, &facets, tol, guides, &w).unwrap_or_else(|e| panic!("a guided patch: {}", e.why()));

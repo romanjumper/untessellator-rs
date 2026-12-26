@@ -378,18 +378,17 @@ fn barriers_of(mesh: &Mesh, pairs: &[(usize, usize)], watch: &Watch) -> Result<O
 }
 
 /// What the page asks of the flow: the tolerances, each where given, and the flow by its number (1: the NG flow; 2: the same,
-/// its regions free to overlap, painting::ExplorerNg::overlap; else the classic), plus 4 when the NG flow's weak regions
-/// do not fence the walks after them (painting::ExplorerNg::weak_fences off). A solid of several bodies is painted body
+/// its regions free to overlap, painting::ExplorerNg::overlap; else the classic). A solid of several bodies is painted body
 /// by body (pipeline::Options::bodies).
 fn asked(tol: Option<f64>, face: Option<f64>, flow: u32) -> Options<'static> {
-    let settings = painting::Settings { face_tol: face, overlap: flow & 3 == 2, weak_fences: flow & 4 == 0, ..painting::Settings::default() };
-    Options { tol, settings, solid: false, flow: if matches!(flow & 3, 1 | 2) { Flow::Ng } else { Flow::Classic }, barriers: None, bodies: true }
+    let settings = painting::Settings { face_tol: face, overlap: flow == 2, ..painting::Settings::default() };
+    Options { tol, settings, solid: false, flow: if matches!(flow, 1 | 2) { Flow::Ng } else { Flow::Classic }, barriers: None, bodies: true }
 }
 
 /// Paints the input: `tol` the point tolerance (mm; 0 or less: read from the mesh's bends, then the tolerance game),
 /// `face` the face tolerance (mm; 0 or less: each chord's own sag, at least the floor read from the bends). 0 when
 /// painted (glb, report and info set), 1 on an error (info: {"error": ...}). `flow`: 1 the NG flow, 2 the same with
-/// regions that may overlap, else the classic; plus 4: the weak regions do not fence (asked). The seams given (`seams`)
+/// regions that may overlap, else the classic (asked). The seams given (`seams`)
 /// are barriers to the NG flow's walks (info: `barriers`, the edges they shut). The last painting kept for its solid is
 /// let go first; this one is kept when it succeeds.
 #[allow(unsafe_code, reason = "exported to JavaScript by name; no unsafe operation")]
@@ -2168,7 +2167,6 @@ mod tests {
             tol: 0.01,
             kept: false,
             cloud: Vec::new(),
-            weak: false,
         };
         // two squares each, the second shared: six edges round each region; the fourth square's region shares none
         let regions = [region(vec![0, 1, 2, 3]), region(vec![2, 3, 4, 5]), region(vec![6, 7])];

@@ -33,14 +33,7 @@ fn cells(n: usize, rows: std::ops::Range<usize>) -> Vec<usize> {
 /// A region holding every facet, on the plane z = 0 (a painter's region the patch takes facets from).
 fn flat_region(mesh: &Mesh) -> Region {
     let all: Vec<usize> = (0..mesh.count).collect();
-    Region {
-        surface: Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, 1.0] },
-        support: all.clone(),
-        tol: 1.0,
-        kept: false,
-        cloud: all,
-        weak: false,
-    }
+    Region { surface: Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, 1.0] }, support: all.clone(), tol: 1.0, kept: false, cloud: all }
 }
 
 fn patched(mesh: &Mesh, facets: &[usize]) -> (Patch, Patched) {

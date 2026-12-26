@@ -817,7 +817,7 @@ fn walked(mesh: &Mesh, tris: &[usize], seed: usize, face: FaceTol) -> Surface {
         walls[t] = NONE;
     }
     // what was painted by hand is one region whatever seams cross it: no barriers
-    let explorer = ExplorerNg { overlap: false, weak_fences: true, barriers: None };
+    let explorer = ExplorerNg { overlap: false, barriers: None };
     explorer.explore(seed, mesh, &walls, face, mesh.exact(), &Watch::none()).surface
 }
 
@@ -1210,7 +1210,7 @@ fn bucket(mesh: &Mesh, ed: &mut Editor, facet: f64, seams: &[(usize, usize)]) ->
         return Ok(Done::said(format!("facet {seed} is {}'s: nothing changed", name_of(held, ed.regions[held].as_ref()))));
     }
     let barriers = super::barriers_of(mesh, seams, &Watch::none())?;
-    let explorer = ExplorerNg { overlap: false, weak_fences: true, barriers: barriers.as_ref() };
+    let explorer = ExplorerNg { overlap: false, barriers: barriers.as_ref() };
     let got = explorer.explore(seed, mesh, &ed.owner, ed.face, mesh.exact(), &Watch::none());
     let tris: Vec<usize> = got.facets.iter().copied().filter(|&t| t < mesh.count && ed.owner[t] == NONE).collect();
     if tris.is_empty() {
@@ -1261,7 +1261,7 @@ fn paint_rest(mesh: &Mesh, ed: &mut Editor, seams: &[(usize, usize)]) -> Result<
     }
     let watch = Watch::none();
     let barriers = super::barriers_of(mesh, seams, &watch)?;
-    let explorer = ExplorerNg { overlap: false, weak_fences: true, barriers: barriers.as_ref() };
+    let explorer = ExplorerNg { overlap: false, barriers: barriers.as_ref() };
     let found = painting::surfaces_ng_over(mesh, ed.face, explorer, &ed.owner, &watch).map_err(|e| e.to_string())?;
     let mut step = Step::default();
     let mut made = 0;
@@ -2484,7 +2484,7 @@ fn regions_and_patches(
             (_, Some(n)) => patches.push(painting::Patched { surface: Nurbs::clone(n), facets: support, tol: v.tol }),
             (Some(surface), None) => {
                 let cloud = Cloud::build(mesh, &support, watch).facets;
-                regions.push(painting::Region { surface, support, tol: v.tol, kept: false, cloud, weak: false });
+                regions.push(painting::Region { surface, support, tol: v.tol, kept: false, cloud });
             }
             (None, None) => {}
         }

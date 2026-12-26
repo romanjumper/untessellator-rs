@@ -64,7 +64,7 @@ mod tests {
 
     fn region(support: Vec<usize>) -> Region {
         let surface = Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, 1.0] };
-        Region { surface, support, tol: 0.01, kept: false, cloud: Vec::new(), weak: false }
+        Region { surface, support, tol: 0.01, kept: false, cloud: Vec::new() }
     }
 
     fn kept(regions: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
