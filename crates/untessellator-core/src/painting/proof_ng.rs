@@ -19,6 +19,9 @@ fn inner_corners(kind: Kind) -> usize {
 /// A curved surface is read in a patch only when its facets show its faceting's step (see [`arcs_seen`]): its
 /// largest arc, give or take this fraction, on at least ARC_SEGMENTS segments.
 const ARC_NEAR: f64 = 0.25;
+/// Of the mesh's tolerance, how far off a flat piece's first plane a facet of it lies before the piece bends
+/// ([`flat_pieces`]): less is the noise of a flat one's corners.
+const BENT: f64 = 0.125;
 /// The segments a curved surface's largest arc must be seen on: on one alone it may be no step of the faceting (a flat
 /// face laid under a wide arc between two narrow ones), on two it is the faceting's own.
 const ARC_SEGMENTS: usize = 2;
@@ -27,8 +30,11 @@ const ARC_SEGMENTS: usize = 2;
 /// flat pieces: [`flat_pieces`]; a quad's two halves one, though on a cone they span a little apart), round its centre
 /// (a cylinder's or a cone's axis; a torus's axis and its tube, each; a sphere's centre), the arc of each (the angle its
 /// corners span round it), the largest seen on at least ARC_SEGMENTS of them, give or take ARC_NEAR
-/// ([`largest_repeats`]). Uneven faceting passes (a step split by a vertex in two
-/// smaller arcs); one arc wider than the rest does not.
+/// ([`largest_repeats`]). Uneven faceting passes (a step split by a vertex in two smaller arcs); one arc wider than the
+/// rest does not. Round a torus's axis, where the largest does not repeat, it may on the segments facing off the axis:
+/// the less the surface turns (towards the crown of the ring), the further round a segment goes within the tolerance,
+/// as one over the root of how far it faces off the axis, so where that alone makes it longer than ARC_NEAR allows, one
+/// wider than the rest is no flat face.
 pub(super) fn arcs_seen(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> bool {
     // the angle round `axis` (through `at`) of point `q` (degrees), from a direction across it
     let round = |axis: V3, at: V3| {
@@ -41,16 +47,18 @@ pub(super) fn arcs_seen(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch)
     };
     match *s {
         Surface::Plane { .. } => true,
-        Surface::Cylinder { axis, point, .. } => largest_repeats(&segment_arcs(tris, mesh, round(axis, point), watch), watch),
-        Surface::Cone { axis, apex, .. } => largest_repeats(&segment_arcs(tris, mesh, round(axis, apex), watch), watch),
+        Surface::Cylinder { axis, point, .. } => largest_repeats(&segment_arcs(tris, mesh, round(axis, point), |_| true, true, watch), watch),
+        Surface::Cone { axis, apex, .. } => largest_repeats(&segment_arcs(tris, mesh, round(axis, apex), |_| true, true, watch), watch),
         Surface::Torus { axis, center, major, .. } => {
             let tube = |q: V3| {
                 let d = sub(q, center);
                 let z = dot(d, axis);
                 z.atan2(norm(sub(d, scale(axis, z))) - major).to_degrees()
             };
-            largest_repeats(&segment_arcs(tris, mesh, round(axis, center), watch), watch)
-                && largest_repeats(&segment_arcs(tris, mesh, tube, watch), watch)
+            let across = |n: V3| norm(cross(n, axis)) >= (1.0 - ARC_NEAR) * (1.0 - ARC_NEAR);
+            (largest_repeats(&segment_arcs(tris, mesh, round(axis, center), |_| true, false, watch), watch)
+                || largest_repeats(&segment_arcs(tris, mesh, round(axis, center), across, false, watch), watch))
+                && largest_repeats(&segment_arcs(tris, mesh, tube, |_| true, false, watch), watch)
         }
         Surface::Sphere { center, .. } => largest_repeats(&flat_arcs(tris, mesh, center, watch), watch),
     }
@@ -76,13 +84,20 @@ pub(super) fn uncut(s: &Surface, tris: &[usize], mesh: &Mesh, watch: &Watch) -> 
 
 /// The flat pieces the facets of `tris` make: each the facets grown from one across their shared edges while on its
 /// plane (each corner within the mesh's tolerance of it, facing alike; measured from the first facet, not each from the
-/// last, so a fan of facets each all but on its neighbour's plane is no one piece). Empty once `watch` stops.
-fn flat_pieces(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Vec<Vec<usize>> {
+/// last, so a fan of facets each all but on its neighbour's plane is no one piece); `even`, on that of the facet farthest
+/// off the first's too: where the facets step by less than the tolerance a piece is then as wide as the tolerance lets
+/// it, the same from wherever it is grown, not twice that from a facet with room on both sides. For the arcs of a cylinder
+/// and a cone alone: a ring is settled on by its proof, and pieces all as wide would prove the wrong one a strip of few
+/// facets fits before enough are tried to tell the right one. Empty once `watch` stops.
+fn flat_pieces(tris: &[usize], mesh: &Mesh, even: bool, watch: &Watch) -> Vec<Vec<usize>> {
     let mut sorted: Vec<usize> = tris.iter().copied().filter(|&t| t < mesh.count).collect();
     sorted.sort_unstable();
     sorted.dedup();
     let at = |t: usize| sorted.binary_search(&t).ok();
     let on = mesh.exact();
+    // how far facet `u`'s corners lie off a plane (its normal, a point of it)
+    let off = |u: usize, (n, o): (V3, V3)| (0..3).map(|k| dot(sub(mesh.corner(u, k), o), n).abs()).fold(0.0, f64::max);
+    let plane = |t: usize| (mesh.normals[t], mesh.corner(t, 0));
     let mut taken = vec![false; sorted.len()];
     let mut pieces = Vec::new();
     let mut stack = Vec::new();
@@ -91,7 +106,9 @@ fn flat_pieces(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Vec<Vec<usize>> {
             continue;
         }
         taken[i] = true;
-        let (n, o) = (mesh.normals[first], mesh.corner(first, 0));
+        let from = plane(first);
+        // the plane of the piece's facet farthest off the first's, and how far (at least BENT of the tolerance)
+        let mut bent = (from, BENT * on);
         let mut run = vec![first];
         stack.push(first);
         while let Some(t) = stack.pop() {
@@ -101,7 +118,14 @@ fn flat_pieces(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Vec<Vec<usize>> {
             for e in mesh.adjacency.get(t).map_or(&[][..], |a| &a[..]) {
                 let u = e.neighbor;
                 let Some(j) = at(u) else { continue };
-                if !taken[j] && dot(n, mesh.normals[u]) > 0.0 && (0..3).all(|k| dot(sub(mesh.corner(u, k), o), n).abs() <= on) {
+                if taken[j] || dot(from.0, mesh.normals[u]) <= 0.0 {
+                    continue;
+                }
+                let d = off(u, from);
+                if d <= on && (!even || off(u, bent.0) <= on) {
+                    if d > bent.1 {
+                        bent = (plane(u), d);
+                    }
                     taken[j] = true;
                     run.push(u);
                     stack.push(u);
@@ -114,11 +138,15 @@ fn flat_pieces(tris: &[usize], mesh: &Mesh, watch: &Watch) -> Vec<Vec<usize>> {
 }
 
 /// The arcs (degrees) of the segments the facets of `tris` lie on (their flat pieces: [`flat_pieces`]), `angle` giving
-/// each corner's angle round the centre: each piece's span of its corners' angles.
-fn segment_arcs(tris: &[usize], mesh: &Mesh, angle: impl Fn(V3) -> f64, watch: &Watch) -> Vec<f64> {
+/// each corner's angle round the centre: each piece's span of its corners' angles, of the pieces whose normal (their
+/// first facet's) `counts`; `even`: [`flat_pieces`].
+fn segment_arcs(tris: &[usize], mesh: &Mesh, angle: impl Fn(V3) -> f64, counts: impl Fn(V3) -> bool, even: bool, watch: &Watch) -> Vec<f64> {
     let wrap = |d: f64| d - 360.0 * (d / 360.0).round();
     let mut arcs = Vec::new();
-    for piece in flat_pieces(tris, mesh, watch) {
+    for piece in flat_pieces(tris, mesh, even, watch) {
+        if !piece.first().is_some_and(|&t| counts(mesh.normals[t])) {
+            continue;
+        }
         let a: Vec<f64> = piece.iter().flat_map(|&t| [0, 1, 2].map(|k| angle(mesh.corner(t, k)))).collect();
         let Some(&first) = a.first() else { continue };
         let (lo, hi) = a.iter().fold((0.0f64, 0.0f64), |(lo, hi), &x| (lo.min(wrap(x - first)), hi.max(wrap(x - first))));
@@ -133,7 +161,7 @@ fn segment_arcs(tris: &[usize], mesh: &Mesh, angle: impl Fn(V3) -> f64, watch: &
 fn flat_arcs(tris: &[usize], mesh: &Mesh, center: V3, watch: &Watch) -> Vec<f64> {
     let angle = |a: V3, b: V3| dot(a, b).clamp(-1.0, 1.0).acos().to_degrees();
     let mut arcs = Vec::new();
-    for piece in flat_pieces(tris, mesh, watch) {
+    for piece in flat_pieces(tris, mesh, false, watch) {
         let d: Vec<V3> = piece.iter().flat_map(|&t| [0, 1, 2].map(|k| normalize(sub(mesh.corner(t, k), center)))).collect();
         let middle = normalize(d.iter().fold([0.0; 3], |s, &v| add(s, v)));
         let far = |from: V3| d.iter().copied().max_by(|&a, &b| angle(from, a).total_cmp(&angle(from, b)));
@@ -305,7 +333,7 @@ fn shows(kinds: &[Kind], tris: &[usize], shown: Shown, mesh: &Mesh, watch: &Watc
     let inner = (1..=inner_need).rev().find(|&n| mesh.shared_corners(tris, n, watch)).unwrap_or(0);
     let corners_need = kinds.iter().map(|&k| profile_vertices(k)).max().unwrap_or(0);
     let corners = if curved { distinct_corners(tris, corners_need, mesh, watch) } else { 0 };
-    let pieces = if curved { flat_pieces(tris, mesh, watch).len() } else { 0 };
+    let pieces = if curved { flat_pieces(tris, mesh, false, watch).len() } else { 0 };
     Shows { inner, corners, pieces }
 }
 
@@ -458,5 +486,62 @@ mod tests {
         let thin = 5.0 * (1.0 - 0.01f64.to_radians().cos());
         let needle = Mesh::new([at(0.02, 0.0), at(0.0, 0.0), at(0.01, -thin), at(0.0, 0.0), at(0.02, 0.0), at(0.01, 4.0)].concat()).unwrap();
         assert_eq!(along_miss(0, &needle, &s, needle.exact(), FaceTol::Chord), None, "a needle");
+    }
+
+    #[test]
+    fn a_cylinder_stepped_finer_than_the_tolerance_is_seen() {
+        // rings of quads round a unit cylinder: many fine steps, several of them within the tolerance of one plane
+        for steps in [90, 126, 200] {
+            let at = |k: usize, z: f64| {
+                let a = (k % steps) as f64 * std::f64::consts::TAU / steps as f64;
+                [a.cos(), a.sin(), z]
+            };
+            let quads = (0..steps).flat_map(|k| [at(k, 0.0), at(k + 1, 0.0), at(k + 1, 1.0), at(k, 0.0), at(k + 1, 1.0), at(k, 1.0)]);
+            let mut m = Mesh::new(quads.flatten().collect()).unwrap();
+            m.on_rel = 0.02 / m.diagonal;
+            let all: Vec<usize> = (0..m.count).collect();
+            let own = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 1.0 };
+            assert!(arcs_seen(&own, &all, &m, &Watch::none()), "{steps} steps");
+        }
+    }
+
+    #[test]
+    fn one_wide_flat_between_narrow_ones_is_no_step() {
+        // an arc of a unit cylinder: a flat face of 40 degrees between steps of 2
+        let turns: Vec<f64> = (0..=10).map(|k| 2.0 * k as f64).chain((0..=10).map(|k| 60.0 + 2.0 * k as f64)).collect();
+        let at = |a: f64, z: f64| [a.to_radians().cos(), a.to_radians().sin(), z];
+        let quads = turns.windows(2).flat_map(|w| [at(w[0], 0.0), at(w[1], 0.0), at(w[1], 1.0), at(w[0], 0.0), at(w[1], 1.0), at(w[0], 1.0)]);
+        let mut m = Mesh::new(quads.flatten().collect()).unwrap();
+        let all: Vec<usize> = (0..m.count).collect();
+        let own = Surface::Cylinder { axis: [0.0, 0.0, 1.0], point: [0.0; 3], radius: 1.0 };
+        for tol in [1e-5, 0.002] {
+            m.on_rel = tol / m.diagonal;
+            assert!(!arcs_seen(&own, &all, &m, &Watch::none()), "tolerance {tol}");
+        }
+    }
+
+    #[test]
+    fn a_torus_wide_and_flat_on_its_crown_is_seen() {
+        // an eighth of a ring, `rows` of the 16 steps of its tube from its outer side in, one astride the crown: there the
+        // facets are of one plane all the way round, elsewhere each step is its own
+        let seen = |rows: std::ops::Range<usize>, tol: f64| {
+            let at = |i: usize, j: usize| {
+                let (a, b) = (i as f64 * std::f64::consts::TAU / 64.0, (j as f64 + 0.5) * std::f64::consts::TAU / 16.0);
+                let r = 2.0 + 0.5 * b.cos();
+                [r * a.cos(), r * a.sin(), 0.5 * b.sin()]
+            };
+            let quads = (0..8).flat_map(|i| rows.clone().map(move |j| (i, j)));
+            let quads = quads.flat_map(|(i, j)| [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
+            let mut m = Mesh::new(quads.flatten().collect()).unwrap();
+            m.on_rel = tol / m.diagonal;
+            let all: Vec<usize> = (0..m.count).collect();
+            let own = Surface::Torus { axis: [0.0, 0.0, 1.0], center: [0.0; 3], major: 2.0, minor: 0.5 };
+            arcs_seen(&own, &all, &m, &Watch::none())
+        };
+        for tol in [1e-5, 0.003, 0.007] {
+            assert!(seen(0..7, tol), "tolerance {tol}");
+        }
+        // the crown's row alone: flat, no step round the axis in it
+        assert!(!seen(3..4, 1e-5), "the crown alone");
     }
 }
