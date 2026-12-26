@@ -132,3 +132,18 @@ a **sweep line** (U came back later, for an end of the face: 7.3). The automatic
 - Facets within the tolerance of a plane were refused as flat. At a loose tolerance that took in faces that plainly bend
   (a strip 2.8 mm long turning 18 degrees, at 0.17 mm). Now they are refused only where their normals tell no direction
   either: root mean square, no more than 1 degree of turning about it, or less than three times their lean along it.
+
+### 7.6 A strip that bends little: its direction, its lines, its ends (done)
+
+A strip a mesher left, 18 degrees of bend over 2.8 mm, half a millimetre wide, its two ends 3.4 degrees apart:
+
+- **The direction.** The vertices tell it poorly there: leaned 7 degrees away from both ends it holds them to a micrometre,
+  and that was the answer whatever the tolerance. Now, with no line followed, where the border has two sides or more along
+  the sweep (each straight that way within 5 degrees of their mean, the facets' normals no farther than 3 degrees more
+  from square to it) and the extrusion along them holds the vertices within the tolerance with no more control points,
+  it is that one. Under a tolerance that does not allow it (here some 0.007 mm) it is the vertices' own still.
+- **No curling.** With a line drawn that the face does not quite follow, each finer profile came a micrometre nearer by
+  curling at an end (by 90 to 350 degrees). A profile now holds a face only if it turns with the facets all along, its
+  ends included (within BEND_MAX of their mean normal), and a draft takes a finer profile only for half the distance.
+- **A line along the bend is no sweep line.** At a loose tolerance a side of the strip is straight enough. A V line along
+  which the facets turn more than across it is left out (`Bent`).

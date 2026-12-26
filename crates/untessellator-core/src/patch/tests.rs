@@ -1679,3 +1679,139 @@ fn a_strip_with_a_plus_and_a_less_cut_through() {
         }
     }
 }
+
+/// `shapes::meshed` as an extrusion: its mesh, its facets, its vertices as numbered there.
+fn tricky() -> (Mesh, Vec<usize>, Vec<V3>) {
+    let shape = super::shapes::meshed();
+    let mut points: Vec<V3> = Vec::new();
+    for q in shape.tris.iter().flatten() {
+        if !points.contains(q) {
+            points.push(*q);
+        }
+    }
+    let mesh = Mesh::new(shape.tris.iter().flatten().flatten().copied().collect()).unwrap();
+    let every = all(&mesh);
+    (mesh, every, points)
+}
+
+fn swept_line(points: &[V3], way: Way, path: &[usize]) -> Guide {
+    Guide { way, points: path.iter().map(|&k| points[k]).collect(), jump: false, on: Vec::new() }
+}
+
+/// How an extrusion's profile turns over its whole domain, end to end, in degrees: all of it added up.
+fn profile_turn(s: &Nurbs) -> f64 {
+    let [[lo, hi], [v, _]] = s.domain();
+    let at = |k: usize| normalize(s.derivs([lo + (hi - lo) * k as f64 / 400.0, v]).du);
+    (0..400).map(|k| dot(at(k), at(k + 1)).clamp(-1.0, 1.0).acos().to_degrees()).sum()
+}
+
+fn direction_of(g: &Guided) -> V3 {
+    let d = normalize(g.patch.surface.extrusion().expect("an extrusion"));
+    if d[1] < 0.0 { scale(d, -1.0) } else { d }
+}
+
+fn degrees(a: V3, b: V3) -> f64 {
+    norm(cross(a, b)).atan2(dot(a, b).abs()).to_degrees()
+}
+
+/// With no line drawn the strip's extrusion lies along its two ends, though they are 3.4 degrees apart and vertices held
+/// to a micrometre lean it by seven the other way; where the tolerance does not allow that, it is the vertices' own.
+#[test]
+fn a_meshed_strip_is_swept_along_its_ends() {
+    let w = Watch::none();
+    let (mesh, every, p) = tricky();
+    let ends = [normalize(sub(p[1], p[0])), normalize(sub(p[15], p[17]))];
+    for tol in [0.17279, 0.05, 0.02] {
+        for near in [false, true] {
+            let fit = if near { super::fit_extruded_along_near } else { super::fit_extruded_along };
+            let g = fit(&mesh, &every, tol, &[], &w).unwrap_or_else(|e| panic!("{tol}: {}", e.why()));
+            let off = ends.map(|e| degrees(direction_of(&g), e));
+            assert!(off.iter().all(|o| *o < 2.5) && g.patch.worst <= tol, "{tol}: {off:?} degrees off the ends, {}", g.patch.worst);
+        }
+    }
+    for tol in [0.003, 0.0015] {
+        let g = super::fit_extruded_along(&mesh, &every, tol, &[], &w).unwrap_or_else(|e| panic!("{tol}: {}", e.why()));
+        assert!(g.patch.worst <= tol && profile_turn(&g.patch.surface) < 40.0, "{tol}: {}", g.patch.worst);
+    }
+}
+
+/// A sweep line on any edge across the strip, at any tolerance: followed or refused, the profile never curls. The
+/// strip bends 18 degrees.
+#[test]
+fn a_meshed_strip_never_curls_under_a_sweep_line() {
+    let w = Watch::none();
+    let (mesh, every, p) = tricky();
+    let paths: [&[usize]; 11] =
+        [&[0, 1], &[17, 15], &[16, 15], &[0, 2, 3], &[23, 2, 1], &[21, 8, 9], &[20, 10, 11], &[21, 6, 7], &[18, 14, 15], &[2, 3], &[14, 13]];
+    for path in paths {
+        for tol in [0.17279, 0.05, 0.01, 0.003, 0.001] {
+            let g = super::fit_extruded_along_near(&mesh, &every, tol, &[swept_line(&p, Way::V, path)], &w)
+                .unwrap_or_else(|e| panic!("{path:?} {tol}: {}", e.why()));
+            let turn = profile_turn(&g.patch.surface);
+            assert!(turn < 45.0, "{path:?} {tol}: the profile turns {turn} degrees");
+            if path.len() == 2 && g.uses == [Use::Used] {
+                let off = degrees(direction_of(&g), sub(p[path[1]], p[path[0]]));
+                assert!(off < 1e-4, "{path:?} {tol}: {off} degrees off its line");
+            }
+            // asked to hold the vertices, it curls no more than a draft does
+            if let Ok(g) = super::fit_extruded_along(&mesh, &every, tol, &[swept_line(&p, Way::V, path)], &w) {
+                assert!(g.patch.worst <= tol && profile_turn(&g.patch.surface) < 45.0, "{path:?} {tol}");
+            }
+        }
+    }
+    // both ends drawn: followed at the page's tolerance, both, and swept between them
+    let both = [swept_line(&p, Way::V, &[0, 1]), swept_line(&p, Way::V, &[17, 15])];
+    let g = super::fit_extruded_along_near(&mesh, &every, 0.17279, &both, &w).unwrap_or_else(|e| panic!("both ends: {}", e.why()));
+    assert!(g.uses == [Use::Used, Use::Used] && profile_turn(&g.patch.surface) < 45.0, "{:?}", g.uses);
+}
+
+/// A sweep line drawn along the strip, straight within so loose a tolerance as it is, runs along the bend: refused, and
+/// the fit is the one without it.
+#[test]
+fn a_meshed_strip_is_not_swept_along_its_bend() {
+    let w = Watch::none();
+    let (mesh, every, p) = tricky();
+    let plain = super::fit_extruded_along_near(&mesh, &every, 0.17279, &[], &w).unwrap_or_else(|e| panic!("{}", e.why()));
+    let paths: [&[usize]; 4] = [&[2, 4, 6, 8, 10, 12, 14, 16], &[1, 3, 5, 7, 9, 11, 13, 15], &[0, 23, 22, 21, 20, 19, 18, 16, 17], &[6, 8, 10]];
+    for path in paths {
+        let g = super::fit_extruded_along_near(&mesh, &every, 0.17279, &[swept_line(&p, Way::V, path)], &w)
+            .unwrap_or_else(|e| panic!("{path:?}: {}", e.why()));
+        assert!(g.uses == [Use::Bent] && g.patch == plain.patch, "{path:?}: {:?}", g.uses);
+    }
+}
+
+/// The border's sides say the sweep only where the facets tell it poorly: a face bent well round and cut slantwise at both
+/// its ends, the cuts side by side, is swept as it bends however loose the tolerance; a profile that itself waves
+/// is not taken for curling; and flat facets are flat still.
+#[test]
+fn a_slanted_or_waving_face_keeps_its_own_sweep() {
+    let w = Watch::none();
+    // a grid of n x 6 cells: the profile `at` over 0..1, the ends cut at a slope
+    let face = |at: &dyn Fn(f64) -> [f64; 2], n: usize, slope: f64| {
+        let node = |i: usize, j: usize| -> V3 {
+            let (y, s) = (j as f64, i as f64 / n as f64);
+            let [x, z] = at(s + slope * (y - 3.0));
+            [x, y, z]
+        };
+        let cells = (0..n).flat_map(|i| (0..6).map(move |j| (i, j)));
+        let p: Vec<f64> = cells
+            .flat_map(|(i, j)| [node(i, j), node(i, j + 1), node(i + 1, j + 1), node(i, j), node(i + 1, j + 1), node(i + 1, j)])
+            .flatten()
+            .collect();
+        Mesh::new(p).unwrap()
+    };
+    let round = |s: f64| [10.0 * (1.5 * s).sin(), 10.0 * (1.5 * s).cos()];
+    let cut = face(&round, 24, 0.02);
+    for tol in [0.5, 0.01] {
+        let g = super::fit_extruded_along(&cut, &all(&cut), tol, &[], &w).unwrap_or_else(|e| panic!("cut {tol}: {}", e.why()));
+        let off = degrees(direction_of(&g), [0.0, 1.0, 0.0]);
+        assert!(off < 0.5, "cut slantwise, {tol}: {off} degrees off");
+    }
+    let wave = face(&|s| [20.0 * s, 2.0 * (12.0 * s).sin()], 60, 0.0);
+    let g = super::fit_extruded_along(&wave, &all(&wave), 0.01, &[], &w).unwrap_or_else(|e| panic!("wave: {}", e.why()));
+    assert!(profile_turn(&g.patch.surface) > 300.0 && degrees(direction_of(&g), [0.0, 1.0, 0.0]) < 1e-3, "the wave is followed");
+    let flat = face(&|s| [20.0 * s, 0.0], 12, 0.0);
+    for tol in [0.5, 1e-4] {
+        assert_eq!(super::fit_extruded_along(&flat, &all(&flat), tol, &[], &w).err(), Some(Refused::Flat));
+    }
+}

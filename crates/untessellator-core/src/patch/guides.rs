@@ -164,7 +164,9 @@ impl Use {
             Use::Unsolved => "with it the parameters could not be solved",
             Use::Loose => "no surface within the tolerance follows it: the patch is fitted without it",
             Use::Section => "it lies on no section square to the sweep, with the lines before it, within the tolerance: a slanted end is none",
-            Use::Bent => "it does not run straight along one direction with the lines before it, within the tolerance",
+            Use::Bent => {
+                "it does not run straight along one direction with the lines before it, within the tolerance, or it runs along the bend and not across it"
+            }
         })
     }
 }
