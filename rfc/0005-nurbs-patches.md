@@ -113,6 +113,10 @@ weighted mean of its neighbours, the weight of neighbour j of vertex i
 with the border on a convex polygon the map folds nowhere, however the region bends in space.
 
 - The outer border is the longest loop; the others are holes, and their vertices are unknowns like the inner ones.
+- A hole is closed for the map, so its border's vertices have neighbours all round: by a vertex at its middle where all
+  of the outline is seen from there, else (a chevron, an L) by triangles between its own vertices (`patch/fill.rs`).
+  Facets from the middle of such a hole lie over one another, and the map was drawn aside about it: on bent strips with
+  a chevron cut through, the fit lay 0.004 mm off on a finer net, 0.0005 mm on the uncut strip's net since.
 - The outer border's corners: its vertices where it turns by the crease angle or more within the surface (pi less
   the sum of the region's facets' angles at the vertex), convex ones only. With three or more, the border goes onto
   the convex polygon inscribed in the unit circle whose vertices are those corners, each placed by the border's

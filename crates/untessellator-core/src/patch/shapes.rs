@@ -2,7 +2,8 @@
 //! sheets of the tests: a blend (two flats and a fillet between, the curvature jumping along two lines), the same with
 //! its border cut skew to the fillet, doubly curved pieces with an L-shaped and a six-sided border and with a hole, two
 //! twisted ruled faces (a helicoid's piece and a loft between differently curved rails), an S-shaped sweep, a local
-//! bump on a flat, a long narrow strip and a three-sided face. Each is a triangulated face and the sets of guides a
+//! bump on a flat, a long narrow strip and a three-sided face; and on their own ([`staggered`]) bent strips whose
+//! middle row and bottom arc are staggered against the top arc. Each is a triangulated face and the sets of guides a
 //! person would draw on it, each guide a chain of the mesh's edges (a CAD tessellation has its feature lines as such
 //! chains: the meshes here are built so).
 //!
@@ -528,6 +529,183 @@ pub fn walled() -> Vec<Shape> {
         out.push(Shape { sets, ..shape });
     }
     out
+}
+
+/// A bent strip whose inner edges say nothing of the way it bends: 30 degrees of a cylinder of radius 20 about y, 8 wide,
+/// its top arc in STEPS even steps, its bottom arc's inner vertices `bottom` of a step along from the top's (0 to under
+/// 1), and one row of vertices midway between the arcs, `middle` steps along (over 0): the first that far from one end,
+/// the last no nearer the other. Each row's k-th vertex is joined to the next row's k-th, so the inner edges lean by the
+/// offsets. Its ends are square to the arcs whatever these are, one edge each.
+pub fn staggered(name: &'static str, file: &'static str, middle: f64, bottom: f64) -> Shape {
+    const STEPS: usize = 12;
+    let end = STEPS as f64;
+    let at = |k: f64, y: f64| {
+        let a = (30.0 * k / end - 15.0).to_radians();
+        [20.0 * a.sin(), y, 20.0 * a.cos()]
+    };
+    // a row's vertices: their places in steps, and each one's number in the row (the corners' the arc's first and last)
+    let arc = |off: f64| -> Vec<(f64, usize)> {
+        let inner = (usize::from(off <= 0.0)..STEPS).map(|k| (k as f64 + off, k));
+        std::iter::once((0.0, 0)).chain(inner).chain([(end, STEPS)]).collect()
+    };
+    let row: Vec<(f64, usize)> = (0..STEPS).map(|k| (k as f64 + middle, k)).filter(|p| p.0 <= end - middle).collect();
+    let mut cells: Vec<[[f64; 2]; 3]> = Vec::new();
+    for (y, up, side) in [(0.0, false, arc(bottom)), (8.0, true, arc(0.0))] {
+        let mut put = |c: [[f64; 2]; 3]| cells.push(if up { [c[0], c[2], c[1]] } else { c });
+        let (mut i, mut j) = (0, 0);
+        loop {
+            let (p, q) = ([side[i].0, y], [row[j].0, 4.0]);
+            match (side.get(i + 1), row.get(j + 1)) {
+                (Some(n), m) if m.is_none_or(|m| n.1 <= m.1) => {
+                    put([p, [n.0, y], q]);
+                    i += 1;
+                }
+                (_, Some(m)) => {
+                    put([p, [m.0, 4.0], q]);
+                    j += 1;
+                }
+                _ => break,
+            }
+        }
+    }
+    let (first, last) = ([row[0].0, 4.0], [row[row.len() - 1].0, 4.0]);
+    cells.extend([[[0.0, 0.0], first, [0.0, 8.0]], [[end, 0.0], [end, 8.0], last]]);
+    let along = |r: &[(f64, usize)], y: f64| Line { u: true, points: r.iter().map(|p| at(p.0, y)).collect(), jump: false };
+    let across = |k: f64| Line { u: false, points: vec![at(k, 0.0), at(k, 8.0)], jump: false };
+    let arcs = || [along(&arc(bottom), 0.0), along(&arc(0.0), 8.0)];
+    let [low, high] = arcs();
+    Shape {
+        name,
+        file,
+        sets: vec![
+            ("its ends along V", vec![across(0.0), across(end)]),
+            ("its arcs along U", arcs().into()),
+            ("its whole border", vec![low, across(end), high, across(0.0)]),
+            ("its middle row along U", vec![along(&row, 4.0)]),
+        ],
+        between: cells.iter().map(|c| at((c[0][0] + c[1][0] + c[2][0]) / 3.0, (c[0][1] + c[1][1] + c[2][1]) / 3.0)).collect(),
+        tris: cells.iter().map(|c| c.map(|q| at(q[0], q[1]))).collect(),
+    }
+}
+
+/// A facet split where the side from `a` to `b` is, at the vertex `at` on it: every facet with that side.
+fn split(facets: &mut Vec<[usize; 3]>, a: usize, b: usize, at: usize) {
+    for k in 0..facets.len() {
+        let f = facets[k];
+        let Some(i) = (0..3).find(|&i| (f[i], f[(i + 1) % 3]) == (a, b) || (f[i], f[(i + 1) % 3]) == (b, a)) else { continue };
+        let (p, q, r) = (f[i], f[(i + 1) % 3], f[(i + 2) % 3]);
+        facets[k] = [p, at, r];
+        facets.push([at, q, r]);
+    }
+}
+
+/// Twice the area, signed, of the triangle p, q, r in the plane.
+fn turn(p: [f64; 2], q: [f64; 2], r: [f64; 2]) -> f64 {
+    (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+}
+
+/// The outlines cut out of a strip by [`pierced`], seen from above (x along the bend, y across it): a "+", its bars 3.2
+/// long and 1 wide, and a "<", its bars 1 wide along the bend. Off the strip's middle line, so that none of their
+/// corners lies on a side of a facet.
+pub fn plus_and_less() -> [Vec<[f64; 2]>; 2] {
+    let plus = [[-1.6, -0.5], [-0.5, -0.5], [-0.5, -1.6], [0.5, -1.6], [0.5, -0.5], [1.6, -0.5]];
+    let plus = plus.into_iter().chain(plus.map(|p| [-p[0], -p[1]])).map(|p| [p[0] - 2.13, p[1] + 4.07]).collect();
+    let less = [[0.0, 0.0], [2.2, -2.2], [3.2, -2.2], [1.0, 0.0], [3.2, 2.2], [2.2, 2.2]];
+    [plus, less.map(|p| [p[0] + 0.91, p[1] + 4.07]).into()]
+}
+
+/// The strip `shape` ([`staggered`]) with the outlines `holes` cut through it straight down: its facets split along them,
+/// those within left out, the points added on the cylinder as a CAD file has them. Its middle row, which the holes break,
+/// is no guide any more.
+pub fn pierced(shape: Shape, name: &'static str, file: &'static str, holes: &[Vec<[f64; 2]>]) -> Shape {
+    let lift = |p: [f64; 2]| [p[0], p[1], (400.0 - p[0] * p[0]).max(0.0).sqrt()];
+    let mut points: Vec<[f64; 2]> = Vec::new();
+    let mut lifted: Vec<P3> = Vec::new();
+    let mut facets: Vec<[usize; 3]> = Vec::new();
+    for t in &shape.tris {
+        facets.push(t.map(|c| {
+            lifted.iter().position(|q| *q == c).unwrap_or_else(|| {
+                points.push([c[0], c[1]]);
+                lifted.push(c);
+                points.len() - 1
+            })
+        }));
+    }
+    for hole in holes {
+        // its corners, each in the facet it lies in
+        let first = points.len();
+        for &c in hole {
+            let at = points.len();
+            let within =
+                |f: &[usize; 3]| (0..3).all(|k| turn(points[f[k]], points[f[(k + 1) % 3]], c) * turn(points[f[0]], points[f[1]], points[f[2]]) > 0.0);
+            let Some(k) = facets.iter().position(within) else { continue };
+            let [a, b, d] = facets[k];
+            facets[k] = [a, b, at];
+            facets.extend([[b, d, at], [d, a, at]]);
+            points.push(c);
+        }
+        // its sides: every facet's side one crosses split there, and what is left between the crossings are sides
+        for k in 0..hole.len() {
+            let (a, b) = (first + k, first + (k + 1) % hole.len());
+            while let Some((p, q, at)) = facets.iter().flat_map(|f| [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])]).find_map(|(p, q)| {
+                if [p, q].iter().any(|v| [a, b].contains(v)) {
+                    return None;
+                }
+                let (sp, sq) = (turn(points[a], points[b], points[p]), turn(points[a], points[b], points[q]));
+                let (sa, sb) = (turn(points[p], points[q], points[a]), turn(points[p], points[q], points[b]));
+                let near = 1e-9;
+                let crosses = sp.abs() > near && sq.abs() > near && (sp > 0.0) != (sq > 0.0) && (sa > 0.0) != (sb > 0.0);
+                let f = sp / (sp - sq);
+                crosses.then(|| (p, q, [0, 1].map(|k| points[p][k] + f * (points[q][k] - points[p][k]))))
+            }) {
+                points.push(at);
+                split(&mut facets, p, q, points.len() - 1);
+            }
+        }
+        // (a point is within where a ray along x leaves the outline an odd number of times)
+        let inside = |c: [f64; 2]| {
+            let sides = (0..hole.len()).map(|k| (hole[k], hole[(k + 1) % hole.len()]));
+            sides.filter(|(p, q)| (p[1] > c[1]) != (q[1] > c[1]) && c[0] < p[0] + (c[1] - p[1]) / (q[1] - p[1]) * (q[0] - p[0])).count() % 2 == 1
+        };
+        facets.retain(|f| !inside([0, 1].map(|k| (points[f[0]][k] + points[f[1]][k] + points[f[2]][k]) / 3.0)));
+    }
+    // the strip's own vertices as they were
+    lifted.extend(points[lifted.len()..].iter().map(|&p| lift(p)));
+    Shape {
+        name,
+        file,
+        tris: facets.iter().map(|f| f.map(|v| lifted[v])).collect(),
+        between: facets.iter().map(|f| lift([0, 1].map(|k| (points[f[0]][k] + points[f[1]][k] + points[f[2]][k]) / 3.0))).collect(),
+        sets: shape.sets.into_iter().filter(|s| !s.0.contains("middle")).collect(),
+    }
+}
+
+/// The strips of [`strips`], each with a "+" and a "<" cut through it.
+pub fn strips_cut() -> Vec<Shape> {
+    let files = [
+        "strip-m1.5-b0-cut.stl",
+        "strip-m0.5-b0-cut.stl",
+        "strip-m3-b0-cut.stl",
+        "strip-m1-b0.5-cut.stl",
+        "strip-m1.5-b0.75-cut.stl",
+        "strip-m2.5-b0.25-cut.stl",
+        "strip-m4-b0.5-cut.stl",
+    ];
+    strips().into_iter().zip(files).map(|(s, file)| pierced(s, "a bent strip with a + and a < cut through it", file, &plus_and_less())).collect()
+}
+
+/// [`staggered`] at a few offsets, for the page: the middle row's alone, half a step to three; the bottom arc's alone;
+/// and both.
+pub fn strips() -> Vec<Shape> {
+    vec![
+        staggered("a bent strip, middle row 1.5 steps along", "strip-m1.5-b0.stl", 1.5, 0.0),
+        staggered("a bent strip, middle row 0.5 steps along", "strip-m0.5-b0.stl", 0.5, 0.0),
+        staggered("a bent strip, middle row 3 steps along", "strip-m3-b0.stl", 3.0, 0.0),
+        staggered("a bent strip, bottom arc half a step along, middle row 1", "strip-m1-b0.5.stl", 1.0, 0.5),
+        staggered("a bent strip, bottom arc 0.75 steps along, middle row 1.5", "strip-m1.5-b0.75.stl", 1.5, 0.75),
+        staggered("a bent strip, bottom arc 0.25 steps along, middle row 2.5", "strip-m2.5-b0.25.stl", 2.5, 0.25),
+        staggered("a bent strip, bottom arc half a step along, middle row 4", "strip-m4-b0.5.stl", 4.0, 0.5),
+    ]
 }
 
 /// The six-sided piece of [`all`], every other of its sides marked a U wall: one more than a face has.

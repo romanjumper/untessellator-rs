@@ -223,7 +223,9 @@ guided fit at any ask, `tests/memory.rs` holds its ledger to its heap.
   unmarked, no patch holds it at the mesh's tolerance; the seam marked a break, the patch fits (15 x 11, the seam's
   level a double knot), the solid is built and valid and its STEP read back passes the checks with one B-spline
   surface. Its volume is not measured yet (section 9), as asserted.
-- `patch/shapes.rs` (test-only, `std` alone): those faces and their guide sets; `examples/patch_shapes.rs` includes
+- `patch/shapes.rs` (test-only, `std` alone): those faces and their guide sets, and on their own (`staggered`) bent
+  strips whose middle row and bottom arc are staggered against the top arc, plain and with a + and a < cut through (`strips_cut`), for patches
+  and extrusions both; `examples/patch_shapes.rs` includes
   it by path and writes each face as the top of a plate (its border a crease all round) into `target/patch-shapes/`,
   with `shapes.txt` (the guides to draw on each) and `<face>.guides.json` (their points).
 - `tests/watch.rs`, `tests/memory.rs`: a guided fit with a U and a V guide on the saddle of 7200 facets.

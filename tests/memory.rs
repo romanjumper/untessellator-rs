@@ -467,6 +467,18 @@ fn a_patch_is_counted() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => panic!("refused: {}", e.why()),
     };
+    // the same with an L of its facets left out: a hole its middle does not see all of, closed between its own vertices
+    let holed: Vec<usize> = (0..m.count)
+        .filter(|&t| {
+            let (a, b) = (m.centroids[t][0], m.centroids[t][1]);
+            !((-3.0..3.0).contains(&a) && (-3.0..-2.0).contains(&b) || (-3.0..-2.0).contains(&a) && (-3.0..3.0).contains(&b))
+        })
+        .collect();
+    let round_hole = |w: &Watch| match patch::fit(&m, &holed, m.exact(), w) {
+        Ok(p) => Ok(p.surface.control().len()),
+        Err(patch::Refused::Stopped(e)) => Err(e),
+        Err(e) => panic!("refused: {}", e.why()),
+    };
     // with a U guide and a V guide crossing it, from border to border (the saddle's grid vertices along two lines)
     let at = |i: usize, j: usize| {
         let (a, b) = (-5.0 + 10.0 * i as f64 / 60.0, -5.0 + 10.0 * j as f64 / 60.0);
@@ -518,9 +530,10 @@ fn a_patch_is_counted() {
         Err(patch::Refused::Stopped(e)) => Err(e),
         Err(e) => panic!("refused: {}", e.why()),
     };
-    let runs: [(&str, Run); 9] = [
+    let runs: [(&str, Run); 10] = [
         ("space", Box::new(|w: &Watch| patch::space(&m, 0, None, None, w).map(|s| s.len()))),
         ("fit", Box::new(fitted)),
+        ("fit round a hole", Box::new(round_hole)),
         ("guided fit", Box::new(guided)),
         ("fit along curves over its facets", Box::new(over_fit)),
         ("fit laid by hand", Box::new(drawn)),
