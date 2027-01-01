@@ -25,7 +25,8 @@
 //! no other loop of the face reaches: each rim's stretches that turn back over one another and its edges that run along
 //! a closing line end to end, and every other loop's whole range of angles, are blocked, each widened at its ends by
 //! the tolerance at the distance from the axis there. A band's seam, the first of these that does in the loops' order:
-//! 1. a vertex of each loop on the same closing line, within the tolerance: no vertex and no edge split;
+//! 1. a vertex of each loop on the same closing line, within the tolerance where each of them is (on a cone the same
+//!    angle is more at the wider rim): no vertex and no edge split;
 //! 2. else a vertex of one loop and the point the closing line through it crosses the other: a loop that is a
 //!    single closed edge whose vertex nothing else uses has that vertex moved there (its circle started there);
 //!    otherwise the crossed edge is split there (a new vertex, the edge's two parts on its curve, every face that
@@ -1063,6 +1064,10 @@ impl Sealed<'_> {
                 if d.abs() * r <= tol && clear(ub) && norm(sub(pa, pb)) > tol {
                     // the seam on the closing line through `a`, `b` seated on it
                     let Some(q) = round.seat(way, ua, pb) else { continue };
+                    // (the angle is within the tolerance where `a` is; `b` may be farther from the axis, on a cone's wider rim)
+                    if norm(sub(pb, q)) > tol {
+                        continue;
+                    }
                     pick = Some((End::Vertex(a), self.seated(b, q), ua));
                     break 'pairs;
                 }
