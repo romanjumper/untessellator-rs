@@ -36,6 +36,7 @@ mod outline_ng;
 #[cfg(test)]
 mod patch_tests;
 mod patches_ng;
+mod pointed_ng;
 mod proof_ng;
 mod retake_ng;
 mod spread_ng;

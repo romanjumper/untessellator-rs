@@ -11,6 +11,7 @@ use super::super::measurements::{CHORD_LEAN_SLACK, CHORD_SAG_MARGIN, chord_sag, 
 use super::super::steps::{Among, By, Change, ClearTest, Deciding, Held, Missed, Scouted, Sought};
 use super::bend_ng::{Autonoise, Bend, Lean, faces_along, faces_off, side, turned_by_rounding};
 use super::outline_ng::{Roughness, roughness};
+use super::pointed_ng::pointed;
 use super::proof_ng::{Shown, along, along_miss, arcs_seen, enough_for, profile_seen, uncut};
 use super::spread_ng::{Spread, free_parameters};
 use super::*;
@@ -233,6 +234,28 @@ impl Explorer for ExplorerNg<'_> {
     }
 }
 
+impl ExplorerNg<'_> {
+    /// [`Explorer::explore`], where no torus that comes to a point on its own facets ([`pointed`]) competes.
+    pub(super) fn explore_smooth(&self, seed: usize, mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watch: &Watch) -> Explored {
+        if seed >= mesh.count {
+            return Explored::none();
+        }
+        let mut walk = Walk::new(seed, mesh, (!self.overlap).then_some(owner), self.barriers, face_tol, mesh.exact(), watch);
+        walk.smooth = true;
+        let (surface, facets) = walk.run();
+        Explored { surface, facets, cloud: Cloud::default() }
+    }
+
+    /// The cylinder or sphere that holds every one of `tris`, as closely as a walk asks it of the facets a surface begins
+    /// on: the one that lies nearer to them, the cylinder where both lie as near. None: neither does.
+    pub(super) fn smooth_over(&self, tris: &[usize], mesh: &Mesh, owner: &[usize], face_tol: FaceTol, watch: &Watch) -> Option<Surface> {
+        let walk = Walk::new(*tris.first()?, mesh, Some(owner), self.barriers, face_tol, mesh.exact(), watch);
+        let fits = [Kind::Cylinder, Kind::Sphere].into_iter().filter_map(|kind| walk.try_fit(kind, tris, None));
+        // nearer than the mesh's rounding nothing is known
+        fits.min_by(|a, b| a.dev.max(mesh.rounding).total_cmp(&b.dev.max(mesh.rounding))).map(|f| f.surface)
+    }
+}
+
 /// A candidate of following: an open neighbour of a bin its surface holds.
 #[derive(Clone, Copy, Debug)]
 struct Near {
@@ -299,6 +322,8 @@ struct Walk<'a, 'w, 'b> {
     hyps: Vec<Hypothesis>,
     /// The widest any hold limit may be in this round, x the kind's tolerance (ROUND_WIDER).
     round_cap: f64,
+    /// Whether a torus that comes to a point on its own facets ([`pointed`]) competes not.
+    smooth: bool,
 }
 
 impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
@@ -312,7 +337,7 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
         watch: &'w Watch<'b>,
     ) -> Self {
         let (scout, trials, births, hyps) = (Scout::default(), Default::default(), Default::default(), Vec::new());
-        Walk { seed, mesh, owner, barriers, face_tol, plane_tol, watch, scout, trials, births, hyps, round_cap: ROUND_WIDER }
+        Walk { seed, mesh, owner, barriers, face_tol, plane_tol, watch, scout, trials, births, hyps, round_cap: ROUND_WIDER, smooth: false }
     }
 
     fn tol(&self, kind: Kind) -> f64 {
@@ -1461,6 +1486,11 @@ impl<'a, 'w, 'b> Walk<'a, 'w, 'b> {
                 // a facet straying farther off it than the face tolerance lets it anywhere: no competitor
                 if let Some((most, limit, past_sag)) = self.face_off(i).filter(|&(most, limit, _)| most > limit) {
                     self.deciding(|| Deciding::FaceOff { id, most, limit, past_sag });
+                    continue;
+                }
+                // nor, where asked for, one that comes to a point among them
+                if self.smooth && pointed(&self.hyps[i].surface, &self.hyps[i].bin, self.mesh, self.watch) {
+                    self.deciding(|| Deciding::Pointed { id });
                     continue;
                 }
                 cands.push(c);

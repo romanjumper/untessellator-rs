@@ -34,7 +34,7 @@ const TIGHTER: f64 = 10.0;
 const LOST: f64 = 0.5;
 
 /// How far off the new region a facet it takes may lie, x its own farthest corner.
-const AS_CLOSE: f64 = 2.0;
+pub(super) const AS_CLOSE: f64 = 2.0;
 
 /// What `retake` changed: how many facets went to a region that fits closer, and how many are open again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
