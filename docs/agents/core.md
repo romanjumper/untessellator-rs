@@ -69,6 +69,18 @@ A workspace (see README, Crates); keep each to its part:
   takes one body at a time `pipeline::solids_checked` leaves them apart (`brep::build_each_checked`): each checked and
   repaired whatever comes of the others, at its own tolerance; a body refused alone, the whole's solid is taken apart
   (`Brep::into_bodies`, `brep/split.rs`).
+- Open sheets (`brep/sheet.rs`): where the whole mesh is no solid, `topology` asks `sheet::sheets` which facets to leave
+  out so that every edge of the rest is closed (the least area; patches joined across the edges of two facets, each
+  independent group of uneven edges searched on its own, `PARTING_LOOKS` the most it looks at, past which the mesh is
+  refused), then lays out the bodies and the sheets apart and puts them together, the sheets last (`Shell::open`,
+  `Brep::sheets`, `Bodies::sheets`, `Solidity::bodies` without them). A sheet is laid out as a closed shell is, its back
+  sewn on along the border: the back's facets make no face (`On::Nothing`). Its border's corners are where its points
+  turn or go from one line or arc to another (`sheet::bends`). Nothing closed, an edge that just two facets meet at and
+  run the same way, or a sheet that is a cracked body (`Sheets::cracked`) or has its border where a facet left out as a
+  repeat leaves it (`Sheets::torn`): refused as before. Built apart, a sheet whose own, finer weld does not join it as
+  the whole mesh's did (`Sheets::apart`) is refused, so the mesh is built whole, as with a body that comes open so. The
+  checks ask of a sheet what they ask of a body but for being closed, and what they did is kept of the bodies and the
+  sheets or of neither (`all_or_nothing`).
 - The B-rep check, step 8 (`pipeline::solid_checked`, the CLI's default with `--solid` and the web page's solid;
   `--no-brep-check` calls `pipeline::solid`): the builder (`brep::build_checked`, `build_apart_checked`) judges each round's solid
   in memory by `brep::Check::new` (`solid::judge`, `&Brep` to `brep::Judged`: blames of tiers of face indices, kind,
