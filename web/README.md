@@ -30,8 +30,9 @@ once into `web/vendor/`, so the page loads nothing from elsewhere.
   from it as the command line's `--solid` builds it, the B-rep check giving up at most `percent` of the mesh's area (0
   to 100, as `--brep-check-budget`; another value, not a finite number in that range, is refused with an error, not
   clamped; `check_budget()` gives the default, `brep::CHECK_BUDGET` in percent, which the worker passes where the page
-  sets none), its STEP text in `step_*` and the info (the solid's counts, the read-back
-  summary, `blockers`: what makes the file no valid solid by the command line's verdict, `step::judge`, a line each,
+  sets none), its STEP text in `step_*` and the info (the solid's counts, `sheets`: the open sheets beside its
+  bodies, a line each, which the page shows as a warning, the read-back summary,
+  `blockers`: what makes the file no valid solid by the command line's verdict, `step::judge`, a line each,
   empty for a file to download, and `checks`: the checks' summary, null where not read back; the text is there with
   blockers too), and `found`: what the checks found, located (a kind each: `name`, `fails`, `warns`, `all` its count, `says`, and
   `at`, the largest 200, each with its `text`, point `p` and the solid's `faces` there; tangent edges and faces with no

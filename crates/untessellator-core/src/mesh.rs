@@ -47,6 +47,8 @@ pub struct Mesh {
     pub repeated: usize,
     /// Each facet's number among those given, ascending; empty where none was left out ([`Mesh::given`]).
     given: Vec<usize>,
+    /// The facet each one left out repeated ([`Once::twice`]).
+    pub(super) twice: Vec<usize>,
     /// The bytes its own tables hold (bytes, without the fits), counted once as it is built.
     tables: usize,
 }
@@ -82,12 +84,12 @@ impl Mesh {
 
     /// The mesh of some facets of another, `positions` their corners: that one has each facet once, and so has this.
     pub(super) fn part(positions: Vec<f64>, watch: &Watch) -> Result<Mesh, Error> {
-        Mesh::of(Once { positions, given: Vec::new(), repeated: 0 }, watch)
+        Mesh::of(Once { positions, given: Vec::new(), twice: Vec::new(), repeated: 0 }, watch)
     }
 
     /// The mesh of facets that are each there once.
     fn of(once: Once, watch: &Watch) -> Result<Mesh, Error> {
-        let Once { positions, given, repeated } = once;
+        let Once { positions, given, twice, repeated } = once;
         let count = positions.len() / 9;
         let per_facet = 9 * size_of::<f64>() + 2 * size_of::<V3>() + 2 * size_of::<f64>() + 2 * size_of::<bool>() + size_of::<Vec<Edge>>();
         // its tables, in the ledger before they are made (the neighbours' lists are charged as they fill)
@@ -140,6 +142,7 @@ impl Mesh {
             fits: Default::default(),
             on_rel: super::measurements::PREFLIGHT_DEV,
             repeated,
+            twice,
             given,
             tables: 0,
         };
@@ -149,7 +152,7 @@ impl Mesh {
         mesh.curvature = facet_curvature(&mesh, watch);
         watch.check()?;
         let edges: usize = watch.watched(&mesh.adjacency).map(|a| a.capacity() * size_of::<Edge>()).sum();
-        mesh.tables = count * per_facet + edges + vec_bytes(&mesh.given);
+        mesh.tables = count * per_facet + edges + vec_bytes(&mesh.given) + vec_bytes(&mesh.twice);
         // held from here as the mesh, which painting holds again with its fits
         drop(held);
         watch.hold(Holder::Mesh, mesh.bytes())?;
@@ -265,6 +268,8 @@ pub struct Once {
     pub positions: Vec<f64>,
     /// Each facet's number among those given, ascending; empty where none was left out (the numbers are the same).
     pub given: Vec<usize>,
+    /// Those of `positions` that one left out repeats, ascending, each as often as it was left out.
+    pub twice: Vec<usize>,
     /// How many were left out.
     pub repeated: usize,
 }
@@ -287,7 +292,7 @@ pub fn once(positions: Vec<f64>, watch: &Watch) -> Result<Once, Error> {
     if held.set(map_bytes(&first)) {
         watch.check()?;
     }
-    let mut again: Vec<usize> = Vec::new();
+    let (mut again, mut twice): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
     for (t, f) in watch.watched(facets.iter().enumerate()) {
         let corners = turn(f);
         let mut at = Fixed::default().hash_one(corners);
@@ -299,7 +304,8 @@ pub fn once(positions: Vec<f64>, watch: &Watch) -> Result<Once, Error> {
                 }
                 Entry::Occupied(there) if facets.get(*there.get()).is_some_and(|o| turn(o) == corners) => {
                     again.push(t);
-                    held.at(again.len(), || map_bytes(&first) + vec_bytes(&again));
+                    twice.push(*there.get());
+                    held.at(again.len(), || map_bytes(&first) + vec_bytes(&again) + vec_bytes(&twice));
                     break;
                 }
                 Entry::Occupied(_) => at = at.wrapping_add(1),
@@ -312,11 +318,11 @@ pub fn once(positions: Vec<f64>, watch: &Watch) -> Result<Once, Error> {
     watch.check()?;
     let repeated = again.len();
     if repeated == 0 {
-        return Ok(Once { positions, given: Vec::new(), repeated });
+        return Ok(Once { positions, given: Vec::new(), twice, repeated });
     }
     drop(first);
     let left = facets.len() - repeated;
-    if held.set(vec_bytes(&again) + left.saturating_mul(size_of::<[f64; 9]>() + size_of::<usize>())) {
+    if held.set(vec_bytes(&again) + vec_bytes(&twice) + left.saturating_mul(size_of::<[f64; 9]>() + size_of::<usize>())) {
         watch.check()?;
     }
     let mut kept = Vec::with_capacity(9 * left);
@@ -328,8 +334,11 @@ pub fn once(positions: Vec<f64>, watch: &Watch) -> Result<Once, Error> {
             given.push(t);
         }
     }
+    twice.sort_unstable();
+    // by their numbers among those kept: each was the first of its like, so it is there
+    let twice = watch.watched(&twice).filter_map(|t| given.binary_search(t).ok()).collect();
     watch.check()?;
-    Ok(Once { positions: kept, given, repeated })
+    Ok(Once { positions: kept, given, twice, repeated })
 }
 
 /// Facet `f`'s three corners by their bits (-0 as 0), from the least on in its own turn: the same for two facets of the

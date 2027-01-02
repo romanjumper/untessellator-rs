@@ -72,7 +72,8 @@ impl Brep {
     /// The solid's corners and edges off `mesh`, the one it was built of: the corners first, then the edges, each by
     /// index. A corner may be SHORT_REACH tolerances (the mesh's, or the solid's where wider) from the mesh, as a face's own vertices may be from its surface.
     /// An edge may be that, and what its two faces' surfaces stand off the mesh's own facets there: a coarse mesh's
-    /// are chords of a curved face, and its edges bulge past them. Edges between two facets run along the mesh.
+    /// are chords of a curved face, and its edges bulge past them. Along a sheet's border it is its one face's, and
+    /// how far a round border bulges past the facets' own edges. Edges between two facets run along the mesh.
     ///
     /// # Errors
     /// [`Error::Cancelled`] when the watch said to stop, [`Error::OverQuota`] when its quota was passed.
@@ -121,7 +122,7 @@ impl Brep {
                 let places = places.get_or_init(|| Places::of(&boxes, &self.facet_face, self.faces.len(), watch));
                 let (_, t) = boxes.nearest_of(p, faces, places, watch);
                 let on = on.get_or_init(|| faces.map(|f| self.faces.get(f).and_then(|f| Asked::of(f, watch))));
-                let bulge = stands.off(t, faces, on, watch);
+                let bulge = stands.off(p, t, faces, on, watch);
                 let allowed = reach + bulge;
                 if gap > allowed && worst.is_none_or(|w| gap - allowed > w.gap - w.allowed) {
                     worst = Some(OffMesh { what: Stray::Edge(e), at: p, gap, allowed, bulge });
@@ -250,12 +251,17 @@ struct Stands<'a> {
 /// distance between them over this.
 const ACROSS: f64 = 0.866_025_403_784_438_6;
 
+/// How far an arc bulges past its chord, x the chord's length, where it turns by 50 degrees from one chord to the next:
+/// the most a sheet's border does without a corner (sheet.rs).
+const SAG: f64 = 0.111;
+
 impl Stands<'_> {
     /// How far the surfaces `on` of the two faces `of` an edge stand off the mesh's facets at facet `t`, it and those
     /// across its edges: each surface at the farthest of its own facets' edges' middles, the two together, over
     /// ACROSS (surfaces that cross at 60 degrees or more meet no farther off than that; those that hardly slope from
-    /// each other may).
-    fn off(&self, t: usize, of: [usize; 2], on: &[Option<Asked>; 2], watch: &Watch) -> f64 {
+    /// each other may). An edge of one face (the other NONE) is a sheet's border: round in its surface, it bulges past
+    /// the facets' edge nearest `p` too.
+    fn off(&self, p: V3, t: usize, of: [usize; 2], on: &[Option<Asked>; 2], watch: &Watch) -> f64 {
         let mut far = [0.0_f64; 2];
         let beside = self.mesh.edges(t).iter().map(|e| e.neighbor);
         for u in watch.watched(std::iter::once(t).chain(beside)) {
@@ -270,6 +276,15 @@ impl Stands<'_> {
                     }
                 }
             }
+        }
+        if of.contains(&NONE) {
+            let corners = [0, 1, 2].map(|k| self.mesh.corner(t, k));
+            let side = |k: usize| {
+                let (a, d) = (corners[k], sub(corners[(k + 1) % 3], corners[k]));
+                let along = (dot(sub(p, a), d) / dot(d, d)).clamp(0.0, 1.0);
+                (norm(sub(p, add(a, scale(d, along)))), norm(d))
+            };
+            far[1] += SAG * [side(0), side(1), side(2)].into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).map_or(0.0, |s| s.1);
         }
         (far[0] + far[1]) / ACROSS
     }
