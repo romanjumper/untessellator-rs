@@ -96,6 +96,26 @@ fn a_box_has_twelve_creases_and_nothing_else() {
     }
 }
 
+/// Two boxes of unlike heights on one base, whose facets are each in the mesh twice, once for either: inside the base its
+/// edges read as inside any wall, and only its rim has facets of both boxes.
+#[test]
+fn a_wall_two_bodies_own_reads_as_any_other() {
+    let cuts = 4;
+    let (one, face) = cube(10.0, cuts);
+    let two = one.clone().and(&one.clone().map(|[x, y, z]| [x, y, 1.7 * z]));
+    assert_eq!(two.mesh().repeated, 0);
+    let b = read(&two);
+    assert_eq!(b.shared, 4 * cuts);
+    let faces = [face.clone(), face.iter().map(|f| f + 6).collect()].concat();
+    let bad = misread("two boxes", &b, &faces, creases_and_inside);
+    assert!(bad.is_empty(), "{bad:#?}");
+    // each box's eight other edges, and every edge inside its faces, the base's once
+    let edges = |of: &Borders, k: Class| of.chains.iter().filter(|c| c.class == k).map(|c| c.edges.len()).sum::<usize>();
+    let (alone, inside) = (read(&one), cuts * cuts + 2 * cuts * (cuts - 1));
+    assert_eq!(edges(&b, Class::Crease), 2 * (edges(&alone, Class::Crease) - 4 * cuts));
+    assert_eq!(edges(&b, Class::Inside), 2 * edges(&alone, Class::Inside) - inside);
+}
+
 /// The facets of a plate `w` x `h` x `t` with a round hole through its middle (radius `r`, in `chords`), each plane cut
 /// from border to border (its top and bottom a ring of facets from the hole's rim to the outline, its four sides two
 /// facets each, the hole's wall one row of quads); and each facet's face: 0 top, 1 bottom, 2 to 5 the sides, 6 the hole.
