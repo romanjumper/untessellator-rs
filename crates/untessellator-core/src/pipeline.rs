@@ -20,7 +20,8 @@
 //! The NG flow ([`Flow::Ng`]) keeps the steps and their numbers but plays no tolerance game (2) and reads its regions (4)
 //! by the NG loop alone (painting::surfaces_ng), seeded from the facets grouped by likeness: no planes found first, no passes.
 //! Asked for ([`Options::extrusions`]), it first reads the faces that are linear extrusions (`4.0`, painting::extrusions): their
-//! facets are held, the loop reads the others' regions, and the painting (5) takes both.
+//! facets are held, the loop reads the others' regions, and the painting (5) takes both. So are, always, the planes and
+//! cylinders that the walls' profiles tell to the file's rounding (`4.0`, painting::standing).
 //!
 //! [`Progress::Step`]: super::watch::Progress::Step
 
@@ -901,11 +902,29 @@ fn whole(mut mesh: Mesh, options: &Options, solid: bool, watch: &Watch) -> Resul
                 watch.check()?;
                 step.done(|| format!("{n} patches of {facets} facets"));
             }
-            if read.is_empty() {
+            let mut of = held(&mesh, &read, watch)?;
+            let step = watch.begin("4.0", "faces standing in walls");
+            let mut standing = painting::standing(&mesh, options.barriers, watch)?;
+            // (none of a face read above)
+            standing.retain(|r| watch.watched(&r.support).all(|&t| of[t] == usize::MAX));
+            for (i, r) in watch.watched(standing.iter().enumerate()) {
+                watch.watched(&r.support).for_each(|&t| of[t] = read.len() + i);
+            }
+            watch.check()?;
+            let facets = watch.watched(&standing).map(|r| r.support.len()).sum::<usize>();
+            kept.set(taken(&mesh, &read) + (mesh.count + facets) * size_of::<usize>() + standing.len() * size_of::<Region>());
+            step.done(|| format!("{} planes and cylinders of {facets} facets", standing.len()));
+            let mut regions = if read.is_empty() && standing.is_empty() {
                 painting::surfaces_ng(&mesh, settings.face_tol(), explorer, watch)?
             } else {
-                painting::surfaces_ng_over(&mesh, settings.face_tol(), explorer, &held(&mesh, &read, watch)?, watch)?
+                painting::surfaces_ng_over(&mesh, settings.face_tol(), explorer, &of, watch)?
+            };
+            if !standing.is_empty() {
+                // the largest first, as the loop gives them: the order the groups are numbered in
+                regions.extend(standing);
+                regions.sort_by(painting::by_size);
             }
+            regions
         }
     };
     step.done(|| format!("{} regions", regions.len()));
@@ -1392,7 +1411,7 @@ mod tests {
         assert_eq!(done.painted.unpainted, 0);
         let said = said.into_inner().unwrap();
         let top: Vec<&str> = said.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(top, ["1", "2", "3", "4.1", "4.2", "4.3", "4.4", "4", "5", "6"]);
+        assert_eq!(top, ["1", "2", "3", "4.0", "4.1", "4.2", "4.3", "4.4", "4", "5", "6"]);
         assert!(said[1].1.starts_with("not played (the NG flow)"), "{}", said[1].1);
     }
 

@@ -162,6 +162,9 @@ numbered as the CLI's log numbers them:
 `pipeline::Flow::Ng`, experimental: the same steps, but no tolerance game, and the regions read by one loop
 (`painting::surfaces_ng`, `painting/loop_ng.rs`; RFC 0001):
 
+0. **The faces standing in walls** (4.0; `painting::standing`, `painting/extruded_ng.rs`; RFC 0007, section 9): the planes and
+   cylinders of a wall whose profile tells them by the chords its arcs are cut into, to the file's rounding. A wall one facet
+   high (an engraved letter's) is held within the tolerance by many other surfaces. Their facets are held; the walks take the rest.
 1. **The likeness** (4.1; `painting::likeness`, `painting/likeness_ng.rs`). Facets side by side more than 0.5 alike
    (`similarity.rs`) are of one group, its value the average likeness of its facets side by side x their number / the
    roughness of its outline.
@@ -661,7 +664,8 @@ cargo test --release -- --nocapture
 - `tests/freeform.rs`: patches read from the facets, on parts made there whose every facet's face is known: each freeform
   face in one piece, and none where elementary surfaces hold the part.
 - `tests/extrusions.rs`: linear extrusions read from the facets, on prisms made there whose every facet's face is known:
-  each such face whole and in one piece, and none where a face only looks like one.
+  each such face whole and in one piece, and none where a face only looks like one. And the planes and cylinders read from
+  the same walls: engraved letters, arcs whose chords differ, planes as long as each other.
 - `tests/validate.rs`: a clean part has no bugs, and a facet in two groups is one.
 - `tests/brep.rs`: the solids.
   - The exact test parts (tangent-fillet, ball-seat, cone-sweep, countersunk-plate, SampleBracket) become solids of
