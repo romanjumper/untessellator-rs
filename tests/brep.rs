@@ -2545,6 +2545,47 @@ fn a_frustum_on_a_cone_given_the_other_way_is_valid() {
     frustum_on(Surface::Cone { axis: [0.0, 0.0, 1.0], apex: [0.0, 0.0, 10.0], half_angle: -std::f64::consts::FRAC_PI_4 });
 }
 
+/// A cone's band between a narrow and a wide cylinder, each of two half shells, the wide rim's corners turned a hair from the
+/// narrow rim's: the angle is within the tolerance at the narrow rim and twice it at the wide one, so no corner of the wide
+/// rim is moved onto the closing line through one of the narrow rim's. Every vertex stays within the tolerance of the mesh's.
+#[test]
+fn a_cones_seam_moves_no_vertex_of_its_wide_rim_past_the_tolerance() {
+    let (r, wide, n) = (1.0, 10.0, 32);
+    let profile = [(0.0, 0.0), (wide, 0.0), (wide, 2.0), (r, 11.0), (r, 13.0), (0.0, 13.0)];
+    let half = |k: usize, i: usize| usize::from(i >= n / 2) + k;
+    let mut soup = revolve(&profile, n, false, &|k, i| match k {
+        0 => 0,
+        1 => half(1, i),
+        2 => 3,
+        3 => half(4, i),
+        _ => 6,
+    });
+    let tol = soup.mesh().exact();
+    let (sin, cos) = (2.0 * tol / wide).sin_cos();
+    for p in soup.p.as_chunks_mut::<3>().0.iter_mut().filter(|p| p[2] < 5.0) {
+        (p[0], p[1]) = (p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos);
+    }
+    let z = [0.0, 0.0, 1.0];
+    let cylinder = |radius| Some(Surface::Cylinder { axis: z, point: [0.0; 3], radius });
+    let surfaces = [
+        Some(Surface::Plane { origin: [0.0; 3], normal: neg(z) }),
+        cylinder(wide),
+        cylinder(wide),
+        Some(Surface::Cone { axis: neg(z), apex: [0.0, 0.0, 12.0], half_angle: std::f64::consts::FRAC_PI_4 }),
+        cylinder(r),
+        cylinder(r),
+        Some(Surface::Plane { origin: [0.0, 0.0, 13.0], normal: z }),
+    ];
+    let b = built(&soup, &surfaces).unwrap();
+    assert_eq!((b.surface_faces(), b.demoted), (7, 0));
+    for v in &b.vertices {
+        let off = soup.p.as_chunks::<3>().0.iter().map(|p| norm(sub(*p, *v))).fold(f64::INFINITY, f64::min);
+        // (one of a seam's own, on a rim between two corners of the mesh, is none of the mesh's)
+        assert!(off <= tol || off > 0.01 * r, "a corner moved by {:.2} x the tolerance", off / tol);
+    }
+    valid(&b).unwrap();
+}
+
 /// A cylinder of 8 facets round whose side is painted as two half shells (two seams along its length): each cap edge
 /// is a half circle drawn on its own half, valid.
 #[test]
