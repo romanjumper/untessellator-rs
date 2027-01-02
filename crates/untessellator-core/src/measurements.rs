@@ -311,6 +311,38 @@ pub fn chord_sag(s: &Surface, a: V3, b: V3, rounding: f64) -> f64 {
     r - (r * r - half * half).sqrt()
 }
 
+/// Half the angle (radians) the chord from `a` to `b` spans of the curve it sags `sag` from: its half length over the
+/// curve's radius, the radius from the sag (r = (h^2 + g^2) / 2g). No sag: 0.
+fn half_turn(a: V3, b: V3, sag: f64) -> f64 {
+    let half = 0.5 * norm(sub(b, a));
+    if sag > 0.0 && half > 0.0 { (half / ((half * half + sag * sag) / (2.0 * sag))).min(1.0).asin() } else { 0.0 }
+}
+
+/// The widest angle (degrees) an edge of facet `t` spans of `s`: round its axis the one between the edge's ends, however
+/// far apart along it they lie (the longer a slanted edge runs along it, the less its own length and bend tell of its
+/// turn); of a sphere, or round a torus's tube, as a chord of it (chord_sag). An end no farther off the axis than the
+/// mesh's tolerance stands at no angle round it.
+pub(crate) fn chord_span(t: usize, mesh: &Mesh, s: &Surface) -> f64 {
+    let axis = match *s {
+        Surface::Cylinder { axis, point, .. } => Some((axis, point)),
+        Surface::Cone { axis, apex, .. } => Some((axis, apex)),
+        Surface::Torus { axis, center, .. } => Some((axis, center)),
+        Surface::Plane { .. } | Surface::Sphere { .. } => None,
+    };
+    let round = |a: V3, b: V3| {
+        axis.map_or(0.0, |(axis, on)| {
+            let [u, v] = [a, b].map(|p| {
+                let w = sub(p, on);
+                sub(w, scale(axis, dot(w, axis)))
+            });
+            if norm(u).min(norm(v)) > mesh.exact() { norm(cross(u, v)).atan2(dot(u, v)) } else { 0.0 }
+        })
+    };
+    let p = [mesh.corner(t, 0), mesh.corner(t, 1), mesh.corner(t, 2)];
+    let turn = |a: V3, b: V3| round(a, b).max(2.0 * half_turn(a, b, chord_sag(s, a, b, mesh.rounding)));
+    turn(p[0], p[1]).max(turn(p[1], p[2])).max(turn(p[2], p[0])).to_degrees()
+}
+
 /// Facet `t` lies along `s` by its face distance (face_distances): each of its edges' midpoints within what `face`
 /// allows it past `tol` (FaceTol: the chord's own sag, or a set distance), as a facet's midpoints lie no farther off a
 /// plane than its corners; by its chords, it also faces as the surface does at its centre, to within half the angle
@@ -329,13 +361,7 @@ pub(crate) fn lies_along(t: usize, mesh: &Mesh, s: &Surface, tol: f64, face: Fac
             FaceTol::Within(f) => f.max(tol),
             FaceTol::Chord | FaceTol::ChordAtLeast(_) => {
                 let sag = chord_sag(s, a, b, mesh.rounding);
-                // half the angle the chord spans of its curve: its half length over the curve's radius, the radius
-                // from the sag (r = (h^2 + g^2) / 2g)
-                let half = 0.5 * norm(sub(b, a));
-                if sag > 0.0 && half > 0.0 {
-                    let r = (half * half + sag * sag) / (2.0 * sag);
-                    span = span.max((half / r).min(1.0).asin());
-                }
+                span = span.max(half_turn(a, b, sag));
                 let chord = tol + CHORD_SAG_MARGIN * sag;
                 if let FaceTol::ChordAtLeast(f) = face { chord.max(f) } else { chord }
             }
@@ -618,6 +644,29 @@ mod tests {
         assert!((d[1] - sag).abs() < 1e-12);
         assert!((d[3] - sag).abs() < 1e-12);
         assert!(d[5] < 1e-12);
+    }
+
+    /// What a facet spans of a cylinder, a cone and a torus is the angle between its corners round the axis, however it
+    /// is cut: of a flat 10 wide across a radius of 7 it is 91 degrees, whether the flat is 1 long or 100, where a chord so
+    /// long and slanted bends by 8. Of a sphere, and round a torus's tube, it is the chord's.
+    #[test]
+    fn a_facet_spans_the_angle_between_its_corners_round_the_axis() {
+        let (r, up) = (7.0, [0.0, 0.0, 1.0]);
+        let half = (5.0f64 / 7.0).asin();
+        let at = |r: f64, a: f64, z: f64| [r * a.cos(), r * a.sin(), z];
+        let (point, close) = ([0.0; 3], |t: usize, m: &Mesh, s: &Surface, want: f64| assert!((chord_span(t, m, s) - want).abs() < 1e-6, "{s:?}"));
+        for long in [1.0, 100.0] {
+            let mesh = mesh_of(&[[at(r, -half, 0.0), at(r, half, 0.0), at(r, -half, long)]]);
+            close(0, &mesh, &Surface::Cylinder { axis: up, point, radius: r }, 2.0 * half.to_degrees());
+        }
+        // a cone of 45 degrees, its apex (at no angle) a corner; a torus round its axis, and round its tube
+        let mesh = mesh_of(&[[at(3.0, 0.0, 3.0), at(3.0, 1.0, 3.0), [0.0; 3]], [at(4.0, 0.0, 1.0), at(4.0, 1.0, 1.0), at(4.0, 0.0, -1.0)]]);
+        close(0, &mesh, &Surface::Cone { axis: up, apex: point, half_angle: std::f64::consts::FRAC_PI_4 }, 1f64.to_degrees());
+        let torus = Surface::Torus { axis: up, center: point, major: 3.0, minor: std::f64::consts::SQRT_2 };
+        close(1, &mesh, &torus, 90.0);
+        // on a sphere
+        let mesh = mesh_of(&[[at(r, 0.0, 0.0), at(r, 0.5, 0.0), at(r, 0.25, 0.0)]]);
+        close(0, &mesh, &Surface::Sphere { center: point, radius: r }, 0.5f64.to_degrees());
     }
 
     #[test]

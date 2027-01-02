@@ -143,7 +143,8 @@ pub struct Borders {
     pub chains: Vec<Chain>,
     /// Edges of one facet: the mesh's open rim, where no two faces meet.
     pub open: usize,
-    /// Edges of more than two facets (bodies touching, or a fault): no bend across them is one surface's.
+    /// Edges of more than two facets (bodies touching, or a fault): no bend across them is one surface's. Of a wall two
+    /// bodies own, whose facets the mesh has once for each, one copy is read.
     pub shared: usize,
     /// Facets with no area (or whose corners weld together): they make no edges, and the edges beside them are open.
     pub degenerate: usize,
@@ -169,6 +170,10 @@ pub fn find(mesh: &Mesh, watch: &Watch) -> Result<Borders, Error> {
     let mut degenerate = 0;
     for t in watch.indices(n) {
         charge.at(t, || map_bytes(&key_of) + vec_bytes(&table));
+        // a facet another body owns too: read at its first copy
+        if mesh.copies.binary_search(&t).is_ok() {
+            continue;
+        }
         let c = [idx[3 * t], idx[3 * t + 1], idx[3 * t + 2]];
         if mesh.degenerate[t] || c[0] == c[1] || c[1] == c[2] || c[0] == c[2] {
             degenerate += 1;

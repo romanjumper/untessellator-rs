@@ -24,7 +24,7 @@ mod merge;
 mod off_mesh;
 pub mod seams;
 mod split;
-mod twins;
+pub(crate) mod twins;
 pub use faults::Fault;
 pub use off_mesh::{OffMesh, Stray};
 use twins::twins;
@@ -339,7 +339,7 @@ impl Brep {
     }
 }
 
-const NONE: usize = usize::MAX;
+pub(crate) const NONE: usize = usize::MAX;
 
 /// A face's surface as the layout asks it: a fitted (analytic) one, or a patch, which is asked through its nearest
 /// point (nurbs.rs). A patch meets nothing in a known curve, and is the same as nothing but itself.
@@ -2070,7 +2070,8 @@ fn topology<'w, 'a>(mesh: &Mesh, watch: &'w Watch<'a>, step: &dyn Fn(usize) -> R
     };
     let tol = mesh.exact().max(1e-9 * mesh.diagonal);
     // stopped, orient may fail for want of what it did not reach: the watch says why first
-    let oriented = orient(&verts, &mut tv, tol, watch);
+    let twice = |t: usize| mesh.copies.binary_search(&src[t]).is_ok();
+    let oriented = orient(&verts, &mut tv, &twice, tol, watch);
     step(2)?;
     let Oriented { body, twin, bodies, shell, shells } = oriented.map_err(&refused)?;
     let arrays = vec_bytes(&body) + vec_bytes(&twin) + vec_bytes(&shell) + vec_bytes(&shells);
@@ -2253,8 +2254,9 @@ fn weld(mesh: &Mesh, watch: &Watch) -> (Vec<V3>, Vec<[u32; 3]>, Vec<usize>) {
 }
 
 /// Each sliver (a vertex within `flat` of the opposite, longest edge) removed, the facet across that edge split in
-/// two at the vertex; round after round, until a round splits nothing. One that cannot be split (no single facet
-/// across, or a sliver lying on another) stays. Returns whether every facet is a sliver.
+/// two at the vertex; round after round, until a round splits nothing. Where several bodies own the sliver, each has its
+/// own facet across it, and all are split. One that cannot be split (no facet across or other slivers beside it, or a
+/// sliver lying on another) stays. Returns whether every facet is a sliver.
 ///
 /// Each round judges the facets and their edges as they were when it began. Only the first looks at every facet:
 /// no other facet's corners move, so a later round looks only at the slivers left and the facets the round before
@@ -2331,59 +2333,70 @@ fn split_slivers(verts: &[V3], tv: &mut Vec<[u32; 3]>, src: &mut Vec<usize>, fla
         for &(t, k) in watch.watched(&slivers) {
             let v = tv[t];
             let (a, b, c) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3]);
-            let across = by_edge.get(&(b, a)).map_or(&[][..], |n| &n[..]);
-            let [n] = across else { continue };
-            let n = *n;
-            if stamp[t] == round || stamp[n] == round || dead[n] {
+            let at = |p: u32, q: u32| by_edge.get(&(p, q)).map_or(&[][..], |n| &n[..]);
+            let across = at(b, a);
+            let own = match across {
+                [_] => std::slice::from_ref(&t),
+                // where several bodies own the sliver, each has its copy of it and its own facet across: all of those are
+                // split at once, at the first
+                [_, _, ..] => {
+                    let own = at(a, b);
+                    let copy = |&f: &usize| (0..3).any(|r| (0..3).all(|i| tv[f][(i + r) % 3] == v[i]));
+                    if own.first() != Some(&t) || own.len() != across.len() || watch.ticks(own.len()) || !own.iter().all(copy) {
+                        continue;
+                    }
+                    own
+                }
+                [] => continue,
+            };
+            if own.iter().chain(across).any(|&f| stamp[f] == round || dead[f]) {
                 continue;
             }
-            // n runs b to a, then d: it becomes (b, c, d) and (c, a, d)
-            let w = tv[n];
-            let Some(j) = (0..3).find(|&j| w[j] == b && w[(j + 1) % 3] == a) else { continue };
-            let d = w[(j + 2) % 3];
+            // a facet across runs b to a, then d: it becomes (b, c, d) and (c, a, d)
+            let far = |w: [u32; 3]| (0..3).find(|&j| w[j] == b && w[(j + 1) % 3] == a).map(|j| w[(j + 2) % 3]);
             // two slivers on each other, or a vertex already joined to d (a thin face of a real solid, not a
             // T-junction: the split would lay two facets on the ones there): nothing to split
             let joined = |p: u32, q: u32| by_edge.contains_key(&(p, q)) || by_edge.contains_key(&(q, p)) || made.contains(&(p.min(q), p.max(q)));
-            if d == c || joined(c, d) {
+            if across.iter().any(|&n| far(tv[n]).is_none_or(|d| d == c || joined(c, d))) {
                 continue;
             }
-            made.insert((c.min(d), c.max(d)));
-            dead[t] = true;
-            removed += 1;
-            stamp[t] = round;
-            stamp[n] = round;
-            killed.push(t);
-            changed.push((n, Some(w)));
-            tv[n] = [b, c, d];
-            tv.push([c, a, d]);
-            src.push(src[n]);
-            dead.push(false);
-            stamp.push(round);
-            changed.push((tv.len() - 1, None));
+            for (&t, &n) in own.iter().zip(across) {
+                let Some(d) = far(tv[n]) else { continue };
+                made.insert((c.min(d), c.max(d)));
+                dead[t] = true;
+                removed += 1;
+                stamp[t] = round;
+                stamp[n] = round;
+                killed.push(t);
+                changed.push((n, Some(tv[n])));
+                tv[n] = [b, c, d];
+                tv.push([c, a, d]);
+                src.push(src[n]);
+                dead.push(false);
+                stamp.push(round);
+                changed.push((tv.len() - 1, None));
+            }
             split = true;
         }
         if !split || watch.stopped() {
             break false;
         }
-        // the map mended: the removed facets' edges and the changed ones' old edges out, the changed ones' new edges in
-        let unlist = |m: &mut HashMap<(u32, u32), Vec<usize>>, f: usize, v: [u32; 3]| {
-            for k in 0..3 {
-                let e = (v[k], v[(k + 1) % 3]);
-                if let Some(l) = m.get_mut(&e) {
-                    l.retain(|&x| x != f);
-                    if l.is_empty() {
-                        m.remove(&e);
-                    }
+        // the map mended: the removed facets and the changed ones out at each of their old edges, told by this round's
+        // stamp, and each edge looked through once, however many of them it has; the changed ones in at their new edges
+        let before = killed.iter().map(|&t| tv[t]).chain(changed.iter().filter_map(|c| c.1));
+        let mut old: Vec<(u32, u32)> = watch.watched(before).flat_map(|v| [0, 1, 2].map(|k| (v[k], v[(k + 1) % 3]))).collect();
+        old.sort_unstable();
+        old.dedup();
+        for e in watch.watched(&old) {
+            if let Some(l) = by_edge.get_mut(e) {
+                watch.ticks(l.len());
+                l.retain(|&f| stamp[f] != round);
+                if l.is_empty() {
+                    by_edge.remove(e);
                 }
             }
-        };
-        for &t in watch.watched(&killed) {
-            unlist(by_edge, t, tv[t]);
         }
-        for &(f, before) in watch.watched(&changed) {
-            if let Some(w) = before {
-                unlist(by_edge, f, w);
-            }
+        for &(f, _) in watch.watched(&changed) {
             let v = tv[f];
             for k in 0..3 {
                 by_edge.entry((v[k], v[(k + 1) % 3])).or_default().push(f);
@@ -2457,12 +2470,13 @@ struct Oriented {
 /// that it is known whose each is, and turned again until none turns. Bodies given inside out were paired through the
 /// empty space round them, not through their material: they are turned over whole, cavities and all, and told from the
 /// start.
-/// Stopped by `watch`, it may fail for want of what it did not reach: the caller checks the watch first.
-fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<Oriented, String> {
+/// `twice`: the facets that repeat one another body owns. Stopped by `watch`, it may fail for want of what it did not
+/// reach: the caller checks the watch first.
+fn orient(verts: &[V3], tv: &mut [[u32; 3]], twice: &dyn Fn(usize) -> bool, tol: f64, watch: &Watch) -> Result<Oriented, String> {
     let mut held = watch.charge("the solid's edges");
     let mut again = true;
     let outside = loop {
-        let given = twins(verts, tv, &[], tol, watch)?;
+        let given = twins(verts, tv, &[], twice, tol, watch)?;
         held.set(vec_bytes(&given));
         let (parts, turned) = turn_outward(verts, tv, &given, &[], watch);
         if !watch.watched(&turned).any(|t| *t) && !watch.stopped() {
@@ -2493,7 +2507,7 @@ fn orient(verts: &[V3], tv: &mut [[u32; 3]], tol: f64, watch: &Watch) -> Result<
         tv[t].swap(1, 2);
     }
     for _ in 0..4 {
-        let twin = twins(verts, tv, &outside, tol, watch)?;
+        let twin = twins(verts, tv, &outside, twice, tol, watch)?;
         let (shell, turned) = turn_outward(verts, tv, &twin, &void, watch);
         if watch.stopped() {
             return Err(String::from("stopped"));
